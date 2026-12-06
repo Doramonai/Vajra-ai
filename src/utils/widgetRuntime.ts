@@ -627,10 +627,11 @@ html, body {
 }
 canvas, svg {
   max-width: 100%;
-  touch-action: manipulation;
+  touch-action: ${hasThree ? 'none !important' : 'manipulation'};
   -webkit-touch-callout: none;
   user-select: none;
 }
+${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: grabbing; }` : ''}
 </style>`;
 
   const three3DAutoBinderScript = hasThree
@@ -639,91 +640,62 @@ canvas, svg {
   if (window.__three3DOrbitBinderInstalled) return;
   window.__three3DOrbitBinderInstalled = true;
 
-  var frameCount = 0;
-  var rafFrameCount = 0;
-  var lastFpsCheck = performance.now();
-  var currentFps = 60;
-  var lowFpsConsecutiveSeconds = 0;
-  var highFpsConsecutiveSeconds = 0;
   var isSoftwareWebGL = false;
+  var detectedRendererName = '';
   try {
     var probeCanvas = document.createElement('canvas');
     var probeGl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl') || probeCanvas.getContext('experimental-webgl');
     if (probeGl) {
       var dbgExt = probeGl.getExtension('WEBGL_debug_renderer_info');
-      var rendererInfo = dbgExt ? String(probeGl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || '') : String(probeGl.getParameter(probeGl.RENDERER) || '');
-      if (/SwiftShader|llvmpipe|Software Adapter|Microsoft Basic Render/i.test(rendererInfo)) {
+      detectedRendererName = dbgExt ? String(probeGl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || '') : String(probeGl.getParameter(probeGl.RENDERER) || '');
+      if (/SwiftShader|llvmpipe|softpipe|Software Adapter|Microsoft Basic Render/i.test(detectedRendererName)) {
         isSoftwareWebGL = true;
       }
     }
   } catch(e) {}
 
+  window.__tattva3dEnv = {
+    isSoftwareWebGL: isSoftwareWebGL,
+    recommendedPixelRatio: isSoftwareWebGL ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+    rendererName: detectedRendererName
+  };
   window.__v3d_low_poly_mode = isSoftwareWebGL;
-  window.__v3d_pixel_ratio = isSoftwareWebGL
-    ? Math.min(window.devicePixelRatio || 1, 1.1)
-    : Math.min(window.devicePixelRatio || 1, 2);
+  window.__v3d_pixel_ratio = window.__tattva3dEnv.recommendedPixelRatio;
 
-  var hud = document.createElement('div');
-  hud.id = '__v3d_perf_hud';
-  hud.style.cssText = 'position:fixed;top:10px;right:10px;background:rgba(12,14,20,0.88);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);padding:4px 10px;border-radius:10px;font:600 10px system-ui,sans-serif;z-index:9999;pointer-events:none;box-shadow:0 4px 12px rgba(0,0,0,0.35);';
-  hud.textContent = isSoftwareWebGL ? 'Safe WebGL Mode (Fast)' : 'High-Fidelity (60 FPS)';
-
-  function updatePerfHud() {
-    if (document.body && !document.getElementById('__v3d_perf_hud')) {
-      document.body.appendChild(hud);
+  function showContextRecoveryNotice(show) {
+    var existing = document.getElementById('__v3d_context_notice');
+    if (!show) {
+      if (existing && existing.parentNode) existing.remove();
+      return;
     }
+    if (existing || !document.body) return;
+    var notice = document.createElement('div');
+    notice.id = '__v3d_context_notice';
+    notice.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#131620;color:#fde68a;border:1px solid rgba(251,191,36,0.45);padding:8px 14px;border-radius:10px;font:600 12px system-ui,sans-serif;z-index:99998;box-shadow:0 8px 24px rgba(0,0,0,0.5);';
+    notice.textContent = 'WebGL context paused — attempting automatic recovery (or click Reload).';
+    document.body.appendChild(notice);
   }
 
-  function passiveRafLoop() {
-    rafFrameCount++;
-    requestAnimationFrame(passiveRafLoop);
-  }
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(passiveRafLoop);
-  }
-
-  setInterval(function() {
-    var now = performance.now();
-    var delta = (now - lastFpsCheck) / 1000;
-    if (delta >= 1.0) {
-      var effectiveFrames = (window.THREE && window.THREE.WebGLRenderer && window.THREE.WebGLRenderer.__hooked && frameCount > 0)
-        ? frameCount
-        : rafFrameCount;
-      currentFps = Math.max(1, Math.round(effectiveFrames / delta));
-      frameCount = 0;
-      rafFrameCount = 0;
-      lastFpsCheck = now;
-
-      if (currentFps < 30) {
-        lowFpsConsecutiveSeconds++;
-        highFpsConsecutiveSeconds = 0;
-        if (lowFpsConsecutiveSeconds >= 3 && !window.__v3d_low_poly_mode) {
-          window.__v3d_low_poly_mode = true;
-          window.__v3d_pixel_ratio = 0.75;
-          hud.textContent = 'Low-Poly Fallback (' + currentFps + ' FPS)';
-          hud.style.color = '#f43f5e';
-          hud.style.borderColor = 'rgba(244,63,94,0.45)';
-        } else if (window.__v3d_low_poly_mode) {
-          hud.textContent = 'Low-Poly Fallback (' + currentFps + ' FPS)';
-        }
-      } else if (currentFps > 45) {
-        highFpsConsecutiveSeconds++;
-        lowFpsConsecutiveSeconds = 0;
-        if (highFpsConsecutiveSeconds >= 5 && window.__v3d_low_poly_mode) {
-          window.__v3d_low_poly_mode = false;
-          window.__v3d_pixel_ratio = Math.min(window.devicePixelRatio || 1, 2);
-          hud.textContent = 'High-Fidelity (' + currentFps + ' FPS)';
-          hud.style.color = '#38bdf8';
-          hud.style.borderColor = 'rgba(56,189,248,0.35)';
-        } else if (!window.__v3d_low_poly_mode) {
-          hud.textContent = 'High-Fidelity (' + currentFps + ' FPS)';
-        }
-      } else if (!window.__v3d_low_poly_mode) {
-        hud.textContent = 'High-Fidelity (' + currentFps + ' FPS)';
+  // Universal WebGL context-loss & touch-orbit safety (works for ES module Three.js r170 AND legacy globals)
+  if (typeof HTMLCanvasElement !== 'undefined' && !HTMLCanvasElement.__tattvaWebglHooked) {
+    HTMLCanvasElement.__tattvaWebglHooked = true;
+    var origGetCtx = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+      var canvasEl = this;
+      if ((type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') && !canvasEl.__tattvaContextGuarded) {
+        canvasEl.__tattvaContextGuarded = true;
+        canvasEl.style.touchAction = 'none';
+        canvasEl.addEventListener('webglcontextlost', function(ev) {
+          try { ev.preventDefault(); } catch(e) {}
+          showContextRecoveryNotice(true);
+        }, false);
+        canvasEl.addEventListener('webglcontextrestored', function() {
+          showContextRecoveryNotice(false);
+        }, false);
       }
-      updatePerfHud();
-    }
-  }, 1000);
+      return origGetCtx.apply(this, arguments);
+    };
+  }
 
   function interceptOrbitControls() {
     if (window.THREE && window.THREE.OrbitControls && !window.THREE.OrbitControls.__hooked) {
@@ -832,7 +804,6 @@ canvas, svg {
     if (window.THREE && window.THREE.WebGLRenderer && !window.THREE.WebGLRenderer.__hooked) {
       var origRender = window.THREE.WebGLRenderer.prototype.render;
       window.THREE.WebGLRenderer.prototype.render = function(scene, camera) {
-        frameCount++;
         var selfRenderer = this;
         var domEl = this.domElement;
         try {
@@ -854,14 +825,7 @@ canvas, svg {
           domEl.__orbitControlsInitialized = true;
           domEl.style.touchAction = 'none';
           domEl.style.cursor = 'grab';
-          domEl.addEventListener('webglcontextlost', function(ev) {
-            try { ev.preventDefault(); } catch(e) {}
-            hud.textContent = 'WebGL Context Lost — Reload';
-            hud.style.color = '#fbbf24';
-            hud.style.borderColor = 'rgba(251,191,36,0.5)';
-          }, false);
 
-          // Fix 0x0 canvas sizing when container was hidden/mounting during iframe creation
           if ((domEl.clientWidth < 10 || domEl.clientHeight < 10) && window.innerWidth > 40 && window.innerHeight > 40) {
             selfRenderer.setSize(window.innerWidth, window.innerHeight, false);
             if (typeof camera.updateProjectionMatrix === 'function') {
@@ -923,7 +887,7 @@ canvas, svg {
     attempts++;
     interceptOrbitControls();
     interceptRenderer();
-    if ((window.THREE && window.THREE.WebGLRenderer && window.THREE.WebGLRenderer.__hooked) || attempts > 60) {
+    if ((window.THREE && window.THREE.WebGLRenderer && window.THREE.WebGLRenderer.__hooked) || attempts > 35) {
       clearInterval(timer);
     }
   }, 60);

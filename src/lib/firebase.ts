@@ -17,6 +17,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
+// Keep public app sign-in strictly limited to basic identity scopes (profile + email).
+// Google Workspace restricted scopes are requested separately in src/lib/googleDocs.ts.
+googleAuthProvider.addScope('profile');
+googleAuthProvider.addScope('email');
 
 const customDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 

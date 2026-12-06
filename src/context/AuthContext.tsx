@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
   User as FirebaseUser,
-  GoogleAuthProvider,
   signInWithPopup,
   GithubAuthProvider,
   signInWithEmailAndPassword,
@@ -13,7 +12,7 @@ import {
   signOut as firebaseSignOut,
 } from 'firebase/auth';
 import { auth, googleAuthProvider, db, getFirebaseAuthHeaders } from '../lib/firebase';
-import { setInMemoryAccessToken } from '../lib/googleDocs';
+import { setInMemoryAccessToken, clearWorkspaceSession } from '../lib/googleDocs';
 import { doc, setDoc, getDocFromServer, enableNetwork, disableNetwork } from 'firebase/firestore';
 
 export interface AppUser {
@@ -312,6 +311,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser((prev) => {
           if (prev && prev.provider !== 'guest') {
             localStorage.removeItem(LOCAL_STORAGE_USER_KEY);
+            clearWorkspaceSession();
             return null;
           }
           return prev;
@@ -344,10 +344,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const result = await signInWithPopup(auth, googleAuthProvider);
       const fbUser = result.user;
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-        setInMemoryAccessToken(credential.accessToken, fbUser);
-      }
+      // Basic public Google sign-in grants profile/email only — Workspace OAuth is connected separately.
       const token = await fbUser.getIdToken().catch(() => null);
       setIdToken(token);
 
@@ -458,6 +455,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await firebaseSignOut(auth).catch(() => {});
       setIdToken(null);
       setUser(null);
+      clearWorkspaceSession();
       setInMemoryAccessToken(null, null);
       localStorage.removeItem(LOCAL_STORAGE_USER_KEY);
       localStorage.removeItem('tattva_google_oauth_token');

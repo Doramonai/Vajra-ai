@@ -180,6 +180,10 @@ export async function listGmailMessages(
           },
         }
       );
+      if (msgRes.status === 401) {
+        setInMemoryAccessToken(null);
+        return null;
+      }
       if (!msgRes.ok) return null;
       const data = await msgRes.json();
       const headers = data.payload?.headers || [];

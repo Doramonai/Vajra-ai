@@ -121,8 +121,52 @@ const DEFAULT_NOTIFICATIONS: DeviceNotification[] = [
   },
 ];
 
+export const normalizeAlarmTimeTo24H = (rawTime: unknown, fallback: string = '07:00'): string => {
+  const input = String(rawTime ?? '').trim();
+  if (!input) return fallback;
+
+  // Detect Hindi / English time-of-day context clues
+  const lower = input.toLowerCase();
+  const hasPmHint = /\bpm\b|शाम|दोपहर|रात/i.test(lower);
+  const hasAmHint = /\bam\b|सुबह|प्रातः|सवेरे/i.test(lower);
+
+  const match = lower.match(/(\d{1,2})(?:\s*[:.]\s*(\d{1,2}))?/);
+  if (!match) return fallback;
+
+  let hour = Number(match[1]);
+  const minute = match[2] !== undefined ? Number(match[2]) : 0;
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) {
+    return fallback;
+  }
+
+  if (hasPmHint && hour >= 1 && hour <= 11) {
+    hour += 12;
+  } else if (hasAmHint && hour === 12) {
+    hour = 0;
+  }
+
+  if (hour < 0 || hour > 23) return fallback;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+};
+
+export const normalizePercentageValue = (rawVal: unknown, fallback: number = 70): number => {
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+    return Math.max(0, Math.min(100, Math.round(rawVal)));
+  }
+  const str = String(rawVal ?? '').trim().toLowerCase();
+  if (!str) return fallback;
+  if (str === 'max' || str === 'full' || str === 'high' || str.includes('ज्यादा') || str.includes('फुल')) return 100;
+  if (str === 'min' || str === 'mute' || str === 'low' || str.includes('म्यूट') || str.includes('कम')) return str === 'min' || str === 'mute' || str.includes('म्यूट') ? 0 : 25;
+  const numMatch = str.match(/\d{1,3}/);
+  if (numMatch) {
+    return Math.max(0, Math.min(100, Number(numMatch[0])));
+  }
+  return fallback;
+};
+
 export const getStoredHardwareState = (): DeviceHardwareState => {
   try {
+    if (typeof localStorage === 'undefined') return DEFAULT_HARDWARE_STATE;
     const raw = localStorage.getItem(STORAGE_KEY_HARDWARE);
     if (raw) return { ...DEFAULT_HARDWARE_STATE, ...JSON.parse(raw) };
   } catch {}
@@ -133,8 +177,10 @@ export const saveHardwareState = (state: Partial<DeviceHardwareState>): DeviceHa
   const current = getStoredHardwareState();
   const updated = { ...current, ...state };
   try {
-    localStorage.setItem(STORAGE_KEY_HARDWARE, JSON.stringify(updated));
-    localStorage.setItem(STORAGE_KEY_POWER_SAVER, String(updated.powerSaverMode));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY_HARDWARE, JSON.stringify(updated));
+      localStorage.setItem(STORAGE_KEY_POWER_SAVER, String(updated.powerSaverMode));
+    }
     deviceBridgeListeners.forEach((fn) => fn('hardware', updated));
   } catch {}
   return updated;
@@ -142,8 +188,13 @@ export const saveHardwareState = (state: Partial<DeviceHardwareState>): DeviceHa
 
 export const getStoredAlarms = (): DeviceAlarm[] => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_ALARMS);
-    if (raw) return JSON.parse(raw);
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(STORAGE_KEY_ALARMS);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    }
   } catch {}
   return [
     { id: 'alarm-1', time: '06:30', label: 'योग व ध्यान (Morning Routine)', enabled: true },
@@ -153,28 +204,85 @@ export const getStoredAlarms = (): DeviceAlarm[] => {
 
 export const saveAlarms = (alarms: DeviceAlarm[]) => {
   try {
-    localStorage.setItem(STORAGE_KEY_ALARMS, JSON.stringify(alarms));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY_ALARMS, JSON.stringify(alarms));
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: alarms }));
+    }
     deviceBridgeListeners.forEach((fn) => fn('alarms', alarms));
   } catch {}
 };
 
+export const upsertDeviceAlarm = (input: {
+  id?: string;
+  time?: unknown;
+  label?: string;
+  enabled?: boolean;
+}): { alarm: DeviceAlarm; created: boolean; alarms: DeviceAlarm[] } => {
+  const normalizedTime = normalizeAlarmTimeTo24H(input.time, '07:00');
+  const cleanLabel = (input.label || 'Tattva AI Alarm').trim() || 'Tattva AI Alarm';
+  const currentAlarms = getStoredAlarms();
+
+  // Deduplicate if an identical enabled alarm already exists for this exact time & label
+  const existingMatch = currentAlarms.find(
+    (a) => normalizeAlarmTimeTo24H(a.time, a.time) === normalizedTime && a.label.trim().toLowerCase() === cleanLabel.toLowerCase() && a.enabled
+  );
+  if (existingMatch) {
+    return { alarm: existingMatch, created: false, alarms: currentAlarms };
+  }
+
+  const newAlarm: DeviceAlarm = {
+    id: input.id || `alarm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    time: normalizedTime,
+    label: cleanLabel,
+    enabled: input.enabled ?? true,
+  };
+  const updated = [newAlarm, ...currentAlarms].slice(0, 20);
+  saveAlarms(updated);
+
+  const notifs = getStoredNotifications();
+  saveNotifications([
+    {
+      id: `notif-alarm-${Date.now()}`,
+      title: `⏰ अलार्म सेट: ${normalizedTime}`,
+      body: `${cleanLabel} के लिए अलार्म सफलतापूर्वक सेट किया गया।`,
+      appName: 'घड़ी (Clock)',
+      timestamp: 'अभी',
+      type: 'alarm' as const,
+    },
+    ...notifs,
+  ].slice(0, 20));
+
+  return { alarm: newAlarm, created: true, alarms: updated };
+};
+
 export const getStoredNotifications = (): DeviceNotification[] => {
   try {
+    if (typeof localStorage === 'undefined') return DEFAULT_NOTIFICATIONS;
     const raw = localStorage.getItem(STORAGE_KEY_NOTIFS);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
   } catch {}
   return DEFAULT_NOTIFICATIONS;
 };
 
 export const saveNotifications = (notifs: DeviceNotification[]) => {
   try {
-    localStorage.setItem(STORAGE_KEY_NOTIFS, JSON.stringify(notifs));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY_NOTIFS, JSON.stringify(notifs));
+    }
     deviceBridgeListeners.forEach((fn) => fn('notifications', notifs));
   } catch {}
 };
 
 // Event Dispatcher for Real-Time UI Updates across all screens
-type DeviceEventCallback = (type: 'hardware' | 'battery' | 'alarms' | 'notifications' | 'low_battery_alert', data: any) => void;
+type DeviceEventCallback = (
+  type: 'hardware' | 'battery' | 'alarms' | 'notifications' | 'low_battery_alert' | 'alarm_triggered',
+  data: any
+) => void;
 const deviceBridgeListeners = new Set<DeviceEventCallback>();
 
 export const subscribeToDeviceBridge = (callback: DeviceEventCallback): (() => void) => {
@@ -256,10 +364,117 @@ function checkAndDispatchLowBatteryAlert(state: BatteryState) {
   }
 }
 
-// Background Listener Loop for Battery & Hardware
+export const playGentleAlarmChime = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return false;
+    const ctx = new AudioCtx();
+    const notes = [523.25, 659.25, 783.99]; // C5, E5, G5 warm chime
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = ctx.currentTime + idx * 0.22;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.18, start + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.48);
+    });
+    setTimeout(() => {
+      try {
+        ctx.close();
+      } catch {}
+    }, 1800);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// Background Listener Loop for Battery & Alarm Schedule
 let batteryListenerInterval: any = null;
+let alarmWatcherInterval: any = null;
+const firedAlarmMinuteKeys = new Map<string, string>();
+
+export const checkScheduledAlarmsNow = (now: Date = new Date()): DeviceAlarm[] => {
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const currentHHMM = `${hh}:${mm}`;
+  const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${currentHHMM}`;
+
+  const alarms = getStoredAlarms();
+  const triggered: DeviceAlarm[] = [];
+
+  for (const alarm of alarms) {
+    if (!alarm.enabled) continue;
+    const alarmHHMM = normalizeAlarmTimeTo24H(alarm.time, '');
+    if (!alarmHHMM || alarmHHMM !== currentHHMM) continue;
+    if (firedAlarmMinuteKeys.get(alarm.id) === dateKey) continue;
+
+    firedAlarmMinuteKeys.set(alarm.id, dateKey);
+    triggered.push(alarm);
+
+    playGentleAlarmChime();
+
+    const alarmNotif: DeviceNotification = {
+      id: `alarm-ring-${alarm.id}-${Date.now()}`,
+      title: `⏰ अलार्म बज रहा है (${alarmHHMM})`,
+      body: alarm.label || 'आपका निर्धारित अलार्म सक्रिय हो गया है!',
+      appName: 'घड़ी (Alarm Clock)',
+      timestamp: currentHHMM,
+      type: 'alarm',
+      priority: 'high',
+    };
+    const currentNotifs = getStoredNotifications();
+    saveNotifications([alarmNotif, ...currentNotifs].slice(0, 20));
+    deviceBridgeListeners.forEach((fn) => fn('alarm_triggered', alarm));
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('mitra:proactive_alert', {
+          detail: {
+            id: `alarm-alert-${alarm.id}-${dateKey}`,
+            category: 'memory_nudge',
+            title: alarmNotif.title,
+            message: alarmNotif.body,
+            spokenText: `आपका ${alarmHHMM} बजे का अलार्म बज रहा है। ${alarm.label || ''}`,
+            timestamp: currentHHMM,
+          },
+        })
+      );
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(alarmNotif.title, { body: alarmNotif.body });
+        } catch {}
+      }
+    }
+  }
+
+  return triggered;
+};
+
+export const startAlarmBackgroundWatcher = () => {
+  if (alarmWatcherInterval) return;
+  checkScheduledAlarmsNow();
+  alarmWatcherInterval = setInterval(() => {
+    checkScheduledAlarmsNow();
+  }, 15000);
+};
+
+export const stopAlarmBackgroundWatcher = () => {
+  if (alarmWatcherInterval) {
+    clearInterval(alarmWatcherInterval);
+    alarmWatcherInterval = null;
+  }
+};
 
 export const startBatteryBackgroundListener = () => {
+  startAlarmBackgroundWatcher();
   if (batteryListenerInterval) return;
 
   // Initial read
@@ -298,6 +513,7 @@ export const startBatteryBackgroundListener = () => {
 };
 
 export const stopBatteryBackgroundListener = () => {
+  stopAlarmBackgroundWatcher();
   if (batteryListenerInterval) {
     clearInterval(batteryListenerInterval);
     batteryListenerInterval = null;
@@ -330,6 +546,49 @@ export interface AndroidIntent {
   status: 'pending' | 'executing' | 'completed' | 'failed' | 'denied';
 }
 
+let activeTorchStream: MediaStream | null = null;
+
+export const stopActiveTorchStream = async () => {
+  if (!activeTorchStream) return;
+  try {
+    const track = activeTorchStream.getVideoTracks()[0];
+    if (track) {
+      const capabilities = (track as any).getCapabilities?.();
+      if (capabilities && capabilities.torch) {
+        await (track as any).applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+      }
+    }
+    activeTorchStream.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {}
+    });
+  } catch {
+    // ignore torch cleanup errors
+  } finally {
+    activeTorchStream = null;
+  }
+};
+
+function resolveExplicitToggleState(
+  explicitValue: unknown,
+  actionStr: string,
+  currentState: boolean
+): boolean {
+  if (explicitValue !== undefined && explicitValue !== null && explicitValue !== '') {
+    if (typeof explicitValue === 'string') {
+      const s = explicitValue.trim().toLowerCase();
+      if (s === 'false' || s === 'off' || s === 'disable' || s === '0') return false;
+      if (s === 'true' || s === 'on' || s === 'enable' || s === '1') return true;
+    }
+    return Boolean(explicitValue);
+  }
+  const act = String(actionStr || '').trim().toUpperCase();
+  if (act === 'ENABLE' || act === 'ON' || act === 'TRUE' || act === 'START') return true;
+  if (act === 'DISABLE' || act === 'OFF' || act === 'FALSE' || act === 'STOP') return false;
+  return !currentState;
+}
+
 export const executeAndroidBridgeIntent = async (
   intent: Omit<AndroidIntent, 'id' | 'timestamp' | 'status'>
 ): Promise<AndroidIntent> => {
@@ -340,7 +599,7 @@ export const executeAndroidBridgeIntent = async (
     status: 'executing',
   };
 
-  await new Promise((r) => setTimeout(r, 450));
+  await new Promise((r) => setTimeout(r, 120));
 
   try {
     switch (intent.type) {
@@ -352,12 +611,11 @@ export const executeAndroidBridgeIntent = async (
       }
       case 'TOGGLE_POWER_SAVER': {
         const current = getStoredHardwareState();
-        const nextState = intent.value !== undefined ? Boolean(intent.value) : !current.powerSaverMode;
+        const nextState = resolveExplicitToggleState(intent.value, intent.action, current.powerSaverMode);
         const updated = saveHardwareState({ powerSaverMode: nextState });
         fullIntent.value = updated.powerSaverMode;
         fullIntent.target = 'Low Battery Power Saver';
 
-        // Add confirmation notification
         const notifs = getStoredNotifications();
         saveNotifications([
           {
@@ -368,121 +626,103 @@ export const executeAndroidBridgeIntent = async (
               : 'सामान्य प्रदर्शन मोड बहाल कर दिया गया है।',
             appName: 'Device Battery Manager',
             timestamp: 'अभी',
-            type: 'battery',
+            type: 'battery' as const,
           },
           ...notifs,
-        ]);
+        ].slice(0, 20));
         break;
       }
       case 'TOGGLE_HARDWARE': {
         const current = getStoredHardwareState();
         const target = (intent.target || '').toLowerCase();
         let updatedVal = false;
-        
-        if (target.includes('flash') || target.includes('torch') || target.includes('टॉर्च')) {
-          updatedVal = intent.value !== undefined ? Boolean(intent.value) : !current.flashlight;
-          
-          // Attempt real Flashlight/Torch control via Web MediaStream API
-          if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+
+        if (target.includes('flash') || target.includes('torch') || target.includes('टॉर्च') || target.includes('लाइट')) {
+          updatedVal = resolveExplicitToggleState(intent.value, intent.action, current.flashlight);
+
+          if (!updatedVal) {
+            // Turn OFF cleanly & stop any owned torch stream without opening a new camera stream
+            await stopActiveTorchStream();
+          } else if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
             try {
-              // Note: Torch requires active stream. For simplicity, we toggle it once.
-              // In a real device, this often needs the stream to stay open.
-              const stream = await navigator.mediaDevices.getUserMedia({ 
-                video: { facingMode: 'environment' } 
-              }).catch(() => null);
-              
-              if (stream) {
-                const track = stream.getVideoTracks()[0];
-                if (track) {
-                  const capabilities = (track as any).getCapabilities?.();
-                  if (capabilities && capabilities.torch) {
-                    await (track as any).applyConstraints({
-                      advanced: [{ torch: updatedVal }]
-                    });
-                  }
-                  // If turning off, we stop the tracks to release camera
-                  if (!updatedVal) {
-                    stream.getTracks().forEach(t => t.stop());
-                  }
+              if (!activeTorchStream || activeTorchStream.getVideoTracks().every((t) => t.readyState !== 'live')) {
+                activeTorchStream = await navigator.mediaDevices
+                  .getUserMedia({ video: { facingMode: 'environment' } })
+                  .catch(() => null);
+              }
+              if (activeTorchStream) {
+                const track = activeTorchStream.getVideoTracks()[0];
+                const capabilities = (track as any)?.getCapabilities?.();
+                if (track && capabilities && capabilities.torch) {
+                  await (track as any).applyConstraints({
+                    advanced: [{ torch: true }],
+                  });
+                } else {
+                  // No hardware LED torch exposed on this device; release camera immediately so camera light doesn't stay stuck
+                  await stopActiveTorchStream();
                 }
               }
             } catch (torchErr) {
               console.warn('[AndroidBridge] Hardware Flashlight toggle note:', torchErr);
+              await stopActiveTorchStream();
             }
           }
-          
+
           saveHardwareState({ flashlight: updatedVal });
-        } else if (target.includes('wifi') || target.includes('वाई-फाई')) {
-          updatedVal = intent.value !== undefined ? Boolean(intent.value) : !current.wifi;
+        } else if (target.includes('wifi') || target.includes('wi-fi') || target.includes('वाई-फाई') || target.includes('वाईफाई')) {
+          updatedVal = resolveExplicitToggleState(intent.value, intent.action, current.wifi);
           saveHardwareState({ wifi: updatedVal });
         } else if (target.includes('blue') || target.includes('ब्लूटूथ')) {
-          updatedVal = intent.value !== undefined ? Boolean(intent.value) : !current.bluetooth;
+          updatedVal = resolveExplicitToggleState(intent.value, intent.action, current.bluetooth);
           saveHardwareState({ bluetooth: updatedVal });
         } else if (target.includes('dnd') || target.includes('शांत') || target.includes('disturb')) {
-          updatedVal = intent.value !== undefined ? Boolean(intent.value) : !current.doNotDisturb;
+          updatedVal = resolveExplicitToggleState(intent.value, intent.action, current.doNotDisturb);
           saveHardwareState({ doNotDisturb: updatedVal });
         } else if (target.includes('camera') || target.includes('कैमरा')) {
-          updatedVal = intent.value !== undefined ? Boolean(intent.value) : !current.camera;
+          updatedVal = resolveExplicitToggleState(intent.value, intent.action, Boolean(current.camera));
           saveHardwareState({ camera: updatedVal });
         } else if (target.includes('screen') || target.includes('स्क्रीन')) {
-          updatedVal = intent.value !== undefined ? Boolean(intent.value) : !current.screenShare;
+          updatedVal = resolveExplicitToggleState(intent.value, intent.action, Boolean(current.screenShare));
           saveHardwareState({ screenShare: updatedVal });
         }
         fullIntent.value = updatedVal;
         break;
       }
       case 'SET_ALARM': {
-        const timeVal = intent.value?.time || intent.value || '07:00';
-        const labelVal = intent.value?.label || 'नया अलार्म';
-        const currentAlarms = getStoredAlarms();
-        const newAlarm: DeviceAlarm = {
-          id: `alarm-${Date.now()}`,
-          time: timeVal,
-          label: labelVal,
-          enabled: true,
-        };
-        saveAlarms([...currentAlarms, newAlarm]);
-
-        const notifs = getStoredNotifications();
-        saveNotifications([
-          {
-            id: `notif-alarm-${Date.now()}`,
-            title: `⏰ अलार्म सेट: ${timeVal}`,
-            body: `${labelVal} के लिए अलार्म सफलतापूर्वक सेट किया गया।`,
-            appName: 'घड़ी (Clock)',
-            timestamp: 'अभी',
-            type: 'alarm',
-          },
-          ...notifs,
-        ]);
-        fullIntent.value = newAlarm;
+        const rawTime = typeof intent.value === 'object' && intent.value !== null ? intent.value.time : intent.value;
+        const labelVal = typeof intent.value === 'object' && intent.value !== null ? intent.value.label : 'नया अलार्म';
+        const { alarm } = upsertDeviceAlarm({ time: rawTime, label: labelVal, enabled: true });
+        fullIntent.value = alarm;
         break;
       }
       case 'SET_TIMER': {
-        const sec = Number(intent.value) || 300;
+        const sec = Math.max(1, Number(intent.value) || 300);
+        const mins = Math.floor(sec / 60);
+        const remSecs = sec % 60;
+        const label = mins > 0 ? `${mins} मिनट${remSecs > 0 ? ` ${remSecs} सेकंड` : ''}` : `${sec} सेकंड`;
         const notifs = getStoredNotifications();
         saveNotifications([
           {
             id: `notif-timer-${Date.now()}`,
-            title: `⏱️ टाइमर शुरू: ${Math.floor(sec / 60)} मिनट`,
+            title: `⏱️ टाइमर शुरू: ${label}`,
             body: 'बैकग्राउंड काउंटडाउन टाइमर सक्रिय है।',
             appName: 'टाइमर (Timer)',
             timestamp: 'अभी',
-            type: 'timer',
+            type: 'timer' as const,
           },
           ...notifs,
-        ]);
+        ].slice(0, 20));
         fullIntent.value = { seconds: sec };
         break;
       }
       case 'BRIGHTNESS_CONTROL': {
-        const b = Math.max(0, Math.min(100, Number(intent.value) || 50));
+        const b = normalizePercentageValue(intent.value, 50);
         saveHardwareState({ brightness: b });
         fullIntent.value = b;
         break;
       }
       case 'VOLUME_CONTROL': {
-        const v = Math.max(0, Math.min(100, Number(intent.value) || 70));
+        const v = normalizePercentageValue(intent.value, 70);
         saveHardwareState({ volume: v });
         fullIntent.value = v;
         break;

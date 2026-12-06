@@ -483,7 +483,11 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
 
     try {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token) {
+        setIsAuthenticated(false);
+        setErrorMsg('Google Workspace सत्र समाप्त हो गया है। कृपया पुनः कनेक्ट करें।');
+        return;
+      }
 
       const [details, respData] = await Promise.all([
         getGoogleForm(form.id, token),
@@ -508,7 +512,11 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
     setErrorMsg(null);
     try {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token) {
+        setIsAuthenticated(false);
+        setErrorMsg('Google Workspace सत्र समाप्त हो गया है। कृपया पुनः कनेक्ट करें।');
+        return;
+      }
 
       await deleteGoogleForm(deleteTarget.id, token);
       setSuccessMsg(`फ़ॉर्म "${deleteTarget.name}" Google Drive से हटा दिया गया है।`);
@@ -630,9 +638,9 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
               <FileSpreadsheet className="w-7 h-7" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="text-base font-bold text-white">Google Forms एक्सेस की अनुमति दें</h2>
+              <h2 className="text-base font-bold text-white">Connect Google Workspace</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Google Forms बनाने, सर्वेक्षण प्रबंधित करने एवं प्रतिक्रियाओं का विश्लेषण करने हेतु अपने Google खाते से साइन इन करें।
+                एक बार Google Workspace कनेक्ट करें — Google Forms के साथ Gmail, Calendar, Docs, Drive, Slides, Tasks, Contacts और Classroom सभी एक साथ अनलॉक हो जाते हैं।
               </p>
             </div>
             <button
@@ -646,7 +654,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                 <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
                 <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
               </svg>
-              <span>{isLoading ? 'प्रमाणीकरण जारी है...' : 'Sign in with Google'}</span>
+              <span>{isLoading ? 'प्रमाणीकरण जारी है...' : 'Connect Google Workspace'}</span>
             </button>
           </div>
         )}

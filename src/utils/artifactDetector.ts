@@ -582,22 +582,48 @@ export function detectWidgetCategory(
   title?: string
 ): 'calculator' | 'chart' | 'simulation' | 'game' | 'map' | 'productivity' | 'general' {
   const combined = `${title || ''} ${code}`.toLowerCase();
+  const hasExplicitThreeOrWebGL = /\b(?:three(?:\.min|\.module)?\.js|from\s+['"]three|webglrenderer|orbitcontrols|roomenvironment|unrealbloompass|4k\s*3d\s*studio)\b/i.test(
+    combined
+  );
+  const hasPlayableGameSignals =
+    /\b(?:game\s*over|high\s*score|restart\s*game|playable\s*game|arcade|puzzle|trivia|quiz|snake|chess|tictactoe)\b/i.test(combined) ||
+    (/\bscore\b/i.test(combined) && /\b(?:lives|level|collision)\b/i.test(combined));
 
-  if (/\b(?:three\.js|p5\.js|physics|particle|solar|gravity|orbital|pendulum|orbitcontrols|webgl|simulation|simulator|requestanimationframe|सिमुलेशन|एनीमेशन)\b/i.test(combined)) {
-    return 'simulation';
+  // 1. Explicit 3D / WebGL scenes & 3D games
+  if (hasExplicitThreeOrWebGL) {
+    return hasPlayableGameSignals ? 'game' : 'simulation';
   }
-  if (/\b(?:chart\.js|new\s+chart|plotly|echarts|d3|bar\s*chart|bar\s*graph|line\s*chart|pie\s*chart|radar\s*chart|scatter\s*plot|histogram|comparison|compare|versus|\bvs\b|तुलना|कंपैरिजन|ग्राफ)\b/i.test(combined)) {
+
+  // 2. Charts, comparisons & mathematical function plotters (checked BEFORE generic requestAnimationFrame/physics words)
+  if (
+    /\b(?:chart\.js|new\s+chart|plotly|echarts|d3\.|bar\s*chart|bar\s*graph|line\s*chart|line\s*graph|pie\s*chart|radar\s*chart|scatter\s*plot|histogram|function\s*plotter|graphing\s*calculator|comparison\s*&\s*graph|चार्ट|ग्राफ)\b/i.test(
+      combined
+    )
+  ) {
     return 'chart';
   }
+
+  // 3. Maps
   if (/\b(?:leaflet|openstreetmap|l\.map|marker|tilelayer|latlng|route|coordinates|geomap)\b/i.test(combined)) {
     return 'map';
   }
-  if (/\b(?:emi|sip|loan|bmi|calorie|macro|interest|tax|gst|compound|discount|calculator|converter|exchange\s*rate|currency|कैलकुलेटर)\b/i.test(combined)) {
+
+  // 4. Calculators & Converters
+  if (/\b(?:emi|sip|loan|bmi|calorie|macro|interest|tax|gst|compound|discount|calculator|converter|exchange\s*rate|currency|कैलकुलेटर|कन्वर्टर)\b/i.test(combined)) {
     return 'calculator';
   }
-  if (/\b(?:game|score|lives|puzzle|trivia|quiz|player|board|snake|arcade|cards|chess|tictactoe)\b/i.test(combined)) {
+
+  // 5. 2D Physics / Canvas / P5 simulations
+  if (/\b(?:p5\.js|physics|particle|solar\s*system|gravity|orbital|pendulum|simulation|simulator|requestanimationframe|सिमुलेशन|एनीमेशन)\b/i.test(combined)) {
+    return 'simulation';
+  }
+
+  // 6. Games & Quizzes
+  if (hasPlayableGameSignals || /\b(?:game|player|board|cards)\b/i.test(combined)) {
     return 'game';
   }
+
+  // 7. Productivity utilities
   if (/\b(?:timer|stopwatch|pomodoro|kanban|todo|habit|tracker|notes|color\s*picker|formatter)\b/i.test(combined)) {
     return 'productivity';
   }

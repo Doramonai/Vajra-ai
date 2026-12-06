@@ -26,6 +26,7 @@ import {
   subscribeToAuth,
   googleSignIn,
   logout,
+  getWorkspaceSessionInfo,
   listGoogleDocs,
   getGoogleDocContent,
   createGoogleDoc,
@@ -282,12 +283,11 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
   // ============================================================================
   useEffect(() => {
     const unsubscribe = subscribeToAuth((token, user) => {
-      if (token && user) {
-        setCurrentUser(user);
+      setCurrentUser(user);
+      if (token) {
         setAccessToken(token);
         fetchDocs(token);
       } else {
-        setCurrentUser(user);
         setAccessToken(null);
         setDocs([]);
       }
@@ -693,25 +693,25 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
           </div>
         </div>
 
-        {currentUser && (
+        {accessToken && (
           <div className="flex items-center gap-2">
             <span className="hidden sm:inline text-xs text-slate-300 font-medium">
-              {currentUser.email || currentUser.displayName}
+              {currentUser?.email || currentUser?.displayName || getWorkspaceSessionInfo()?.email || 'Google Workspace'}
             </span>
             <button
               onClick={handleSignOut}
               className="px-2.5 py-1.5 rounded-xl bg-[#151821] border border-[#262935] hover:border-rose-500/40 text-slate-300 hover:text-rose-400 text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Sign out"
+              title="Disconnect Google Workspace"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">लॉग आउट</span>
+              <span className="hidden sm:inline">डिसकनेक्ट करें</span>
             </button>
           </div>
         )}
       </header>
 
       {/* Tabs Navigation Bar */}
-      {currentUser && (
+      {accessToken && (
         <div className="px-4 py-2 bg-[#0c0e14] border-b border-[#262935] flex items-center justify-between gap-2 overflow-x-auto custom-scrollbar flex-shrink-0">
           <div className="flex items-center gap-1.5 text-xs whitespace-nowrap">
             <button
@@ -798,17 +798,16 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
           </div>
         )}
 
-        {/* Auth State: If not signed in, show official Google Sign In button */}
-        {!currentUser ? (
+        {/* Auth State: If Workspace is not connected, show unified Connect Google Workspace banner */}
+        {!accessToken ? (
           <div className="flex flex-col items-center justify-center py-16 px-4 text-center max-w-md mx-auto space-y-6 bg-[#111318] border border-[#262935] rounded-2xl p-8 shadow-xl">
             <div className={`w-16 h-16 rounded-2xl border flex items-center justify-center shadow-lg ${accentStyles.iconBadge}`}>
               <FileText className="w-8 h-8" />
             </div>
             <div className="space-y-2">
-              <h3 className="text-lg font-bold text-white">Google Docs व Drive से कनेक्ट करें</h3>
+              <h3 className="text-lg font-bold text-white">Connect Google Workspace</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                अपने Google खाते के साथ सुरक्षित रूप से साइन इन करें ताकि आप तत्व AI से अपने Google Docs को
-                सीधे पढ़ सकें, नए दस्तावेज़ बना सकें, टेम्प्लेट्स का उपयोग कर सकें और ऑटो-सेव सुरक्षा का लाभ उठा सकें।
+                एक बार Google Workspace कनेक्ट करें और बिना बार-बार लॉगिन किए Docs, Drive, Gmail, Calendar, Slides, Forms, Tasks, Contacts और Classroom सभी का उपयोग करें।
               </p>
             </div>
 
@@ -836,12 +835,12 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
                 />
               </svg>
               <span className="text-sm font-medium">
-                {isLoggingIn ? 'Google से जुड़ रहे हैं...' : 'Sign in with Google'}
+                {isLoggingIn ? 'Workspace से जुड़ रहे हैं...' : 'Connect Google Workspace'}
               </span>
             </button>
 
             <p className="text-[10px] text-slate-500">
-              यह ऐप्लिकेशन केवल आपकी स्पष्ट अनुमति से आपके Google Docs और Drive का उपयोग करता है।
+              यह कनेक्शन 50 मिनट तक सुरक्षित सत्र में सक्रिय रहता है और सभी Workspace ऐप्स को अनलॉक करता है।
             </p>
           </div>
         ) : (

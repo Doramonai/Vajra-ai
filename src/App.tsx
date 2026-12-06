@@ -33,6 +33,7 @@ const SelfHealingConsole = lazy(() => import('./components/SelfHealingConsole').
 const HardwareGestureDiagnostic = lazy(() => import('./components/HardwareGestureDiagnostic').then((m) => ({ default: m.HardwareGestureDiagnostic })));
 const GeoWeatherMapModal = lazy(() => import('./components/GeoWeatherMapModal').then((m) => ({ default: m.GeoWeatherMapModal })));
 const YouTubeLabModal = lazy(() => import('./components/YouTubeLabModal').then((m) => ({ default: m.YouTubeLabModal })));
+const MorningBriefingModal = lazy(() => import('./components/MorningBriefingModal').then((m) => ({ default: m.MorningBriefingModal })));
 const DevelopmentLab = lazy(() => import('./components/DevelopmentLab').then((m) => ({ default: m.DevelopmentLab })));
 const LibraryView = lazy(() => import('./components/LibraryView').then((m) => ({ default: m.LibraryView })));
 
@@ -64,7 +65,7 @@ import { normalizeLiveVoice } from './lib/liveWsProtocol';
 import { compressImageDataUrl } from './utils/imageCompress';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from './lib/libraryStore';
 import { detectInChatArtifacts } from './utils/artifactDetector';
-import { executeAndroidBridgeIntent } from './lib/androidBridge';
+import { executeAndroidBridgeIntent, upsertDeviceAlarm } from './lib/androidBridge';
 
 const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '', // Server-side environment securely holds the primary key; client remains clean
@@ -119,6 +120,7 @@ function AppContent() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showGeoWeather, setShowGeoWeather] = useState(false);
   const [showYouTubeLab, setShowYouTubeLab] = useState(false);
+  const [showMorningBriefing, setShowMorningBriefing] = useState(false);
   const [devLabDraft, setDevLabDraft] = useState<DevLabDraftPayload | null>(null);
   const [libraryCount, setLibraryCount] = useState<number>(0);
   const [chatPendingDraft, setChatPendingDraft] = useState<{ text?: string; imageUrl?: string; nonce: number } | null>(null);
@@ -1010,28 +1012,61 @@ function AppContent() {
                 if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
                 scheduleStreamUiFlush();
               } else if (parsed.type === 'device_bridge_command' || parsed.deviceBridgeCommand) {
-                const cmd = parsed.deviceBridgeCommand || parsed.payload || parsed;
-                if (cmd.tool === 'set_device_alarm') {
-                  try {
-                    const existing = JSON.parse(localStorage.getItem('tattva_device_alarms') || '[]');
-                    const newAlarm = {
-                      id: `alarm-${Date.now()}`,
-                      time: cmd.args?.time || '07:00',
-                      label: cmd.args?.label || 'Tattva AI Alarm',
-                      enabled: true,
-                      createdAt: new Date().toISOString(),
-                    };
-                    existing.unshift(newAlarm);
-                    localStorage.setItem('tattva_device_alarms', JSON.stringify(existing.slice(0, 20)));
-                    window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: newAlarm }));
-                  } catch {}
-                } else if (cmd.tool === 'control_device_flashlight') {
-                  const action = String(cmd.args?.action || 'toggle').toLowerCase();
+                const cmd = parsed.command || parsed.deviceBridgeCommand || parsed.payload || parsed;
+                if (cmd?.tool === 'set_device_alarm') {
+                  upsertDeviceAlarm({
+                    time: cmd.args?.time || cmd.alarm?.time || '07:00',
+                    label: cmd.args?.label || cmd.alarm?.label || 'Tattva AI Alarm',
+                    enabled: true,
+                  });
+                } else if (cmd?.tool === 'control_device_flashlight') {
+                  const rawState = cmd.args?.state;
+                  const action = String(cmd.args?.action || '').toLowerCase();
+                  const desiredState =
+                    typeof rawState === 'boolean'
+                      ? rawState
+                      : action === 'off' || action === 'disable'
+                      ? false
+                      : action === 'on' || action === 'enable'
+                      ? true
+                      : undefined;
                   executeAndroidBridgeIntent({
                     type: 'TOGGLE_HARDWARE',
-                    action: action === 'off' ? 'DISABLE' : 'ENABLE',
+                    action: desiredState === false ? 'DISABLE' : desiredState === true ? 'ENABLE' : 'TOGGLE',
                     target: 'Flashlight',
+                    value: desiredState,
                   }).catch(() => {});
+                } else if (cmd?.tool === 'adjust_device_settings') {
+                  if (typeof cmd.args?.brightness === 'number') {
+                    executeAndroidBridgeIntent({
+                      type: 'BRIGHTNESS_CONTROL',
+                      action: 'SET',
+                      target: 'Display',
+                      value: cmd.args.brightness,
+                    }).catch(() => {});
+                  }
+                  if (typeof cmd.args?.volume === 'number') {
+                    executeAndroidBridgeIntent({
+                      type: 'VOLUME_CONTROL',
+                      action: 'SET',
+                      target: 'Audio',
+                      value: cmd.args.volume,
+                    }).catch(() => {});
+                  }
+                }
+              } else if (parsed.type === 'phone_quick_action' && parsed.action) {
+                const pqa = parsed.action;
+                if (pqa.action === 'flashlight') {
+                  executeAndroidBridgeIntent({
+                    type: 'TOGGLE_HARDWARE',
+                    action: pqa.flashlightState ? 'ENABLE' : 'DISABLE',
+                    target: 'Flashlight',
+                    value: Boolean(pqa.flashlightState),
+                  }).catch(() => {});
+                } else if (pqa.action === 'vibrate' && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                  try {
+                    navigator.vibrate(pqa.durationMs || 200);
+                  } catch {}
                 }
               }
 
@@ -1104,27 +1139,46 @@ function AppContent() {
         }
         if (Array.isArray(data?.deviceBridgeCommands)) {
           data.deviceBridgeCommands.forEach((cmd: any) => {
-            if (cmd.tool === 'set_device_alarm') {
-              try {
-                const existing = JSON.parse(localStorage.getItem('tattva_device_alarms') || '[]');
-                const newAlarm = {
-                  id: `alarm-${Date.now()}`,
-                  time: cmd.args?.time || '07:00',
-                  label: cmd.args?.label || 'Tattva AI Alarm',
-                  enabled: true,
-                  createdAt: new Date().toISOString(),
-                };
-                existing.unshift(newAlarm);
-                localStorage.setItem('tattva_device_alarms', JSON.stringify(existing.slice(0, 20)));
-                window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: newAlarm }));
-              } catch {}
-            } else if (cmd.tool === 'control_device_flashlight') {
-              const action = String(cmd.args?.action || 'toggle').toLowerCase();
+            if (cmd?.tool === 'set_device_alarm') {
+              upsertDeviceAlarm({
+                time: cmd.args?.time || cmd.alarm?.time || '07:00',
+                label: cmd.args?.label || cmd.alarm?.label || 'Tattva AI Alarm',
+                enabled: true,
+              });
+            } else if (cmd?.tool === 'control_device_flashlight') {
+              const rawState = cmd.args?.state;
+              const action = String(cmd.args?.action || '').toLowerCase();
+              const desiredState =
+                typeof rawState === 'boolean'
+                  ? rawState
+                  : action === 'off' || action === 'disable'
+                  ? false
+                  : action === 'on' || action === 'enable'
+                  ? true
+                  : undefined;
               executeAndroidBridgeIntent({
                 type: 'TOGGLE_HARDWARE',
-                action: action === 'off' ? 'DISABLE' : 'ENABLE',
+                action: desiredState === false ? 'DISABLE' : desiredState === true ? 'ENABLE' : 'TOGGLE',
                 target: 'Flashlight',
+                value: desiredState,
               }).catch(() => {});
+            } else if (cmd?.tool === 'adjust_device_settings') {
+              if (typeof cmd.args?.brightness === 'number') {
+                executeAndroidBridgeIntent({
+                  type: 'BRIGHTNESS_CONTROL',
+                  action: 'SET',
+                  target: 'Display',
+                  value: cmd.args.brightness,
+                }).catch(() => {});
+              }
+              if (typeof cmd.args?.volume === 'number') {
+                executeAndroidBridgeIntent({
+                  type: 'VOLUME_CONTROL',
+                  action: 'SET',
+                  target: 'Audio',
+                  value: cmd.args.volume,
+                }).catch(() => {});
+              }
             }
           });
         }
@@ -1658,6 +1712,7 @@ function AppContent() {
           personaMode={settings.personaMode || 'mitra'}
           onChangePersona={(mode) => handleUpdateSettings({ personaMode: mode })}
           sessionId={currentSessionId}
+          userId={user?.id || 'anonymous'}
           customGeminiKey={settings.geminiApiKey}
           preferredVoice={settings.preferredVoice || getPreferredVoice()}
           preferredLanguage={settings.preferredLanguage || 'auto'}
@@ -1753,7 +1808,17 @@ function AppContent() {
             </header>
             <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y w-full">
               <div className="max-w-5xl mx-auto w-full p-4 pb-16">
-                <FoundationalModelStudio language="hi" />
+                <FoundationalModelStudio
+                  language="hi"
+                  userId={user?.id || 'anonymous'}
+                  onAskInChat={(prompt) => {
+                    setChatPendingDraft({
+                      text: prompt,
+                      nonce: Date.now(),
+                    });
+                    setCurrentScreen('chat');
+                  }}
+                />
               </div>
             </div>
           </div>
@@ -1874,6 +1939,7 @@ function AppContent() {
         }}
         onOpenGeoWeather={() => setShowGeoWeather(true)}
         onOpenYouTubeLab={() => setShowYouTubeLab(true)}
+        onOpenBriefing={() => setShowMorningBriefing(true)}
         primaryModel={settings.primaryModel}
         onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
         searchGrounding={settings.searchGrounding}
@@ -1929,6 +1995,17 @@ function AppContent() {
               setCurrentScreen('chat');
               handleSendMessage(prompt);
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* Daily Executive Briefing Modal (Opened from Sidebar) */}
+      {showMorningBriefing && (
+        <Suspense fallback={null}>
+          <MorningBriefingModal
+            isOpen={showMorningBriefing}
+            onClose={() => setShowMorningBriefing(false)}
+            themeAccent={settings.themeAccent}
           />
         </Suspense>
       )}

@@ -1,12 +1,61 @@
 /**
  * Comprehensive Multi-Dialect Intent Detection (English, Hindi, Hinglish, Scene & AI Art Prompts)
- * Cleanly separates Image Generation, 3D Animation, App Building, Calculations, and Live Web/Market Search.
+ * Cleanly separates Image Generation, 3D Animation, 2D Graphs/Charts, Pure Math/Calculators, App Building, and Live Search.
  */
+
+export function is3DGraphOrSurfaceIntent(prompt: string): boolean {
+  if (!prompt || typeof prompt !== 'string') return false;
+  const clean = prompt.trim();
+  const lower = clean.toLowerCase();
+  const explicit3DPlot =
+    /\b(?:3d\s*(?:graph|plot|chart|surface|scatter|function|mesh|bar)|surface\s*plot|parametric\s*surface|z\s*=\s*f\s*\(\s*x\s*,\s*y\s*\)|z\s*=\s*[^,\n]*x[^,\n]*y)\b/i;
+  const hindi3DPlot = /(?:3\s*डी|थ्री\s*डी)\s*(?:ग्राफ|चार्ट|प्लॉट|सतह)/i;
+  return explicit3DPlot.test(lower) || hindi3DPlot.test(clean);
+}
+
+export function isGraphOrChartIntent(prompt: string): boolean {
+  if (!prompt || typeof prompt !== 'string') return false;
+  const clean = prompt.trim();
+  const lower = clean.toLowerCase();
+
+  // If user explicitly wants a 3D surface plot or Three.js scene, keep it in ANIMATION_3D
+  if (is3DGraphOrSurfaceIntent(clean)) return false;
+  if (/\b(?:3d|three\.?js|webgl)\b|3\s*डी|थ्री\s*डी/i.test(clean)) return false;
+
+  // Exclude static image/poster requests unless explicitly asking for a chart/graph
+  const chartNoun =
+    /\b(?:bar\s*chart|bar\s*graph|line\s*chart|line\s*graph|pie\s*chart|donut\s*chart|doughnut\s*chart|radar\s*chart|scatter\s*plot|area\s*chart|histogram|chart\.js|chart|graph|plot|graphing|function\s*plot|parabola|hyperbola|ellipse|sine\s*wave\s*graph|cosine\s*graph)\b/i;
+  const hindiChartNoun = /(?:चार्ट|ग्राफ|आलेख|रेखाचित्र|पाई\s*चार्ट|बार\s*ग्राफ|हिस्टोग्राम)/i;
+  const mathFunctionPlot =
+    /\b(?:plot|draw|sketch|graph|visualize)\b[\s\S]{0,40}(?:y\s*=|f\s*\(\s*x\s*\)|sin\s*\(|cos\s*\(|tan\s*\(|log\s*\(|x\s*\^\s*\d|x²|x³)/i;
+
+  if (chartNoun.test(lower) || hindiChartNoun.test(clean) || mathFunctionPlot.test(lower)) {
+    // Do not hijack full multi-screen dashboard app builds
+    if (
+      /\b(?:full[\s-]?stack|dashboard\s*(?:app|website|project)|admin\s*panel|saas)\b/i.test(lower) &&
+      !/\b(?:chart|graph|plot)\b/i.test(lower)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 export function isAnimation3DIntent(prompt: string): boolean {
   if (!prompt || typeof prompt !== 'string') return false;
   const clean = prompt.trim();
   const lower = clean.toLowerCase();
+
+  // Explicit 3D math surface plots belong in 3D Studio
+  if (is3DGraphOrSurfaceIntent(clean)) {
+    return true;
+  }
+
+  // 2D charts, graphs & math function plots must NEVER be hijacked into 3D scenes
+  if (isGraphOrChartIntent(clean)) {
+    return false;
+  }
 
   // Explicit playable 3D / arcade / runner game intents (English + Hindi + Transliterated Hinglish)
   const gameBuildMarker =
@@ -15,7 +64,7 @@ export function isAnimation3DIntent(prompt: string): boolean {
     /(?:गेम\s*(?:जनरेट|जेनरेट|बनाओ|बना\s*दो|बना\s*दे|बनाएं|बनाइए|चाहिए)|(?:जनरेटर|जेनरेटर)\s*गेम|टेंपल\s*रन|दौड़ने\s*वाला\s*गेम|3\s*डी\s*गेम)/i;
 
   const explicit3DMarker =
-    /\b(?:3d|three\.?js|webgl|animation|animate|animated|solar\s*system|planetary\s*orbit|simulation|simulate|physics\s*sim|3d\s*scene|3d\s*model|orbital\s*mechanics|pendulum|raymarch|shader|procedural\s*3d)\b/i;
+    /\b(?:3d|three\.?js|webgl|animation|animate|animated|solar\s*system|planetary\s*orbit|orbital\s*mechanics|simulation|simulate|physics\s*sim|3d\s*scene|3d\s*model|pendulum|raymarch|shader|procedural\s*3d)\b/i;
   const hindi3DMarker =
     /(?:3\s*डी|थ्री\s*डी|एनिमेशन|एनीमेशन|सिमुलेशन|सौर\s*मंडल|ग्रहों\s*की\s*गति|घूमता\s*हुआ)/i;
 
@@ -46,6 +95,10 @@ export function isAppBuildIntent(prompt: string): boolean {
   if (/\b(?:image|photo|picture|pic|logo|wallpaper|avatar|art)\s*generator\b/i.test(lower)) {
     return false;
   }
+  // Never hijack chart/graph plotting requests into full-stack app build
+  if (isGraphOrChartIntent(clean)) {
+    return false;
+  }
   // If user clearly asked for a game rather than an app/website, let ANIMATION_3D / interactive game handle it
   if (/(?:गेम\s*(?:जनरेट|जेनरेट|बनाओ)|(?:जनरेटर|जेनरेटर)\s*गेम|\bgame\s+(?:generator|banao|generate)\b)/i.test(clean)) {
     return false;
@@ -58,17 +111,37 @@ export function isAppBuildIntent(prompt: string): boolean {
   return appMarkers.test(lower) || hindiAppMarkers.test(clean);
 }
 
+export function isInteractiveCalculatorToolIntent(prompt: string): boolean {
+  if (!prompt || typeof prompt !== 'string') return false;
+  const clean = prompt.trim();
+  const lower = clean.toLowerCase();
+  if (isGraphOrChartIntent(clean) || is3DGraphOrSurfaceIntent(clean)) return false;
+
+  const toolKeywords =
+    /\b(?:emi|sip|bmi|gst|cagr|amortization)\s*(?:calculator|tool|widget|app)?\b|\b(?:scientific|loan|mortgage|tax|discount|percentage|age|calorie|currency|unit)\s+(?:calculator|converter)\b|\b(?:create|build|make|give|open|show)\s+(?:me\s+)?(?:a|an)?\s*(?:calculator|converter)\b|\bcalculator\b|\bconverter\b/i;
+  const hindiToolKeywords =
+    /(?:कैलकुलेटर|कन्वर्टर|कनवर्टर)\s*(?:बनाओ|बना\s*दो|दो|चाहिए|विजेट)?/i;
+
+  // Exclude direct arithmetic like "calculate 15% of 2400" unless "calculator" noun is present
+  if (/\b(?:calculator|converter)\b|कैलकुलेटर|कन्वर्टर|कनवर्टर/i.test(clean)) return true;
+  return toolKeywords.test(lower) && !/^(?:calculate|compute|find|what\s+is)\s+\d/i.test(lower) || hindiToolKeywords.test(clean);
+}
+
 export function isCalculationIntent(prompt: string): boolean {
   if (!prompt || typeof prompt !== 'string') return false;
   const clean = prompt.trim();
   const lower = clean.toLowerCase();
+
+  // Do not treat plotting/graphing requests as plain calculations
+  if (isGraphOrChartIntent(clean) || is3DGraphOrSurfaceIntent(clean)) return false;
+
   const mathExpr = /^\s*[\d(][\d\s+\-*/().%^]+[\d)]\s*=?\s*\??\s*$/;
   if (mathExpr.test(clean)) return true;
 
   const calcKeywords =
-    /\b(?:calculate|calculator|emi|sip|bmi|gst|cagr|compound\s*interest|simple\s*interest|amortization|percentage|percent\s+of|kitna\s+hoga|hisab|square\s+root|factorial|derivative|integral|solve\s+(?:for|equation)|evaluate|convert\s+\d+(?:\.\d+)?\s*(?:usd|inr|eur|gbp|km|kg|miles|lbs|c|f))\b/i;
+    /\b(?:calculate|compute|calculator|converter|emi|sip|bmi|gst|cagr|compound\s*interest|simple\s*interest|amortization|percentage|percent\s+of|kitna\s+hoga|hisab|square\s+root|sqrt|factorial|derivative|integral|differentiate|integrate|solve\s+(?:for|equation|this)?|simplify|factorize|evaluate|convert\s+\d+(?:\.\d+)?\s*(?:usd|inr|eur|gbp|km|m|cm|kg|g|miles|lbs|c|f))\b/i;
   const hindiCalcKeywords =
-    /(?:कैलकुलेटर|गणना|हिसाब\s*(?:लगाओ|करो|बताओ|दो)|कितने\s*प्रतिशत|कितना\s*(?:ब्याज|प्रतिशत|होगा)|ब्याज\s*निकालो|समीकरण\s*हल|गुणा|भाग|जोड़|घटाना)/i;
+    /(?:कैलकुलेटर|कन्वर्टर|गणना|हिसाब\s*(?:लगाओ|करो|बताओ|दो)|कितने\s*प्रतिशत|कितना\s*(?:ब्याज|प्रतिशत|होगा)|ब्याज\s*निकालो|समीकरण\s*हल|अवकलन|समाकलन|गुणा|भाग|जोड़|घटाना)/i;
   return calcKeywords.test(lower) || hindiCalcKeywords.test(clean);
 }
 
@@ -89,14 +162,14 @@ export function isImageGenerationIntent(prompt: string): boolean {
   const clean = raw.replace(/^["'“](.*)["'”]$/, '$1').trim();
   const lower = clean.toLowerCase();
 
-  // Never hijack interactive 3D animations / simulations / games or app builds into static Image Studio
-  if (isAnimation3DIntent(clean) || isAppBuildIntent(clean)) {
+  // Never hijack interactive 3D animations / simulations / games, 2D charts/graphs, or app builds into static Image Studio
+  if (isAnimation3DIntent(clean) || isGraphOrChartIntent(clean) || isAppBuildIntent(clean)) {
     return false;
   }
 
   // Exclude obvious code, document, email, planning, app-building, game-building, and text-generation prompts from hijacking into Image Studio
   const nonVisualTaskExclusion =
-    /\b(?:app|application|website|webpage|webapp|game|temple\s*run|code|program|script|function|component|react|next\.?js|typescript|javascript|python|java|c\+\+|html|css|sql|query|database|schema|api|endpoint|server|algorithm|regex|unit test|test case|plan|roadmap|schedule|itinerary|strategy|report|summary|essay|article|blog|poem|story|novel|letter|email|resume|cv|cover letter|table|checklist|notes|outline|explanation|tutorial|guide|slides|deck|formula|equation|uploader|parser|bot|animation|simulation|three\.?js|webgl)\b|(?:गेम|टेंपल|एप|ऐप|वेबसाइट|सॉफ्टवेयर)/i;
+    /\b(?:app|application|website|webpage|webapp|game|temple\s*run|code|program|script|function|component|react|next\.?js|typescript|javascript|python|java|c\+\+|html|css|sql|query|database|schema|api|endpoint|server|algorithm|regex|unit test|test case|plan|roadmap|schedule|itinerary|strategy|report|summary|essay|article|blog|poem|story|novel|letter|email|resume|cv|cover letter|table|checklist|notes|outline|explanation|tutorial|guide|slides|deck|formula|equation|uploader|parser|bot|animation|simulation|three\.?js|webgl|chart|graph|plot|histogram)\b|(?:गेम|टेंपल|एप|ऐप|वेबसाइट|सॉफ्टवेयर|चार्ट|ग्राफ)/i;
 
   // 1. English intent triggers (Explicit visual verbs + image noun)
   const englishImageWord =
@@ -148,7 +221,7 @@ export function isImageGenerationIntent(prompt: string): boolean {
   const hindiImageWord = /(?:चित्र|फोटो|तस्वीर|इमेज|पेंटिंग|ड्राइंग|स्केच|आर्ट|दृश्य|पोस्टर|बैनर|कार्ड|विज्ञापन)/;
   const hindiActionWord = /(?:बनाओ|बनाइए|बनाएं|बना\s*दो|बना\s*दे|जनरेट|जेनरेट|दिखाओ|दिखाइए|क्रिएट|भेजो|लाओ|तैयार\s*करो|कीजिए)/;
 
-  if (hindiImageWord.test(clean) && (hindiActionWord.test(clean) || /दीवाली|दिवाली|होली|त्योहार|पोस्टर|बैनर/.test(clean)) && !/(?:एनिमेशन|एनीमेशन|सिमुलेशन|गेम|ऐप|एप)/.test(clean)) return true;
+  if (hindiImageWord.test(clean) && (hindiActionWord.test(clean) || /दीवाली|दिवाली|होली|त्योहार|पोस्टर|बैनर/.test(clean)) && !/(?:एनिमेशन|एनीमेशन|सिमुलेशन|गेम|ऐप|एप|चार्ट|ग्राफ)/.test(clean)) return true;
   if (/(?:की\s*फोटो|का\s*चित्र|की\s*तस्वीर|की\s*इमेज|का\s*स्केच|की\s*पेंटिंग|का\s*दृश्य|का\s*पोस्टर|का\s*बैनर)/i.test(clean)) return true;
   if (/^(?:एक\s*)?(?:चित्र|फोटो|तस्वीर|इमेज|पेंटिंग|पोस्टर|बैनर)\s+/i.test(clean)) return true;
   if (/(?:चित्र|फोटो|तस्वीर|पोस्टर|बैनर)\s*$/i.test(clean)) return true;

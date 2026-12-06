@@ -1,20 +1,18 @@
 import {
   googleSignIn as workspaceGoogleSignIn,
   logout as workspaceLogout,
+  disconnectWorkspace,
   getAccessToken,
+  getWorkspaceSessionInfo,
   initAuth,
   subscribeToAuth,
   setInMemoryAccessToken,
+  GOOGLE_WORKSPACE_SCOPES,
 } from './googleDocs';
 
-export const GOOGLE_CLASSROOM_SCOPES = [
-  'https://www.googleapis.com/auth/classroom.courses.readonly',
-  'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
-  'https://www.googleapis.com/auth/classroom.announcements.readonly',
-  'https://www.googleapis.com/auth/classroom.rosters.readonly',
-];
+export const GOOGLE_CLASSROOM_SCOPES = GOOGLE_WORKSPACE_SCOPES;
 
-export { getAccessToken, initAuth, subscribeToAuth };
+export { getAccessToken, getWorkspaceSessionInfo, initAuth, subscribeToAuth, disconnectWorkspace };
 
 export const googleSignIn = workspaceGoogleSignIn;
 

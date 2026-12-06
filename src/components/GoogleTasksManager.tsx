@@ -423,6 +423,9 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       setIsAuthenticated(hasToken);
       if (hasToken) {
         loadTaskLists();
+      } else {
+        setTaskLists([]);
+        setTasks([]);
       }
     });
     return () => unsubscribe();
@@ -748,10 +751,10 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
           ) : (
             <button
               onClick={handleGoogleLogin}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md ${accentStyles.btn}`}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md cursor-pointer ${accentStyles.btn}`}
             >
               <CheckSquare className="w-3.5 h-3.5" />
-              <span>Google Sign-In</span>
+              <span>Connect Google Workspace</span>
             </button>
           )}
         </div>
@@ -818,17 +821,17 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <CheckSquare className="w-8 h-8" />
           </div>
           <h2 className="text-xl font-display font-bold text-white mb-2">
-            Google Tasks कनेक्ट करें
+            Connect Google Workspace
           </h2>
           <p className="text-xs text-slate-400 mb-6 leading-relaxed">
-            अपने आधिकारिक Google Tasks से जुड़े कार्य, चेकलिस्ट और रिमाइंडर सीधे AI के साथ देखें और प्रबंधित करें।
+            एक बार Google Workspace कनेक्ट करें और Google Tasks के साथ Gmail, Calendar, Drive, Docs, Slides, Forms, Contacts व Classroom सभी को अनलॉक करें।
           </p>
           <button
             onClick={handleGoogleLogin}
-            className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-xl ${accentStyles.btn}`}
+            className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-xl cursor-pointer ${accentStyles.btn}`}
           >
             <CheckSquare className="w-4 h-4" />
-            <span>Google से साइन इन करें (Connect Tasks)</span>
+            <span>Connect Google Workspace</span>
           </button>
         </div>
       ) : (

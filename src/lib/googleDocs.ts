@@ -38,33 +38,45 @@ provider.setCustomParameters({
   prompt: 'select_account',
 });
 
-// Purge any legacy persisted OAuth tokens from browser storage on startup
-if (typeof window !== 'undefined') {
+export const WORKSPACE_SESSION_STORAGE_KEY = 'tattva_google_workspace_session_v1';
+export const WORKSPACE_TOKEN_TTL_MS = 50 * 60 * 1000; // Strict 50-minute expiry
+
+export interface WorkspaceOAuthSession {
+  token: string;
+  expiresAt: number;
+  email?: string | null;
+  uid?: string | null;
+}
+
+const LEGACY_TOKEN_KEYS = [
+  'tattva_google_oauth_token',
+  'tattva_google_classroom_token',
+  'clerk_google_oauth_token',
+  'tattva_google_user_email',
+];
+
+function purgeLegacyLocalTokens() {
+  if (typeof window === 'undefined') return;
   try {
-    localStorage.removeItem('tattva_google_oauth_token');
-    localStorage.removeItem('tattva_google_classroom_token');
-    localStorage.removeItem('clerk_google_oauth_token');
-    localStorage.removeItem('tattva_google_user_email');
+    for (const key of LEGACY_TOKEN_KEYS) {
+      window.localStorage?.removeItem(key);
+    }
   } catch {
     // ignore storage errors
   }
 }
 
-let isSigningIn = false;
-// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
-let cachedAccessToken: string | null = null;
+purgeLegacyLocalTokens();
 
-// Multi-component broadcast listener for instant in-memory cross-feature token sharing
+let isSigningIn = false;
+let inFlightSignInPromise: Promise<{ user: User; accessToken: string } | null> | null = null;
+let cachedAccessToken: string | null = null;
+let cachedSession: WorkspaceOAuthSession | null = null;
+let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+// Multi-component broadcast listener for instant cross-feature token sharing
 type AuthSubscriber = (token: string | null, user: User | null) => void;
 const authSubscribers = new Set<AuthSubscriber>();
-
-export const subscribeToAuth = (callback: AuthSubscriber): (() => void) => {
-  authSubscribers.add(callback);
-  callback(cachedAccessToken, auth.currentUser);
-  return () => {
-    authSubscribers.delete(callback);
-  };
-};
 
 const notifyAuthSubscribers = (token: string | null, user: User | null) => {
   authSubscribers.forEach((cb) => {
@@ -76,9 +88,159 @@ const notifyAuthSubscribers = (token: string | null, user: User | null) => {
   });
 };
 
-export const setInMemoryAccessToken = (token: string | null, user?: User | null) => {
+function clearExpiryTimer() {
+  if (expiryTimer !== null) {
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
+  }
+}
+
+function removeStoredWorkspaceSession() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage?.removeItem(WORKSPACE_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function scheduleExpiryTimer(expiresAt: number) {
+  clearExpiryTimer();
+  const remaining = expiresAt - Date.now();
+  if (remaining <= 0) return;
+  // Clamp timer delay to max 32-bit timeout safely
+  const delay = Math.min(remaining, WORKSPACE_TOKEN_TTL_MS);
+  expiryTimer = setTimeout(() => {
+    clearWorkspaceSession();
+  }, delay);
+}
+
+/**
+ * Reads and validates the Workspace OAuth session from sessionStorage.
+ * Enforces the strict 50-minute expiry window and purges expired/corrupt entries immediately.
+ */
+export function readWorkspaceSession(now: number = Date.now()): WorkspaceOAuthSession | null {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage?.getItem(WORKSPACE_SESSION_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<WorkspaceOAuthSession> | null;
+        if (
+          parsed &&
+          typeof parsed.token === 'string' &&
+          parsed.token.trim().length > 0 &&
+          typeof parsed.expiresAt === 'number' &&
+          Number.isFinite(parsed.expiresAt)
+        ) {
+          // Enforce strict upper bound so stored TTL never exceeds 50 minutes
+          const maxAllowedExpiry = now + WORKSPACE_TOKEN_TTL_MS;
+          const effectiveExpiry = Math.min(parsed.expiresAt, maxAllowedExpiry);
+          if (effectiveExpiry > now) {
+            const validSession: WorkspaceOAuthSession = {
+              token: parsed.token,
+              expiresAt: effectiveExpiry,
+              email: typeof parsed.email === 'string' ? parsed.email : null,
+              uid: typeof parsed.uid === 'string' ? parsed.uid : null,
+            };
+            cachedSession = validSession;
+            cachedAccessToken = validSession.token;
+            scheduleExpiryTimer(validSession.expiresAt);
+            return validSession;
+          }
+        }
+        // Expired or malformed entry — purge immediately
+        removeStoredWorkspaceSession();
+        cachedSession = null;
+        cachedAccessToken = null;
+        clearExpiryTimer();
+        return null;
+      }
+    } catch {
+      removeStoredWorkspaceSession();
+    }
+  }
+
+  // Fallback for non-window environments or memory-hydrated tests
+  if (cachedSession && cachedSession.token && cachedSession.expiresAt > now) {
+    return cachedSession;
+  }
+  cachedSession = null;
+  cachedAccessToken = null;
+  clearExpiryTimer();
+  return null;
+}
+
+export function persistWorkspaceSession(
+  token: string,
+  user?: { email?: string | null; uid?: string | null } | null,
+  ttlMs: number = WORKSPACE_TOKEN_TTL_MS
+): WorkspaceOAuthSession {
+  const safeTtl = Math.min(Math.max(1, ttlMs), WORKSPACE_TOKEN_TTL_MS);
+  const session: WorkspaceOAuthSession = {
+    token,
+    expiresAt: Date.now() + safeTtl,
+    email: user?.email ?? auth.currentUser?.email ?? null,
+    uid: user?.uid ?? auth.currentUser?.uid ?? null,
+  };
+  cachedSession = session;
   cachedAccessToken = token;
-  notifyAuthSubscribers(cachedAccessToken, user ?? auth.currentUser);
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage?.setItem(WORKSPACE_SESSION_STORAGE_KEY, JSON.stringify(session));
+    } catch {
+      // ignore storage quota errors; in-memory session remains active
+    }
+  }
+  scheduleExpiryTimer(session.expiresAt);
+  return session;
+}
+
+export function clearWorkspaceSession(userOverride?: User | null): void {
+  const hadSession = Boolean(cachedAccessToken || cachedSession);
+  clearExpiryTimer();
+  cachedAccessToken = null;
+  cachedSession = null;
+  removeStoredWorkspaceSession();
+  purgeLegacyLocalTokens();
+  if (hadSession || userOverride !== undefined) {
+    notifyAuthSubscribers(null, userOverride !== undefined ? userOverride : auth.currentUser);
+  }
+}
+
+export function getWorkspaceSessionInfo(): WorkspaceOAuthSession | null {
+  return readWorkspaceSession();
+}
+
+function getAccessTokenSync(): string | null {
+  const wasCached = Boolean(cachedAccessToken);
+  const session = readWorkspaceSession();
+  if (!session) {
+    if (wasCached) {
+      notifyAuthSubscribers(null, auth.currentUser);
+    }
+    return null;
+  }
+  return session.token;
+}
+
+// Hydrate cached token from sessionStorage on module load
+readWorkspaceSession();
+
+export const subscribeToAuth = (callback: AuthSubscriber): (() => void) => {
+  authSubscribers.add(callback);
+  callback(getAccessTokenSync(), auth.currentUser);
+  return () => {
+    authSubscribers.delete(callback);
+  };
+};
+
+export const setInMemoryAccessToken = (token: string | null, user?: User | null) => {
+  if (token && token.trim()) {
+    const session = persistWorkspaceSession(token, user ?? auth.currentUser);
+    notifyAuthSubscribers(session.token, user ?? auth.currentUser);
+  } else {
+    clearWorkspaceSession(user !== undefined ? user : auth.currentUser);
+  }
 };
 
 export const initAuth = (
@@ -86,17 +248,19 @@ export const initAuth = (
   onAuthFailure?: () => void
 ) => {
   return onAuthStateChanged(auth, async (user: User | null) => {
+    const validToken = getAccessTokenSync();
     if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-        notifyAuthSubscribers(cachedAccessToken, user);
+      if (validToken) {
+        if (onAuthSuccess) onAuthSuccess(user, validToken);
+        notifyAuthSubscribers(validToken, user);
       } else if (!isSigningIn) {
-        cachedAccessToken = null;
         if (onAuthFailure) onAuthFailure();
         notifyAuthSubscribers(null, user);
       }
-    } else {
-      cachedAccessToken = null;
+    } else if (validToken) {
+      // Preserve valid 50-minute sessionStorage Workspace token during auth hydration / guest mode
+      notifyAuthSubscribers(validToken, null);
+    } else if (!isSigningIn) {
       if (onAuthFailure) onAuthFailure();
       notifyAuthSubscribers(null, null);
     }
@@ -104,41 +268,52 @@ export const initAuth = (
 };
 
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Google साइन-इन से एक्सेस टोकन प्राप्त नहीं हो सका। कृपया पुनः प्रयास करें।');
-    }
-
-    cachedAccessToken = credential.accessToken;
-    notifyAuthSubscribers(cachedAccessToken, result.user);
-    return { user: result.user, accessToken: cachedAccessToken };
-  } catch (error: any) {
-    console.error('Google Workspace Sign-in error:', error);
-    const msg = String(error?.message || error?.code || '');
-    if (msg.includes('popup-blocked')) {
-      throw new Error('ब्राउज़र ने साइन-इन पॉपअप ब्लॉक कर दिया है। कृपया पॉपअप की अनुमति दें और पुनः प्रयास करें।');
-    }
-    if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
-      throw new Error('साइन-इन प्रक्रिया रद्द कर दी गई। जारी रखने के लिए कृपया पुनः साइन इन करें।');
-    }
-    throw error;
-  } finally {
-    isSigningIn = false;
+  if (inFlightSignInPromise) {
+    return inFlightSignInPromise;
   }
+
+  inFlightSignInPromise = (async () => {
+    try {
+      isSigningIn = true;
+      const result = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        throw new Error('Google साइन-इन से एक्सेस टोकन प्राप्त नहीं हो सका। कृपया पुनः प्रयास करें।');
+      }
+
+      const session = persistWorkspaceSession(credential.accessToken, result.user);
+      notifyAuthSubscribers(session.token, result.user);
+      return { user: result.user, accessToken: session.token };
+    } catch (error: any) {
+      console.error('Google Workspace Sign-in error:', error);
+      const msg = String(error?.message || error?.code || '');
+      if (msg.includes('popup-blocked')) {
+        throw new Error('ब्राउज़र ने साइन-इन पॉपअप ब्लॉक कर दिया है। कृपया पॉपअप की अनुमति दें और पुनः प्रयास करें।');
+      }
+      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+        throw new Error('साइन-इन प्रक्रिया रद्द कर दी गई। जारी रखने के लिए कृपया पुनः साइन इन करें।');
+      }
+      throw error;
+    } finally {
+      isSigningIn = false;
+      inFlightSignInPromise = null;
+    }
+  })();
+
+  return inFlightSignInPromise;
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  return cachedAccessToken;
+  return getAccessTokenSync();
 };
 
-export const logout = async () => {
-  await auth.signOut().catch(() => {});
-  cachedAccessToken = null;
-  notifyAuthSubscribers(null, null);
+export const disconnectWorkspace = async () => {
+  clearWorkspaceSession();
 };
+
+// Keep logout alias for Workspace managers — disconnects Workspace OAuth only without logging out main app
+export const logout = disconnectWorkspace;
+
 
 export interface GoogleDocItem {
   id: string;
@@ -260,7 +435,7 @@ export async function createGoogleDoc(
   // Step 2: If initial content provided, batchUpdate to insert text
   if (content && content.trim()) {
     try {
-      await fetch(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, {
+      const insertRes = await fetch(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -277,6 +452,9 @@ export async function createGoogleDoc(
           ],
         }),
       });
+      if (insertRes.status === 401) {
+        setInMemoryAccessToken(null);
+      }
     } catch (insertErr) {
       console.warn('Document created but failed to insert content:', insertErr);
     }

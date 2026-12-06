@@ -3980,7 +3980,7 @@ export async function executeSearchYoutubeTool(params: {
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
       },
-      signal: AbortSignal.timeout(6500),
+      signal: AbortSignal.timeout(10500),
     });
     if (res.ok) {
       const html = await res.text();
@@ -4155,40 +4155,47 @@ export async function executeChatToolCall(
           limit: typeof args.limit === 'number' ? args.limit : undefined,
         });
       case 'set_device_alarm': {
-        const time = typeof args.time === 'string' && args.time.trim() ? args.time.trim() : '07:00';
+        const { normalizeAlarmTimeTo24H, upsertDeviceAlarm } = await import('./androidBridge.ts');
+        const normalizedTime = normalizeAlarmTimeTo24H(args.time, '07:00');
         const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : 'Tattva AI Alarm';
-        const newAlarm = {
-          id: `alarm-${Date.now()}`,
-          time,
-          label,
-          enabled: true,
-          days: ['सोम', 'मंगल', 'बुध', 'गुरु', 'शुक्र', 'शनि', 'रवि'],
-        };
+        const newAlarm =
+          typeof window !== 'undefined'
+            ? upsertDeviceAlarm({ time: normalizedTime, label, enabled: true }).alarm
+            : {
+                id: `alarm-${Date.now()}`,
+                time: normalizedTime,
+                label,
+                enabled: true,
+                days: ['सोम', 'मंगल', 'बुध', 'गुरु', 'शुक्र', 'शनि', 'रवि'],
+              };
         if (typeof window !== 'undefined') {
           try {
-            const raw = localStorage.getItem('tattva_device_alarms');
-            const list = raw ? JSON.parse(raw) : [];
-            list.push(newAlarm);
-            localStorage.setItem('tattva_device_alarms', JSON.stringify(list));
-            window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: list }));
             window.dispatchEvent(new CustomEvent('tattva:open_phone_controls'));
           } catch {}
         }
         return {
           status: 'success',
           dispatchedToBrowser: true,
-          message: `अलार्म ${time} (${label}) पर सफलतापूर्वक सेट कर दिया गया है।`,
+          message: `अलार्म ${normalizedTime} (${label}) पर सफलतापूर्वक सेट कर दिया गया है।`,
           alarm: newAlarm,
           deviceBridgeCommand: {
             tool: 'set_device_alarm',
             action: 'SET_ALARM',
-            args: { time, label },
+            args: { time: normalizedTime, label },
             alarm: newAlarm,
           },
         };
       }
       case 'control_device_flashlight': {
-        const st = Boolean(args.state);
+        const rawAction = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+        const st =
+          typeof args.state === 'boolean'
+            ? args.state
+            : typeof args.state === 'string'
+            ? !['false', 'off', 'disable', '0'].includes(args.state.trim().toLowerCase())
+            : rawAction === 'off' || rawAction === 'disable'
+            ? false
+            : true;
         if (typeof window !== 'undefined') {
           try {
             const { androidBridge } = await import('../bridge/AndroidBridge.ts');
@@ -4203,13 +4210,13 @@ export async function executeChatToolCall(
           deviceBridgeCommand: {
             tool: 'control_device_flashlight',
             action: 'TOGGLE_FLASHLIGHT',
-            args: { state: st },
+            args: { state: st, action: st ? 'on' : 'off' },
           },
         };
       }
       case 'adjust_device_settings': {
-        const b = typeof args.brightness === 'number' ? Math.max(0, Math.min(100, args.brightness)) : undefined;
-        const v = typeof args.volume === 'number' ? Math.max(0, Math.min(100, args.volume)) : undefined;
+        const b = typeof args.brightness === 'number' && Number.isFinite(args.brightness) ? Math.max(0, Math.min(100, Math.round(args.brightness))) : undefined;
+        const v = typeof args.volume === 'number' && Number.isFinite(args.volume) ? Math.max(0, Math.min(100, Math.round(args.volume))) : undefined;
         if (typeof window !== 'undefined') {
           try {
             const { androidBridge } = await import('../bridge/AndroidBridge.ts');

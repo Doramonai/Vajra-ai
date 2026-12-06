@@ -24,7 +24,6 @@ import {
   ArrowLeft,
   Radio,
   Volume2,
-  VolumeX,
   Settings,
   Sparkles,
   Paperclip,
@@ -33,16 +32,11 @@ import {
   Send,
   Plus,
   Smile,
-  ThumbsUp,
-  Heart,
-  Lightbulb,
-  Flame,
   Copy,
   Check,
   X,
   FileText,
   FileDown,
-  Image as ImageIcon,
   Cpu,
   Layers,
   Download,
@@ -51,10 +45,6 @@ import {
   Square,
   Palette,
   Languages,
-  Bug,
-  Terminal,
-  ShieldCheck,
-  AlertTriangle,
   Activity,
   Zap,
   Brain,
@@ -66,24 +56,22 @@ import {
   Edit3,
   Rocket,
   ChevronDown,
-  Youtube,
   CheckCircle2,
   XCircle,
   GraduationCap,
-  Scale,
-  Sun,
+  AlertTriangle,
 } from 'lucide-react';
 import { ProcessStepsIndicator } from './ProcessStepsIndicator';
-import { AndroidIntent, executeAndroidBridgeIntent } from '../lib/androidBridge';
+import { AndroidIntent, executeAndroidBridgeIntent, normalizeAlarmTimeTo24H } from '../lib/androidBridge';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { AudioNotesModal } from './AudioNotesModal';
-import { MorningBriefingModal } from './MorningBriefingModal';
+import { EmojiPickerPopover } from './EmojiPickerPopover';
+import { QUICK_REACTION_EMOJIS } from '../data/emojis';
 
 const MemoryInsightsPanel = lazy(() => import('./MemoryInsightsPanel').then((m) => ({ default: m.MemoryInsightsPanel })));
 const MitraLiveModal = lazy(() => import('./MitraLiveModal').then((m) => ({ default: m.MitraLiveModal })));
 const AndroidAutomationBridge = lazy(() => import('./AndroidAutomationBridge').then((m) => ({ default: m.AndroidAutomationBridge })));
 const PhoneNotificationDeviceControl = lazy(() => import('./PhoneNotificationDeviceControl').then((m) => ({ default: m.PhoneNotificationDeviceControl })));
-const YouTubeHubModal = lazy(() => import('./YouTubeHubModal').then((m) => ({ default: m.YouTubeHubModal })));
 
 
 interface ChatMessageBubbleItemProps {
@@ -99,7 +87,13 @@ interface ChatMessageBubbleItemProps {
   onSpeak: (id: string, text: string) => void;
   onCopy: (id: string, text: string) => void;
   onExportPdf: (id: string, text: string) => void;
-  onToggleReaction: (id: string, reaction: string) => void;
+  onToggleReaction: (
+    id: string,
+    emoji: string,
+    aiContent?: string,
+    prevUserPrompt?: string,
+    modelName?: string
+  ) => void;
   onGenerateImage: (prompt: string, sourceImageDataUrl?: string, aspectRatio?: string) => void;
   onAttachImageForEdit: (imageUrl: string) => void;
   onPreviewImage: (imageUrl: string, modelName?: string) => void;
@@ -131,7 +125,20 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
 }) => {
   const isUser = msg.role === 'user';
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showReactionPicker, setShowReactionPicker] = useState(false);
+  const reactionPickerRef = useRef<HTMLDivElement>(null);
   const deferredContent = React.useDeferredValue(msg.content);
+
+  useEffect(() => {
+    if (!showReactionPicker) return;
+    const closeOnOutside = (e: MouseEvent) => {
+      if (reactionPickerRef.current && !reactionPickerRef.current.contains(e.target as Node)) {
+        setShowReactionPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', closeOnOutside);
+    return () => document.removeEventListener('mousedown', closeOnOutside);
+  }, [showReactionPicker]);
 
   const renderedImg = React.useMemo(() => {
     return msg.generatedImageUrl || (() => {
@@ -406,7 +413,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           {suggestedPrompt && (
             <div className="mt-3.5 p-3 rounded-2xl bg-gradient-to-r from-violet-950/70 via-indigo-950/60 to-[#0e111a] border border-violet-500/40 shadow-xl animate-fadeIn">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-300 mb-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-violet-400 animate-spin" />
+                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
                 <span>सुझाया गया AI चित्र प्रॉम्प्ट तैयार है:</span>
               </div>
               <p className="text-[11px] text-slate-300 italic line-clamp-3 mb-2.5 font-mono bg-black/40 p-2 rounded-xl border border-white/5">
@@ -512,54 +519,74 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 </button>
               )}
 
-              <div className="flex items-center gap-0.5 ml-1 pl-1.5 border-l border-slate-800">
-                <button
-                  onClick={() => onToggleReaction(msg.id, 'like')}
-                  className={`min-w-[32px] min-h-[32px] flex items-center justify-center p-1.5 rounded-lg transition-transform active:scale-125 cursor-pointer ${
-                    reaction === 'like'
-                      ? 'bg-amber-500/20 text-amber-400 font-bold scale-110'
-                      : 'text-slate-400 hover:text-amber-300 hover:bg-slate-800/60'
-                  }`}
-                  title="पसंद आया (Thumbs Up)"
-                >
-                  <ThumbsUp className={`w-3.5 h-3.5 ${reaction === 'like' ? 'fill-amber-400' : ''}`} />
-                </button>
+              <div ref={reactionPickerRef} className="relative flex items-center gap-0.5 ml-1 pl-1.5 border-l border-slate-800/80">
+                {(() => {
+                  const quickSet = QUICK_REACTION_EMOJIS.slice(0, 5);
+                  const visibleEmojis =
+                    reaction && !quickSet.includes(reaction) ? [...quickSet, reaction] : quickSet;
+                  return visibleEmojis.map((em) => {
+                    const isActive = reaction === em;
+                    return (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() =>
+                          onToggleReaction(
+                            msg.id,
+                            em,
+                            msg.content,
+                            prevMsg?.role === 'user' ? prevMsg.content : '',
+                            msg.friendlyName || msg.modelName
+                          )
+                        }
+                        className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg text-[14px] leading-none transition-transform active:scale-115 cursor-pointer ${
+                          isActive
+                            ? 'bg-cyan-500/20 ring-1 ring-cyan-400/50 scale-105'
+                            : 'opacity-75 hover:opacity-100 hover:bg-slate-800/70'
+                        }`}
+                        title={`प्रतिक्रिया दें (${em})`}
+                        aria-label={`React with ${em}`}
+                      >
+                        {em}
+                      </button>
+                    );
+                  });
+                })()}
 
                 <button
-                  onClick={() => onToggleReaction(msg.id, 'heart')}
-                  className={`min-w-[32px] min-h-[32px] flex items-center justify-center p-1.5 rounded-lg transition-transform active:scale-125 cursor-pointer ${
-                    reaction === 'heart'
-                      ? 'bg-rose-500/20 text-rose-400 font-bold scale-110'
-                      : 'text-slate-400 hover:text-rose-400 hover:bg-slate-800/60'
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowReactionPicker((prev) => !prev);
+                  }}
+                  className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                    showReactionPicker
+                      ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                      : 'text-slate-400 hover:text-cyan-300 hover:bg-slate-800/70'
                   }`}
-                  title="पसंद (Heart)"
+                  title="सभी इमोजी चुनें (Full Emoji Section)"
+                  aria-label="Open full emoji reaction picker"
+                  aria-expanded={showReactionPicker}
                 >
-                  <Heart className={`w-3.5 h-3.5 ${reaction === 'heart' ? 'fill-rose-400' : ''}`} />
+                  <Smile className="w-3.5 h-3.5" />
                 </button>
 
-                <button
-                  onClick={() => onToggleReaction(msg.id, 'insight')}
-                  className={`min-w-[32px] min-h-[32px] flex items-center justify-center p-1.5 rounded-lg transition-transform active:scale-125 cursor-pointer ${
-                    reaction === 'insight'
-                      ? 'bg-yellow-500/20 text-yellow-300 font-bold scale-110'
-                      : 'text-slate-400 hover:text-yellow-300 hover:bg-slate-800/60'
-                  }`}
-                  title="उपयोगी सुझाव (Helpful Insight)"
-                >
-                  <Lightbulb className={`w-3.5 h-3.5 ${reaction === 'insight' ? 'fill-yellow-300' : ''}`} />
-                </button>
-
-                <button
-                  onClick={() => onToggleReaction(msg.id, 'fire')}
-                  className={`min-w-[32px] min-h-[32px] flex items-center justify-center p-1.5 rounded-lg transition-transform active:scale-125 cursor-pointer ${
-                    reaction === 'fire'
-                      ? 'bg-orange-500/20 text-orange-400 font-bold scale-110'
-                      : 'text-slate-400 hover:text-orange-400 hover:bg-slate-800/60'
-                  }`}
-                  title="धमाकेदार उत्तर (Awesome Fire)"
-                >
-                  <Flame className={`w-3.5 h-3.5 ${reaction === 'fire' ? 'fill-orange-400' : ''}`} />
-                </button>
+                <EmojiPickerPopover
+                  isOpen={showReactionPicker}
+                  onClose={() => setShowReactionPicker(false)}
+                  onSelectEmoji={(chosen) =>
+                    onToggleReaction(
+                      msg.id,
+                      chosen,
+                      msg.content,
+                      prevMsg?.role === 'user' ? prevMsg.content : '',
+                      msg.friendlyName || msg.modelName
+                    )
+                  }
+                  mode="reaction"
+                  activeEmoji={reaction}
+                  align="right"
+                />
               </div>
             </div>
 
@@ -613,6 +640,7 @@ interface ChatViewProps {
   personaMode?: PersonaMode;
   onChangePersona?: (persona: PersonaMode) => void;
   sessionId?: string;
+  userId?: string;
   customGeminiKey?: string;
   preferredVoice?: string;
   preferredLanguage?: string;
@@ -652,6 +680,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   personaMode = 'mitra',
   onChangePersona,
   sessionId,
+  userId = 'anonymous',
   customGeminiKey,
   preferredVoice,
   preferredLanguage = 'auto',
@@ -669,12 +698,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [inputText, setInputText] = useState('');
   const [keyboardOffset, setKeyboardOffset] = useState(0);
 
-  // Expert Council, Desi Audio Notes & Morning Briefing Modal State
-  const [councilMode, setCouncilMode] = useState<boolean>(false);
+  // Desi Audio Notes Modal State
   const [isAudioNotesOpen, setIsAudioNotesOpen] = useState<boolean>(false);
   const [audioNotesContent, setAudioNotesContent] = useState<string>('');
   const [audioNotesTitle, setAudioNotesTitle] = useState<string>('Desi Audio Notes');
-  const [isBriefingOpen, setIsBriefingOpen] = useState<boolean>(false);
 
   // Custom event listeners for Audio Notes and Quiz Me triggers
   useEffect(() => {
@@ -762,18 +789,38 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
 
 
-  // Assistant Response Emoji Reactions State (thumbs up, heart, lightbulb, flame)
-  const [reactionsMap, setReactionsMap] = useState<Record<string, string>>({});
+  // Assistant Response Emoji Reactions State (persisted per session + silent background RAG sync)
+  const reactionStorageKey = `tattva_reactions_${sessionId || 'default'}`;
+  const [reactionsMap, setReactionsMap] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem(`tattva_reactions_${sessionId || 'default'}`);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
   const [showMemoryInsight, setShowMemoryInsight] = useState(false);
-  
+
+  // Reload saved reactions when switching sessions
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(reactionStorageKey);
+      const parsed = raw ? JSON.parse(raw) : null;
+      setReactionsMap(parsed && typeof parsed === 'object' ? parsed : {});
+    } catch {
+      setReactionsMap({});
+    }
+  }, [reactionStorageKey]);
+
   // Android Bridge & Phone Notification Device Controller State
   const [activeIntents, setActiveIntents] = useState<AndroidIntent[]>([]);
   const [showBridgePanel, setShowBridgePanel] = useState(false);
   const [showPhoneDrawer, setShowPhoneDrawer] = useState(false);
   const [isMitraLiveOpen, setIsMitraLiveOpen] = useState(false);
   const [quizFeedback, setQuizFeedback] = useState<QuizFeedbackEventDetail | null>(null);
-  const [isYouTubeHubOpen, setIsYouTubeHubOpen] = useState(false);
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
+  const [isComposerEmojiOpen, setIsComposerEmojiOpen] = useState(false);
   const [showVoicePicker, setShowVoicePicker] = useState(false);
   const [voiceFilter, setVoiceFilter] = useState<'all' | 'female' | 'male'>('all');
   const [activeVoice, setActiveVoice] = useState<AllowedLiveVoice>(() =>
@@ -803,12 +850,53 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onVoiceChange?.(normalized);
   };
 
-  const toggleReaction = useCallback((msgId: string, reactionType: string) => {
-    setReactionsMap((prev) => ({
-      ...prev,
-      [msgId]: prev[msgId] === reactionType ? '' : reactionType,
-    }));
-  }, []);
+  const toggleReaction = useCallback(
+    (
+      msgId: string,
+      emojiChoice: string,
+      aiContent?: string,
+      prevUserPrompt?: string,
+      modelName?: string
+    ) => {
+      let nextEmoji = '';
+      setReactionsMap((prev) => {
+        const isUnset = prev[msgId] === emojiChoice;
+        nextEmoji = isUnset ? '' : emojiChoice;
+        const updated = { ...prev, [msgId]: nextEmoji };
+        if (!nextEmoji) {
+          delete updated[msgId];
+        }
+        try {
+          localStorage.setItem(reactionStorageKey, JSON.stringify(updated));
+        } catch {
+          // ignore storage quota limits
+        }
+
+        // Silent background RAG adaptive learning (NEVER generates any visible AI chat reply)
+        fetch('/api/memory/reaction', {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userId || 'anonymous',
+          },
+          body: JSON.stringify({
+            userId: userId || 'anonymous',
+            sessionId: sessionId || 'session-default',
+            messageId: msgId,
+            emoji: emojiChoice,
+            action: isUnset ? 'remove' : 'set',
+            aiResponseExcerpt: (aiContent || '').slice(0, 900),
+            userPromptExcerpt: (prevUserPrompt || '').slice(0, 500),
+            modelName: modelName || undefined,
+          }),
+        }).catch(() => {});
+
+        return updated;
+      });
+    },
+    [reactionStorageKey, sessionId, userId]
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollContainerRef = useRef<HTMLElement>(null);
@@ -817,6 +905,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
+  const composerEmojiRef = useRef<HTMLDivElement>(null);
   const recognitionControllerRef = useRef<RecognitionController | null>(null);
   const lastSpokenMessageIdRef = useRef<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -824,15 +913,41 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const pdfErrTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!isPlusMenuOpen) return;
+    if (!isPlusMenuOpen && !isComposerEmojiOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
+      if (isPlusMenuOpen && plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
         setIsPlusMenuOpen(false);
+      }
+      if (isComposerEmojiOpen && composerEmojiRef.current && !composerEmojiRef.current.contains(e.target as Node)) {
+        setIsComposerEmojiOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isPlusMenuOpen]);
+  }, [isPlusMenuOpen, isComposerEmojiOpen]);
+
+  const handleInsertComposerEmoji = useCallback((emoji: string) => {
+    const el = textareaRef.current;
+    if (el && typeof el.selectionStart === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd ?? start;
+      setInputText((prev) => {
+        const next = prev.slice(0, start) + emoji + prev.slice(end);
+        requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            const caret = start + emoji.length;
+            textareaRef.current.focus();
+            textareaRef.current.setSelectionRange(caret, caret);
+            textareaRef.current.style.height = 'auto';
+            textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, 160) + 'px';
+          }
+        });
+        return next;
+      });
+    } else {
+      setInputText((prev) => `${prev}${emoji}`);
+    }
+  }, []);
 
   // Live state refs so asynchronous Web Speech recognition & memoized callbacks NEVER capture stale values
   const handsFreeModeRef = useRef(handsFreeMode);
@@ -886,9 +1001,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     violet: {
       text: 'text-violet-400',
       userBubble: 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white',
-      aiBorder: 'border-l-4 border-violet-500',
-      sendBtn: 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-violet-600/30',
-      micActive: 'bg-gradient-to-r from-rose-600 to-violet-600 text-white shadow-rose-500/40',
+      aiBorder: 'border-violet-500/35',
+      sendBtn: 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-violet-600/25',
+      micActive: 'bg-gradient-to-r from-rose-600 to-violet-600 text-white shadow-rose-500/35',
       tag: 'text-violet-300 bg-violet-950/60 border-violet-500/30',
       pill: 'bg-violet-600',
       typingDot: 'bg-violet-400',
@@ -896,9 +1011,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     amber: {
       text: 'text-orange-400',
       userBubble: 'bg-gradient-to-r from-orange-600 to-amber-600 text-white',
-      aiBorder: 'border-l-4 border-orange-500',
-      sendBtn: 'bg-gradient-to-r from-orange-600 to-amber-600 text-white shadow-orange-600/30',
-      micActive: 'bg-gradient-to-r from-rose-600 to-orange-600 text-white shadow-rose-500/40',
+      aiBorder: 'border-orange-500/35',
+      sendBtn: 'bg-gradient-to-r from-orange-600 to-amber-600 text-white shadow-orange-600/25',
+      micActive: 'bg-gradient-to-r from-rose-600 to-orange-600 text-white shadow-rose-500/35',
       tag: 'text-orange-300 bg-orange-950/60 border-orange-500/30',
       pill: 'bg-orange-600',
       typingDot: 'bg-amber-400',
@@ -906,9 +1021,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     cyan: {
       text: 'text-cyan-400',
       userBubble: 'bg-gradient-to-r from-cyan-600 to-teal-600 text-white',
-      aiBorder: 'border-l-4 border-cyan-500',
-      sendBtn: 'bg-gradient-to-r from-cyan-600 to-teal-600 text-white shadow-cyan-600/30',
-      micActive: 'bg-gradient-to-r from-rose-600 to-cyan-600 text-white shadow-rose-500/40',
+      aiBorder: 'border-cyan-500/35',
+      sendBtn: 'bg-gradient-to-r from-cyan-600 to-teal-600 text-white shadow-cyan-600/25',
+      micActive: 'bg-gradient-to-r from-rose-600 to-cyan-600 text-white shadow-rose-500/35',
       tag: 'text-cyan-300 bg-cyan-950/60 border-cyan-500/30',
       pill: 'bg-cyan-600',
       typingDot: 'bg-cyan-400',
@@ -916,9 +1031,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     emerald: {
       text: 'text-emerald-400',
       userBubble: 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white',
-      aiBorder: 'border-l-4 border-emerald-500',
-      sendBtn: 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-emerald-600/30',
-      micActive: 'bg-gradient-to-r from-rose-600 to-emerald-600 text-white shadow-rose-500/40',
+      aiBorder: 'border-emerald-500/35',
+      sendBtn: 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-emerald-600/25',
+      micActive: 'bg-gradient-to-r from-rose-600 to-emerald-600 text-white shadow-rose-500/35',
       tag: 'text-emerald-300 bg-emerald-950/60 border-emerald-500/30',
       pill: 'bg-emerald-600',
       typingDot: 'bg-emerald-400',
@@ -1390,35 +1505,124 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     // OS Intent Parsing (Simulated Bridge Execution with Robust Hindi & English Triggers)
     const lower = trimmed.toLowerCase();
-    const intentPatterns = [
+    const isOffVerb = /(?:^|\s)(?:off|disable|band|बंद|बुझाओ|रोको|हटाओ)(?:\s|$)/i.test(lower);
+    const isOnVerb = !isOffVerb;
+    const intentPatterns: Array<{
+      regex: RegExp;
+      type: string;
+      action: string;
+      target?: string;
+      targetIdx?: number;
+      value?: any;
+      valueIdx?: number;
+      valueTransform?: (raw: string, fullMatch: string) => any;
+    }> = [
       {
         regex: /\b(?:open|launch|start|खोलो|चलाओ)\s+(whatsapp|youtube|instagram|facebook|chrome|gmail|google\s*maps|maps|spotify|camera|settings|phone|dialer|messages|sms|gallery|play\s*store|telegram|snapchat|paytm|phonepe|gpay|व्हाट्सएप|यूट्यूब|सेटिंग्स|कैमरा|गैलरी|प्ले\s*स्टोर)\b/i,
         type: 'OPEN_APP',
         action: 'LAUNCH',
         targetIdx: 1,
       },
-      { regex: /\b(?:flashlight|torch|टॉर्च|लाइट)\s*(?:on|off|toggle|चालू|बंद|जलाओ|बुझाओ)/i, type: 'TOGGLE_HARDWARE', action: lower.includes('off') || lower.includes('बंद') || lower.includes('बुझाओ') ? 'DISABLE' : 'ENABLE', target: 'Flashlight' },
-      { regex: /\b(?:bluetooth|ब्लूटूथ)\s*(?:on|off|toggle|चालू|बंद)/i, type: 'TOGGLE_HARDWARE', action: lower.includes('off') || lower.includes('बंद') ? 'DISABLE' : 'ENABLE', target: 'Bluetooth' },
-      { regex: /\b(?:wifi|wi-fi|वाई-फाई|वाईफाई)\s*(?:on|off|toggle|चालू|बंद)/i, type: 'TOGGLE_HARDWARE', action: lower.includes('off') || lower.includes('बंद') ? 'DISABLE' : 'ENABLE', target: 'Wi-Fi' },
-      { regex: /\b(?:power\s*saver|पावर\s*सेवर|battery\s*saver)\s*(?:on|off|toggle|चालू|बंद|सक्रिय)/i, type: 'TOGGLE_POWER_SAVER', action: lower.includes('off') || lower.includes('बंद') ? 'DISABLE' : 'ENABLE', target: 'Low Battery Power Saver' },
-      { regex: /\b(?:battery|बैटरी)\s*(?:status|level|check|kitni|कितनी|प्रतिशत|परसेंटेज|दिखाओ)/i, type: 'GET_BATTERY_STATUS', action: 'QUERY', target: 'Battery Manager' },
-      { regex: /\b(?:alarm|wake\s*me\s*up|अलार्म)\s*(?:at|for|set|लगाओ|बजाओ|रखो)?\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm|बजे)?)/i, type: 'SET_ALARM', action: 'CREATE', target: 'Clock', valueIdx: 1 },
-      { regex: /\b(?:timer|टाइमर)\s*(?:for|set|लगाओ|शुरू)?\s*(\d+)\s*(?:min|sec|minutes|seconds|second|minute|मिनट|सेकंड)/i, type: 'SET_TIMER', action: 'START', target: 'Clock', valueIdx: 1 },
-      { regex: /\b(?:notification|notifications|message|सूचनाएं|नोटिफिकेशन)\s*(?:read|show|check|sunao|dikhao|दिखाओ|सुनाओ|खोलो)/i, type: 'SYSTEM_NOTIFICATION', action: 'READ_ALL', target: 'Notifications' },
-      { regex: /\b(?:volume|sound|वॉल्यूम|आवाज़)\s*(?:to|up|down|increase|decrease|set|बढ़ाओ|घटाओ)?\s*(\d+%?|max|min|mute)/i, type: 'VOLUME_CONTROL', action: 'SET', target: 'Audio', valueIdx: 1 },
+      {
+        regex: /(?:turn\s+(?:on|off)|switch\s+(?:on|off)|enable|disable)\s+(?:the\s+|my\s+)?(?:flashlight|torch)|(?:flashlight|torch|टॉर्च|फ्लैशलाइट|लाइट)\s*(?:on|off|toggle|enable|disable|चालू|ऑन|बंद|जलाओ|जला\s*दो|बुझाओ|बुझा\s*दो)/i,
+        type: 'TOGGLE_HARDWARE',
+        action: isOffVerb ? 'DISABLE' : 'ENABLE',
+        target: 'Flashlight',
+        value: isOnVerb,
+      },
+      {
+        regex: /(?:turn\s+(?:on|off)|enable|disable)\s+(?:bluetooth)|(?:bluetooth|ब्लूटूथ)\s*(?:on|off|toggle|चालू|ऑन|बंद)/i,
+        type: 'TOGGLE_HARDWARE',
+        action: isOffVerb ? 'DISABLE' : 'ENABLE',
+        target: 'Bluetooth',
+        value: isOnVerb,
+      },
+      {
+        regex: /(?:turn\s+(?:on|off)|enable|disable)\s+(?:wifi|wi-fi)|(?:wifi|wi-fi|वाई-फाई|वाईफाई)\s*(?:on|off|toggle|चालू|ऑन|बंद)/i,
+        type: 'TOGGLE_HARDWARE',
+        action: isOffVerb ? 'DISABLE' : 'ENABLE',
+        target: 'Wi-Fi',
+        value: isOnVerb,
+      },
+      {
+        regex: /(?:turn\s+(?:on|off)|enable|disable)\s+(?:dnd|do\s*not\s*disturb)|(?:dnd|do\s*not\s*disturb|डू\s*नॉट\s*डिस्टर्ब)\s*(?:on|off|चालू|बंद)?/i,
+        type: 'TOGGLE_HARDWARE',
+        action: isOffVerb ? 'DISABLE' : 'ENABLE',
+        target: 'Do Not Disturb',
+        value: isOnVerb,
+      },
+      {
+        regex: /(?:power\s*saver|battery\s*saver|पावर\s*सेवर)\s*(?:on|off|toggle|चालू|ऑन|बंद|सक्रिय)/i,
+        type: 'TOGGLE_POWER_SAVER',
+        action: isOffVerb ? 'DISABLE' : 'ENABLE',
+        target: 'Low Battery Power Saver',
+        value: isOnVerb,
+      },
+      {
+        regex: /(?:battery|बैटरी)\s*(?:status|level|check|kitni|कितनी|प्रतिशत|परसेंटेज|दिखाओ|बताओ)/i,
+        type: 'GET_BATTERY_STATUS',
+        action: 'QUERY',
+        target: 'Battery Manager',
+      },
+      {
+        // Supports BOTH "alarm lagao 6:30" AND "subah 6:30 ka alarm lagao" / "7 baje alarm set karo"
+        regex: /(?:(?:alarm|wake\s*me\s*up|अलार्म)\s*(?:at|for|set|lagao|laga\s*do|karo|लगाओ|बजाओ|रखो|सेट\s*करो)?\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|बजे)?)|((?:subah|shaam|raat|dopahar|सुबह|शाम|रात|दोपहर)?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|बजे)?)\s*(?:ka|ke|बजे\s*का)?\s*(?:alarm|अलार्म))/i,
+        type: 'SET_ALARM',
+        action: 'CREATE',
+        target: 'Clock',
+        valueTransform: (_raw, fullMatch) => normalizeAlarmTimeTo24H(fullMatch, '07:00'),
+      },
+      {
+        regex: /(?:timer|टाइमर)\s*(?:for|set|लगाओ|शुरू)?\s*(\d+)\s*(min|sec|minutes|seconds|second|minute|मिनट|सेकंड)/i,
+        type: 'SET_TIMER',
+        action: 'START',
+        target: 'Clock',
+        valueIdx: 1,
+        valueTransform: (raw, fullMatch) => {
+          const num = Number(raw) || 5;
+          const isSeconds = /\bsec|सेकंड/i.test(fullMatch);
+          return isSeconds ? num : num * 60;
+        },
+      },
+      {
+        regex: /(?:notification|notifications|सूचनाएं|नोटिफिकेशन)\s*(?:read|show|check|sunao|dikhao|दिखाओ|सुनाओ|खोलो)/i,
+        type: 'SYSTEM_NOTIFICATION',
+        action: 'READ_ALL',
+        target: 'Notifications',
+      },
+      {
+        regex: /(?:brightness|ब्राइटनेस|रोशनी)\s*(?:to|up|down|set|करो|बढ़ाओ|घटाओ)?\s*(\d{1,3}%?|max|min|full|low)/i,
+        type: 'BRIGHTNESS_CONTROL',
+        action: 'SET',
+        target: 'Display',
+        valueIdx: 1,
+      },
+      {
+        regex: /(?:volume|sound|वॉल्यूम|आवाज़)\s*(?:to|up|down|increase|decrease|set|बढ़ाओ|घटाओ|करो)?\s*(\d{1,3}%?|max|min|mute|full|low)/i,
+        type: 'VOLUME_CONTROL',
+        action: 'SET',
+        target: 'Audio',
+        valueIdx: 1,
+      },
     ];
 
     let detectedIntent: any = null;
     for (const pattern of intentPatterns) {
       const match = lower.match(pattern.regex);
       if (match) {
-        detectedIntent = { 
-          type: pattern.type, 
-          action: pattern.action, 
-          target: pattern.target || (pattern.targetIdx ? match[pattern.targetIdx].trim() : 'System')
+        detectedIntent = {
+          type: pattern.type,
+          action: pattern.action,
+          target: pattern.target || (pattern.targetIdx && match[pattern.targetIdx] ? match[pattern.targetIdx].trim() : 'System'),
         };
-        if (pattern.valueIdx && match[pattern.valueIdx]) {
-           detectedIntent.value = match[pattern.valueIdx].trim();
+        if (pattern.value !== undefined) {
+          detectedIntent.value = pattern.value;
+        }
+        const capturedVal = pattern.valueIdx ? (match[pattern.valueIdx] || match[2] || '') : (match[1] || match[2] || '');
+        if (pattern.valueTransform) {
+          detectedIntent.value = pattern.valueTransform(capturedVal.trim(), match[0]);
+        } else if (pattern.valueIdx && capturedVal) {
+          detectedIntent.value = capturedVal.trim();
         }
         break;
       }
@@ -1443,8 +1647,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             mimeType: attachedFile.mimeType,
             name: attachedFile.name,
           }
-        : undefined,
-      { councilMode }
+        : undefined
     );
 
     setInputText('');
@@ -1550,26 +1753,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
               themeAccent={themeAccent}
             />
           )}
-
-          <button
-            type="button"
-            onClick={() => setIsBriefingOpen(true)}
-            className="min-h-[42px] flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/35 text-amber-200 font-bold text-xs transition-all active:scale-95 cursor-pointer"
-            title="🌅 Morning Executive Briefing"
-          >
-            <Sun className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">Briefing</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsYouTubeHubOpen(true)}
-            className="min-h-[42px] flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-rose-600/15 hover:bg-rose-600/25 border border-rose-500/35 text-rose-200 font-bold text-xs transition-all active:scale-95 cursor-pointer"
-            title="YouTube Hub — Search, Watch & Summarize Videos"
-          >
-            <Youtube className="w-3.5 h-3.5 text-rose-400" />
-            <span className="hidden sm:inline">YouTube</span>
-          </button>
 
           <button
             type="button"
@@ -2236,25 +2419,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setCouncilMode((prev) => !prev);
-                    setIsPlusMenuOpen(false);
-                  }}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    councilMode
-                      ? 'bg-amber-950/60 text-amber-200'
-                      : 'text-slate-200 hover:bg-slate-800/80'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Scale className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>⚖️ एक्सपर्ट काउंसिल (4-Perspective)</span>
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-400">{councilMode ? 'ON' : 'OFF'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
                     setIsPlusMenuOpen(false);
                     const lastAgentMsg = [...messages].reverse().find((m) => m.role === 'model' && m.content);
                     if (lastAgentMsg) {
@@ -2274,7 +2438,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {/* Left '+' Button (Attachment + Quick Tools) */}
             <button
               type="button"
-              onClick={() => setIsPlusMenuOpen((prev) => !prev)}
+              onClick={() => {
+                setIsComposerEmojiOpen(false);
+                setIsPlusMenuOpen((prev) => !prev);
+              }}
               className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-all flex-shrink-0 cursor-pointer ${
                 isPlusMenuOpen
                   ? 'bg-slate-700 text-white rotate-45'
@@ -2285,25 +2452,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
               aria-expanded={isPlusMenuOpen}
             >
               <Plus className="w-5 h-5" />
-              {(isImageMode || handsFreeMode || councilMode) && !isPlusMenuOpen && (
+              {(isImageMode || handsFreeMode) && !isPlusMenuOpen && (
                 <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
               )}
             </button>
 
-            {/* Quick Council Mode Pill Toggle */}
-            <button
-              type="button"
-              onClick={() => setCouncilMode((prev) => !prev)}
-              className={`min-h-[34px] px-2.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all self-center cursor-pointer shrink-0 ${
-                councilMode
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
-              }`}
-              title="एक्सपर्ट काउंसिल मोड: 4 दृष्टिकोण (Execution, ROI, Risk, Long-term) में निर्णय विश्लेषण"
-            >
-              <Scale className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-[11px] font-semibold hidden sm:inline">काउंसिल</span>
-            </button>
+            {/* Full Categorized Emoji Section Button */}
+            <div ref={composerEmojiRef} className="relative flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlusMenuOpen(false);
+                  setIsComposerEmojiOpen((prev) => !prev);
+                }}
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                  isComposerEmojiOpen
+                    ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                    : 'text-slate-300 hover:text-amber-300 hover:bg-slate-800/90'
+                }`}
+                title="इमोजी सेक्शन (Full Emoji Picker)"
+                aria-label="Open Emoji Section"
+                aria-expanded={isComposerEmojiOpen}
+              >
+                <Smile className="w-5 h-5" />
+              </button>
+
+              <EmojiPickerPopover
+                isOpen={isComposerEmojiOpen}
+                onClose={() => setIsComposerEmojiOpen(false)}
+                onSelectEmoji={handleInsertComposerEmoji}
+                mode="composer"
+                align="left"
+              />
+            </div>
 
             {/* Clean Auto-Expanding Textarea */}
             <textarea
@@ -2466,30 +2647,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </Suspense>
       )}
 
-      {/* In-Built YouTube Hub Modal (Lazy Loaded) */}
-      {isYouTubeHubOpen && (
-        <Suspense fallback={null}>
-          <YouTubeHubModal
-            isOpen={isYouTubeHubOpen}
-            onClose={() => setIsYouTubeHubOpen(false)}
-            onSendToChat={(promptText) => onSendMessage(promptText)}
-            themeAccent={themeAccent}
-          />
-        </Suspense>
-      )}
-
       {/* Desi Audio Notes / 2-Speaker AI Podcast Modal */}
       <AudioNotesModal
         isOpen={isAudioNotesOpen}
         onClose={() => setIsAudioNotesOpen(false)}
         initialContent={audioNotesContent}
         initialTitle={audioNotesTitle}
-        themeAccent={themeAccent}
-      />
-      {/* Morning Executive Briefing Modal */}
-      <MorningBriefingModal
-        isOpen={isBriefingOpen}
-        onClose={() => setIsBriefingOpen(false)}
         themeAccent={themeAccent}
       />
     </div>

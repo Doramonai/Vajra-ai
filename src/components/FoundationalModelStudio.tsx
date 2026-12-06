@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
+  AgentMode,
   DecompositionResult,
   Language,
 } from '../types';
 import { UI_STRINGS } from '../data/translations';
 import { VoiceReader } from './VoiceReader';
+import { triggerBlobDownload } from '../utils/fileDownload';
 import {
   Brain,
   Cpu,
@@ -13,25 +15,27 @@ import {
   AlertTriangle,
   GitBranch,
   Target,
-  ArrowRight,
   Sparkles,
   Copy,
   Check,
   Play,
   RotateCw,
-  Terminal,
   ShieldAlert,
   Sliders,
-  Maximize2,
   Clock,
-  Zap,
   ShieldCheck,
   LifeBuoy,
-  RefreshCw,
+  Globe,
+  Square,
+  Download,
+  ExternalLink,
+  MessageSquare,
 } from 'lucide-react';
 
 interface FoundationalModelStudioProps {
   language: Language;
+  userId?: string;
+  onAskInChat?: (prompt: string) => void;
 }
 
 const COMPLEX_PRESETS = [
@@ -81,11 +85,15 @@ const COMPLEX_PRESETS = [
 
 export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = ({
   language,
+  userId = 'anonymous',
+  onAskInChat,
 }) => {
   const [selectedPresetIdx, setSelectedPresetIdx] = useState(0);
   const [instructionText, setInstructionText] = useState(
     COMPLEX_PRESETS[0].instruction
   );
+  const [agentMode, setAgentMode] = useState<AgentMode>('autonomous');
+  const [searchEnabled, setSearchEnabled] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<DecompositionResult | null>(null);
   const [activeTab, setActiveTab] = useState<
@@ -93,6 +101,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
   >('all');
   const [copiedFulfillment, setCopiedFulfillment] = useState(false);
   const [simulatedInferenceStep, setSimulatedInferenceStep] = useState(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Self-Healing Auto-Fix Trigger State
   const [isSelfHealingActive, setIsSelfHealingActive] = useState(false);
@@ -100,15 +109,28 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
 
   const t = UI_STRINGS[language];
 
-  // Execute decomposition using OpenAI GPT OSS 120B Primary Engine
+  const handleStopDecomposition = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsLoading(false);
+  };
+
+  // Execute decomposition using Multi-Tier Autonomous DAG Engine
   const handleExecuteDecomposition = async (customText?: string) => {
     const textToRun = (customText || instructionText).trim();
     if (!textToRun || isLoading) return;
 
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setIsLoading(true);
     setSimulatedInferenceStep(1);
 
-    // Progressive step indicator simulation
     const interval = setInterval(() => {
       setSimulatedInferenceStep((prev) => (prev < 5 ? prev + 1 : prev));
     }, 900);
@@ -116,11 +138,18 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     try {
       const response = await fetch('/api/foundational-model/decompose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userId || 'anonymous',
+        },
         body: JSON.stringify({
           instruction: textToRun,
           language,
+          mode: agentMode,
+          searchEnabled,
+          userId: userId || 'anonymous',
         }),
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -131,11 +160,19 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
       setResult(data);
       setSimulatedInferenceStep(5);
     } catch (err: any) {
-      console.error('Error during decomposition:', err);
-      // Trigger Self-Healing Commander automatically if error occurs
-      triggerSelfHealing(err.message || 'Decomposition network fault');
+      if (err?.name === 'AbortError') {
+        setHealingLog(
+          language === 'hi'
+            ? '⏹️ उपयोगकर्ता द्वारा रीज़निंग निष्पादन रोका गया।'
+            : '⏹️ Decomposition aborted by user.'
+        );
+      } else {
+        console.error('Error during decomposition:', err);
+        triggerSelfHealing(err.message || 'Decomposition network fault');
+      }
     } finally {
       clearInterval(interval);
+      abortControllerRef.current = null;
       setIsLoading(false);
     }
   };
@@ -145,6 +182,9 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     if (!result) {
       handleExecuteDecomposition(COMPLEX_PRESETS[0].instruction);
     }
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [language]);
 
   const handleSelectPreset = (idx: number) => {
@@ -158,6 +198,24 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     navigator.clipboard.writeText(result.finalFulfillment);
     setCopiedFulfillment(true);
     setTimeout(() => setCopiedFulfillment(false), 2000);
+  };
+
+  const handleDownloadMarkdown = () => {
+    if (!result) return;
+    const mdLines = [
+      `# ${result.summary}`,
+      ``,
+      `**Engine:** ${result.diagnostics?.architecture || result.primaryModel || 'OpenAI GPT OSS 120B'}`,
+      `**Mode:** ${result.mode || agentMode} | **Latency:** ${result.diagnostics?.latencyMs ?? 0}ms`,
+      ``,
+      `## Execution Plan`,
+      ...(result.executionPlan || []).map((s) => `- **${s.step}. ${s.title}** (${s.phase}): ${s.reasoning} -> _${s.expectedOutcome}_`),
+      ``,
+      `## Master Fulfillment`,
+      result.finalFulfillment || '',
+    ].join('\n');
+    const blob = new Blob([mdLines], { type: 'text/markdown;charset=utf-8' });
+    triggerBlobDownload(blob, `autonomous_dag_report_${Date.now()}.md`);
   };
 
   // Trigger Real Diagnostics Scan & Self-Healing only when an actual runtime or file issue exists
@@ -213,62 +271,102 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
 
   return (
     <div className="flex flex-col gap-5 text-slate-100">
-      {/* Foundational Model Header HUD - Powered by OpenAI GPT OSS 120B */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950/40 to-slate-900 border border-cyan-500/30 shadow-xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-
+      {/* Foundational Model Header HUD - Clean Flat SaaS Workspace */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-[#0e1118] border border-[#222736] shadow-xl relative overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 relative z-10">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-500 via-indigo-500 to-purple-600 p-0.5 shadow-lg shadow-cyan-500/20">
-              <div className="w-full h-full bg-slate-950 rounded-[14px] flex items-center justify-center">
-                <Brain className="w-6 h-6 text-cyan-400 animate-pulse" />
+            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-cyan-500/80 via-indigo-500/80 to-purple-600/80 p-0.5 shrink-0">
+              <div className="w-full h-full bg-[#090b10] rounded-[10px] flex items-center justify-center">
+                <Brain className="w-5 h-5 text-cyan-400" />
               </div>
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-lg sm:text-xl font-bold bg-gradient-to-r from-cyan-300 via-white to-purple-300 bg-clip-text text-transparent">
+                <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
                   {language === 'hi'
-                    ? 'DAG रीज़नर - OpenAI GPT OSS 120B मास्टर इंजन'
-                    : 'DAG Reasoner Studio - OpenAI GPT OSS 120B Engine'}
+                    ? 'स्वायत्त AI एजेंट व DAG रीज़नर स्टूडियो'
+                    : 'Autonomous AI Agent & DAG Reasoner Studio'}
                 </h2>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-orange-950 border border-orange-500/50 text-orange-300 shadow-sm">
-                  ⚡ Primary Model: OpenAI GPT OSS 120B
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-orange-950/70 border border-orange-500/35 text-orange-300">
+                  GPT OSS 120B + NIM + Gemini
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
                 {language === 'hi'
-                  ? 'मुख्य रीज़निंग क्लस्टर: OpenAI GPT OSS 120B (मास्टर रीज़नर) एवं Google Gemini 4 Hydrogen (फास्ट वेरिफिकेशन नोड)।'
-                  : 'Main reasoning cluster powered by OpenAI GPT OSS 120B (Master Reasoner) & Google Gemini 4 Hydrogen (Fast Verification Node).'}
+                  ? 'मल्टी-मॉडल कैस्केड, लाइव वेब खोज ग्राउंडिंग और RAG मेमोरी के साथ स्वायत्त कार्य निष्पादन।'
+                  : 'Autonomous multi-model cascade with live web grounding and persistent RAG adaptive memory.'}
               </p>
             </div>
           </div>
 
-          {/* Model Status Metrics & Self-Healing Badge */}
+          {/* Model Status Metrics (Tabular Nums) */}
           {result && (
-            <div className="flex items-center gap-2 text-xs flex-wrap">
-              <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 text-slate-300 flex items-center gap-1.5 font-mono">
+            <div className="flex items-center gap-2 text-xs flex-wrap tabular-nums">
+              <div className="px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-[#222736] text-slate-300 flex items-center gap-1.5 font-mono">
                 <Clock className="w-3.5 h-3.5 text-cyan-400" />
                 <span>{result.diagnostics.latencyMs}ms</span>
               </div>
-              <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 border border-emerald-500/30 text-emerald-400 flex items-center gap-1.5 font-mono">
+              <div className="px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-emerald-500/30 text-emerald-400 flex items-center gap-1.5 font-mono">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{result.diagnostics.subTasksResolved} DAG Steps</span>
+                <span>{result.diagnostics.subTasksResolved} Steps</span>
               </div>
-              <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 border border-orange-500/40 text-orange-300 flex items-center gap-1.5 font-mono">
-                <ShieldCheck className="w-3.5 h-3.5 text-orange-400" />
-                <span>Self-Healing: Active (GPT OSS 20B/120B)</span>
+              <div className="px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-cyan-500/30 text-cyan-300 flex items-center gap-1.5 font-mono">
+                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Self-Healing Ready</span>
               </div>
             </div>
           )}
         </div>
 
+        {/* Agent Mode Selector + Web Search Toggle */}
+        <div className="mt-4 pt-3 border-t border-[#1e2330] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {([
+              { id: 'autonomous', labelHi: '⚡ स्वायत्त एजेंट', labelEn: '⚡ Autonomous' },
+              { id: 'council', labelHi: '🧠 त्रि-मस्तिष्क परिषद', labelEn: '🧠 Tri-Council' },
+              { id: 'research', labelHi: '🌐 गहन शोध', labelEn: '🌐 Research' },
+              { id: 'code', labelHi: '💻 कोड आर्किटेक्ट', labelEn: '💻 Code Architect' },
+              { id: 'prompt_optimizer', labelHi: '✨ प्रॉम्प्ट ऑप्टिमाइज़र', labelEn: '✨ Prompt Pro' },
+            ] as const).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setAgentMode(m.id)}
+                disabled={isLoading}
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border whitespace-nowrap transition-colors cursor-pointer ${
+                  agentMode === m.id
+                    ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-200'
+                    : 'bg-[#090b10] border-[#222736] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {language === 'hi' ? m.labelHi : m.labelEn}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSearchEnabled((prev) => !prev)}
+            disabled={isLoading}
+            className={`min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
+              searchEnabled
+                ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                : 'bg-[#090b10] border-[#222736] text-slate-400 hover:text-slate-200'
+            }`}
+            title="लाइव वेब खोज ग्राउंडिंग चालू/बंद करें"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>{searchEnabled ? 'लाइव वेब खोज: ON' : 'लाइव वेब खोज: OFF'}</span>
+          </button>
+        </div>
+
         {/* Preset Selector Carousel */}
-        <div className="mt-4 pt-3 border-t border-slate-800/80 flex flex-col gap-2">
+        <div className="mt-3 pt-3 border-t border-[#1e2330] flex flex-col gap-2">
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1">
             <Sparkles className="w-3 h-3 text-amber-400" />
             {language === 'hi'
-              ? 'जटिल बहु-चरणीय निर्देश टेस्ट प्रीसेट्स (5-10 Step Reasoner Tests):'
-              : 'Complex Multi-Part Presets to Test (5-10 Step Reasoner Tests):'}
+              ? 'जटिल बहु-चरणीय निर्देश प्रीसेट्स:'
+              : 'Complex Multi-Part Presets:'}
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
             {COMPLEX_PRESETS.map((preset, idx) => (
@@ -276,19 +374,16 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                 key={idx}
                 onClick={() => handleSelectPreset(idx)}
                 disabled={isLoading}
-                className={`p-2.5 rounded-xl text-left border transition-all ${
+                className={`p-2.5 rounded-xl text-left border transition-colors cursor-pointer ${
                   selectedPresetIdx === idx
-                    ? 'bg-slate-950 border-cyan-500 shadow-md shadow-cyan-500/10 ring-1 ring-cyan-500/30'
-                    : 'bg-slate-950/40 border-slate-800/80 hover:bg-slate-900/60 hover:border-slate-700'
+                    ? 'bg-[#090b10] border-cyan-500/60'
+                    : 'bg-[#090b10]/60 border-[#222736] hover:border-slate-600'
                 }`}
               >
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[9px] font-mono text-cyan-400 font-semibold px-1.5 py-0.2 rounded bg-cyan-950 border border-cyan-500/30 truncate max-w-[80%]">
+                  <span className="text-[9px] font-mono text-cyan-400 font-semibold px-1.5 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/25 truncate max-w-[85%]">
                     {preset.category}
                   </span>
-                  {selectedPresetIdx === idx && (
-                    <span className="w-2 h-2 rounded-full bg-cyan-400 flex-shrink-0" />
-                  )}
                 </div>
                 <div className="text-xs font-semibold text-slate-200 line-clamp-2">
                   {language === 'hi' ? preset.titleHi : preset.titleEn}
@@ -299,50 +394,54 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         </div>
 
         {/* Instruction Input Area */}
-        <div className="mt-4 flex flex-col gap-2">
-          <div className="relative bg-slate-950 border border-slate-700/80 focus-within:border-cyan-500 rounded-xl p-2.5 transition-all">
+        <div className="mt-3 flex flex-col gap-2">
+          <div className="relative bg-[#090b10] border border-[#262c3d] focus-within:border-cyan-500/70 rounded-xl p-2.5 transition-colors">
             <textarea
               value={instructionText}
               onChange={(e) => setInstructionText(e.target.value)}
               disabled={isLoading}
               rows={4}
-              placeholder="कपड़ों की वेबसाइट, सिस्टम आर्किटेक्चर या किसी भी जटिल सवाल को यहां दर्ज करें..."
+              placeholder="कपड़ों की वेबसाइट, सिस्टम आर्किटेक्चर या किसी भी जटिल लक्ष्य को यहां दर्ज करें..."
               className="w-full bg-transparent text-slate-100 placeholder-slate-500 text-xs sm:text-sm resize-none focus:outline-none"
             />
-            <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-800 text-xs flex-wrap gap-2">
+            <div className="flex items-center justify-between mt-2 pt-2 border-t border-[#1e2330] text-xs flex-wrap gap-2">
               <span className="text-[11px] text-slate-400">
                 {language === 'hi'
-                  ? 'OpenAI GPT OSS 120B मॉडल निर्देशों को 5-10 चरणों में तोड़कर गहन तर्क और समाधान देगा।'
-                  : 'OpenAI GPT OSS 120B will parse requirements, form a 5-10 step DAG & synthesize master solution.'}
+                  ? 'मल्टी-मॉडल DAG इंजन निर्देश को चरणों, सुरक्षा और समाधान में बदलेगा।'
+                  : 'Multi-model DAG engine decomposes requirements into verified execution.'}
               </span>
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => triggerSelfHealing()}
                   disabled={isSelfHealingActive}
-                  className="px-2.5 py-1.5 rounded-lg bg-orange-950/60 hover:bg-orange-900/80 border border-orange-500/40 text-orange-300 font-semibold text-xs flex items-center gap-1 transition-all"
-                  title="Test Self-Healing System (GPT OSS 20B/120B)"
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-[#141824] hover:bg-slate-800 border border-[#2a3042] text-orange-300 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Run Real Diagnostics Scan"
                 >
                   <LifeBuoy className={`w-3.5 h-3.5 text-orange-400 ${isSelfHealingActive ? 'animate-spin' : ''}`} />
-                  <span>{isSelfHealingActive ? 'हीलिंग जारी...' : 'सेल्फ-हीलिंग टेस्ट'}</span>
+                  <span>{isSelfHealingActive ? 'जांच जारी...' : 'सिस्टम स्कैन'}</span>
                 </button>
 
-                <button
-                  onClick={() => handleExecuteDecomposition()}
-                  disabled={isLoading || !instructionText.trim()}
-                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-gradient-to-r from-orange-500 via-indigo-600 to-cyan-500 hover:from-orange-400 hover:to-cyan-400 text-white font-bold text-xs shadow-md shadow-orange-500/20 transition-all disabled:opacity-50"
-                >
-                  {isLoading ? (
-                    <>
-                      <RotateCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>{language === 'hi' ? 'GPT OSS 120B रीज़निंग जारी...' : 'GPT OSS 120B Decomposing...'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 fill-white" />
-                      <span>{language === 'hi' ? 'विश्लेषण व 120B निष्पादन' : 'Decompose & Execute'}</span>
-                    </>
-                  )}
-                </button>
+                {isLoading ? (
+                  <button
+                    type="button"
+                    onClick={handleStopDecomposition}
+                    className="min-h-[36px] flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-colors cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-white" />
+                    <span>{language === 'hi' ? 'रोकें' : 'Stop'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleExecuteDecomposition()}
+                    disabled={!instructionText.trim()}
+                    className="min-h-[36px] flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white font-bold text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-white" />
+                    <span>{language === 'hi' ? 'स्वायत्त निष्पादन' : 'Execute DAG'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -351,12 +450,12 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
 
       {/* Self-Healing Live Alert Banner */}
       {healingLog && (
-        <div className="p-3 rounded-xl bg-orange-950/40 border border-orange-500/40 text-xs font-mono text-orange-200 flex items-start justify-between gap-2 animate-fadeIn">
+        <div className="p-3 rounded-xl bg-[#141214] border border-orange-500/35 text-xs font-mono text-orange-200 flex items-start justify-between gap-2 animate-fadeIn">
           <div className="flex items-start gap-2">
-            <LifeBuoy className="w-4 h-4 text-orange-400 flex-shrink-0 mt-0.5 animate-spin" />
+            <LifeBuoy className={`w-4 h-4 text-orange-400 flex-shrink-0 mt-0.5 ${isSelfHealingActive ? 'animate-spin' : ''}`} />
             <div className="whitespace-pre-wrap">{healingLog}</div>
           </div>
-          <button onClick={() => setHealingLog(null)} className="text-slate-400 hover:text-white text-xs">
+          <button onClick={() => setHealingLog(null)} className="text-slate-400 hover:text-white text-xs cursor-pointer">
             ✕
           </button>
         </div>
@@ -762,34 +861,84 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
             </div>
           )}
 
+          {/* Verified Live Web Sources (if grounded) */}
+          {result.sources && result.sources.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-[#0e1118] border border-emerald-500/30">
+              <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5 mb-2">
+                <Globe className="w-3.5 h-3.5" />
+                <span>सत्यापित लाइव वेब स्रोत ({result.sources.length})</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {result.sources.map((src, i) => (
+                  <a
+                    key={i}
+                    href={src.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-[#222736] hover:border-emerald-500/40 text-xs text-slate-300 hover:text-white flex items-center justify-between gap-2 truncate transition-colors"
+                  >
+                    <span className="truncate">{src.title || src.url}</span>
+                    <ExternalLink className="w-3 h-3 text-emerald-400 shrink-0" />
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Section 5: Master Fulfillment Output */}
           {(activeTab === 'all' || activeTab === 'fulfillment') && (
-            <div className="p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900 border-2 border-orange-500/40 shadow-2xl">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-800">
+            <div className="p-5 rounded-2xl bg-[#0e1118] border border-orange-500/35 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-3 border-b border-[#1e2330]">
                 <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-xl bg-orange-950 border border-orange-500/40 text-orange-400">
+                  <div className="p-1.5 rounded-xl bg-orange-950/70 border border-orange-500/35 text-orange-400">
                     <Sparkles className="w-4 h-4" />
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-orange-300">
                       {language === 'hi'
-                        ? '5. अंतिम संपूर्ण समाधान (OpenAI GPT OSS 120B Master Fulfillment)'
+                        ? '5. अंतिम संपूर्ण समाधान (Master Fulfillment)'
                         : '5. Comprehensive Master Solution Fulfillment'}
                     </h3>
                     <p className="text-[11px] text-slate-400">
                       {language === 'hi'
-                        ? 'सभी बाधाओं, 5-10 चरणों और सब-टास्क्स को पूर्ण रूप से संतुष्ट करता हुआ आधिकारिक आउटपुट।'
-                        : 'Authoritative output resolving every atomic constraint and requirement.'}
+                        ? 'सभी बाधाओं, चरणों और सब-टास्क्स को संतुष्ट करता हुआ संपूर्ण आउटपुट।'
+                        : 'Authoritative output resolving every constraint and requirement.'}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <VoiceReader text={result.finalFulfillment} language={language} />
 
+                  {onAskInChat && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAskInChat(
+                          `निम्नलिखित मास्टर प्लान पर आगे काम करें:\n\n${result.summary}\n\n${result.finalFulfillment.slice(0, 1200)}`
+                        )
+                      }
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>चैट में खोलें</span>
+                    </button>
+                  )}
+
                   <button
+                    type="button"
+                    onClick={handleDownloadMarkdown}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#141824] hover:bg-slate-800 border border-[#262c3d] text-slate-300 text-xs transition-colors cursor-pointer"
+                    title="Markdown रिपोर्ट डाउनलोड करें"
+                  >
+                    <Download className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>.MD</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={handleCopyFulfillment}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors"
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#141824] hover:bg-slate-800 border border-[#262c3d] text-slate-300 text-xs transition-colors cursor-pointer"
                   >
                     {copiedFulfillment ? (
                       <>

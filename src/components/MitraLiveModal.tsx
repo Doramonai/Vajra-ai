@@ -26,6 +26,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { ThemeAccent, MITRA_VOICE_PROFILES } from '../types';
+import { upsertDeviceAlarm, saveHardwareState } from '../lib/androidBridge';
 import {
   VoiceStreamManager,
   PcmAudioChunk,
@@ -683,40 +684,37 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
       try {
         if (tool === 'set_device_alarm') {
-          const time = String(args.time || '07:00').trim();
-          const label = String(args.label || 'Tattva AI Alarm').trim();
-          try {
-            const existing = JSON.parse(localStorage.getItem('tattva_device_alarms') || '[]');
-            const newAlarm = {
-              id: `alarm-${Date.now()}`,
-              time,
-              label,
-              enabled: true,
-              createdAt: new Date().toISOString(),
-            };
-            existing.unshift(newAlarm);
-            localStorage.setItem('tattva_device_alarms', JSON.stringify(existing.slice(0, 20)));
-            window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: newAlarm }));
-            const msg = `⏰ अलार्म सेट हो गया: ${time} (${label})`;
-            appendOrMergeTranscript('system', msg, false);
-            setStatusMessage(msg);
-          } catch {
-            const msg = `⏰ अलार्म समय नोट किया गया: ${time}`;
-            appendOrMergeTranscript('system', msg, false);
-            setStatusMessage(msg);
-          }
+          const { alarm } = upsertDeviceAlarm({
+            time: args.time || cmd.alarm?.time || '07:00',
+            label: args.label || cmd.alarm?.label || 'Tattva AI Alarm',
+            enabled: true,
+          });
+          const msg = `⏰ अलार्म सेट हो गया: ${alarm.time} (${alarm.label})`;
+          appendOrMergeTranscript('system', msg, false);
+          setStatusMessage(msg);
           return;
         }
 
         if (tool === 'control_device_flashlight') {
-          const action = String(args.action || 'toggle').toLowerCase();
-          const state = action === 'on' ? true : action === 'off' ? false : undefined;
+          const rawAction = String(args.action || '').toLowerCase();
+          const state =
+            typeof args.state === 'boolean'
+              ? args.state
+              : rawAction === 'on' || rawAction === 'enable'
+              ? true
+              : rawAction === 'off' || rawAction === 'disable'
+              ? false
+              : undefined;
           const res = await androidBridge.executeCommand({
             action: 'TOGGLE_FLASHLIGHT',
-            payload: { state },
+            payload: { state, action: rawAction },
           });
+          if (typeof res?.data === 'boolean') {
+            saveHardwareState({ flashlight: res.data });
+          }
+          const finalLabel = res?.data === false ? 'OFF' : 'ON';
           const msg = res?.success
-            ? `🔦 टॉर्च ${action.toUpperCase()} कमांड निष्पादित हुआ`
+            ? `🔦 टॉर्च ${finalLabel} कमांड निष्पादित हुआ`
             : `🔦 टॉर्च कमांड: ${res?.message || 'हार्डवेयर टॉर्च नियंत्रित'}`;
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
@@ -724,13 +722,32 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
 
         if (tool === 'adjust_device_settings') {
-          const setting = String(args.setting || '').toLowerCase();
-          const value = args.value;
-          const res = await androidBridge.executeCommand({
-            action: setting.includes('bright') ? 'SET_BRIGHTNESS' : 'SET_VOLUME',
-            payload: { level: value },
-          });
-          const msg = `⚙️ सेटिंग्स बदली गईं: ${setting} = ${value} (${res?.message || 'सफल'})`;
+          const parts: string[] = [];
+          if (typeof args.brightness === 'number' && Number.isFinite(args.brightness)) {
+            const b = Math.max(0, Math.min(100, Math.round(args.brightness)));
+            await androidBridge.executeCommand({ action: 'SET_BRIGHTNESS', payload: { level: b } });
+            saveHardwareState({ brightness: b });
+            parts.push(`ब्राइटनेस ${b}%`);
+          }
+          if (typeof args.volume === 'number' && Number.isFinite(args.volume)) {
+            const v = Math.max(0, Math.min(100, Math.round(args.volume)));
+            await androidBridge.executeCommand({ action: 'SET_VOLUME', payload: { volume: v } });
+            saveHardwareState({ volume: v });
+            parts.push(`वॉल्यूम ${v}%`);
+          }
+          if (parts.length === 0 && args.setting !== undefined) {
+            const setting = String(args.setting || '').toLowerCase();
+            const value = Number(args.value);
+            const isBright = setting.includes('bright');
+            const clamped = Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 75;
+            await androidBridge.executeCommand({
+              action: isBright ? 'SET_BRIGHTNESS' : 'SET_VOLUME',
+              payload: isBright ? { level: clamped } : { volume: clamped },
+            });
+            saveHardwareState(isBright ? { brightness: clamped } : { volume: clamped });
+            parts.push(`${setting} = ${clamped}%`);
+          }
+          const msg = `⚙️ सेटिंग्स बदली गईं: ${parts.join(', ') || 'सफल'}`;
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;

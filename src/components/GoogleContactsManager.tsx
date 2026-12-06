@@ -74,9 +74,10 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
 
   useEffect(() => {
     const unsub = subscribeToAuth((token) => {
-      setIsAuthenticated(Boolean(token));
+      const hasToken = Boolean(token);
+      setIsAuthenticated(hasToken);
+      loadContacts();
     });
-    loadContacts();
     return () => unsub();
   }, []);
 
@@ -232,9 +233,9 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
           {!isAuthenticated && (
             <button
               onClick={handleSignIn}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 text-slate-950 font-bold text-xs shadow-md transition-all active:scale-95"
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 text-slate-950 font-bold text-xs shadow-md transition-all active:scale-95 cursor-pointer"
             >
-              Sign in with Google
+              Connect Google Workspace
             </button>
           )}
 
@@ -250,6 +251,28 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
 
       {/* Main Content */}
       <div className="flex-1 max-w-6xl w-full mx-auto p-4 space-y-4">
+        {!isAuthenticated && (
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-950/60 via-[#111522] to-cyan-950/50 border border-cyan-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">
+                <Users className="w-5 h-5 text-cyan-400" />
+              </div>
+              <div>
+                <h3 className="text-xs sm:text-sm font-bold text-white">Connect Google Workspace</h3>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  अपने लाइव Google संपर्कों को सिंक करने के लिए एक बार कनेक्ट करें — यही कनेक्शन Gmail, Calendar, Docs, Drive, Slides, Forms, Tasks और Classroom को भी अनलॉक करता है।
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleSignIn}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-400 hover:to-cyan-400 text-slate-950 font-bold text-xs shadow-lg whitespace-nowrap cursor-pointer active:scale-95 transition-all"
+            >
+              Connect Google Workspace
+            </button>
+          </div>
+        )}
+
         {/* Search & Filter Bar */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="relative flex-1 w-full bg-[#111318] border border-[#262935] focus-within:border-cyan-500/60 rounded-2xl px-3 py-2 flex items-center transition-colors">

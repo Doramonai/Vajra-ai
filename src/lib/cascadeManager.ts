@@ -11,6 +11,9 @@
 import {
   isImageGenerationIntent as detectTextToImageIntent,
   isAnimation3DIntent,
+  is3DGraphOrSurfaceIntent,
+  isGraphOrChartIntent,
+  isInteractiveCalculatorToolIntent,
   isAppBuildIntent,
   isCalculationIntent,
   isLiveDataSearchIntent,
@@ -18,6 +21,9 @@ import {
 
 export {
   isAnimation3DIntent,
+  is3DGraphOrSurfaceIntent,
+  isGraphOrChartIntent,
+  isInteractiveCalculatorToolIntent,
   isAppBuildIntent,
   isCalculationIntent,
   isLiveDataSearchIntent,
@@ -28,6 +34,7 @@ export type CascadeIntentType =
   | 'IMAGE_GENERATION'
   | 'IMAGE_ANALYSIS'
   | 'ANIMATION_3D'
+  | 'GRAPH_CHART'
   | 'APP_BUILD'
   | 'CALCULATION'
   | 'LIVE_DATA_SEARCH'
@@ -150,10 +157,47 @@ export async function routeAutoHybridCascadeAsync(
           };
         }
         if (data?.intent === 'ANIMATION_3D') {
+          // Guard: never let 2D chart/function graph or pure math calculation misroute into 3D scene
+          if (isGraphOrChartIntent(text) && !isAnimation3DIntent(text)) {
+            return {
+              intent: 'GRAPH_CHART',
+              targetEndpoint: '/api/chat',
+              recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+              confidence: Math.max(confidence, 0.94),
+              reason: '2D chart / mathematical graph plot disambiguated from 3D scene.',
+            };
+          }
+          if (isCalculationIntent(text) && !isAnimation3DIntent(text)) {
+            return {
+              intent: 'CALCULATION',
+              targetEndpoint: '/api/chat',
+              recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+              confidence: Math.max(confidence, 0.94),
+              reason: 'Calculation query disambiguated from 3D scene.',
+            };
+          }
           return {
             intent: 'ANIMATION_3D',
             targetEndpoint: '/api/chat',
             recommendedModel: selectedModel === 'auto' ? 'poolside/laguna-xs-2.1' : selectedModel,
+            confidence,
+            reason,
+          };
+        }
+        if (data?.intent === 'GRAPH_CHART') {
+          if (is3DGraphOrSurfaceIntent(text)) {
+            return {
+              intent: 'ANIMATION_3D',
+              targetEndpoint: '/api/chat',
+              recommendedModel: selectedModel === 'auto' ? 'poolside/laguna-xs-2.1' : selectedModel,
+              confidence: Math.max(confidence, 0.95),
+              reason: 'Explicit 3D surface plot routed to Three.js r170 3D Graphing Engine.',
+            };
+          }
+          return {
+            intent: 'GRAPH_CHART',
+            targetEndpoint: '/api/chat',
+            recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
             confidence,
             reason,
           };
@@ -168,6 +212,15 @@ export async function routeAutoHybridCascadeAsync(
           };
         }
         if (data?.intent === 'CALCULATION') {
+          if (isGraphOrChartIntent(text)) {
+            return {
+              intent: 'GRAPH_CHART',
+              targetEndpoint: '/api/chat',
+              recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+              confidence: Math.max(confidence, 0.94),
+              reason: 'Graph/plot request routed to 2D Chart/Graphing Pipeline.',
+            };
+          }
           return {
             intent: 'CALCULATION',
             targetEndpoint: '/api/chat',
@@ -245,14 +298,25 @@ export function routeAutoHybridCascade(
     };
   }
 
-  // 3. 3D ANIMATION / GAME ENGINE RENDERING INTENT (checked BEFORE Image Generation so "3D animation" never turns into static PNG)
+  // 3. 3D ANIMATION / GAME ENGINE / 3D SURFACE PLOT INTENT (checked BEFORE Image Generation so "3D animation" never turns into static PNG)
   if (isAnimation3DIntent(text)) {
     return {
       intent: 'ANIMATION_3D',
       targetEndpoint: '/api/chat',
       recommendedModel: selectedModel === 'auto' ? 'poolside/laguna-xs-2.1' : selectedModel,
       confidence: 0.96,
-      reason: '3D Animation / PBR WebGL simulation intent -> Route to Three.js r170 4K PBR Game-Engine Directive.',
+      reason: '3D Animation / PBR WebGL simulation / 3D surface plot intent -> Route to Three.js r170 4K PBR Engine.',
+    };
+  }
+
+  // 3b. 2D GRAPH / DATA CHART / FUNCTION PLOTTER INTENT (cleanly separated from 3D scenes & pure arithmetic)
+  if (isGraphOrChartIntent(text)) {
+    return {
+      intent: 'GRAPH_CHART',
+      targetEndpoint: '/api/chat',
+      recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+      confidence: 0.95,
+      reason: '2D Chart / Mathematical Function Graph request -> Route to Chart.js & 2D Cartesian Plotter Pipeline.',
     };
   }
 

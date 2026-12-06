@@ -1533,8 +1533,11 @@ export class LiteLLMSmartRouter {
       isMediaCompatibleSelection
     ) {
       const primaryTel = this.telemetryMap.get(requestedPrimary);
+      if (primaryTel && primaryTel.circuitState === 'OPEN' && now > primaryTel.cooldownUntil) {
+        primaryTel.circuitState = 'HALF_OPEN';
+      }
       const isHealthy =
-        !primaryTel || (primaryTel.circuitState !== 'OPEN' && now > primaryTel.cooldownUntil);
+        !primaryTel || primaryTel.circuitState !== 'OPEN' || now > primaryTel.cooldownUntil;
       if (isHealthy) {
         return [requestedPrimary, ...sortedMediaAvailable.filter((m) => m !== requestedPrimary)];
       }

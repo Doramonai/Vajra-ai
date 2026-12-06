@@ -40,6 +40,7 @@ import {
   Palette,
   FolderOpen,
   Youtube,
+  Sun,
 } from 'lucide-react';
 
 interface SidebarDrawerProps {
@@ -61,6 +62,7 @@ interface SidebarDrawerProps {
   onOpenBridgePanel?: () => void;
   onOpenGeoWeather?: () => void;
   onOpenYouTubeLab?: () => void;
+  onOpenBriefing?: () => void;
   primaryModel?: string;
   onModelChange?: (model: string) => void;
   searchGrounding?: boolean;
@@ -92,6 +94,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenBridgePanel,
   onOpenGeoWeather,
   onOpenYouTubeLab,
+  onOpenBriefing,
   primaryModel = 'auto',
   onModelChange,
   searchGrounding = false,
@@ -809,6 +812,25 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   <span>नींव मॉडल स्टूडियो (Studio)</span>
                 </button>
 
+                {onOpenBriefing && (
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenBriefing();
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-amber-950/30 hover:text-amber-200 cursor-pointer"
+                    title="Daily Executive Briefing — सुबह की रिपोर्ट और ऑडियो सारांश"
+                  >
+                    <div className="flex items-center gap-3">
+                      <Sun className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                      <span>Daily Executive Briefing</span>
+                    </div>
+                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-500/30">
+                      DAILY
+                    </span>
+                  </button>
+                )}
+
                 {onOpenYouTubeLab && (
                   <button
                     onClick={() => {
@@ -816,10 +838,11 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       onOpenYouTubeLab();
                     }}
                     className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-rose-950/30 hover:text-rose-200 cursor-pointer"
+                    title="YouTube Lab — Search, Play, Transcript & Summarize Videos"
                   >
                     <div className="flex items-center gap-3">
                       <Youtube className="w-4 h-4 text-rose-400 flex-shrink-0" />
-                      <span>🎬 YouTube Lab</span>
+                      <span>YouTube Lab</span>
                     </div>
                   </button>
                 )}

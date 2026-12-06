@@ -197,7 +197,10 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
 
     try {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token) {
+        setIsAuthenticated(false);
+        return;
+      }
 
       const detail = await getGmailMessageDetails(msg.id, token);
       setSelectedMessage(detail);
@@ -270,7 +273,10 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
 
     try {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token) {
+        setIsAuthenticated(false);
+        return;
+      }
 
       await trashGmailMessage(confirmDeleteTarget.id, token);
       setMessages((prev) => prev.filter((m) => m.id !== confirmDeleteTarget.id));
@@ -408,10 +414,10 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
           ) : (
             <button
               onClick={handleSignIn}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md ${accentStyles.btn}`}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md cursor-pointer ${accentStyles.btn}`}
             >
               <Mail className="w-3.5 h-3.5" />
-              <span>Google Sign-In</span>
+              <span>Connect Google Workspace</span>
             </button>
           )}
         </div>
@@ -449,17 +455,17 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             <Mail className="w-8 h-8" />
           </div>
           <h2 className="text-xl font-display font-bold text-white mb-2">
-            Gmail Workspace कनेक्ट करें
+            Connect Google Workspace
           </h2>
           <p className="text-xs text-slate-400 mb-6 leading-relaxed">
-            अपने Gmail खाते के इनबॉक्स संदेश देखें, खोजें और सुरक्षित रूप से AI की सहायता से नए ईमेल लिखें और भेजें।
+            एक बार Google Workspace कनेक्ट करें और Gmail, Calendar, Drive, Docs, Slides, Forms, Tasks, Contacts व Classroom सभी को एक साथ अनलॉक करें।
           </p>
           <button
             onClick={handleSignIn}
             className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-xl cursor-pointer ${accentStyles.btn}`}
           >
             <Mail className="w-4 h-4" />
-            <span>Google से साइन इन करें (Connect Gmail)</span>
+            <span>Connect Google Workspace</span>
           </button>
         </div>
       ) : (

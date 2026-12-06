@@ -265,6 +265,11 @@ export async function createGoogleForm(
       body: JSON.stringify({ requests }),
     });
 
+    if (batchRes.status === 401) {
+      setInMemoryAccessToken(null);
+      throw new Error('Google Forms सत्र समाप्त हो गया है। कृपया पुनः साइन इन करें।');
+    }
+
     if (!batchRes.ok) {
       const batchErr = await batchRes.text();
       console.warn('Batch update notice for form:', batchErr);

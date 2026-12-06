@@ -249,7 +249,10 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
     setErrorMsg(null);
     try {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token) {
+        setIsAuthenticated(false);
+        return;
+      }
       const list = await listSlidesPresentations(token);
       setPresentations(list);
     } catch (err: any) {
@@ -385,7 +388,10 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
     setErrorMsg(null);
     try {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token) {
+        setIsAuthenticated(false);
+        return;
+      }
 
       await deletePresentation(deleteTarget.id, token);
       setSuccessMsg(`प्रेजेंटेशन "${deleteTarget.name}" हटा दी गई है।`);
@@ -484,9 +490,9 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               <Presentation className="w-7 h-7" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="text-base font-bold text-white">Google Slides एक्सेस सक्षम करें</h2>
+              <h2 className="text-base font-bold text-white">Connect Google Workspace</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                प्रेजेंटेशन बनाने, स्लाइड टेम्पलेट्स लागू करने और सीधे Google Drive से सिंक करने के लिए अपने Google खाते से साइन इन करें।
+                एक बार Google Workspace कनेक्ट करें — Google Slides के साथ Gmail, Calendar, Docs, Drive, Forms, Tasks, Contacts और Classroom सभी एक साथ अनलॉक हो जाते हैं।
               </p>
             </div>
             <button
@@ -494,7 +500,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               disabled={isLoading}
               className={`px-6 py-3 rounded-2xl ${accentStyles.btn} text-xs font-bold flex items-center justify-center gap-2.5 mx-auto shadow-lg cursor-pointer transition-all active:scale-95 disabled:opacity-60`}
             >
-              <span>{isLoading ? 'प्रमाणीकरण जारी...' : 'Sign in with Google'}</span>
+              <span>{isLoading ? 'प्रमाणीकरण जारी...' : 'Connect Google Workspace'}</span>
             </button>
           </div>
         )}

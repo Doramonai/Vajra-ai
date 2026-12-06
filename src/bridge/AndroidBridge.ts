@@ -72,6 +72,7 @@ class AndroidBridgeManager {
   };
 
   private activeCameraStream: MediaStream | null = null;
+  private activeTorchStream: MediaStream | null = null;
   private listeners = new Set<(state: AndroidDeviceState) => void>();
 
   constructor() {
@@ -130,8 +131,29 @@ class AndroidBridgeManager {
         };
 
       case 'TOGGLE_FLASHLIGHT': {
-        const target = cmd.payload?.state !== undefined ? Boolean(cmd.payload.state) : !this.state.flashlightOn;
+        const rawAction = String(cmd.payload?.action || '').trim().toLowerCase();
+        const target =
+          cmd.payload?.state !== undefined
+            ? Boolean(cmd.payload.state)
+            : rawAction === 'on' || rawAction === 'enable'
+            ? true
+            : rawAction === 'off' || rawAction === 'disable'
+            ? false
+            : !this.state.flashlightOn;
         this.state.flashlightOn = target;
+
+        const stopTorchStream = async () => {
+          if (!this.activeTorchStream) return;
+          try {
+            const tr = this.activeTorchStream.getVideoTracks()[0];
+            const caps = (tr as any)?.getCapabilities?.();
+            if (tr && caps && caps.torch) {
+              await (tr as any).applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+            }
+            this.activeTorchStream.getTracks().forEach((t) => t.stop());
+          } catch {}
+          this.activeTorchStream = null;
+        };
 
         // Apply torch directly to active camera stream if present
         if (this.activeCameraStream) {
@@ -146,21 +168,38 @@ class AndroidBridgeManager {
               console.warn('[AndroidBridge] Active stream torch apply note:', e);
             }
           }
+        } else if (!target) {
+          await stopTorchStream();
         } else if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
           try {
-            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-            const track = stream.getVideoTracks()[0];
-            const caps = (track as any).getCapabilities?.();
-            if (caps && caps.torch) {
-              await (track as any).applyConstraints({ advanced: [{ torch: target }] });
+            if (!this.activeTorchStream || this.activeTorchStream.getVideoTracks().every((t) => t.readyState !== 'live')) {
+              this.activeTorchStream = await navigator.mediaDevices
+                .getUserMedia({ video: { facingMode: 'environment' } })
+                .catch(() => null);
             }
-            if (!target) {
-              stream.getTracks().forEach((t) => t.stop());
+            if (this.activeTorchStream) {
+              const track = this.activeTorchStream.getVideoTracks()[0];
+              const caps = (track as any)?.getCapabilities?.();
+              if (track && caps && caps.torch) {
+                await (track as any).applyConstraints({ advanced: [{ torch: true }] });
+              } else {
+                await stopTorchStream();
+              }
             }
           } catch (e) {
             console.warn('[AndroidBridge] Flashlight hardware constraint note:', e);
+            await stopTorchStream();
           }
         }
+
+        // Sync with persistent hardware store for UI widgets
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem('tatva_device_hardware_state');
+            const parsed = raw ? JSON.parse(raw) : {};
+            localStorage.setItem('tatva_device_hardware_state', JSON.stringify({ ...parsed, flashlight: target }));
+          }
+        } catch {}
 
         this.notifyListeners();
         return { success: true, message: `Flashlight set to ${target ? 'ON' : 'OFF'}`, data: target };
@@ -169,6 +208,13 @@ class AndroidBridgeManager {
       case 'SET_BRIGHTNESS': {
         const level = Math.max(0, Math.min(100, Number(cmd.payload?.level ?? 80)));
         this.state.brightness = level;
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem('tatva_device_hardware_state');
+            const parsed = raw ? JSON.parse(raw) : {};
+            localStorage.setItem('tatva_device_hardware_state', JSON.stringify({ ...parsed, brightness: level }));
+          }
+        } catch {}
         this.notifyListeners();
         return { success: true, message: `Screen brightness set to ${level}%`, data: level };
       }
@@ -176,6 +222,13 @@ class AndroidBridgeManager {
       case 'SET_VOLUME': {
         const vol = Math.max(0, Math.min(100, Number(cmd.payload?.volume ?? 75)));
         this.state.volume = vol;
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem('tatva_device_hardware_state');
+            const parsed = raw ? JSON.parse(raw) : {};
+            localStorage.setItem('tatva_device_hardware_state', JSON.stringify({ ...parsed, volume: vol }));
+          }
+        } catch {}
         this.notifyListeners();
         return { success: true, message: `Device volume set to ${vol}%`, data: vol };
       }
@@ -264,24 +317,16 @@ class AndroidBridgeManager {
       }
 
       case 'SET_ALARM': {
-        const time = cmd.payload?.time || '07:00';
-        const label = cmd.payload?.label || 'Tattva AI Alarm';
-        const newAlarm = {
-          id: `alarm-${Date.now()}`,
-          time,
-          label,
+        const { upsertDeviceAlarm } = await import('../lib/androidBridge.ts');
+        const { alarm } = upsertDeviceAlarm({
+          time: cmd.payload?.time || '07:00',
+          label: cmd.payload?.label || 'Tattva AI Alarm',
           enabled: true,
-          days: ['सोम', 'मंगल', 'बुध', 'गुरु', 'शुक्र', 'शनि', 'रवि'],
-        };
-        try {
-          const raw = localStorage.getItem('tattva_device_alarms');
-          const list = raw ? JSON.parse(raw) : [];
-          list.push(newAlarm);
-          localStorage.setItem('tattva_device_alarms', JSON.stringify(list));
-          window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: list }));
+        });
+        if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('tattva:open_phone_controls'));
-        } catch {}
-        return { success: true, message: `अलार्म ${time} (${label}) पर सफलतापूर्वक सेट कर दिया गया है।`, data: newAlarm };
+        }
+        return { success: true, message: `अलार्म ${alarm.time} (${alarm.label}) पर सफलतापूर्वक सेट कर दिया गया है।`, data: alarm };
       }
 
       case 'GET_ALARMS': {

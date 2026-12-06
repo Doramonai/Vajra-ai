@@ -117,6 +117,8 @@ export interface SelfHealingStatus {
 
 export interface DecompositionResult {
   summary: string;
+  mode?: AgentMode;
+  sources?: GroundingSource[];
   primaryModel?: string;
   secondaryModels?: SecondaryModelPerspective[];
   atomicTasks: AtomicTask[];

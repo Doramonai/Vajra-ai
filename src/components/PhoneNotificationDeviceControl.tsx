@@ -50,6 +50,7 @@ import {
   startBatteryBackgroundListener,
   simulateBatteryLevel,
   executeAndroidBridgeIntent,
+  playGentleAlarmChime,
 } from '../lib/androidBridge';
 import { ThemeAccent } from '../types';
 
@@ -121,6 +122,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
             };
             const currentNotifs = getStoredNotifications();
             saveNotifications([finishedNotif, ...currentNotifs]);
+            playGentleAlarmChime();
             return 0;
           }
           return prev - 1;
@@ -132,7 +134,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
     };
   }, [isTimerRunning, timerRemaining]);
 
-  // Start Battery Background Listener & Subscribe to Bridge updates
+  // Start Battery & Alarm Background Listeners + Subscribe to Bridge updates
   useEffect(() => {
     startBatteryBackgroundListener();
 
@@ -143,12 +145,20 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
       if (type === 'hardware') setHardware(data);
       if (type === 'alarms') setAlarms(data);
       if (type === 'notifications') setNotifications(data);
-      if (type === 'low_battery_alert') {
+      if (type === 'low_battery_alert' || type === 'alarm_triggered') {
         setNotifications(getStoredNotifications());
       }
     });
 
-    return () => unsubscribe();
+    const handleWindowAlarmSync = () => {
+      setAlarms(getStoredAlarms());
+    };
+    window.addEventListener('tattva:update_alarms', handleWindowAlarmSync);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('tattva:update_alarms', handleWindowAlarmSync);
+    };
   }, []);
 
   // Quick Hardware Toggle Handlers
