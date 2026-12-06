@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="hi" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <script>
+      (function() {
+        // 1. Intercept Vite HMR WebSocket so it cleanly satisfies Vite dev client without connection errors
+        var OrigWebSocket = window.WebSocket;
+        if (OrigWebSocket) {
+          window.WebSocket = function(url, protocols) {
+            // Never intercept actual app WebSockets like /live-ws, /transcribe-ws, and /api/live-vision
+            if (
+              typeof url === 'string' &&
+              (url.indexOf('live-ws') !== -1 ||
+                url.indexOf('transcribe-ws') !== -1 ||
+                url.indexOf('live-vision') !== -1)
+            ) {
+              return new OrigWebSocket(url, protocols);
+            }
+            var isHmr = false;
+            if (protocols === 'vite-hmr' || (Array.isArray(protocols) && protocols.indexOf('vite-hmr') !== -1)) {
+              isHmr = true;
+            } else if (typeof url === 'string' && (url.indexOf('token=') !== -1 || url.indexOf('vite') !== -1)) {
+              isHmr = true;
+            }
+            if (isHmr) {
+              var listeners = {};
+              var mockWs = {
+                readyState: 1, // OPEN
+                OPEN: 1,
+                CLOSED: 3,
+                CLOSING: 2,
+                CONNECTING: 0,
+                addEventListener: function(event, handler) {
+                  if (!listeners[event]) listeners[event] = [];
+                  listeners[event].push(handler);
+                  if (event === 'open') {
+                    setTimeout(function() {
+                      try { handler({ type: 'open' }); } catch (e) {}
+                    }, 0);
+                  }
+                },
+                removeEventListener: function(event, handler) {
+                  if (listeners[event]) {
+                    listeners[event] = listeners[event].filter(function(h) { return h !== handler; });
+                  }
+                },
+                dispatchEvent: function(evt) {
+                  var list = listeners[evt.type] || [];
+                  for (var i = 0; i < list.length; i++) {
+                    try { list[i](evt); } catch (e) {}
+                  }
+                  return true;
+                },
+                send: function() {},
+                close: function() {}
+              };
+              return mockWs;
+            }
+            return new OrigWebSocket(url, protocols);
+          };
+          window.WebSocket.prototype = OrigWebSocket.prototype;
+          window.WebSocket.OPEN = OrigWebSocket.OPEN;
+          window.WebSocket.CLOSED = OrigWebSocket.CLOSED;
+          window.WebSocket.CLOSING = OrigWebSocket.CLOSING;
+          window.WebSocket.CONNECTING = OrigWebSocket.CONNECTING;
+        }
+
+        // 2. Intercept console.error for benign Vite dev HMR notices in AI Studio sandbox
+        var origConsoleError = console.error;
+        console.error = function() {
+          var str = '';
+          for (var i = 0; i < arguments.length; i++) {
+            var a = arguments[i];
+            str += ' ' + (a && a.message ? a.message : (a && a.stack ? a.stack : String(a)));
+          }
+          if (str.indexOf('WebSocket') !== -1 && (str.indexOf('[vite]') !== -1 || str.indexOf('closed without opened') !== -1 || str.indexOf('failed to connect') !== -1)) {
+            return;
+          }
+          return origConsoleError.apply(console, arguments);
+        };
+
+        // 3. Catch window unhandled rejections / error events for WebSocket disconnects
+        window.addEventListener('error', function(event) {
+          var msg = event && event.message ? String(event.message) : '';
+          if (msg.indexOf('WebSocket') !== -1 || msg.indexOf('closed without opened') !== -1) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function(event) {
+          var reason = event && event.reason ? String(event.reason.message || event.reason) : '';
+          if (reason.indexOf('WebSocket') !== -1 || reason.indexOf('closed without opened') !== -1) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        }, true);
+      })();
+    </script>
+    <title>तत्व AI - आपका पर्सनल AI साथी | Mitra Personal AI</title>
+    <meta name="description" content="सोचने, समझने और बनाने में मदद। Text, vision और files के लिए personal AI companion. Powered by Google Gemini." />
+    
+    <!-- Theme & Android / PWA Meta -->
+    <meta name="theme-color" content="#08090C" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="तत्व AI" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <!-- Open Graph -->
+    <meta property="og:title" content="तत्व AI - आपका पर्सनल AI साथी" />
+    <meta property="og:description" content="सोचने, समझने और बनाने में मदद। Hindi, Hinglish या English में।" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- Google Fonts: Inter & Outfit with Devanagari support -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  </head>
+  <body class="bg-[#08090C] text-slate-100 antialiased selection:bg-violet-600/30 selection:text-violet-200 min-h-screen overflow-x-clip">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,348 @@
+export const PRIMARY_LIVE_MODEL = 'gemini-3.8-live';
+export const FALLBACK_LIVE_MODEL = 'gemini-3.8-live-extended-thinking';
+export const BACKUP_LIVE_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
+export const LIVE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe-live';
+
+export const ALLOWED_LIVE_VOICES = [
+  'Kore',
+  'Puck',
+  'Charon',
+  'Fenrir',
+  'Aoede',
+  'Zephyr',
+  'Leda',
+  'Orus',
+  'Callirrhoe',
+  'Autonoe',
+  'Enceladus',
+  'Iapetus',
+  'Umbriel',
+  'Algieba',
+  'Despina',
+  'Erinome',
+  'Algenib',
+  'Rasalgethi',
+  'Laomedeia',
+  'Achernar',
+  'Alnilam',
+  'Schedar',
+  'Gacrux',
+  'Pulcherrima',
+  'Achird',
+  'Zubenelgenubi',
+  'Vindemiatrix',
+  'Sadachbia',
+  'Sadaltager',
+  'Sulafat',
+] as const;
+
+export type AllowedLiveVoice = (typeof ALLOWED_LIVE_VOICES)[number];
+
+const VOICE_CANONICAL_MAP = new Map<string, AllowedLiveVoice>(
+  ALLOWED_LIVE_VOICES.map((v) => [v.toLowerCase(), v])
+);
+
+export const MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const MAX_AUDIO_BASE64_CHARS = 512_000;
+export const MAX_VIDEO_BASE64_CHARS = 1_500_000;
+export const MAX_TEXT_CHARS = 16_000;
+export const MAX_SYSTEM_INSTRUCTION_CHARS = 32_000;
+
+const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export type ValidatedLiveWsMessage =
+  | { type: 'ping' }
+  | { type: 'audioStreamEnd' }
+  | {
+      type: 'start';
+      mode: 'voice' | 'transcribe';
+      model: string;
+      fallbackModel: string;
+      voice: AllowedLiveVoice;
+      systemInstruction?: string;
+      resumeHandle?: string;
+      customGeminiKey?: string;
+      languageCodes?: string[];
+      modelCoercedFrom?: string;
+    }
+  | {
+      type: 'audio';
+      data: string;
+      mimeType: string;
+      approxBytes: number;
+    }
+  | {
+      type: 'video';
+      data: string;
+      mimeType: string;
+      approxBytes: number;
+    }
+  | {
+      type: 'text';
+      text: string;
+    };
+
+export type LiveWsValidationResult =
+  | { ok: true; message: ValidatedLiveWsMessage }
+  | { ok: false; reason: string };
+
+export function normalizeLiveVoice(voice: unknown): AllowedLiveVoice {
+  if (typeof voice === 'string') {
+    const match = VOICE_CANONICAL_MAP.get(voice.trim().toLowerCase());
+    if (match) return match;
+  }
+  return 'Kore';
+}
+
+export function normalizeLiveModel(
+  model: unknown,
+  mode: 'voice' | 'transcribe' = 'voice'
+): {
+  model: string;
+  coercedFrom?: string;
+} {
+  if (mode === 'transcribe') {
+    return { model: LIVE_TRANSCRIBE_MODEL };
+  }
+  if (typeof model !== 'string' || !model.trim()) {
+    return { model: PRIMARY_LIVE_MODEL };
+  }
+  const trimmed = model.trim();
+  if (trimmed === BACKUP_LIVE_MODEL) {
+    return { model: BACKUP_LIVE_MODEL };
+  }
+  // gemini-4-hydrogen is a standard generateContent model and does not expose BidiGenerateContent Live WS
+  if (
+    trimmed === 'gemini-4-hydrogen' ||
+    (!trimmed.includes('live') && !trimmed.includes('native-audio') && !trimmed.includes('transcribe-live'))
+  ) {
+    return { model: PRIMARY_LIVE_MODEL, coercedFrom: trimmed };
+  }
+  return { model: trimmed };
+}
+
+export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, reason: 'Message must be a JSON object.' };
+  }
+
+  const msg = raw as Record<string, unknown>;
+  const type = msg.type;
+
+  if (type === 'ping') {
+    return { ok: true, message: { type: 'ping' } };
+  }
+
+  if (type === 'audioStreamEnd') {
+    return { ok: true, message: { type: 'audioStreamEnd' } };
+  }
+
+  if (type === 'start') {
+    const mode: 'voice' | 'transcribe' =
+      msg.mode === 'transcribe' || msg.model === LIVE_TRANSCRIBE_MODEL ? 'transcribe' : 'voice';
+    const normalizedModel = normalizeLiveModel(msg.model, mode);
+    const fallbackModel =
+      typeof msg.fallbackModel === 'string' && msg.fallbackModel.trim()
+        ? msg.fallbackModel.trim()
+        : FALLBACK_LIVE_MODEL;
+    const voice = normalizeLiveVoice(msg.voice);
+    const systemInstruction =
+      typeof msg.systemInstruction === 'string'
+        ? msg.systemInstruction.slice(0, MAX_SYSTEM_INSTRUCTION_CHARS)
+        : undefined;
+    const resumeHandle =
+      typeof msg.resumeHandle === 'string' && msg.resumeHandle.trim().length > 0
+        ? msg.resumeHandle.trim().slice(0, 2048)
+        : undefined;
+    const customGeminiKey =
+      typeof msg.customGeminiKey === 'string' && msg.customGeminiKey.trim().length > 5
+        ? msg.customGeminiKey.trim()
+        : undefined;
+    const languageCodes = Array.isArray(msg.languageCodes)
+      ? msg.languageCodes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 8)
+      : undefined;
+
+    return {
+      ok: true,
+      message: {
+        type: 'start',
+        mode,
+        model: normalizedModel.model,
+        fallbackModel,
+        voice,
+        systemInstruction,
+        resumeHandle,
+        customGeminiKey,
+        languageCodes,
+        modelCoercedFrom: normalizedModel.coercedFrom,
+      },
+    };
+  }
+
+  if (type === 'audio') {
+    if (typeof msg.data !== 'string' || msg.data.length === 0) {
+      return { ok: false, reason: 'Audio payload must be a non-empty base64 string.' };
+    }
+    const cleanData = msg.data.trim();
+    if (cleanData.length > MAX_AUDIO_BASE64_CHARS) {
+      return { ok: false, reason: 'Audio chunk exceeds maximum allowed size.' };
+    }
+    if (!BASE64_REGEX.test(cleanData)) {
+      return { ok: false, reason: 'Audio payload contains invalid base64 characters.' };
+    }
+    const mimeType =
+      typeof msg.mimeType === 'string' && msg.mimeType.trim().startsWith('audio/')
+        ? msg.mimeType.trim()
+        : 'audio/pcm;rate=16000';
+
+    const padding = cleanData.endsWith('==') ? 2 : cleanData.endsWith('=') ? 1 : 0;
+    const approxBytes = Math.max(0, Math.floor((cleanData.length * 3) / 4) - padding);
+    if (approxBytes === 0) {
+      return { ok: false, reason: 'Decoded audio chunk is empty.' };
+    }
+
+    return {
+      ok: true,
+      message: {
+        type: 'audio',
+        data: cleanData,
+        mimeType,
+        approxBytes,
+      },
+    };
+  }
+
+  // Support standard Gemini Live realtimeInput.mediaChunks and realtimeInput.video wire formats
+  if (
+    msg.realtimeInput &&
+    typeof msg.realtimeInput === 'object' &&
+    !Array.isArray(msg.realtimeInput)
+  ) {
+    const rt = msg.realtimeInput as Record<string, unknown>;
+    const chunk =
+      Array.isArray(rt.mediaChunks) && rt.mediaChunks.length > 0
+        ? (rt.mediaChunks[0] as Record<string, unknown> | undefined)
+        : rt.video && typeof rt.video === 'object' && !Array.isArray(rt.video)
+          ? (rt.video as Record<string, unknown>)
+          : undefined;
+
+    if (chunk) {
+      if (typeof chunk.data !== 'string' || chunk.data.length === 0) {
+        return { ok: false, reason: 'realtimeInput video chunk data must be a non-empty base64 string.' };
+      }
+      const cleanData = chunk.data.trim();
+      if (cleanData.length > MAX_VIDEO_BASE64_CHARS) {
+        return { ok: false, reason: 'Video frame exceeds maximum allowed size.' };
+      }
+      if (!BASE64_REGEX.test(cleanData)) {
+        return { ok: false, reason: 'Video payload contains invalid base64 characters.' };
+      }
+      const mimeType =
+        typeof chunk.mimeType === 'string' && chunk.mimeType.trim().startsWith('image/')
+          ? chunk.mimeType.trim()
+          : 'image/jpeg';
+
+      const padding = cleanData.endsWith('==') ? 2 : cleanData.endsWith('=') ? 1 : 0;
+      const approxBytes = Math.max(0, Math.floor((cleanData.length * 3) / 4) - padding);
+
+      return {
+        ok: true,
+        message: {
+          type: 'video',
+          data: cleanData,
+          mimeType,
+          approxBytes,
+        },
+      };
+    }
+  }
+
+  if (type === 'video') {
+    if (typeof msg.data !== 'string' || msg.data.length === 0) {
+      return { ok: false, reason: 'Video frame must be a non-empty base64 string.' };
+    }
+    const cleanData = msg.data.trim();
+    if (cleanData.length > MAX_VIDEO_BASE64_CHARS) {
+      return { ok: false, reason: 'Video frame exceeds maximum allowed size.' };
+    }
+    if (!BASE64_REGEX.test(cleanData)) {
+      return { ok: false, reason: 'Video payload contains invalid base64 characters.' };
+    }
+    const mimeType =
+      typeof msg.mimeType === 'string' && msg.mimeType.trim().startsWith('image/')
+        ? msg.mimeType.trim()
+        : 'image/jpeg';
+
+    const padding = cleanData.endsWith('==') ? 2 : cleanData.endsWith('=') ? 1 : 0;
+    const approxBytes = Math.max(0, Math.floor((cleanData.length * 3) / 4) - padding);
+
+    return {
+      ok: true,
+      message: {
+        type: 'video',
+        data: cleanData,
+        mimeType,
+        approxBytes,
+      },
+    };
+  }
+
+  if (type === 'text') {
+    if (typeof msg.text !== 'string' || !msg.text.trim()) {
+      return { ok: false, reason: 'Text message must be a non-empty string.' };
+    }
+    return {
+      ok: true,
+      message: {
+        type: 'text',
+        text: msg.text.trim().slice(0, MAX_TEXT_CHARS),
+      },
+    };
+  }
+
+  return { ok: false, reason: `Unsupported message type: ${String(type)}` };
+}
+
+/**
+ * Safely merges streaming ASR / transcription deltas without dropping word-boundary spaces
+ * or inserting artificial spaces before punctuation or Devanagari vowel matras.
+ */
+export function mergeLiveTranscriptChunk(prevText: string, rawText: string): string {
+  if (!rawText) return prevText;
+  const normalizedRaw = rawText.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ');
+  const trimmedNew = normalizedRaw.trim();
+  if (!trimmedNew) return prevText;
+
+  const prevNormalized = (prevText || '').replace(/ {2,}/g, ' ');
+  const prevTrimmed = prevNormalized.trimEnd();
+  if (!prevTrimmed) return trimmedNew;
+
+  // Handle cumulative transcript emissions (e.g. Web Speech interim/final buffers)
+  if (trimmedNew.toLowerCase().startsWith(prevTrimmed.toLowerCase()) && trimmedNew.length >= prevTrimmed.length) {
+    return trimmedNew;
+  }
+
+  // Prevent duplicate phrase tail echoes
+  if (prevTrimmed.endsWith(trimmedNew) && trimmedNew.length >= 4) {
+    return prevTrimmed;
+  }
+
+  const hadLeadingSpace = /^\s/.test(normalizedRaw);
+  const hadTrailingSpace = /\s$/.test(prevNormalized);
+
+  if (hadLeadingSpace || hadTrailingSpace) {
+    return `${prevTrimmed} ${trimmedNew}`.replace(/ {2,}/g, ' ').trim();
+  }
+
+  const isContinuationMarkOrPunct =
+    /^[\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962-\u0963\u0971-\u097F.,!?;:।%)\]\}’”'"]/.test(
+      trimmedNew
+    );
+  const prevEndsWithOpenerOrVirama = /[\(\[\{'"“‘/\-\u094D]$/.test(prevTrimmed);
+
+  if (isContinuationMarkOrPunct || prevEndsWithOpenerOrVirama) {
+    return `${prevTrimmed}${trimmedNew}`.replace(/ {2,}/g, ' ').trim();
+  }
+
+  return `${prevTrimmed} ${trimmedNew}`.replace(/ {2,}/g, ' ').trim();
+}

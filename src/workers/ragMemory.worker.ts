@@ -1,0 +1,47 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Mitra AI - Background Web Worker for Chroma Vector DB RAG Memory Context Retrieval
+ * Offloads long-term semantic memory queries and context summarization from the main UI thread.
+ */
+
+// Worker message listener
+self.onmessage = async (event: MessageEvent) => {
+  const { type, payload } = event.data || {};
+
+  if (type === 'FETCH_RAG_MEMORY') {
+    const { userId, prompt } = payload || {};
+    
+    try {
+      // Perform asynchronous non-blocking fetch to backend Chroma Vector DB RAG endpoint
+      const response = await fetch('/api/rag/memory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, prompt }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Chroma Vector DB RAG responded with status ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      // Send retrieved memory back to main thread
+      self.postMessage({
+        type: 'RAG_MEMORY_RESULT',
+        success: true,
+        memoryAnchorString: data.memoryAnchorString || '',
+      });
+    } catch (err: any) {
+      self.postMessage({
+        type: 'RAG_MEMORY_RESULT',
+        success: false,
+        memoryAnchorString: '',
+        error: err?.message || 'RAG retrieval failed',
+      });
+    }
+  }
+};

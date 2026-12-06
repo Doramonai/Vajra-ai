@@ -1,0 +1,139 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  User as UserIcon,
+  LogOut,
+  ShieldCheck,
+  ChevronDown,
+  Sparkles,
+  KeyRound,
+  Check,
+} from 'lucide-react';
+import { useAppAuth } from '../context/AuthContext';
+import { ThemeAccent } from '../types';
+
+interface UserProfileMenuProps {
+  onOpenAuthModal: () => void;
+  themeAccent: ThemeAccent;
+}
+
+export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
+  onOpenAuthModal,
+  themeAccent,
+}) => {
+  const { user, signOut } = useAppAuth();
+  const [isOpen, setIsOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const accentStyles = {
+    violet: {
+      badge: 'bg-violet-950/80 border-violet-500/40 text-violet-300',
+      btn: 'bg-violet-600 hover:bg-violet-500 text-white',
+    },
+    amber: {
+      badge: 'bg-orange-950/80 border-orange-500/40 text-orange-300',
+      btn: 'bg-orange-600 hover:bg-orange-500 text-white',
+    },
+    cyan: {
+      badge: 'bg-cyan-950/80 border-cyan-500/40 text-cyan-300',
+      btn: 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold',
+    },
+    emerald: {
+      badge: 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300',
+      btn: 'bg-emerald-600 hover:bg-emerald-500 text-white',
+    },
+  }[themeAccent];
+
+  if (!user) {
+    return (
+      <button
+        onClick={onOpenAuthModal}
+        className={`px-3 py-1.5 rounded-xl ${accentStyles.btn} text-xs font-semibold flex items-center gap-1.5 shadow-md transition-all active:scale-95 cursor-pointer`}
+      >
+        <UserIcon className="w-3.5 h-3.5" />
+        <span>साइन इन (Sign In)</span>
+      </button>
+    );
+  }
+
+  return (
+    <div className="relative" ref={menuRef}>
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="flex items-center gap-2 p-1 pl-1.5 pr-2 rounded-xl bg-[#151821] border border-[#262935] hover:border-slate-500 text-slate-200 transition-colors cursor-pointer"
+      >
+        {user.photoUrl ? (
+          <img
+            src={user.photoUrl}
+            alt={user.displayName || 'User'}
+            className="w-6 h-6 rounded-lg object-cover border border-[#262935]"
+          />
+        ) : (
+          <div className="w-6 h-6 rounded-lg bg-blue-950 border border-blue-500/40 text-blue-300 flex items-center justify-center text-xs font-bold">
+            {(user.displayName || user.email || 'U')[0].toUpperCase()}
+          </div>
+        )}
+        <span className="text-xs font-medium max-w-[110px] truncate hidden sm:inline">
+          {user.displayName || user.email}
+        </span>
+        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+      </button>
+
+      {isOpen && (
+        <div className="absolute right-0 mt-2 w-64 bg-[#111318] border border-[#262935] rounded-2xl shadow-2xl p-3 z-50 space-y-2.5 animate-fadeIn">
+          {/* User Details */}
+          <div className="p-2 rounded-xl bg-[#08090C] border border-[#202330] space-y-1">
+            <div className="font-bold text-xs text-white truncate">
+              {user.displayName || 'प्रमाणीकृत उपयोगकर्ता'}
+            </div>
+            <div className="text-[10px] text-slate-400 truncate font-mono">
+              {user.email || 'अज्ञात ईमेल'}
+            </div>
+            <div className="flex items-center gap-1.5 pt-1">
+              <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 font-mono">
+                <ShieldCheck className="w-2.5 h-2.5" />
+                <span>FIREBASE {user.provider.toUpperCase()}</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Quick Action: Account Info */}
+          <button
+            onClick={() => {
+              setIsOpen(false);
+              onOpenAuthModal();
+            }}
+            className="w-full p-2 rounded-xl hover:bg-[#181b24] text-left text-xs text-slate-300 flex items-center justify-between transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-3.5 h-3.5 text-blue-400" />
+              <span>खाता विवरण व सुरक्षा</span>
+            </div>
+            <span className="text-[10px] text-slate-500">देखें</span>
+          </button>
+
+          {/* Sign Out Button */}
+          <button
+            onClick={async () => {
+              setIsOpen(false);
+              await signOut();
+            }}
+            className="w-full p-2 rounded-xl hover:bg-rose-950/40 text-rose-300 hover:text-rose-200 border border-transparent hover:border-rose-500/30 text-xs flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>सुरक्षित लॉग आउट (Sign Out)</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

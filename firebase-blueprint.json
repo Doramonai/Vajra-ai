@@ -1,0 +1,42 @@
+{
+  "entities": {
+    "userProfile": {
+      "title": "User Profile",
+      "description": "User profile information synchronized upon sign in",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "maxLength": 200 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "provider": { "type": "string", "enum": ["google", "github", "email", "guest"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email"]
+    },
+    "documentDraft": {
+      "title": "Document Draft",
+      "description": "Auto-saved Google Docs and notes draft with title and content",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 500 },
+        "content": { "type": "string", "maxLength": 500000 },
+        "templateType": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["userId", "title"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "userProfile",
+      "description": "User profile collection stored by user UID"
+    },
+    "/users/{userId}/drafts/{draftId}": {
+      "schema": "documentDraft",
+      "description": "User document drafts auto-saved with debounce"
+    }
+  }
+}

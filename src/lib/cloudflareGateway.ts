@@ -1,0 +1,1008 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Cloudflare Workers AI Gateway (10,000 Neurons/Day Free-Tier Cascades)
+ * Endpoint: https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${modelId}
+ */
+
+import { resolveFluxDimensions } from './nvidiaGateway.ts';
+
+export interface CloudflareCredentials {
+  accountId: string;
+  apiToken: string;
+  source: 'custom' | 'env' | 'none';
+}
+
+export function isValidCloudflareAccountId(accountId: string): boolean {
+  return /^[a-zA-Z0-9_-]{8,64}$/.test((accountId || '').trim());
+}
+
+export function resolveCloudflareCredentials(
+  customAccountId?: string,
+  customApiToken?: string
+): CloudflareCredentials {
+  const cleanCustomAcct = typeof customAccountId === 'string' && customAccountId !== 'undefined'
+    ? customAccountId.trim()
+    : '';
+  const cleanCustomTok = typeof customApiToken === 'string' && customApiToken !== 'undefined'
+    ? customApiToken.trim()
+    : '';
+  const envAcct = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  const envTok = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
+
+  const accountId = cleanCustomAcct || envAcct;
+  const apiToken = cleanCustomTok || envTok;
+  const isCustom = Boolean(cleanCustomAcct && cleanCustomTok);
+  const isEnv = Boolean(!isCustom && envAcct && envTok);
+
+  if (!isValidCloudflareAccountId(accountId) || apiToken.length < 10) {
+    return { accountId: '', apiToken: '', source: 'none' };
+  }
+
+  return {
+    accountId,
+    apiToken,
+    source: isCustom ? 'custom' : isEnv ? 'env' : 'custom',
+  };
+}
+
+export function buildCloudflareAiUrl(accountId: string, modelId: string): string {
+  if (!isValidCloudflareAccountId(accountId)) {
+    throw new Error('Invalid Cloudflare Account ID format');
+  }
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${modelId}`;
+}
+
+export function buildCloudflareOpenAiChatUrl(accountId: string): string {
+  if (!isValidCloudflareAccountId(accountId)) {
+    throw new Error('Invalid Cloudflare Account ID format');
+  }
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
+}
+
+export function extractCloudflareErrorMessage(rawBody: string): string {
+  const trimmed = (rawBody || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed: any = JSON.parse(trimmed);
+    const cfMsg =
+      parsed?.errors?.[0]?.message ||
+      parsed?.error?.message ||
+      (typeof parsed?.error === 'string' ? parsed.error : '') ||
+      parsed?.message ||
+      '';
+    if (cfMsg) return String(cfMsg).replace(/\s+/g, ' ').trim().slice(0, 160);
+  } catch {
+    // non-JSON response body
+  }
+  return trimmed.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+export function isCloudflareQuotaError(status: number, errText: string = ''): boolean {
+  if (status !== 429) return false;
+  return /10,000 neurons|daily free allocation|used up your daily|neurons.*quota|upgrade to cloudflare/i.test(errText);
+}
+
+const cloudflareQuotaExhaustedUntil = new Map<string, number>();
+
+function getNextUtcMidnightTimestamp(): number {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 1, 0);
+}
+
+export function isCloudflareDailyQuotaExhausted(accountId: string): boolean {
+  const key = (accountId || '').trim();
+  if (!key) return false;
+  const until = cloudflareQuotaExhaustedUntil.get(key);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    cloudflareQuotaExhaustedUntil.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function markCloudflareDailyQuotaExhausted(accountId: string, cooldownMs?: number): void {
+  const key = (accountId || '').trim();
+  if (!key) return;
+  const nextMidnight = getNextUtcMidnightTimestamp();
+  const capped = cooldownMs
+    ? Date.now() + cooldownMs
+    : Math.min(nextMidnight, Date.now() + 6 * 60 * 60 * 1000);
+  cloudflareQuotaExhaustedUntil.set(key, capped);
+}
+
+export function clearCloudflareQuotaCooldown(accountId?: string): void {
+  if (accountId) {
+    cloudflareQuotaExhaustedUntil.delete(accountId.trim());
+  } else {
+    cloudflareQuotaExhaustedUntil.clear();
+  }
+}
+
+export const CLOUDFLARE_IMAGE_EDIT_MODELS = [
+  {
+    id: '@cf/black-forest-labs/flux-2-klein-9b',
+    name: 'Cloudflare FLUX.2 Klein 9B (Multi-Ref Edit)',
+    transport: 'multipart-flux2' as const,
+    timeoutMs: 28000,
+  },
+  {
+    id: '@cf/black-forest-labs/flux-2-klein-4b',
+    name: 'Cloudflare FLUX.2 Klein 4B (Fast Edit)',
+    transport: 'multipart-flux2' as const,
+    timeoutMs: 22000,
+  },
+  {
+    id: '@cf/black-forest-labs/flux-2-dev',
+    name: 'Cloudflare FLUX.2 Dev (High-Detail Edit)',
+    transport: 'multipart-flux2' as const,
+    timeoutMs: 32000,
+  },
+] as const;
+
+export const CLOUDFLARE_TEXT_TO_IMAGE_MODELS = [
+  {
+    id: '@cf/black-forest-labs/flux-2-klein-9b',
+    name: 'Cloudflare FLUX.2 Klein 9B',
+    transport: 'multipart' as const,
+    timeoutMs: 24000,
+    buildPayload: (prompt: string, aspectRatio: string) => {
+      const dims = resolveFluxDimensions(aspectRatio);
+      return { prompt, width: dims.width, height: dims.height };
+    },
+  },
+  {
+    id: '@cf/leonardo/lucid-origin',
+    name: 'Cloudflare Leonardo Lucid Origin',
+    transport: 'json' as const,
+    timeoutMs: 24000,
+    buildPayload: (prompt: string, aspectRatio: string) => {
+      const dims = resolveFluxDimensions(aspectRatio);
+      return { prompt, width: dims.width, height: dims.height, num_steps: 24, guidance: 4.5 };
+    },
+  },
+  {
+    id: '@cf/black-forest-labs/flux-2-klein-4b',
+    name: 'Cloudflare FLUX.2 Klein 4B',
+    transport: 'multipart' as const,
+    timeoutMs: 22000,
+    buildPayload: (prompt: string, aspectRatio: string) => {
+      const dims = resolveFluxDimensions(aspectRatio);
+      return { prompt, width: dims.width, height: dims.height };
+    },
+  },
+  {
+    id: '@cf/leonardo/phoenix-1.0',
+    name: 'Cloudflare Leonardo Phoenix 1.0',
+    transport: 'json' as const,
+    timeoutMs: 24000,
+    buildPayload: (prompt: string, aspectRatio: string) => {
+      const dims = resolveFluxDimensions(aspectRatio);
+      return { prompt, width: dims.width, height: dims.height, num_steps: 25, guidance: 3.5 };
+    },
+  },
+  {
+    id: '@cf/black-forest-labs/flux-1-schnell',
+    name: 'Cloudflare FLUX.1 Schnell',
+    transport: 'json' as const,
+    timeoutMs: 20000,
+    buildPayload: (prompt: string, _aspectRatio: string) => {
+      // @cf/black-forest-labs/flux-1-schnell rejects width/height properties (HTTP 400 Bad input)
+      return { prompt, steps: 4 };
+    },
+  },
+] as const;
+
+export const CLOUDFLARE_CHAT_MODELS = [
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/zai-org/glm-4.7-flash',
+  '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
+  '@cf/ibm-granite/granite-4.0-h-micro',
+  '@cf/openai/gpt-oss-20b',
+  '@cf/openai/gpt-oss-120b',
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/aisingapore/gemma-sea-lion-v4-27b-it',
+  '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@cf/qwen/qwen3.8-27b',
+  '@cf/qwen/qwen2.5-coder-32b-instruct',
+] as const;
+
+export const CLOUDFLARE_VISION_MODELS = [
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/moondream/moondream3.1-9B-A2B',
+  '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@cf/swiss-ai/apertus-v1.5-8b',
+  '@cf/qwen/qwen3.8-27b',
+] as const;
+
+export const CLOUDFLARE_EMBEDDING_MODELS = [
+  '@cf/google/embeddinggemma-2',
+  '@cf/baai/bge-m3',
+  '@cf/baai/bge-large-en-v1.5',
+  '@cf/qwen/qwen3-embedding-0.6b',
+  '@cf/google/embeddinggemma-300m',
+] as const;
+
+export const CLOUDFLARE_RERANKER_MODELS = [
+  '@cf/baai/bge-reranker-base',
+] as const;
+
+export const CLOUDFLARE_STT_MODELS = [
+  '@cf/openai/whisper-large-v3-turbo',
+  '@cf/openai/whisper',
+  '@cf/deepgram/nova-3',
+] as const;
+
+export const CLOUDFLARE_TTS_MODELS = [
+  '@cf/deepgram/aura-2-en',
+  '@cf/deepgram/aura-2-es',
+  '@cf/deepgram/aura-1',
+] as const;
+
+export const CLOUDFLARE_SECURITY_MODELS = [
+  '@cf/meta/llama-guard-3-8b',
+] as const;
+
+export function buildStrictCloudflareEditPrompt(userEditRequest: string): string {
+  return (userEditRequest || '').trim();
+}
+
+export function resolveAspectPreservedFluxDimensions(
+  sourceWidth?: number,
+  sourceHeight?: number,
+  maxDim: number = 1024
+): { width: number; height: number } | null {
+  if (!sourceWidth || !sourceHeight || sourceWidth <= 0 || sourceHeight <= 0) {
+    return null;
+  }
+  const scale = maxDim / Math.max(sourceWidth, sourceHeight);
+  const targetMax = Math.max(sourceWidth, sourceHeight) > maxDim ? scale : 1;
+  const rawW = sourceWidth * targetMax;
+  const rawH = sourceHeight * targetMax;
+  const width = Math.max(256, Math.min(maxDim, Math.round(rawW / 8) * 8));
+  const height = Math.max(256, Math.min(maxDim, Math.round(rawH / 8) * 8));
+  return { width, height };
+}
+
+async function parseCloudflareImageResponse(res: Response): Promise<string | null> {
+  const ctype = (res.headers.get('content-type') || '').toLowerCase();
+  if (ctype.startsWith('image/')) {
+    const arr = await res.arrayBuffer();
+    if (arr.byteLength > 200) {
+      const mime = ctype.split(';')[0].trim() || 'image/png';
+      return `data:${mime};base64,${Buffer.from(arr).toString('base64')}`;
+    }
+    return null;
+  }
+
+  const rawText = await res.text().catch(() => '');
+  if (!rawText) return null;
+  try {
+    const data: any = JSON.parse(rawText);
+    const b64 = data?.result?.image || data?.image || data?.result?.data?.[0]?.b64_json;
+    if (typeof b64 === 'string' && b64.length > 200) {
+      if (b64.startsWith('data:image/')) return b64;
+      const mime = b64.startsWith('/9j/') ? 'image/jpeg' : 'image/png';
+      return `data:${mime};base64,${b64}`;
+    }
+  } catch {
+    // non-json response
+  }
+  return null;
+}
+
+export async function generateCloudflareImage(
+  prompt: string,
+  creds: CloudflareCredentials,
+  aspectRatio: string = '1:1'
+): Promise<{
+  imageUrl?: string;
+  engine?: string;
+  modelId?: string;
+  error?: string;
+}> {
+  if (!creds.accountId || !creds.apiToken) {
+    return { error: 'Cloudflare Workers AI credentials not configured' };
+  }
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) {
+    return { error: 'Cloudflare daily free 10,000 neurons quota exhausted (cooldown until 00:00 UTC)' };
+  }
+
+  const finalPrompt = (prompt || '').trim();
+  const errors: string[] = [];
+
+  for (const cfModel of CLOUDFLARE_TEXT_TO_IMAGE_MODELS) {
+    try {
+      const url = buildCloudflareAiUrl(creds.accountId, cfModel.id);
+      const payload: Record<string, any> = cfModel.buildPayload(finalPrompt, aspectRatio);
+      let fetchInit: RequestInit;
+
+      if (cfModel.transport === 'multipart') {
+        const fd = new FormData();
+        fd.append('prompt', String(payload.prompt));
+        if (payload.width) fd.append('width', String(payload.width));
+        if (payload.height) fd.append('height', String(payload.height));
+        fetchInit = {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${creds.apiToken}` },
+          body: fd,
+          signal: AbortSignal.timeout(cfModel.timeoutMs),
+        };
+      } else {
+        fetchInit = {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(cfModel.timeoutMs),
+        };
+      }
+
+      let res = await fetch(url, fetchInit);
+      if (res.status === 400) {
+        const firstErrBody = await res.text().catch(() => '');
+        if (/Additional or unevaluated properties|Bad input|schema/i.test(firstErrBody)) {
+          // Retry once with minimal prompt-only payload in case optional fields are rejected
+          if (cfModel.transport === 'multipart') {
+            const minFd = new FormData();
+            minFd.append('prompt', String(payload.prompt));
+            res = await fetch(url, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${creds.apiToken}` },
+              body: minFd,
+              signal: AbortSignal.timeout(cfModel.timeoutMs),
+            });
+          } else {
+            res = await fetch(url, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${creds.apiToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ prompt: String(payload.prompt) }),
+              signal: AbortSignal.timeout(cfModel.timeoutMs),
+            });
+          }
+        } else {
+          const msg = `${cfModel.id} HTTP 400: ${extractCloudflareErrorMessage(firstErrBody) || firstErrBody.slice(0, 180)}`;
+          console.warn(`[Cloudflare Image Gen] ${msg}`);
+          errors.push(msg);
+          continue;
+        }
+      }
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        const msg = `${cfModel.id} HTTP ${res.status}: ${extractCloudflareErrorMessage(errBody) || errBody.slice(0, 180)}`;
+        console.warn(`[Cloudflare Image Gen] ${msg}`);
+        errors.push(msg);
+        if (isCloudflareQuotaError(res.status, errBody)) {
+          markCloudflareDailyQuotaExhausted(creds.accountId);
+          break;
+        }
+        continue;
+      }
+
+      const imageUrl = await parseCloudflareImageResponse(res);
+      if (imageUrl) {
+        return {
+          imageUrl,
+          engine: cfModel.name,
+          modelId: cfModel.id,
+        };
+      }
+      errors.push(`${cfModel.id} returned empty image payload`);
+    } catch (err: any) {
+      const msg = `${cfModel.id} error: ${err?.message || 'network/timeout failure'}`;
+      console.warn(`[Cloudflare Image Gen] ${msg}`);
+      errors.push(msg);
+    }
+  }
+
+  return { error: errors.join(' | ') || 'Cloudflare text-to-image failed' };
+}
+
+export async function editCloudflareImage(
+  strictEditPrompt: string,
+  sourceBase64NoPrefix: string,
+  sourceMimeType: string,
+  creds: CloudflareCredentials,
+  aspectRatio: string = '1:1',
+  qualityMode: 'normal' | 'high_detail' = 'normal',
+  options?: {
+    sourceWidth?: number;
+    sourceHeight?: number;
+    modelOverrideIds?: readonly string[];
+  }
+): Promise<{
+  imageUrl?: string;
+  engine?: string;
+  modelId?: string;
+  httpStatus?: number;
+  error?: string;
+}> {
+  if (!creds.accountId || !creds.apiToken || !sourceBase64NoPrefix) {
+    return { error: 'Missing Cloudflare credentials or source image bytes' };
+  }
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) {
+    return {
+      httpStatus: 429,
+      error: 'Cloudflare daily free 10,000 neurons quota exhausted (resets 00:00 UTC)',
+    };
+  }
+
+  const cleanBase64 = sourceBase64NoPrefix.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  const exactDims =
+    aspectRatio === 'match_input_image'
+      ? resolveAspectPreservedFluxDimensions(options?.sourceWidth, options?.sourceHeight, 1024)
+      : null;
+  const dims = exactDims || resolveFluxDimensions(aspectRatio === 'match_input_image' ? '1:1' : aspectRatio);
+  const ext = sourceMimeType.includes('png') ? 'png' : sourceMimeType.includes('webp') ? 'webp' : 'jpg';
+  const imgBytes = Buffer.from(cleanBase64, 'base64');
+  const errors: string[] = [];
+  let lastStatus: number | undefined;
+
+  const modelOrderIds: readonly string[] =
+    options?.modelOverrideIds && options.modelOverrideIds.length > 0
+      ? options.modelOverrideIds
+      : qualityMode === 'high_detail'
+      ? [
+          '@cf/black-forest-labs/flux-2-klein-9b',
+          '@cf/black-forest-labs/flux-2-dev',
+        ]
+      : [
+          '@cf/black-forest-labs/flux-2-klein-4b',
+          '@cf/black-forest-labs/flux-2-klein-9b',
+          '@cf/black-forest-labs/flux-2-dev',
+        ];
+  const orderedEditModels = modelOrderIds
+    .map((id) => CLOUDFLARE_IMAGE_EDIT_MODELS.find((m) => m.id === id))
+    .filter((m): m is (typeof CLOUDFLARE_IMAGE_EDIT_MODELS)[number] => Boolean(m));
+
+  for (const editModel of orderedEditModels) {
+    try {
+      const url = buildCloudflareAiUrl(creds.accountId, editModel.id);
+      console.info(`[Cloudflare Image Edit] Sending actual reference image directly to ${editModel.id} (mode=${qualityMode})...`);
+
+      const fd = new FormData();
+      fd.append('prompt', strictEditPrompt);
+      fd.append('input_image_0', new Blob([imgBytes], { type: sourceMimeType || 'image/jpeg' }), `source.${ext}`);
+      fd.append('width', String(dims.width));
+      fd.append('height', String(dims.height));
+      if (editModel.id === '@cf/black-forest-labs/flux-2-dev') {
+        fd.append('steps', '25');
+      }
+      let res = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${creds.apiToken}` },
+        body: fd,
+        signal: AbortSignal.timeout(editModel.timeoutMs),
+      });
+
+      if (res.status === 400) {
+        const firstErrBody = await res.text().catch(() => '');
+        if (/Additional or unevaluated properties|Bad input|schema/i.test(firstErrBody)) {
+          const minFd = new FormData();
+          minFd.append('prompt', strictEditPrompt);
+          minFd.append('input_image_0', new Blob([imgBytes], { type: sourceMimeType || 'image/jpeg' }), `source.${ext}`);
+          res = await fetch(url, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${creds.apiToken}` },
+            body: minFd,
+            signal: AbortSignal.timeout(editModel.timeoutMs),
+          });
+        } else {
+          lastStatus = 400;
+          const exactErr = `Cloudflare ${editModel.id} HTTP 400: ${extractCloudflareErrorMessage(firstErrBody) || firstErrBody.slice(0, 180)}`;
+          console.error(`[Cloudflare Image Edit Error] ${exactErr}`);
+          errors.push(exactErr);
+          continue;
+        }
+      }
+
+      lastStatus = res.status;
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        const exactErr = `Cloudflare ${editModel.id} HTTP ${res.status}: ${extractCloudflareErrorMessage(errBody) || errBody.slice(0, 180)}`;
+        console.error(`[Cloudflare Image Edit Error] ${exactErr}`);
+        errors.push(exactErr);
+        if (isCloudflareQuotaError(res.status, errBody)) {
+          markCloudflareDailyQuotaExhausted(creds.accountId);
+          break;
+        }
+        continue;
+      }
+
+      const imageUrl = await parseCloudflareImageResponse(res);
+      if (imageUrl) {
+        return {
+          imageUrl,
+          engine: editModel.name,
+          modelId: editModel.id,
+          httpStatus: 200,
+        };
+      }
+
+      const emptyErr = `Cloudflare ${editModel.id} returned empty image payload`;
+      console.error(`[Cloudflare Image Edit Error] ${emptyErr}`);
+      errors.push(emptyErr);
+    } catch (err: any) {
+      const netErr = `Cloudflare ${editModel.id} error: ${err?.message || 'network/timeout failure'}`;
+      console.error(`[Cloudflare Image Edit Error] ${netErr}`);
+      errors.push(netErr);
+    }
+  }
+
+  return {
+    httpStatus: lastStatus,
+    error: errors.join(' | ') || 'All Cloudflare Workers AI image editing endpoints failed.',
+  };
+}
+
+export function extractCloudflareTextFromJson(data: any): string {
+  const result = data?.result ?? data;
+  if (typeof result?.answer === 'string' && result.answer.trim()) {
+    return result.answer.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  }
+  if (typeof result?.response === 'string') {
+    return result.response.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  }
+  const choiceContent = result?.choices?.[0]?.message?.content;
+  if (typeof choiceContent === 'string') {
+    return choiceContent.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  }
+  if (Array.isArray(choiceContent)) {
+    return choiceContent
+      .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
+      .join('')
+      .replace(/<think>[\s\S]*?<\/think>/g, '')
+      .trim();
+  }
+  return '';
+}
+
+export async function callCloudflareChatModel(
+  modelId: string,
+  messages: Array<{ role: string; content: any }>,
+  creds: CloudflareCredentials,
+  options: {
+    maxTokens?: number;
+    temperature?: number;
+    timeoutMs?: number;
+    stream?: boolean;
+    tools?: any[];
+    toolChoice?: any;
+    extraParams?: Record<string, any>;
+  } = {}
+): Promise<Response> {
+  const timeoutMs = options.timeoutMs ?? 60000;
+
+  // Dedicated Moondream 3.1 native Workers AI schema adapter ({ task: 'query', image, question })
+  if (modelId === '@cf/moondream/moondream3.1-9B-A2B') {
+    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user') || messages[messages.length - 1];
+    let questionText = 'Describe this image in detail.';
+    let imageData = '';
+    if (typeof lastUserMsg?.content === 'string') {
+      questionText = lastUserMsg.content.trim() || questionText;
+    } else if (Array.isArray(lastUserMsg?.content)) {
+      const textParts: string[] = [];
+      for (const part of lastUserMsg.content) {
+        if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+          textParts.push(part.text.trim());
+        } else if (part?.type === 'image_url' && typeof part.image_url?.url === 'string' && !imageData) {
+          imageData = part.image_url.url;
+        }
+      }
+      if (textParts.length > 0) {
+        questionText = textParts.join('\n').slice(0, 4000);
+      }
+    }
+    const moondreamUrl = buildCloudflareAiUrl(creds.accountId, modelId);
+    return fetch(moondreamUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${creds.apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(
+        imageData
+          ? { task: 'query', image: imageData, question: questionText }
+          : { prompt: questionText, max_tokens: options.maxTokens ?? 1024 }
+      ),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+
+  const url = buildCloudflareOpenAiChatUrl(creds.accountId);
+  const maxTokens = options.maxTokens ?? 4096;
+  const stream = Boolean(options.stream);
+
+  const fullPayload: Record<string, any> = {
+    model: modelId,
+    messages,
+    max_tokens: maxTokens,
+    stream,
+  };
+  if (typeof options.temperature === 'number') {
+    fullPayload.temperature = options.temperature;
+  }
+  if (Array.isArray(options.tools) && options.tools.length > 0) {
+    fullPayload.tools = options.tools;
+    fullPayload.tool_choice = options.toolChoice ?? 'auto';
+  }
+  if (options.extraParams && typeof options.extraParams === 'object') {
+    const { reasoning_effort: _re, thinkingConfig: _tc, thinking: _th, ...safeExtra } = options.extraParams;
+    Object.assign(fullPayload, safeExtra);
+  }
+
+  let res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${creds.apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(fullPayload),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  // Auto-accept Cloudflare Model Agreement once on HTTP 403 (e.g., Llama 3.2 11B Vision)
+  if (res.status === 403) {
+    const errClone = await res.clone().text().catch(() => '');
+    if (/model agreement|prompt\s*['"]?agree['"]?/i.test(errClone)) {
+      await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: 'user', content: 'agree' }],
+          max_tokens: 8,
+          stream: false,
+        }),
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => {});
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(fullPayload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    }
+  }
+
+  // Auto-retry same model once on HTTP 400/422 with stripped clean payload (no tools / temperature / extra fields)
+  const hadExtraFields = Boolean(
+    fullPayload.tools ||
+    fullPayload.tool_choice ||
+    fullPayload.reasoning_effort !== undefined ||
+    fullPayload.thinking !== undefined ||
+    fullPayload.temperature !== undefined
+  );
+  if ((res.status === 400 || res.status === 422) && hadExtraFields) {
+    await res.text().catch(() => '');
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${creds.apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: modelId,
+        messages,
+        max_tokens: maxTokens,
+        stream,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+
+  return res;
+}
+
+export async function embedWithCloudflare(
+  inputs: string[],
+  creds: CloudflareCredentials,
+  options: { preferredModel?: string; timeoutMs?: number } = {}
+): Promise<{ vectors: number[][]; modelId: string; dimensions: number } | null> {
+  if (!creds.accountId || !creds.apiToken || !inputs || inputs.length === 0) return null;
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) return null;
+
+  const modelsToTry = options.preferredModel
+    ? [options.preferredModel, ...CLOUDFLARE_EMBEDDING_MODELS.filter((m) => m !== options.preferredModel)]
+    : [...CLOUDFLARE_EMBEDDING_MODELS];
+
+  const slicedInputs = inputs.map((t) => String(t || '').slice(0, 4000));
+
+  for (const modelId of modelsToTry) {
+    try {
+      const url = buildCloudflareAiUrl(creds.accountId, modelId);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ text: slicedInputs }),
+        signal: AbortSignal.timeout(options.timeoutMs ?? 12000),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.warn(`[Cloudflare Embed] ${modelId} HTTP ${res.status}: ${errText.slice(0, 160)}`);
+        if (isCloudflareQuotaError(res.status, errText)) {
+          markCloudflareDailyQuotaExhausted(creds.accountId);
+          break;
+        }
+        continue;
+      }
+      const data: any = await res.json().catch(() => null);
+      const rawVectors = data?.result?.data ?? data?.data ?? data?.result?.embeddings;
+      if (Array.isArray(rawVectors) && rawVectors.length === slicedInputs.length && Array.isArray(rawVectors[0])) {
+        const dims = rawVectors[0].length;
+        if (dims > 0) {
+          console.info(`[Cloudflare Embed] Model=${modelId}, dims=${dims}, count=${rawVectors.length}`);
+          return { vectors: rawVectors as number[][], modelId, dimensions: dims };
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Cloudflare Embed] ${modelId} failed: ${err?.message || err}`);
+    }
+  }
+  return null;
+}
+
+export async function rerankWithCloudflare(
+  query: string,
+  passages: string[],
+  creds: CloudflareCredentials
+): Promise<{ rankings: Array<{ index: number; score: number }>; modelId: string } | null> {
+  if (!creds.accountId || !creds.apiToken || !query || passages.length === 0) return null;
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) return null;
+
+  for (const modelId of CLOUDFLARE_RERANKER_MODELS) {
+    try {
+      const url = buildCloudflareAiUrl(creds.accountId, modelId);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query: query.slice(0, 1000),
+          contexts: passages.slice(0, 20).map((text) => ({ text: text.slice(0, 2000) })),
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.warn(`[Cloudflare Rerank] ${modelId} HTTP ${res.status}: ${errText.slice(0, 160)}`);
+        if (isCloudflareQuotaError(res.status, errText)) {
+          markCloudflareDailyQuotaExhausted(creds.accountId);
+          break;
+        }
+        continue;
+      }
+      const data: any = await res.json().catch(() => null);
+      const rawList = data?.result?.response ?? data?.result?.rankings ?? data?.response;
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        const rankings = rawList
+          .map((item: any, fallbackIdx: number) => ({
+            index: typeof item?.id === 'number' ? item.id : typeof item?.index === 'number' ? item.index : fallbackIdx,
+            score: typeof item?.score === 'number' ? item.score : 0,
+          }))
+          .filter((r) => r.index >= 0 && r.index < passages.length)
+          .sort((a, b) => b.score - a.score);
+        if (rankings.length > 0) {
+          console.info(`[Cloudflare Rerank] Model=${modelId}, ranked=${rankings.length}`);
+          return { rankings, modelId };
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Cloudflare Rerank] ${modelId} failed: ${err?.message || err}`);
+    }
+  }
+  return null;
+}
+
+export async function transcribeWithCloudflare(
+  audioBuffer: Buffer,
+  creds: CloudflareCredentials,
+  mimeType: string = 'audio/webm',
+  language?: string
+): Promise<{ text: string; modelId: string; engine: string } | null> {
+  if (!creds.accountId || !creds.apiToken || !audioBuffer || audioBuffer.length === 0) return null;
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) return null;
+
+  const baseLang =
+    language && language !== 'auto'
+      ? String(language).split(/[-_]/)[0].trim().toLowerCase()
+      : undefined;
+  const cleanLang = baseLang && /^[a-z]{2}$/.test(baseLang) ? baseLang : undefined;
+
+  for (const modelId of CLOUDFLARE_STT_MODELS) {
+    try {
+      const url = buildCloudflareAiUrl(creds.accountId, modelId);
+      let res: Response;
+
+      if (modelId === '@cf/openai/whisper-large-v3-turbo') {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            audio: audioBuffer.toString('base64'),
+            ...(cleanLang ? { language: cleanLang } : {}),
+          }),
+          signal: AbortSignal.timeout(16000),
+        });
+      } else {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken}`,
+            'Content-Type': mimeType || 'application/octet-stream',
+          },
+          body: new Uint8Array(audioBuffer),
+          signal: AbortSignal.timeout(16000),
+        });
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.warn(`[Cloudflare STT] ${modelId} HTTP ${res.status}: ${errText.slice(0, 160)}`);
+        if (isCloudflareQuotaError(res.status, errText)) {
+          markCloudflareDailyQuotaExhausted(creds.accountId);
+          break;
+        }
+        continue;
+      }
+
+      const data: any = await res.json().catch(() => null);
+      const text = String(data?.result?.text ?? data?.text ?? '').trim();
+      if (text) {
+        return {
+          text,
+          modelId,
+          engine: `Cloudflare STT (${modelId})`,
+        };
+      }
+    } catch (err: any) {
+      console.warn(`[Cloudflare STT] ${modelId} failed: ${err?.message || err}`);
+    }
+  }
+  return null;
+}
+
+export async function synthesizeCloudflareTts(
+  text: string,
+  creds: CloudflareCredentials,
+  voice?: string,
+  language?: string
+): Promise<{ audioBase64: string; mimeType: string; engine: string; modelId: string } | null> {
+  if (!creds.accountId || !creds.apiToken || !text.trim()) return null;
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) return null;
+
+  const isSpanish = Boolean(language && language.toLowerCase().startsWith('es'));
+  const orderedModels = isSpanish
+    ? ['@cf/deepgram/aura-2-es', '@cf/deepgram/aura-1', '@cf/deepgram/aura-2-en']
+    : ['@cf/deepgram/aura-2-en', '@cf/deepgram/aura-1', '@cf/deepgram/aura-2-es'];
+
+  for (const modelId of orderedModels) {
+    try {
+      const url = buildCloudflareAiUrl(creds.accountId, modelId);
+      const payload = {
+        text: text.slice(0, 900),
+        ...(voice && modelId.includes('aura-2-en') ? { speaker: 'luna' } : {}),
+      };
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.warn(`[Cloudflare TTS] ${modelId} HTTP ${res.status}: ${errText.slice(0, 160)}`);
+        if (isCloudflareQuotaError(res.status, errText)) {
+          markCloudflareDailyQuotaExhausted(creds.accountId);
+          break;
+        }
+        continue;
+      }
+
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (ctype.startsWith('audio/') || ctype.includes('octet-stream')) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 100) {
+          const mime = ctype.startsWith('audio/') ? ctype.split(';')[0].trim() : 'audio/mpeg';
+          return {
+            audioBase64: Buffer.from(buf).toString('base64'),
+            mimeType: mime,
+            engine: `Cloudflare TTS (${modelId})`,
+            modelId,
+          };
+        }
+      } else {
+        const data: any = await res.json().catch(() => null);
+        const b64 = data?.result?.audio ?? data?.audio;
+        if (typeof b64 === 'string' && b64.length > 100) {
+          return {
+            audioBase64: b64.replace(/^data:audio\/[^;]+;base64,/i, ''),
+            mimeType: 'audio/mpeg',
+            engine: `Cloudflare TTS (${modelId})`,
+            modelId,
+          };
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Cloudflare TTS] ${modelId} failed: ${err?.message || err}`);
+    }
+  }
+  return null;
+}
+
+export async function inspectPromptWithCloudflareGuard(
+  promptText: string,
+  creds: CloudflareCredentials
+): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
+  if (!creds.accountId || !creds.apiToken || !promptText.trim()) return null;
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) return null;
+  const t0 = Date.now();
+
+  for (const modelId of CLOUDFLARE_SECURITY_MODELS) {
+    try {
+      const url = buildCloudflareAiUrl(creds.accountId, modelId);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: promptText.slice(0, 4000) }],
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (isCloudflareQuotaError(res.status, errText)) {
+          markCloudflareDailyQuotaExhausted(creds.accountId);
+          break;
+        }
+        continue;
+      }
+      const data: any = await res.json().catch(() => null);
+      const raw = extractCloudflareTextFromJson(data) || String(data?.result?.response || '');
+      const upper = raw.toUpperCase();
+      const isUnsafe = upper.startsWith('UNSAFE') || /\bUNSAFE\b/.test(upper);
+      return {
+        isSafe: !isUnsafe,
+        modelUsed: modelId,
+        details: raw.slice(0, 200) || 'SAFE',
+        latencyMs: Date.now() - t0,
+      };
+    } catch (err: any) {
+      console.warn(`[Cloudflare Guard] ${modelId} failed: ${err?.message || err}`);
+    }
+  }
+  return null;
+}
+

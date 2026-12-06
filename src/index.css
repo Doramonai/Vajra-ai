@@ -1,0 +1,227 @@
+@import "tailwindcss";
+
+@layer base {
+  :root,
+  [data-theme="violet"] {
+    color-scheme: dark;
+    --bg-obsidian: #08090C;
+    --surface-card: #111318;
+    --surface-elevated: #151821;
+    --border-card: #262935;
+    --accent-violet: #8B5CF6;
+    --accent-indigo: #6366F1;
+    --accent-cyan: #06B6D4;
+    --accent-orange: #F97316;
+    --accent-emerald: #10B981;
+    --theme-accent: #8B5CF6;
+    --theme-accent-strong: #7C3AED;
+    --theme-accent-rgb: 139, 92, 246;
+  }
+
+  [data-theme="amber"] {
+    color-scheme: dark;
+    --theme-accent: #F97316;
+    --theme-accent-strong: #EA580C;
+    --theme-accent-rgb: 249, 115, 22;
+  }
+
+  [data-theme="cyan"] {
+    color-scheme: dark;
+    --theme-accent: #06B6D4;
+    --theme-accent-strong: #0891B2;
+    --theme-accent-rgb: 6, 182, 212;
+  }
+
+  [data-theme="emerald"] {
+    color-scheme: dark;
+    --theme-accent: #10B981;
+    --theme-accent-strong: #059669;
+    --theme-accent-rgb: 16, 185, 129;
+  }
+
+  html,
+  body {
+    background-color: var(--bg-obsidian, #08090C);
+    color: #F1F5F9;
+    color-scheme: dark;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: contain;
+    touch-action: manipulation;
+    overflow-x: clip;
+    max-width: 100%;
+  }
+
+  #root {
+    min-height: 100dvh;
+    overflow-x: clip;
+    max-width: 100%;
+  }
+
+  input, textarea, button, select {
+    touch-action: manipulation;
+  }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-text-fill-color: #F1F5F9;
+    -webkit-box-shadow: 0 0 0px 1000px #08090C inset;
+    transition: background-color 5000s ease-in-out 0s;
+    caret-color: #F1F5F9;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+  }
+}
+
+/* Glass Card & Surfaces */
+.glass-surface {
+  background: rgba(17, 19, 24, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(38, 41, 53, 0.85);
+}
+
+.glass-surface-subtle {
+  background: rgba(17, 19, 24, 0.55);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(38, 41, 53, 0.5);
+}
+
+.glass-card-interactive {
+  background: rgba(17, 19, 24, 0.7);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(38, 41, 53, 0.9);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.glass-card-interactive:active {
+  transform: scale(0.985);
+}
+
+/* Custom discreet dark scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #262935;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3B4252;
+}
+
+/* Safe area padding for Android gesture bar and notches */
+.safe-bottom {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+.safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+@keyframes scanBeam {
+  0% {
+    transform: translateY(-10%);
+  }
+  50% {
+    transform: translateY(1000%);
+  }
+  100% {
+    transform: translateY(-10%);
+  }
+}
+
+@keyframes msgEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fadeInFast {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes skeletonShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-msg-in {
+  animation: msgEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-fadeIn {
+  animation: fadeInFast 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
+  animation: skeletonShimmer 1.4s infinite linear;
+  will-change: transform;
+}
+
+.overscroll-contain-y {
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-msg-in,
+  .animate-fadeIn,
+  .skeleton-shimmer::after,
+  .animate-pulse,
+  .animate-spin,
+  .animate-bounce {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+

@@ -1,0 +1,338 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Formal Universal Routing Engine for Auto Hybrid Cascade.
+ * Classifies user intents across:
+ *   IMAGE_EDITING | IMAGE_GENERATION | IMAGE_ANALYSIS |
+ *   ANIMATION_3D | APP_BUILD | CALCULATION | LIVE_DATA_SEARCH | CODING | GENERAL_CHAT
+ */
+
+import {
+  isImageGenerationIntent as detectTextToImageIntent,
+  isAnimation3DIntent,
+  isAppBuildIntent,
+  isCalculationIntent,
+  isLiveDataSearchIntent,
+} from './intentDetection.ts';
+
+export {
+  isAnimation3DIntent,
+  isAppBuildIntent,
+  isCalculationIntent,
+  isLiveDataSearchIntent,
+};
+
+export type CascadeIntentType =
+  | 'IMAGE_EDITING'
+  | 'IMAGE_GENERATION'
+  | 'IMAGE_ANALYSIS'
+  | 'ANIMATION_3D'
+  | 'APP_BUILD'
+  | 'CALCULATION'
+  | 'LIVE_DATA_SEARCH'
+  | 'CODING'
+  | 'GENERAL_CHAT';
+
+export interface CascadeRoutingDecision {
+  intent: CascadeIntentType;
+  targetEndpoint: string;
+  recommendedModel: string;
+  confidence: number;
+  reason: string;
+  translatedPrompt?: string;
+}
+
+const ANALYSIS_EXCLUSION_REGEX =
+  /^(?:what|who|where|when|why|how|tell|describe|explain|read|extract|ocr|analyze|analyse|identify|count|check|verify|translate|solve|is\s+this|are\s+these|can\s+you\s+(?:read|explain|tell|describe|solve|check))\b|^(?:इस|यह|ये|इसमें|फोटो\s*में|इमेज\s*में|तस्वीर\s*में)\s*(?:क्या|कौन|कहाँ|कब|कैसे|बताओ|बताइए|समझाओ|पढ़ो|लिखा|दिख)|(?:क्या\s+लिखा\s+है|क्या\s+दिख\s+रहा|पहचानो|समझाओ|हल\s*करो|पढ़कर\s+बताओ|kya\s+(?:hai|likha\s+hai|dikh\s+raha)|batao\s+kya|explain\s+karo|read\s+karo)/i;
+
+const EXPLICIT_IMAGE_EDIT_REGEX =
+  /\b(?:edit(?:\s+(?:this|the|my|it))?|modify(?:\s+(?:this|the|my|it))?|restyle|repaint|recolor|recolour|colorize|retouch|inpaint|upscale|enhance\s+(?:this|the)\s*(?:image|photo|pic)|swap|replace(?:\s+(?:the|this))?|remove(?:\s+(?:the|this))?|erase|delete(?:\s+(?:the|this))?|change\s+(?:the\s+|this\s+|its\s+)?(?:background|bg|sky|color|colour|shirt|dress|clothes|outfit|hair|lighting|weather|season|face|style)|add\s+(?:a|an|some|more)?\s*\w+|put\s+(?:a|an|some)\s+|make\s+(?:this|it|the\s+(?:sky|background|photo|image|apple|person|car|scene))\s+(?:look\s+like\s+|into\s+|green|red|blue|golden|dark|night|sunny|anime|cartoon|3d|vintage|cyberpunk|black\s+and\s+white|bw|blurry|clear)|turn\s+(?:this|it|me)\s+into|convert\s+(?:this|it)\s+(?:to|into)\s+(?:anime|cartoon|sketch|oil\s+painting|3d|cyberpunk|watercolor|ghibli))\b|(?:एडिट\s*(?:करो|करें|कर|दो|कीजिए)|बदलो|बदल\s*दो|हटाओ|हटा\s*दो|जोड़ो|जोड़\s*दो|सुधारो|रंग\s*(?:बदलो|करो)|बैकग्राउंड\s*(?:बदलो|हटाओ|बदल\s*दो|हटा\s*दो|चेंज)|edit\s*karo|change\s*karo|hatao|badlo|laga\s*do|bana\s*do)/i;
+
+/**
+ * Matches explicit image-modification / image-to-image editing intent ONLY when an image is attached.
+ */
+export function isImageEditingIntent(prompt: string, hasImageAttachment: boolean): boolean {
+  if (!hasImageAttachment) return false;
+  const text = (prompt || '').trim();
+  if (!text) return false;
+  if (
+    ANALYSIS_EXCLUSION_REGEX.test(text) &&
+    !/\b(?:edit|remove|replace|change\s+(?:the\s+)?background|turn\s+into|restyle)\b|(?:एडिट|बैकग्राउंड\s*(?:बदलो|हटाओ)|रंग\s*बदलो)/i.test(text)
+  ) {
+    return false;
+  }
+  return EXPLICIT_IMAGE_EDIT_REGEX.test(text);
+}
+
+/**
+ * Matches multimodal image inspection, Q&A, OCR, captioning, or problem solving on an attached image.
+ */
+export function isImageAnalysisIntent(prompt: string, hasImageAttachment: boolean): boolean {
+  if (!hasImageAttachment) return false;
+  return !isImageEditingIntent(prompt, hasImageAttachment);
+}
+
+/**
+ * Matches text-to-image generation prompts when no image is attached.
+ */
+export function isImageGenerationIntent(prompt: string, hasImageAttachment: boolean = false): boolean {
+  if (hasImageAttachment) return false;
+  return detectTextToImageIntent(prompt);
+}
+
+/**
+ * Universal Semantic AI Router (Zero-Keyword Reliance):
+ * Calls /api/classify-intent for BOTH image-attached and text-only prompts across Hindi/Hinglish/English,
+ * falling back to local regex classification strictly when LLM classifiers are unreachable.
+ */
+export async function routeAutoHybridCascadeAsync(
+  prompt: string,
+  hasImageAttachment: boolean,
+  hasDocumentAttachment: boolean,
+  selectedModel: string,
+  customHeaders: Record<string, string> = {},
+  hasRecentImageInChat: boolean = false
+): Promise<CascadeRoutingDecision> {
+  const text = (prompt || '').trim();
+  if (text.length > 0) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch('/api/classify-intent', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...customHeaders,
+        },
+        body: JSON.stringify({
+          prompt: text,
+          hasImage: hasImageAttachment,
+          hasRecentImage: !hasImageAttachment && hasRecentImageInChat,
+        }),
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+
+      if (res.ok) {
+        const data: any = await res.json();
+        const confidence = typeof data.confidence === 'number' ? data.confidence : 0.94;
+        const reason = data.reason || 'Semantic AI Router decision (zero-keyword mode).';
+
+        if (data?.intent === 'IMAGE_EDITING') {
+          return {
+            intent: 'IMAGE_EDITING',
+            targetEndpoint: '/api/generate-image',
+            recommendedModel: 'black-forest-labs/FLUX.1-Kontext-dev',
+            confidence,
+            reason,
+            translatedPrompt:
+              typeof data.englishEditInstruction === 'string' && data.englishEditInstruction.trim()
+                ? data.englishEditInstruction.trim()
+                : text,
+          };
+        }
+        if (data?.intent === 'IMAGE_ANALYSIS') {
+          return {
+            intent: 'IMAGE_ANALYSIS',
+            targetEndpoint: '/api/chat',
+            recommendedModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+            confidence,
+            reason,
+          };
+        }
+        if (!hasImageAttachment && !hasDocumentAttachment && data?.intent === 'IMAGE_GENERATION') {
+          return {
+            intent: 'IMAGE_GENERATION',
+            targetEndpoint: '/api/generate-image',
+            recommendedModel: 'black-forest-labs/flux-3-image-klein',
+            confidence,
+            reason,
+          };
+        }
+        if (data?.intent === 'ANIMATION_3D') {
+          return {
+            intent: 'ANIMATION_3D',
+            targetEndpoint: '/api/chat',
+            recommendedModel: selectedModel === 'auto' ? 'poolside/laguna-xs-2.1' : selectedModel,
+            confidence,
+            reason,
+          };
+        }
+        if (data?.intent === 'APP_BUILD') {
+          return {
+            intent: 'APP_BUILD',
+            targetEndpoint: '/api/devlab/build',
+            recommendedModel: selectedModel === 'auto' ? 'poolside/laguna-xs-2.1' : selectedModel,
+            confidence,
+            reason,
+          };
+        }
+        if (data?.intent === 'CALCULATION') {
+          return {
+            intent: 'CALCULATION',
+            targetEndpoint: '/api/chat',
+            recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+            confidence,
+            reason,
+          };
+        }
+        if (data?.intent === 'LIVE_DATA_SEARCH') {
+          return {
+            intent: 'LIVE_DATA_SEARCH',
+            targetEndpoint: '/api/chat',
+            recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+            confidence,
+            reason,
+          };
+        }
+        if (data?.intent === 'CODING') {
+          return {
+            intent: 'CODING',
+            targetEndpoint: '/api/chat',
+            recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+            confidence,
+            reason,
+          };
+        }
+        if (data?.intent === 'GENERAL_CHAT') {
+          return {
+            intent: 'GENERAL_CHAT',
+            targetEndpoint: '/api/chat',
+            recommendedModel: selectedModel,
+            confidence,
+            reason,
+          };
+        }
+      }
+    } catch {
+      // Fallback strictly when classifier endpoint is offline/unreachable
+    }
+  }
+  return routeAutoHybridCascade(prompt, hasImageAttachment, hasDocumentAttachment, selectedModel);
+}
+
+/**
+ * Classifies user prompt and attachments into a formal routing decision across all system capabilities.
+ */
+export function routeAutoHybridCascade(
+  prompt: string,
+  hasImageAttachment: boolean,
+  hasDocumentAttachment: boolean,
+  selectedModel: string
+): CascadeRoutingDecision {
+  const text = (prompt || '').trim();
+  const lower = text.toLowerCase();
+
+  // 1. IMAGE EDITING INTENT: Image attached AND modification requested
+  if (isImageEditingIntent(text, hasImageAttachment)) {
+    return {
+      intent: 'IMAGE_EDITING',
+      targetEndpoint: '/api/generate-image',
+      recommendedModel: 'black-forest-labs/FLUX.1-Kontext-dev',
+      confidence: 0.98,
+      reason: 'Image attached with modification directive -> Route to Pixel-Preserving Image-to-Image Pipeline.',
+    };
+  }
+
+  // 2. IMAGE ANALYSIS INTENT: Image attached for Q&A, OCR, object detection, solving, or description
+  if (isImageAnalysisIntent(text, hasImageAttachment)) {
+    return {
+      intent: 'IMAGE_ANALYSIS',
+      targetEndpoint: '/api/chat',
+      recommendedModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      confidence: 0.97,
+      reason: 'Image attached for visual analysis/OCR/Q&A -> Route to NVIDIA Multimodal Vision VLMs & Gemini Cascade.',
+    };
+  }
+
+  // 3. 3D ANIMATION / GAME ENGINE RENDERING INTENT (checked BEFORE Image Generation so "3D animation" never turns into static PNG)
+  if (isAnimation3DIntent(text)) {
+    return {
+      intent: 'ANIMATION_3D',
+      targetEndpoint: '/api/chat',
+      recommendedModel: selectedModel === 'auto' ? 'poolside/laguna-xs-2.1' : selectedModel,
+      confidence: 0.96,
+      reason: '3D Animation / PBR WebGL simulation intent -> Route to Three.js r170 4K PBR Game-Engine Directive.',
+    };
+  }
+
+  // 4. FULL APP / DEV LAB BUILD INTENT
+  if (isAppBuildIntent(text)) {
+    return {
+      intent: 'APP_BUILD',
+      targetEndpoint: '/api/devlab/build',
+      recommendedModel: selectedModel === 'auto' ? 'poolside/laguna-xs-2.1' : selectedModel,
+      confidence: 0.94,
+      reason: 'Full app/website/APK architecture request -> Route to Replit/AI-Studio Grade Coding Cascade.',
+    };
+  }
+
+  // 5. IMAGE GENERATION INTENT: Text-only prompt asking to generate/draw/create/paint a static picture
+  if (isImageGenerationIntent(text, hasImageAttachment)) {
+    return {
+      intent: 'IMAGE_GENERATION',
+      targetEndpoint: '/api/generate-image',
+      recommendedModel: 'black-forest-labs/flux-3-image-klein',
+      confidence: 0.96,
+      reason: 'Text-only prompt requesting visual generation -> Route to Enhanced Prompt + Flux / Gemini Image Studio.',
+    };
+  }
+
+  // 6. DOCUMENT / PDF ANALYSIS
+  if (hasDocumentAttachment) {
+    return {
+      intent: 'GENERAL_CHAT',
+      targetEndpoint: '/api/chat',
+      recommendedModel: selectedModel === 'auto' ? 'nvidia/nemotron-3.5-super-vl-120b-a12b' : selectedModel,
+      confidence: 0.92,
+      reason: 'Document attached -> Route to Long-Context Multimodal Document Pipeline.',
+    };
+  }
+
+  // 7. LIVE DATA / MARKET / NEWS / FOREX CONVERSION INTENT (checked BEFORE static Calculation so "250 USD to INR" hits live rates)
+  if (isLiveDataSearchIntent(text)) {
+    return {
+      intent: 'LIVE_DATA_SEARCH',
+      targetEndpoint: '/api/chat',
+      recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+      confidence: 0.94,
+      reason: 'Live news/market/weather/forex query -> Route through Keyless Live Feeds (DDG + Yahoo Finance + CoinGecko + Frankfurter + RSS) & Optional Tavily.',
+    };
+  }
+
+  // 8. CALCULATION / MATH / CONVERTER INTENT
+  if (isCalculationIntent(text)) {
+    return {
+      intent: 'CALCULATION',
+      targetEndpoint: '/api/chat',
+      recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+      confidence: 0.93,
+      reason: 'Calculation, financial/health calculator, or unit conversion request -> Route to Precision Math & Widget Pipeline.',
+    };
+  }
+
+  // 9. CODING INTENT
+  const isCodingKeyword =
+    /\b(?:code|react|typescript|javascript|python|html|css|sql|api|bug|refactor|compile|function|component|debug|algorithm)\b/.test(
+      lower
+    ) || /(?:कोडिंग|कोड|प्रोग्राम|फंक्शन|बग|स्क्रिप्ट)/.test(text);
+
+  if (isCodingKeyword) {
+    return {
+      intent: 'CODING',
+      targetEndpoint: '/api/chat',
+      recommendedModel: selectedModel === 'auto' ? 'openai/gpt-oss-120b' : selectedModel,
+      confidence: 0.91,
+      reason: 'Coding or software engineering request -> Route to Groq GPT-OSS 120B / Laguna Code Engine.',
+    };
+  }
+
+  // 10. GENERAL CHAT / RAG / TOOL USE
+  return {
+    intent: 'GENERAL_CHAT',
+    targetEndpoint: '/api/chat',
+    recommendedModel: selectedModel,
+    confidence: 0.85,
+    reason: 'Standard conversational or grounded query -> Route through Auto Hybrid Cascade router with tool calling.',
+  };
+}

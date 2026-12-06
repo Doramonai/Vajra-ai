@@ -1,0 +1,526 @@
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import Prism from 'prismjs';
+import 'prismjs/themes/prism-tomorrow.css';
+import 'prismjs/components/prism-python';
+import 'prismjs/components/prism-typescript';
+import 'prismjs/components/prism-javascript';
+import 'prismjs/components/prism-jsx';
+import 'prismjs/components/prism-tsx';
+import 'prismjs/components/prism-bash';
+import 'prismjs/components/prism-json';
+import 'prismjs/components/prism-sql';
+import 'prismjs/components/prism-yaml';
+import 'prismjs/components/prism-markdown';
+import 'prismjs/components/prism-c';
+import 'prismjs/components/prism-cpp';
+import 'prismjs/components/prism-java';
+import { Copy, Check, Terminal, Code2 } from 'lucide-react';
+import { markdownProfiler } from '../utils/markdownProfiler';
+
+interface FormattedMessageProps {
+  content: string;
+  isStreaming?: boolean;
+}
+
+interface CodeBlockChunk {
+  type: 'code';
+  language: string;
+  code: string;
+  isClosed: boolean;
+  id: string;
+}
+
+interface TextChunk {
+  type: 'text';
+  text: string;
+  id: string;
+}
+
+type Chunk = CodeBlockChunk | TextChunk;
+
+// Map common markdown language identifiers to Prism grammar keys
+const LANGUAGE_ALIASES: Record<string, string> = {
+  py: 'python',
+  python: 'python',
+  js: 'javascript',
+  javascript: 'javascript',
+  ts: 'typescript',
+  typescript: 'typescript',
+  jsx: 'jsx',
+  tsx: 'tsx',
+  html: 'markup',
+  xml: 'markup',
+  svg: 'markup',
+  css: 'css',
+  sh: 'bash',
+  bash: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  json: 'json',
+  sql: 'sql',
+  yaml: 'yaml',
+  yml: 'yaml',
+  md: 'markdown',
+  markdown: 'markdown',
+  c: 'c',
+  cpp: 'cpp',
+  'c++': 'cpp',
+  java: 'java',
+};
+
+// Global High-Performance Highlight Cache to prevent re-highlighting identical code blocks
+const HIGHLIGHT_CACHE = new Map<string, string>();
+const MAX_CACHE_SIZE = 400;
+
+function getCachedHighlight(code: string, rawLang: string): string {
+  const normalizedLang = LANGUAGE_ALIASES[rawLang.toLowerCase()] || rawLang.toLowerCase();
+  const cacheKey = `${normalizedLang}:::${code}`;
+
+  const cached = HIGHLIGHT_CACHE.get(cacheKey);
+  if (cached) {
+    markdownProfiler.recordHighlightHit();
+    return cached;
+  }
+
+  const tStart = performance.now();
+  const grammar = Prism.languages[normalizedLang] || Prism.languages.javascript || Prism.languages.markup;
+
+  let result = '';
+  try {
+    result = Prism.highlight(code, grammar, normalizedLang);
+  } catch {
+    result = code
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  const highlightDuration = performance.now() - tStart;
+  markdownProfiler.recordHighlightMiss(highlightDuration);
+
+  if (HIGHLIGHT_CACHE.size > MAX_CACHE_SIZE) {
+    const firstKey = HIGHLIGHT_CACHE.keys().next().value;
+    if (firstKey) HIGHLIGHT_CACHE.delete(firstKey);
+  }
+
+  HIGHLIGHT_CACHE.set(cacheKey, result);
+  return result;
+}
+
+/**
+ * Splits message content into text and code blocks,
+ * handling ongoing streaming blocks where the closing ``` hasn't arrived yet.
+ */
+function parseMessageChunks(raw: string): Chunk[] {
+  const chunks: Chunk[] = [];
+  const codeBlockRegex = /```(widget[^\r\n]*|youtube[^\r\n]*|quiz[^\r\n]*|csv[^\r\n]*|slides|presentation|gmail|email|pdf|[a-zA-Z0-9_\-+]*)\r?\n([\s\S]*?)(?:```|$)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let blockCount = 0;
+
+  while ((match = codeBlockRegex.exec(raw)) !== null) {
+    // Text before the code block
+    if (match.index > lastIndex) {
+      const textBefore = raw.substring(lastIndex, match.index);
+      if (textBefore) {
+        chunks.push({ type: 'text', text: textBefore, id: `txt-${chunks.length}` });
+      }
+    }
+
+    const lang = (match[1] || 'text').trim();
+    const code = match[2] || '';
+    const fullMatch = match[0];
+    const isClosed = fullMatch.endsWith('```');
+
+    chunks.push({
+      type: 'code',
+      language: lang || 'code',
+      code: isClosed ? code.replace(/\n$/, '') : code,
+      isClosed,
+      id: `code-${blockCount++}`,
+    });
+
+    lastIndex = match.index + fullMatch.length;
+  }
+
+  // Trailing text after all code blocks
+  if (lastIndex < raw.length) {
+    const remainingText = raw.substring(lastIndex);
+    if (remainingText) {
+      chunks.push({ type: 'text', text: remainingText, id: `txt-${chunks.length}` });
+    }
+  }
+
+  return chunks;
+}
+
+const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean }>(
+  ({ chunk, isStreaming }) => {
+    const [copied, setCopied] = useState(false);
+
+    const handleCopy = () => {
+      navigator.clipboard.writeText(chunk.code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    };
+
+    // Use memoized prism highlighter
+    const highlightedHtml = useMemo(() => {
+      return getCachedHighlight(chunk.code, chunk.language);
+    }, [chunk.code, chunk.language]);
+
+    const lowerLang = chunk.language.toLowerCase();
+    const isInteractiveArtifactStream =
+      lowerLang.startsWith('widget') ||
+      lowerLang.startsWith('youtube') ||
+      lowerLang.startsWith('quiz') ||
+      lowerLang === 'slides' ||
+      lowerLang === 'presentation' ||
+      lowerLang === 'gmail' ||
+      lowerLang === 'email' ||
+      lowerLang === 'pdf';
+
+    if (isInteractiveArtifactStream && !chunk.isClosed && isStreaming) {
+      const lineCount = chunk.code.split('\n').length;
+      const widgetName = chunk.language.includes(':')
+        ? chunk.language.slice(chunk.language.indexOf(':') + 1).trim()
+        : 'इंटरएक्टिव विजेट';
+      return (
+        <div className="my-3 rounded-2xl border border-cyan-500/40 bg-gradient-to-r from-cyan-950/50 via-[#10141f] to-indigo-950/40 px-4 py-3 text-slate-200 shadow-lg flex items-center justify-between gap-3 not-prose animate-fadeIn">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-cyan-300 truncate">
+                ⚡ {widgetName} तैयार किया जा रहा है...
+              </div>
+              <div className="text-[10px] text-slate-400 font-mono">
+                Interactive Generative UI • {lineCount} lines rendered
+              </div>
+            </div>
+          </div>
+          <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-500/30 font-mono shrink-0">
+            Building...
+          </span>
+        </div>
+      );
+    }
+
+    const isTerminal = ['bash', 'sh', 'shell', 'zsh'].includes(lowerLang);
+
+    return (
+      <div className="my-3 rounded-2xl overflow-hidden border border-[#262935] bg-[#0a0c10] shadow-xl text-slate-100 font-sans not-prose">
+        {/* Code Block Header */}
+        <div className="px-3.5 py-2 bg-[#12151d] border-b border-[#262935] flex items-center justify-between text-xs select-none">
+          <div className="flex items-center gap-2">
+            {isTerminal ? (
+              <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Code2 className="w-3.5 h-3.5 text-cyan-400" />
+            )}
+            <span className="font-mono text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+              {chunk.language}
+            </span>
+            {!chunk.isClosed && isStreaming && (
+              <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-950/80 text-amber-400 border border-amber-500/30 animate-pulse font-mono">
+                typing...
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="min-h-[40px] min-w-[44px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-slate-800 active:scale-95 transition-all cursor-pointer"
+            title="Copy code"
+            aria-label="Copy code"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-400 font-semibold">कॉपी हुआ!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Highlighted Code Container */}
+        <div className="p-3.5 overflow-x-auto text-xs sm:text-[13px] leading-relaxed font-mono bg-[#090b0f] custom-scrollbar">
+          <pre className="!bg-transparent !p-0 !m-0 !overflow-visible">
+            <code
+              dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+              className={`language-${chunk.language}`}
+            />
+            {!chunk.isClosed && isStreaming && (
+              <span className="inline-block w-1.5 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle" />
+            )}
+          </pre>
+        </div>
+      </div>
+    );
+  }
+);
+
+CodeBlockItem.displayName = 'CodeBlockItem';
+
+/**
+ * Render inline formatting (inline code, clickable Markdown links, bold, italic)
+ */
+function renderTextStyles(text: string, keyPrefix: string): React.ReactNode {
+  const boldParts = text.split(/(\*\*[^*]+\*\*)/g);
+  return boldParts.map((bPart, bIndex) => {
+    if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length >= 4) {
+      return (
+        <strong key={`${keyPrefix}-b-${bIndex}`} className="font-semibold text-white">
+          {bPart.slice(2, -2)}
+        </strong>
+      );
+    }
+    const italicParts = bPart.split(/(\*[^*]+\*)/g);
+    return italicParts.map((iPart, iIndex) => {
+      if (iPart.startsWith('*') && iPart.endsWith('*') && iPart.length >= 3) {
+        return (
+          <em key={`${keyPrefix}-i-${bIndex}-${iIndex}`} className="italic text-slate-300">
+            {iPart.slice(1, -1)}
+          </em>
+        );
+      }
+      return iPart;
+    });
+  });
+}
+
+function renderInlineFormatting(text: string): React.ReactNode {
+  // Split on inline code `...` first so URLs/brackets inside code stay literal
+  const parts = text.split(/(`[^`]+`)/g);
+
+  return parts.map((part, index) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      const code = part.slice(1, -1);
+      return (
+        <code
+          key={index}
+          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-[#161922] border border-[#2a2d3d] text-amber-300 font-mono text-[11px] sm:text-xs break-all"
+        >
+          {code}
+        </code>
+      );
+    }
+
+    // Parse Markdown clickable links: [Source Name](https://example.com/...)
+    const linkParts = part.split(/(\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g);
+    return linkParts.map((lPart, lIndex) => {
+      const linkMatch = lPart.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        const label = linkMatch[1].trim();
+        const href = linkMatch[2].trim();
+        return (
+          <a
+            key={`${index}-link-${lIndex}`}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-cyan-400 hover:text-cyan-300 underline decoration-cyan-500/45 underline-offset-2 font-medium break-words transition-colors"
+            title={href}
+          >
+            {label}
+          </a>
+        );
+      }
+      return renderTextStyles(lPart, `${index}-${lIndex}`);
+    });
+  });
+}
+
+/**
+ * High-Performance Markdown Block Parser (Tables, Headers, Lists, Dividers)
+ */
+const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => {
+  const lines = text.split('\n');
+  const elements: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // 1. Robust Markdown Table Parser (Handles Hindi, emojis, missing trailing pipes, and custom spacing)
+    const isTableRow = (str: string) => {
+      const t = str.trim();
+      return t.includes('|') && (t.startsWith('|') || t.endsWith('|') || t.split('|').length >= 3);
+    };
+
+    if (isTableRow(line) && i + 1 < lines.length) {
+      const nextLine = lines[i + 1].trim();
+      const isTableSeparator = nextLine.includes('|') && /^[|:\s\-+]+$/.test(nextLine) && nextLine.includes('-');
+      
+      if (isTableSeparator) {
+        const tableLines: string[] = [];
+        while (i < lines.length && isTableRow(lines[i])) {
+          tableLines.push(lines[i].trim());
+          i++;
+        }
+
+        if (tableLines.length >= 2) {
+          const parseCells = (rowStr: string) => {
+            const rawCells = rowStr.split('|');
+            // Remove leading/trailing empty cells from pipe-delimited lines
+            if (rawCells.length > 1 && rawCells[0].trim() === '') rawCells.shift();
+            if (rawCells.length > 0 && rawCells[rawCells.length - 1].trim() === '') rawCells.pop();
+            return rawCells.map((c) => c.trim());
+          };
+
+          const headerCells = parseCells(tableLines[0]);
+          // Skip separator line (tableLines[1])
+          const rowLines = tableLines.slice(2);
+          const rows = rowLines.map((r) => parseCells(r));
+
+          elements.push(
+            <div key={`table-${i}`} className="my-3 overflow-x-auto rounded-2xl border border-slate-700/70 bg-[#0c0e16] shadow-2xl custom-scrollbar contain-content">
+              <table className="w-full text-left border-collapse text-xs sm:text-[13px] min-w-[340px]">
+                <thead>
+                  <tr className="border-b border-slate-700/80 bg-gradient-to-r from-slate-900 via-[#151924] to-slate-900">
+                    {headerCells.map((headerText, hIdx) => (
+                      <th key={hIdx} className="px-3.5 py-2.5 font-bold text-cyan-300 tracking-wide select-none border-r border-slate-800/50 last:border-r-0">
+                        {renderInlineFormatting(headerText)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {rows.map((rowCells, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-slate-800/40 transition-colors odd:bg-transparent even:bg-slate-900/40">
+                      {rowCells.map((cellText, cIdx) => (
+                        <td key={cIdx} className="px-3.5 py-2.5 text-slate-200 align-top leading-relaxed border-r border-slate-800/30 last:border-r-0">
+                          {renderInlineFormatting(cellText)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+          continue;
+        }
+      }
+    }
+
+    // 2. Headings
+    if (trimmed.startsWith('#### ')) {
+      elements.push(
+        <h4 key={`h4-${i}`} className="text-xs sm:text-sm font-bold text-slate-200 pt-1.5 pb-0.5">
+          {renderInlineFormatting(trimmed.slice(5))}
+        </h4>
+      );
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith('### ')) {
+      elements.push(
+        <h3 key={`h3-${i}`} className="text-sm sm:text-base font-bold text-cyan-300 pt-2 pb-0.5">
+          {renderInlineFormatting(trimmed.slice(4))}
+        </h3>
+      );
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith('## ')) {
+      elements.push(
+        <h2 key={`h2-${i}`} className="text-base sm:text-lg font-bold text-white pt-2.5 pb-1 border-b border-slate-800/60">
+          {renderInlineFormatting(trimmed.slice(3))}
+        </h2>
+      );
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith('# ')) {
+      elements.push(
+        <h1 key={`h1-${i}`} className="text-lg sm:text-xl font-black text-white pt-3 pb-1">
+          {renderInlineFormatting(trimmed.slice(2))}
+        </h1>
+      );
+      i++;
+      continue;
+    }
+
+    // 3. Dividers
+    if (trimmed === '---' || trimmed === '***' || trimmed === '___') {
+      elements.push(<hr key={`hr-${i}`} className="border-t border-[#262935] my-2.5" />);
+      i++;
+      continue;
+    }
+
+    // 4. Bullet & Numbered Lists
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('• ')) {
+      elements.push(
+        <div key={`li-${i}`} className="flex items-start gap-2 pl-1.5 my-0.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 mt-2 flex-shrink-0" />
+          <span className="flex-1 leading-relaxed">{renderInlineFormatting(trimmed.slice(2))}</span>
+        </div>
+      );
+      i++;
+      continue;
+    }
+
+    // 5. Default Paragraph Line
+    if (line === '') {
+      elements.push(<div key={`blank-${i}`} className="h-1.5" />);
+    } else {
+      elements.push(
+        <p key={`p-${i}`} className="leading-relaxed">
+          {renderInlineFormatting(line)}
+        </p>
+      );
+    }
+    i++;
+  }
+
+  return <div className="space-y-1">{elements}</div>;
+});
+
+FormattedTextBlock.displayName = 'FormattedTextBlock';
+
+export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({ content, isStreaming }) => {
+  const renderStartTimeRef = useRef(performance.now());
+  renderStartTimeRef.current = performance.now();
+
+  const chunks = useMemo(() => parseMessageChunks(content), [content]);
+
+  useEffect(() => {
+    const renderDuration = performance.now() - renderStartTimeRef.current;
+    markdownProfiler.recordRender({
+      durationMs: renderDuration,
+      contentLength: content.length,
+      chunksCount: chunks.length,
+      isStreaming: !!isStreaming,
+    });
+  });
+
+  return (
+    <div className="text-[13.5px] sm:text-[15px] text-slate-100 leading-[1.68] space-y-2 break-words min-w-0 w-full">
+      {chunks.map((chunk, index) => {
+        if (chunk.type === 'code') {
+          return (
+            <CodeBlockItem
+              key={chunk.id}
+              chunk={chunk}
+              isStreaming={isStreaming && index === chunks.length - 1}
+            />
+          );
+        }
+
+        return <FormattedTextBlock key={chunk.id} text={chunk.text} />;
+      })}
+      {isStreaming && (
+        <span className="inline-block w-2 h-4 ml-0.5 bg-cyan-400 animate-pulse align-middle" />
+      )}
+    </div>
+  );
+});
+
+FormattedMessage.displayName = 'FormattedMessage';

@@ -1,0 +1,969 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  X,
+  Search,
+  Youtube,
+  ExternalLink,
+  FileText,
+  Sparkles,
+  MessageSquare,
+  Loader2,
+  Play,
+  Copy,
+  Check,
+  AlertCircle,
+  Clock,
+  Send,
+  RefreshCw,
+} from 'lucide-react';
+import { ThemeAccent } from '../types';
+import { toSafeIsoHeader } from '../lib/firebase';
+
+export interface YouTubeLabVideoItem {
+  videoId: string;
+  title: string;
+  channel: string;
+  duration: string;
+  thumbnail: string;
+  watchUrl: string;
+  embedUrl: string;
+}
+
+interface TranscriptSegment {
+  startSec: number;
+  timestamp: string;
+  text: string;
+}
+
+interface TranscriptPayload {
+  videoId: string;
+  title: string;
+  channel: string;
+  watchUrl: string;
+  transcript: string;
+  transcriptLanguage?: string;
+  transcriptSegments?: TranscriptSegment[];
+  description: string;
+  hasTranscript: boolean;
+}
+
+interface AskAiTurn {
+  id: string;
+  role: 'user' | 'model';
+  content: string;
+}
+
+interface YouTubeLabModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onSendToChat?: (promptText: string) => void;
+  themeAccent?: ThemeAccent;
+  initialQuery?: string;
+}
+
+interface CategoryPreset {
+  id: string;
+  label: string;
+  query: string;
+}
+
+const YOUTUBE_CATEGORIES: CategoryPreset[] = [
+  { id: 'trending', label: 'Trending', query: 'trending videos today' },
+  { id: 'music', label: 'Music', query: 'trending hindi english music songs' },
+  { id: 'tech', label: 'Tech & AI', query: 'latest AI technology explained' },
+  { id: 'coding', label: 'Coding', query: 'programming tutorial project' },
+  { id: 'education', label: 'Education', query: 'science UPSC study lecture' },
+  { id: 'news', label: 'News', query: 'India world latest news today' },
+  { id: 'gaming', label: 'Gaming', query: 'trending gaming highlights' },
+];
+
+const FALLBACK_THUMBNAIL_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none"><rect width="320" height="180" fill="#131620"/><rect x="132" y="66" width="56" height="48" rx="12" fill="#e11d48" fill-opacity="0.2" stroke="#f43f5e" stroke-opacity="0.5"/><polygon points="154,80 154,100 172,90" fill="#fb7185"/></svg>'
+  );
+
+function extractDirectVideoId(input: string): string | null {
+  const raw = (input || '').trim();
+  if (!raw) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
+  const match = raw.match(
+    /(?:youtube\.com\/(?:watch\?(?:[^&\s]*&)*v=|embed\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
+  );
+  return match?.[1] || null;
+}
+
+function readSettingsContext(): { headers: Record<string, string>; primaryModel: string; preferredLanguage: string; appName: string } {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  let primaryModel = 'auto';
+  let preferredLanguage = 'auto';
+  let appName = 'तत्व AI';
+  try {
+    const raw = localStorage.getItem('tatva_ai_settings');
+    if (raw) {
+      const s = JSON.parse(raw);
+      const gem = toSafeIsoHeader(s?.geminiApiKey);
+      const grq = toSafeIsoHeader(s?.groqApiKey);
+      const or = toSafeIsoHeader(s?.openrouterApiKey);
+      const cfAcct = toSafeIsoHeader(s?.cloudflareAccountId);
+      const cfTok = toSafeIsoHeader(s?.cloudflareApiToken);
+      if (gem) headers['x-gemini-api-key'] = gem;
+      if (grq) headers['x-groq-api-key'] = grq;
+      if (or) headers['x-openrouter-api-key'] = or;
+      if (cfAcct) headers['x-cloudflare-account-id'] = cfAcct;
+      if (cfTok) headers['x-cloudflare-api-token'] = cfTok;
+      if (typeof s?.primaryModel === 'string' && s.primaryModel.trim()) primaryModel = s.primaryModel.trim();
+      if (typeof s?.preferredLanguage === 'string' && s.preferredLanguage.trim()) preferredLanguage = s.preferredLanguage.trim();
+      if (typeof s?.appName === 'string' && s.appName.trim()) appName = s.appName.trim();
+    }
+  } catch {
+    // ignore localStorage read errors
+  }
+  return { headers, primaryModel, preferredLanguage, appName };
+}
+
+export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
+  isOpen,
+  onClose,
+  onSendToChat,
+  initialQuery,
+}) => {
+  const [query, setQuery] = useState('');
+  const [activeCategoryId, setActiveCategoryId] = useState<string>('trending');
+  const [videos, setVideos] = useState<YouTubeLabVideoItem[]>([]);
+  const [selectedVideo, setSelectedVideo] = useState<YouTubeLabVideoItem | null>(null);
+  const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<'summary' | 'transcript' | 'ask'>('summary');
+  const [transcriptCache, setTranscriptCache] = useState<Record<string, TranscriptPayload>>({});
+  const [summaryCache, setSummaryCache] = useState<Record<string, string>>({});
+  const [askThreads, setAskThreads] = useState<Record<string, AskAiTurn[]>>({});
+  const [askInput, setAskInput] = useState('');
+
+  const [transcriptFilter, setTranscriptFilter] = useState('');
+  const [showTimestamps, setShowTimestamps] = useState(true);
+
+  const [loadingTab, setLoadingTab] = useState<'summary' | 'transcript' | 'ask' | null>(null);
+  const [tabError, setTabError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'summary' | 'transcript' | null>(null);
+
+  const hasAutoLoadedRef = useRef(false);
+  const askEndRef = useRef<HTMLDivElement | null>(null);
+
+  const activeTranscript = selectedVideo ? transcriptCache[selectedVideo.videoId] || null : null;
+  const activeSummary = selectedVideo ? summaryCache[selectedVideo.videoId] || '' : '';
+  const activeAskMessages = selectedVideo ? askThreads[selectedVideo.videoId] || [] : [];
+
+  const filteredSegments = useMemo(() => {
+    const segs = activeTranscript?.transcriptSegments || [];
+    const term = transcriptFilter.trim().toLowerCase();
+    if (!term) return segs;
+    return segs.filter((s) => s.text.toLowerCase().includes(term));
+  }, [activeTranscript, transcriptFilter]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose]);
+
+  const runSearch = async (searchText: string, autoSelectFirst: boolean = true) => {
+    const target = searchText.trim();
+    if (!target) return;
+
+    const directId = extractDirectVideoId(target);
+    if (directId) {
+      setSearchError(null);
+      setTabError(null);
+      const directItem: YouTubeLabVideoItem = {
+        videoId: directId,
+        title: `YouTube Video (${directId})`,
+        channel: 'YouTube',
+        duration: 'Video',
+        thumbnail: `https://i.ytimg.com/vi/${directId}/hqdefault.jpg`,
+        watchUrl: `https://www.youtube.com/watch?v=${directId}`,
+        embedUrl: `https://www.youtube.com/embed/${directId}`,
+      };
+      setSelectedVideo(directItem);
+      setVideos((prev) => (prev.some((v) => v.videoId === directId) ? prev : [directItem, ...prev]));
+      return;
+    }
+
+    setIsSearching(true);
+    setSearchError(null);
+    try {
+      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(target)}&limit=8`);
+      const data = await res.json();
+      if (!res.ok || data.status !== 'success' || !Array.isArray(data.videos) || data.videos.length === 0) {
+        setVideos([]);
+        setSearchError(data.error || 'कोई वीडियो नहीं मिला। कृपया दूसरा शब्द खोजें।');
+      } else {
+        setVideos(data.videos);
+        if (autoSelectFirst || !selectedVideo) {
+          setSelectedVideo(data.videos[0]);
+          setTabError(null);
+        }
+      }
+    } catch (err: any) {
+      setSearchError(err?.message || 'YouTube खोज विफल रही।');
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  // Auto-load trending videos when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialQuery && initialQuery.trim()) {
+      setQuery(initialQuery.trim());
+      setActiveCategoryId('');
+      runSearch(initialQuery.trim(), true);
+      hasAutoLoadedRef.current = true;
+      return;
+    }
+    if (!hasAutoLoadedRef.current && videos.length === 0) {
+      hasAutoLoadedRef.current = true;
+      const defaultCat = YOUTUBE_CATEGORIES[0];
+      setActiveCategoryId(defaultCat.id);
+      runSearch(defaultCat.query, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialQuery]);
+
+  useEffect(() => {
+    askEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeAskMessages.length, loadingTab]);
+
+  const fetchTranscriptForVideo = async (video: YouTubeLabVideoItem): Promise<TranscriptPayload> => {
+    const cached = transcriptCache[video.videoId];
+    if (cached) return cached;
+
+    const res = await fetch('/api/youtube/transcript', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url_or_id: video.watchUrl || video.videoId }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.status !== 'success') {
+      throw new Error(data.error || 'इस वीडियो की ट्रांसक्रिप्ट या जानकारी लोड नहीं हो सकी।');
+    }
+    const payload: TranscriptPayload = {
+      videoId: data.videoId || video.videoId,
+      title: data.title || video.title,
+      channel: data.channel || data.author || video.channel,
+      watchUrl: data.watchUrl || video.watchUrl,
+      transcript: String(data.transcript || '').trim(),
+      transcriptLanguage: data.transcriptLanguage,
+      transcriptSegments: Array.isArray(data.transcriptSegments) ? data.transcriptSegments : [],
+      description: String(data.description || '').trim(),
+      hasTranscript: Boolean(data.hasTranscript && data.transcript),
+    };
+    setTranscriptCache((prev) => ({ ...prev, [video.videoId]: payload }));
+    setSelectedVideo((prev) =>
+      prev && prev.videoId === payload.videoId
+        ? { ...prev, title: payload.title, channel: payload.channel }
+        : prev
+    );
+    return payload;
+  };
+
+  const buildVideoContextString = (info: TranscriptPayload): string => {
+    const header = `Video Title: ${info.title}\nChannel: ${info.channel}\nYouTube URL: ${info.watchUrl}`;
+    if (info.hasTranscript && info.transcript) {
+      return `${header}\n\nVerified Video Transcript (${info.transcriptLanguage || 'Captions'}):\n${info.transcript.slice(0, 14000)}`;
+    }
+    if (info.description) {
+      return `${header}\n\nNote: Captions are unavailable on YouTube for this video.\nVideo Description:\n${info.description.slice(0, 3000)}`;
+    }
+    return `${header}\n\nNote: Captions and description are unavailable for this video. Do not invent transcript lines; answer strictly from verified title/channel metadata.`;
+  };
+
+  const generateAiSummary = async (video: YouTubeLabVideoItem, forceRefresh: boolean = false) => {
+    if (!forceRefresh && summaryCache[video.videoId]) return;
+    setLoadingTab('summary');
+    setTabError(null);
+    try {
+      const info = await fetchTranscriptForVideo(video);
+      const { headers, primaryModel, preferredLanguage, appName } = readSettingsContext();
+      const contextDoc = buildVideoContextString(info);
+
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          prompt:
+            'Summarize this YouTube video clearly in concise structured sections: 1) Quick Overview (2-3 lines), 2) Key Takeaways (bullet points), and 3) Practical Study Notes. Respond strictly based on the attached verified transcript/metadata without HTML or widget blocks.',
+          documentText: contextDoc,
+          primaryModel,
+          preferredLanguage,
+          appName,
+          stream: false,
+          skipYouTubeDirectFastPath: true,
+        }),
+      });
+      const data = await res.json();
+      const replyText = String(data?.text || data?.reply || '').trim();
+      if (!res.ok || !replyText) {
+        throw new Error(data?.error || 'AI Summary तैयार नहीं हो सका।');
+      }
+      setSummaryCache((prev) => ({ ...prev, [video.videoId]: replyText }));
+    } catch (err: any) {
+      setTabError(err?.message || 'AI Summary लोड करने में समस्या आई।');
+    } finally {
+      setLoadingTab(null);
+    }
+  };
+
+  const loadTranscriptTab = async (video: YouTubeLabVideoItem) => {
+    if (transcriptCache[video.videoId]) return;
+    setLoadingTab('transcript');
+    setTabError(null);
+    try {
+      await fetchTranscriptForVideo(video);
+    } catch (err: any) {
+      setTabError(err?.message || 'ट्रांसक्रिप्ट लोड नहीं हो सकी।');
+    } finally {
+      setLoadingTab(null);
+    }
+  };
+
+  const handleSelectTab = (tab: 'summary' | 'transcript' | 'ask') => {
+    setActiveTab(tab);
+    setTabError(null);
+    if (!selectedVideo) return;
+    if (tab === 'transcript' && !transcriptCache[selectedVideo.videoId]) {
+      loadTranscriptTab(selectedVideo);
+    } else if (tab === 'summary' && !summaryCache[selectedVideo.videoId]) {
+      generateAiSummary(selectedVideo);
+    }
+  };
+
+  const handleAskSubmit = async (e?: React.FormEvent, presetQuestion?: string) => {
+    e?.preventDefault();
+    if (!selectedVideo || loadingTab === 'ask') return;
+    const question = (presetQuestion ?? askInput).trim();
+    if (!question) return;
+
+    if (!presetQuestion) setAskInput('');
+    setTabError(null);
+
+    const videoId = selectedVideo.videoId;
+    const priorTurns = askThreads[videoId] || [];
+    const userTurn: AskAiTurn = { id: `u-${Date.now()}`, role: 'user', content: question };
+    setAskThreads((prev) => ({ ...prev, [videoId]: [...priorTurns, userTurn] }));
+    setLoadingTab('ask');
+
+    try {
+      const info = await fetchTranscriptForVideo(selectedVideo);
+      const { headers, primaryModel, preferredLanguage, appName } = readSettingsContext();
+      const contextDoc = buildVideoContextString(info);
+
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          prompt: `Answer the user's question about the YouTube video "${info.title}" concisely and accurately without HTML/widget code blocks:\n\n${question}`,
+          documentText: contextDoc,
+          history: priorTurns.slice(-8).map((t) => ({ role: t.role, content: t.content })),
+          primaryModel,
+          preferredLanguage,
+          appName,
+          stream: false,
+          skipYouTubeDirectFastPath: true,
+        }),
+      });
+      const data = await res.json();
+      const answer = String(data?.text || data?.reply || '').trim();
+      if (!res.ok || !answer) {
+        throw new Error(data?.error || 'AI उत्तर प्राप्त नहीं हो सका।');
+      }
+      const modelTurn: AskAiTurn = { id: `m-${Date.now()}`, role: 'model', content: answer };
+      setAskThreads((prev) => ({
+        ...prev,
+        [videoId]: [...(prev[videoId] || []), modelTurn],
+      }));
+    } catch (err: any) {
+      setTabError(err?.message || 'AI उत्तर तैयार करने में त्रुटि हुई।');
+    } finally {
+      setLoadingTab(null);
+    }
+  };
+
+  const handleCopy = async (kind: 'summary' | 'transcript') => {
+    const text =
+      kind === 'summary'
+        ? activeSummary
+        : activeTranscript?.transcript || activeTranscript?.description || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(kind);
+      setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // ignore clipboard failures
+    }
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/80 backdrop-blur-md"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="YouTube Lab"
+    >
+      <div
+        className="w-full max-w-6xl h-[92dvh] max-h-[92dvh] flex flex-col rounded-2xl bg-[#0c0e14] border border-[#222634] shadow-2xl overflow-hidden text-slate-100"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <header className="px-4 py-3 border-b border-[#222634] bg-[#111318] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+              <Youtube className="w-5 h-5 text-rose-400" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+                🎬 YouTube Lab
+              </h2>
+              <p className="text-[11px] text-slate-400 truncate">
+                ट्रेंडिंग वीडियो देखें, असली ट्रांसक्रिप्ट पढ़ें, और AI से सारांश या सवाल-जवाब करें
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close YouTube Lab"
+            className="w-9 h-9 rounded-xl bg-[#181b24] hover:bg-[#222634] border border-[#2a2f3d] flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </header>
+
+        {/* Search Bar + Category Filter Chips */}
+        <div className="px-4 py-3 border-b border-[#222634] bg-[#0e1118] space-y-2.5 shrink-0">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!query.trim()) return;
+              setActiveCategoryId('');
+              runSearch(query, true);
+            }}
+            className="flex items-center gap-2"
+          >
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="YouTube वीडियो खोजें या लिंक / Video ID पेस्ट करें..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#141824] border border-[#262c3d] focus:border-rose-500/60 focus:outline-none text-xs sm:text-sm text-white placeholder-slate-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSearching || !query.trim()}
+              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {isSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+              <span>खोजें</span>
+            </button>
+          </form>
+
+          {/* Interactive Category Chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 custom-scrollbar">
+            {YOUTUBE_CATEGORIES.map((cat) => {
+              const isActive = activeCategoryId === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  disabled={isSearching}
+                  onClick={() => {
+                    setActiveCategoryId(cat.id);
+                    setQuery('');
+                    runSearch(cat.query, true);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-rose-600 border-rose-500 text-white'
+                      : 'bg-[#141824] hover:bg-[#1c2233] border-[#262c3d] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Main Workspace: 2-Column on Desktop (Player + Tabs | Trending/Search Feed), Stacked on Mobile */}
+        <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden grid grid-cols-1 lg:grid-cols-[1.4fr_0.95fr]">
+          {/* Left Column: 16:9 Player + Inside Tabs */}
+          <div className="flex flex-col min-h-0 lg:overflow-y-auto p-4 space-y-4 custom-scrollbar border-b lg:border-b-0 lg:border-r border-[#222634]">
+            {selectedVideo ? (
+              <>
+                <div className="rounded-2xl bg-[#111318] border border-[#222634] overflow-hidden">
+                  <div className="relative w-full aspect-video bg-black">
+                    <iframe
+                      key={selectedVideo.videoId}
+                      src={`https://www.youtube.com/embed/${selectedVideo.videoId}?rel=0`}
+                      title={selectedVideo.title}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                      referrerPolicy="strict-origin-when-cross-origin"
+                      className="w-full h-full border-0"
+                    />
+                  </div>
+
+                  <div className="p-3.5 flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-sm sm:text-base font-bold text-white line-clamp-2">
+                        {selectedVideo.title}
+                      </h3>
+                      <div className="flex items-center gap-2 mt-1 text-xs text-slate-400">
+                        <span className="truncate">{selectedVideo.channel}</span>
+                        {selectedVideo.duration && (
+                          <>
+                            <span>•</span>
+                            <span className="font-mono tabular-nums shrink-0">{selectedVideo.duration}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <a
+                      href={selectedVideo.watchUrl || `https://www.youtube.com/watch?v=${selectedVideo.videoId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-xl bg-[#181c28] hover:bg-[#222838] border border-[#2e3548] text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Open on YouTube</span>
+                    </a>
+                  </div>
+                </div>
+
+                {/* Inside-Modal Tabs: AI Summary | Transcript | Ask AI */}
+                <div className="rounded-2xl bg-[#111318] border border-[#222634] overflow-hidden flex flex-col">
+                  <div className="px-3 py-2 border-b border-[#222634] bg-[#0e1017] flex items-center gap-2 overflow-x-auto">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('summary')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        activeTab === 'summary'
+                          ? 'bg-cyan-600 text-white'
+                          : 'bg-[#171b26] hover:bg-[#202636] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>📝 AI Summary</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('transcript')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        activeTab === 'transcript'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#171b26] hover:bg-[#202636] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>📄 Transcript</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('ask')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        activeTab === 'ask'
+                          ? 'bg-violet-600 text-white'
+                          : 'bg-[#171b26] hover:bg-[#202636] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>💬 Ask AI</span>
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 space-y-3">
+                    {tabError && (
+                      <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{tabError}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeTab === 'summary') generateAiSummary(selectedVideo, true);
+                            else if (activeTab === 'transcript') loadTranscriptTab(selectedVideo);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[11px] font-semibold text-rose-200 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          पुनः प्रयास
+                        </button>
+                      </div>
+                    )}
+
+                    {/* TAB 1: AI SUMMARY */}
+                    {activeTab === 'summary' && (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-cyan-300">
+                            {activeTranscript?.hasTranscript
+                              ? `वीडियो कैप्शन आधारित सारांश (${activeTranscript.transcriptLanguage || 'Verified'})`
+                              : 'वीडियो सारांश (AI Summary via /api/chat)'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {activeSummary && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopy('summary')}
+                                className="px-2.5 py-1 rounded-lg bg-[#171b26] hover:bg-[#222838] border border-[#2a3145] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                {copiedKey === 'summary' ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>{copiedKey === 'summary' ? 'कॉपी हो गया' : 'कॉपी करें'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={loadingTab === 'summary'}
+                              onClick={() => generateAiSummary(selectedVideo, true)}
+                              className="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-[11px] text-cyan-200 font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              {loadingTab === 'summary' ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3 h-3" />
+                              )}
+                              <span>{activeSummary ? 'रीफ्रेश करें' : 'Summary बनाएं'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {loadingTab === 'summary' ? (
+                          <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+                            <Loader2 className="w-5 h-5 animate-spin text-cyan-400" />
+                            <span>वीडियो की ट्रांसक्रिप्ट पढ़कर AI सारांश तैयार किया जा रहा है...</span>
+                          </div>
+                        ) : activeSummary ? (
+                          <div className="rounded-xl bg-[#090b10] border border-[#222838] p-3.5 text-xs sm:text-[13px] text-slate-200 leading-relaxed whitespace-pre-wrap max-h-72 overflow-y-auto custom-scrollbar">
+                            {activeSummary}
+                          </div>
+                        ) : (
+                          <div className="rounded-xl bg-[#090b10] border border-[#222838] p-5 text-center space-y-2">
+                            <p className="text-xs text-slate-400">
+                              इस वीडियो का त्वरित AI सारांश और मुख्य बिंदु प्राप्त करने के लिए नीचे क्लिक करें।
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => generateAiSummary(selectedVideo, true)}
+                              className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              <span>📝 AI Summary जनरेट करें</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* TAB 2: TRANSCRIPT */}
+                    {activeTab === 'transcript' && (
+                      <div className="space-y-2.5">
+                        {loadingTab === 'transcript' ? (
+                          <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+                            <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+                            <span>YouTube से असली ट्रांसक्रिप्ट लोड हो रही है...</span>
+                          </div>
+                        ) : activeTranscript ? (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-emerald-300">
+                                {activeTranscript.hasTranscript
+                                  ? `असली ट्रांसक्रिप्ट (${activeTranscript.transcriptLanguage || 'Verified Captions'})`
+                                  : 'वीडियो विवरण (इस वीडियो में कैप्शन उपलब्ध नहीं हैं)'}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {activeTranscript.hasTranscript &&
+                                  (activeTranscript.transcriptSegments?.length || 0) > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowTimestamps((v) => !v)}
+                                      className="px-2 py-1 rounded-lg bg-[#171b26] border border-[#2a3145] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      <Clock className="w-3 h-3 text-emerald-400" />
+                                      <span>{showTimestamps ? 'समय छुपाएं' : 'समय दिखाएं'}</span>
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy('transcript')}
+                                  className="px-2.5 py-1 rounded-lg bg-[#171b26] hover:bg-[#222838] border border-[#2a3145] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  {copiedKey === 'transcript' ? (
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  <span>{copiedKey === 'transcript' ? 'कॉपी हो गया' : 'कॉपी करें'}</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {activeTranscript.hasTranscript && (
+                              <input
+                                type="text"
+                                value={transcriptFilter}
+                                onChange={(e) => setTranscriptFilter(e.target.value)}
+                                placeholder="ट्रांसक्रिप्ट में शब्द खोजें..."
+                                className="w-full px-3 py-1.5 rounded-lg bg-[#090b10] border border-[#242a3a] text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500/50"
+                              />
+                            )}
+
+                            <div className="rounded-xl bg-[#090b10] border border-[#222838] p-3 max-h-64 overflow-y-auto text-xs text-slate-300 leading-relaxed whitespace-pre-wrap custom-scrollbar space-y-1.5">
+                              {activeTranscript.hasTranscript && showTimestamps && filteredSegments.length > 0
+                                ? filteredSegments.map((seg, i) => (
+                                    <div key={i} className="flex items-start gap-2">
+                                      <span className="font-mono text-[10px] tabular-nums text-emerald-400 bg-emerald-950/40 px-1.5 py-0.5 rounded shrink-0 mt-0.5">
+                                        {seg.timestamp}
+                                      </span>
+                                      <span>{seg.text}</span>
+                                    </div>
+                                  ))
+                                : activeTranscript.transcript ||
+                                  activeTranscript.description ||
+                                  'इस वीडियो के लिए कोई ट्रांसक्रिप्ट उपलब्ध नहीं है।'}
+                            </div>
+                          </>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {/* TAB 3: ASK AI */}
+                    {activeTab === 'ask' && (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-violet-300">
+                            इस वीडियो के बारे में सीधे यहीं पूछें
+                          </span>
+                          {onSendToChat && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const info = activeTranscript;
+                                const block = info?.transcript
+                                  ? `\n\nTranscript excerpt:\n${info.transcript.slice(0, 4000)}`
+                                  : '';
+                                onClose();
+                                onSendToChat(
+                                  `इस YouTube वीडियो पर चर्चा करें:\nTitle: ${selectedVideo.title}\nURL: ${selectedVideo.watchUrl}${block}`
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-[11px] text-violet-200 font-medium cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              मुख्य चैट में खोलें
+                            </button>
+                          )}
+                        </div>
+
+                        {activeAskMessages.length === 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              'इस वीडियो के 5 मुख्य बिंदु बताएं',
+                              'इसे आसान भाषा में समझाएं',
+                              'इस वीडियो पर 3 अभ्यास MCQ सवाल पूछें',
+                            ].map((suggestion) => (
+                              <button
+                                key={suggestion}
+                                type="button"
+                                disabled={loadingTab === 'ask'}
+                                onClick={() => handleAskSubmit(undefined, suggestion)}
+                                className="px-2.5 py-1 rounded-lg bg-[#161a26] hover:bg-[#202638] border border-[#2a3145] text-[11px] text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                {suggestion}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="rounded-xl bg-[#090b10] border border-[#222838] p-3 max-h-60 overflow-y-auto custom-scrollbar space-y-2.5">
+                          {activeAskMessages.length === 0 ? (
+                            <p className="text-xs text-slate-500 text-center py-4">
+                              वीडियो से जुड़ा कोई भी प्रश्न नीचे लिखें — AI ट्रांसक्रिप्ट पढ़कर सटीक जवाब देगा।
+                            </p>
+                          ) : (
+                            activeAskMessages.map((msg) => (
+                              <div
+                                key={msg.id}
+                                className={`rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
+                                  msg.role === 'user'
+                                    ? 'bg-violet-600/20 border border-violet-500/30 text-violet-100 ml-6'
+                                    : 'bg-[#131722] border border-[#242a3b] text-slate-200 mr-4'
+                                }`}
+                              >
+                                {msg.content}
+                              </div>
+                            ))
+                          )}
+                          {loadingTab === 'ask' && (
+                            <div className="flex items-center gap-2 text-xs text-violet-300 px-2 py-1">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>AI जवाब लिख रहा है...</span>
+                            </div>
+                          )}
+                          <div ref={askEndRef} />
+                        </div>
+
+                        <form onSubmit={(e) => handleAskSubmit(e)} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={askInput}
+                            onChange={(e) => setAskInput(e.target.value)}
+                            placeholder="वीडियो के बारे में कोई सवाल पूछें..."
+                            className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090b10] border border-[#262c3d] focus:border-violet-500/60 focus:outline-none text-xs text-white placeholder-slate-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={loadingTab === 'ask' || !askInput.trim()}
+                            className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>पूछें</span>
+                          </button>
+                        </form>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="rounded-2xl bg-[#111318] border border-[#222634] p-8 text-center space-y-3 my-auto">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+                  <Youtube className="w-6 h-6 text-rose-400" />
+                </div>
+                <h3 className="text-sm font-bold text-white">YouTube वीडियो चुनें</h3>
+                <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                  दाईं ओर लोड हो रहे ट्रेंडिंग वीडियो में से किसी को चुनें, या ऊपर कोई भी विषय खोजें।
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Right Column: Trending / Search Results Feed */}
+          <aside className="flex flex-col min-h-0 lg:overflow-y-auto p-4 space-y-3 custom-scrollbar bg-[#0a0c12]">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                {activeCategoryId
+                  ? `${YOUTUBE_CATEGORIES.find((c) => c.id === activeCategoryId)?.label || 'Trending'} Videos`
+                  : 'Search Results'}
+              </h3>
+              {videos.length > 0 && (
+                <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                  {videos.length} videos
+                </span>
+              )}
+            </div>
+
+            {searchError && (
+              <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{searchError}</span>
+              </div>
+            )}
+
+            {isSearching ? (
+              <div className="space-y-2.5">
+                {Array.from({ length: 5 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="flex gap-3 p-2 rounded-xl bg-[#111318] border border-[#1d2130] animate-pulse"
+                  >
+                    <div className="w-32 aspect-video rounded-lg bg-[#1a1f2d] shrink-0" />
+                    <div className="flex-1 space-y-2 py-1">
+                      <div className="h-3.5 w-4/5 rounded bg-[#1a1f2d]" />
+                      <div className="h-3 w-1/2 rounded bg-[#161a26]" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : videos.length > 0 ? (
+              <div className="space-y-2">
+                {videos.map((v) => {
+                  const isSelected = selectedVideo?.videoId === v.videoId;
+                  return (
+                    <button
+                      key={v.videoId}
+                      type="button"
+                      onClick={() => {
+                        setSelectedVideo(v);
+                        setTabError(null);
+                        if (activeTab === 'transcript' && !transcriptCache[v.videoId]) {
+                          loadTranscriptTab(v);
+                        } else if (activeTab === 'summary' && !summaryCache[v.videoId]) {
+                          generateAiSummary(v);
+                        }
+                      }}
+                      className={`w-full text-left flex gap-3 p-2 rounded-xl border transition-colors cursor-pointer group ${
+                        isSelected
+                          ? 'bg-rose-950/25 border-rose-500/50'
+                          : 'bg-[#111318] hover:bg-[#171b24] border-[#202433]'
+                      }`}
+                    >
+                      <div className="relative w-32 sm:w-36 aspect-video rounded-lg overflow-hidden bg-black shrink-0">
+                        <img
+                          src={v.thumbnail || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`}
+                          alt={v.title}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          onError={(e) => {
+                            const img = e.currentTarget;
+                            if (img.src !== FALLBACK_THUMBNAIL_SVG) img.src = FALLBACK_THUMBNAIL_SVG;
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                        {v.duration && (
+                          <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono tabular-nums text-white">
+                            {v.duration}
+                          </span>
+                        )}
+                        <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                          <Play className="w-6 h-6 text-white fill-white/80" />
+                        </div>
+                      </div>
+                      <div className="min-w-0 flex-1 py-0.5 flex flex-col justify-between">
+                        <p className="text-xs font-semibold text-slate-100 line-clamp-2 leading-snug">
+                          {v.title}
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate mt-1">{v.channel}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : !searchError ? (
+              <div className="rounded-xl bg-[#111318] border border-[#202433] p-5 text-center text-xs text-slate-400">
+                कोई वीडियो सूची उपलब्ध नहीं है। ऊपर कोई विषय खोजें या श्रेणी चुनें।
+              </div>
+            ) : null}
+          </aside>
+        </div>
+      </div>
+    </div>
+  );
+};

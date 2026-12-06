@@ -1,0 +1,6 @@
+{
+  "name": "ApexAI Nexus - Ultra Agent OS",
+  "description": "An autonomous AI agent workstation outperforming single models through tri-brain consensus (Gemini, ChatGPT, Claude), real-time web grounding, deep multi-step reasoning, and live artifact execution.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

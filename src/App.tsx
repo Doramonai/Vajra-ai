@@ -1,0 +1,1954 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import { LandingView } from './components/LandingView';
+import { ChatView } from './components/ChatView';
+import { SidebarDrawer } from './components/SidebarDrawer';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { ProactiveNotificationBanner } from './components/ProactiveNotificationBanner';
+import { FloatingMitraWidget } from './components/FloatingMitraWidget';
+import { androidBridge } from './bridge/AndroidBridge';
+
+import { AuthProvider, useAppAuth } from './context/AuthContext';
+import { getFirebaseAuthHeaders, toSafeIsoHeader } from './lib/firebase';
+import { routeAutoHybridCascade, routeAutoHybridCascadeAsync } from './lib/cascadeManager';
+import { AuthModal } from './components/AuthModal';
+import { LoginView } from './components/LoginView';
+
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const PrivacyPolicyView = lazy(() => import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView })));
+const FoundationalModelStudio = lazy(() => import('./components/FoundationalModelStudio').then((m) => ({ default: m.FoundationalModelStudio })));
+const GoogleDocsManager = lazy(() => import('./components/GoogleDocsManager').then((m) => ({ default: m.GoogleDocsManager })));
+const GoogleTasksManager = lazy(() => import('./components/GoogleTasksManager').then((m) => ({ default: m.GoogleTasksManager })));
+const GoogleFormsManager = lazy(() => import('./components/GoogleFormsManager').then((m) => ({ default: m.GoogleFormsManager })));
+const GoogleSlidesManager = lazy(() => import('./components/GoogleSlidesManager').then((m) => ({ default: m.GoogleSlidesManager })));
+const GoogleGmailManager = lazy(() => import('./components/GoogleGmailManager').then((m) => ({ default: m.GoogleGmailManager })));
+const GoogleCalendarManager = lazy(() => import('./components/GoogleCalendarManager').then((m) => ({ default: m.GoogleCalendarManager })));
+const GoogleContactsManager = lazy(() => import('./components/GoogleContactsManager').then((m) => ({ default: m.GoogleContactsManager })));
+const GoogleClassroomManager = lazy(() => import('./components/GoogleClassroomManager').then((m) => ({ default: m.GoogleClassroomManager })));
+const SelfHealingConsole = lazy(() => import('./components/SelfHealingConsole').then((m) => ({ default: m.SelfHealingConsole })));
+const HardwareGestureDiagnostic = lazy(() => import('./components/HardwareGestureDiagnostic').then((m) => ({ default: m.HardwareGestureDiagnostic })));
+const GeoWeatherMapModal = lazy(() => import('./components/GeoWeatherMapModal').then((m) => ({ default: m.GeoWeatherMapModal })));
+const YouTubeLabModal = lazy(() => import('./components/YouTubeLabModal').then((m) => ({ default: m.YouTubeLabModal })));
+const DevelopmentLab = lazy(() => import('./components/DevelopmentLab').then((m) => ({ default: m.DevelopmentLab })));
+const LibraryView = lazy(() => import('./components/LibraryView').then((m) => ({ default: m.LibraryView })));
+
+const LazyScreenFallback: React.FC = () => (
+  <div className="min-h-screen bg-[#08090C] flex flex-col p-4 sm:p-6 gap-4 animate-fadeIn">
+    <div className="h-12 w-full max-w-4xl mx-auto rounded-2xl bg-[#111318] border border-[#222634] skeleton-shimmer" />
+    <div className="flex-1 w-full max-w-4xl mx-auto rounded-3xl bg-[#111318] border border-[#222634] p-5 space-y-4">
+      <div className="h-5 w-48 rounded-lg bg-[#191d28] skeleton-shimmer" />
+      <div className="h-28 w-full rounded-2xl bg-[#151821] skeleton-shimmer" />
+      <div className="h-28 w-full rounded-2xl bg-[#151821] skeleton-shimmer" />
+    </div>
+  </div>
+);
+import {
+  AppScreen,
+  AppSettings,
+  MobileChatMessage,
+  ChatProcessStep,
+  ThemeAccent,
+  ImageDebugInfo,
+  ChatSession,
+  DevLabDraftPayload,
+  DevLabProject,
+  InChatArtifact,
+} from './types';
+import { ArrowLeft } from 'lucide-react';
+import { getPreferredVoice, setPreferredVoice, VOICE_CHANGED_EVENT } from './utils/voiceEngine';
+import { normalizeLiveVoice } from './lib/liveWsProtocol';
+import { compressImageDataUrl } from './utils/imageCompress';
+import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from './lib/libraryStore';
+import { detectInChatArtifacts } from './utils/artifactDetector';
+import { executeAndroidBridgeIntent } from './lib/androidBridge';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  geminiApiKey: '', // Server-side environment securely holds the primary key; client remains clean
+  cloudflareAccountId: '',
+  cloudflareApiToken: '',
+  themeAccent: 'violet', // Ultra-premium Electric Violet as requested
+  primaryModel: 'auto', // Hybrid Auto-Cascade (Groq for Chat/Code, Gemini 4 Hydrogen / 3.5 for Multimodal)
+  autoSpeak: false,
+  speechRate: 1.0,
+  searchGrounding: false,
+  appName: 'तत्व AI',
+  thinkingLevel: 'MEDIUM',
+  preferredVoice: getPreferredVoice(),
+  preferredLanguage: 'auto',
+};
+
+const buildWelcomeGreeting = (appName: string = 'तत्व AI', id: string = 'welcome-0'): MobileChatMessage => {
+  const cleanName = appName || 'तत्व AI';
+  const brandShort = cleanName.replace(/\s*AI/i, '');
+  return {
+    id,
+    role: 'model',
+    content: `नमस्ते! 🤗 मैं ${brandShort} हूँ — आपकी personal AI companion। पढ़ाई, काम, coding, planning, photos और files में साथ हूँ। आज किस चीज़ में मदद चाहिए?
+
+आप मुझसे कुछ भी पूछ सकते हैं:
+• ✍️ **बात करो**: लेखन, योजना, विचार या पढ़ाई के सवाल
+• 📸 **दिखाओ**: कोई भी फोटो या स्क्रीनशॉट भेजकर पूछें
+• 📄 **पढ़वाओ**: PDF या नोट्स का सारांश और मुख्य बिंदु
+• 🎨 **बनाओ**: कोड, चेकलिस्ट या डिजिटल चित्र`,
+    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    modelName: cleanName,
+  };
+};
+
+const INITIAL_GREETING: MobileChatMessage = buildWelcomeGreeting('तत्व AI', 'welcome-0');
+
+const INITIAL_SESSION_ID = 'session-default';
+const DEFAULT_INITIAL_SESSION: ChatSession = {
+  id: INITIAL_SESSION_ID,
+  title: 'नई बातचीत',
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+  messages: [INITIAL_GREETING],
+};
+
+import { storage } from './lib/storage';
+
+// ... (existing imports)
+
+function AppContent() {
+  const { user, getAuthHeaders, persistenceChecked, isAuthenticated } = useAppAuth();
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showGeoWeather, setShowGeoWeather] = useState(false);
+  const [showYouTubeLab, setShowYouTubeLab] = useState(false);
+  const [devLabDraft, setDevLabDraft] = useState<DevLabDraftPayload | null>(null);
+  const [libraryCount, setLibraryCount] = useState<number>(0);
+  const [chatPendingDraft, setChatPendingDraft] = useState<{ text?: string; imageUrl?: string; nonce: number } | null>(null);
+  const activeStreamAbortRef = useRef<AbortController | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStreamFlushAtRef = useRef<number>(0);
+  const [streamingReply, setStreamingReply] = useState<{
+    sessionId: string;
+    message: MobileChatMessage;
+  } | null>(null);
+  const streamingReplyRef = useRef<{ sessionId: string; message: MobileChatMessage } | null>(null);
+  streamingReplyRef.current = streamingReply;
+  const [currentScreen, setCurrentScreen] = useState<AppScreen>('landing');
+  const [pendingLiveModeLaunch, setPendingLiveModeLaunch] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'live';
+    } catch {
+      return false;
+    }
+  });
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const isSendingRef = useRef(false);
+  const ragWorkerRef = useRef<Worker | null>(null);
+
+  useEffect(() => {
+    // Initialize RAG Memory Worker on mount
+    ragWorkerRef.current = new Worker(new URL('./workers/ragMemory.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+
+    // Initialize Android Bridge for low-level device communication & hardware control
+    (window as any).androidBridge = androidBridge;
+    const unsubscribe = androidBridge.subscribe((state) => {
+      console.info('[App] Android Bridge hardware state sync:', state);
+    });
+
+    // Sync Library count on mount and updates
+    loadLibraryItems().then((items) => setLibraryCount(items.length)).catch(() => {});
+    const onLibUpdated = (e: any) => {
+      if (typeof e?.detail?.count === 'number') {
+        setLibraryCount(e.detail.count);
+      } else {
+        loadLibraryItems().then((items) => setLibraryCount(items.length)).catch(() => {});
+      }
+    };
+    window.addEventListener(TATTVA_LIBRARY_UPDATED_EVENT, onLibUpdated);
+
+    return () => {
+      ragWorkerRef.current?.terminate();
+      unsubscribe();
+      window.removeEventListener(TATTVA_LIBRARY_UPDATED_EVENT, onLibUpdated);
+    };
+  }, []);
+
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    try {
+      const saved = localStorage.getItem('tatva_ai_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const retiredGroqAliases = new Set([
+          'meta-llama/llama-3.3-70b-instruct',
+          'llama-3.3-70b-versatile',
+          'llama-3.1-8b-instant',
+          'llama-3.2-11b-vision-preview',
+          'llama-3.2-90b-vision-preview',
+          'meta-llama/llama-4-scout-17b-16e-instruct',
+          'meta-llama/llama-4-maverick-17b-128e-instruct',
+          'qwen/qwen3-32b',
+          'qwen/qwen3.6-27b',
+          'groq/compound',
+          'groq/compound-mini',
+          'gemini-2.5-flash',
+          'gemini-2.5-flash-lite',
+          'gemini-6',
+          'meta-llama/llama-prompt-guard-2-86m',
+          'meta-llama/llama-prompt-guard-2-22m',
+          'openai/gpt-oss-safeguard-20b',
+          'whisper-large-v3-turbo',
+          'whisper-large-v3',
+          'canopylabs/orpheus-v1-english',
+        ]);
+        const retiredCloudflareAliases = new Set([
+          '@cf/qwen/qwen3-30b-a3b-fp8',
+          '@cf/zai-org/glm-5.3-flash',
+          '@cf/qwen/qwq-32b',
+          '@cf/moonshotai/kimi-k2.6',
+          '@cf/zai-org/glm-5.2',
+          '@cf/moondream/moondream3.1-9b-a2b',
+        ]);
+        if (retiredGroqAliases.has(parsed.primaryModel)) {
+          parsed.primaryModel = 'openai/gpt-oss-120b';
+        } else if (retiredCloudflareAliases.has(parsed.primaryModel)) {
+          parsed.primaryModel = '@cf/google/gemma-4-26b-a4b-it';
+        }
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          searchGrounding: parsed.searchGrounding === true,
+          preferredVoice: normalizeLiveVoice(parsed.preferredVoice || getPreferredVoice()),
+        };
+      }
+    } catch {
+      // fallback
+    }
+    return DEFAULT_SETTINGS;
+  });
+
+  const [sessions, setSessions] = useState<ChatSession[]>([DEFAULT_INITIAL_SESSION]);
+  const [currentSessionId, setCurrentSessionId] = useState<string>(INITIAL_SESSION_ID);
+  const [loaded, setLoaded] = useState(false);
+
+  // Sync active theme accent to root CSS variables
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', settings.themeAccent);
+  }, [settings.themeAccent]);
+
+  // Keep AppSettings preferredVoice synchronized when changed inside Mitra Live or Chat
+  useEffect(() => {
+    const handleExternalVoiceChange = (e: any) => {
+      const nextVoice = normalizeLiveVoice(e?.detail?.voice || getPreferredVoice());
+      setSettings((prev) =>
+        prev.preferredVoice === nextVoice ? prev : { ...prev, preferredVoice: nextVoice }
+      );
+    };
+    window.addEventListener(VOICE_CHANGED_EVENT, handleExternalVoiceChange);
+    return () => {
+      window.removeEventListener(VOICE_CHANGED_EVENT, handleExternalVoiceChange);
+    };
+  }, []);
+
+  // Persistence check redirection: redirect unauthenticated users to clean login screen without delaying initial load
+  useEffect(() => {
+    if (persistenceChecked) {
+      if (!user && !isAuthenticated) {
+        setCurrentScreen('login');
+      } else if (pendingLiveModeLaunch) {
+        setCurrentScreen('chat');
+      }
+    }
+  }, [persistenceChecked, user, isAuthenticated, pendingLiveModeLaunch]);
+
+  useEffect(() => {
+    async function loadData() {
+      try {
+        let savedSessions = await storage.getItem<ChatSession[]>('tatva_ai_sessions');
+        let savedId = await storage.getItem<string>('tatva_ai_current_session_id');
+
+        if (!savedSessions) {
+           // Migration logic
+           const legacySessions = localStorage.getItem('tatva_ai_sessions');
+           if (legacySessions) {
+             savedSessions = JSON.parse(legacySessions);
+             await storage.setItem('tatva_ai_sessions', savedSessions);
+             localStorage.removeItem('tatva_ai_sessions');
+           }
+        }
+        
+        if (!savedId) {
+           const legacyId = localStorage.getItem('tatva_ai_current_session_id');
+           if (legacyId) {
+             savedId = legacyId;
+             await storage.setItem('tatva_ai_current_session_id', savedId);
+             localStorage.removeItem('tatva_ai_current_session_id');
+           }
+        }
+
+        if (Array.isArray(savedSessions) && savedSessions.length > 0) {
+          setSessions(savedSessions);
+          if (savedId && savedSessions.some((s) => s.id === savedId)) {
+            setCurrentSessionId(savedId);
+          } else {
+            setCurrentSessionId(savedSessions[0].id);
+          }
+        } else {
+          setSessions([DEFAULT_INITIAL_SESSION]);
+          setCurrentSessionId(INITIAL_SESSION_ID);
+        }
+      } catch (e) {
+        console.error('Failed to load sessions from IndexedDB', e);
+      } finally {
+        setLoaded(true);
+      }
+    }
+    loadData();
+  }, []);
+
+
+
+  const currentSession =
+    sessions.find((s) => s.id === currentSessionId) || sessions[0] || DEFAULT_INITIAL_SESSION;
+  const messages = currentSession.messages || [INITIAL_GREETING];
+
+  // Save settings on update
+  useEffect(() => {
+    try {
+      localStorage.setItem('tatva_ai_settings', JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+  }, [settings]);
+
+  // Debounced IndexedDB persistence for sessions & current session ID
+  useEffect(() => {
+    if (!loaded) return; // Wait for initial load to avoid overwriting empty state
+    const timer = setTimeout(() => {
+      storage.setItem('tatva_ai_sessions', sessions);
+      storage.setItem('tatva_ai_current_session_id', currentSessionId);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [sessions, currentSessionId, loaded]);
+
+  // Dynamically synchronize the welcome greeting persona if the user changes appName
+  useEffect(() => {
+    const activeName = settings.appName || 'तत्व AI';
+    setSessions((prev) =>
+      prev.map((session) => {
+        if (
+          session.messages.length === 1 &&
+          session.messages[0].id.startsWith('welcome-')
+        ) {
+          const updatedGreeting = buildWelcomeGreeting(activeName, session.messages[0].id);
+          updatedGreeting.timestamp = session.messages[0].timestamp || updatedGreeting.timestamp;
+          return { ...session, messages: [updatedGreeting] };
+        }
+        return session;
+      })
+    );
+  }, [settings.appName]);
+
+  // Helper to update active session messages (persisted locally in IndexedDB; semantic RAG turns archived in Chroma Vector DB)
+  const setMessages = (
+    updater: MobileChatMessage[] | ((prev: MobileChatMessage[]) => MobileChatMessage[]),
+    promptTitleCandidate?: string,
+    _shouldPersist: boolean = true,
+    explicitSessionId?: string
+  ) => {
+    setSessions((prevSessions) => {
+      const baseSessions = prevSessions.length > 0 ? prevSessions : [DEFAULT_INITIAL_SESSION];
+      const requestedId = explicitSessionId || currentSessionId;
+      const targetId = baseSessions.some((s) => s.id === requestedId)
+        ? requestedId
+        : baseSessions[0].id;
+
+      return baseSessions.map((session) => {
+        if (session.id !== targetId) return session;
+        const prevMsgs = session.messages || [];
+        const newMsgs = typeof updater === 'function' ? updater(prevMsgs) : updater;
+
+        let newTitle = session.title;
+        if (
+          (session.title === 'नई बातचीत' || !session.title) &&
+          promptTitleCandidate &&
+          promptTitleCandidate.trim().length > 0
+        ) {
+          newTitle = promptTitleCandidate.trim().slice(0, 32);
+          if (promptTitleCandidate.length > 32) newTitle += '...';
+        }
+
+        return {
+          ...session,
+          title: newTitle,
+          updatedAt: new Date().toISOString(),
+          messages: newMsgs,
+        };
+      });
+    });
+  };
+
+  const handleSelectSession = (sessionId: string) => {
+    setCurrentSessionId(sessionId);
+    setCurrentScreen('chat');
+  };
+
+  const handleNewChat = () => {
+    const newId = `session-${Date.now()}`;
+    const newSession: ChatSession = {
+      id: newId,
+      title: 'नई बातचीत',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)],
+    };
+    setSessions((prev) => [newSession, ...prev]);
+    setCurrentSessionId(newId);
+    setCurrentScreen('chat');
+  };
+
+  const handleRenameSession = (sessionId: string, newTitle: string) => {
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === sessionId ? { ...s, title: newTitle, updatedAt: new Date().toISOString() } : s
+      )
+    );
+  };
+
+  const handleTogglePinSession = (sessionId: string) => {
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === sessionId ? { ...s, isPinned: !s.isPinned, updatedAt: new Date().toISOString() } : s
+      )
+    );
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    setSessions((prev) => {
+      const remaining = prev.filter((s) => s.id !== sessionId);
+      if (remaining.length === 0) {
+        const freshId = `session-${Date.now()}`;
+        const fresh: ChatSession = {
+          id: freshId,
+          title: 'नई बातचीत',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          messages: [buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)],
+        };
+        setCurrentSessionId(freshId);
+        return [fresh];
+      }
+      if (sessionId === currentSessionId) {
+        setCurrentSessionId(remaining[0].id);
+      }
+      return remaining;
+    });
+  };
+
+  const handleClearHistory = () => {
+    setMessages([buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)]);
+  };
+
+  const [lastImageDebug, setLastImageDebug] = useState<ImageDebugInfo | null>(null);
+
+  const handleUpdateSettings = (newSettings: Partial<AppSettings>) => {
+    let nextPatch = newSettings;
+    if (typeof newSettings.preferredVoice === 'string') {
+      const normalized = setPreferredVoice(newSettings.preferredVoice);
+      nextPatch = { ...newSettings, preferredVoice: normalized };
+    }
+    setSettings((prev) => ({ ...prev, ...nextPatch }));
+  };
+
+  const cycleTheme = () => {
+    const themes: ThemeAccent[] = ['violet', 'amber', 'cyan', 'emerald'];
+    const currentIndex = themes.indexOf(settings.themeAccent);
+    const nextTheme = themes[(currentIndex + 1) % themes.length];
+    handleUpdateSettings({ themeAccent: nextTheme });
+  };
+
+  const setTheme = (theme: ThemeAccent) => {
+    handleUpdateSettings({ themeAccent: theme });
+  };
+
+  // Send message with Optimistic UI + Isolated Active Bubble Streaming + Payload Trimming
+  const handleSendMessage = async (
+    text: string,
+    attachment?: { data: string; mimeType: string; name: string },
+    options?: { councilMode?: boolean }
+  ) => {
+    if (!text && !attachment) return;
+    if (isSendingRef.current) return;
+
+    const targetSessionId = currentSessionId;
+    const priorMessagesSnapshot = messages.slice(-16);
+    const hasImage = Boolean(attachment && attachment.mimeType.startsWith('image/'));
+    const hasDoc = Boolean(attachment && !attachment.mimeType.startsWith('image/'));
+    const recentChatImageUrl = !hasImage
+      ? [...messages]
+          .slice(-6)
+          .reverse()
+          .map((m) => m.generatedImageUrl || m.imageUri)
+          .find((u): u is string => typeof u === 'string' && u.startsWith('data:image/'))
+      : undefined;
+
+    isSendingRef.current = true;
+
+    // Abort any existing stream before starting a new one
+    if (activeStreamAbortRef.current) {
+      activeStreamAbortRef.current.abort();
+      activeStreamAbortRef.current = null;
+    }
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+
+    const abortController = new AbortController();
+    activeStreamAbortRef.current = abortController;
+
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const rawAttachmentImageUrl = hasImage && attachment
+      ? (attachment.data.startsWith('data:')
+          ? attachment.data
+          : `data:${attachment.mimeType || 'image/jpeg'};base64,${attachment.data}`)
+      : undefined;
+
+    // OPTIMISTIC UI: Render the user message + active assistant bubble immediately on submit
+    const userMessage: MobileChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: text,
+      timestamp: nowTime,
+      imageUri: rawAttachmentImageUrl,
+      documentName: hasDoc && attachment ? attachment.name : undefined,
+    };
+
+    const aiMessageId = `model-${Date.now()}`;
+    const initialAiMessage: MobileChatMessage = {
+      id: aiMessageId,
+      role: 'model',
+      content: '',
+      timestamp: nowTime,
+      modelName: settings.primaryModel === 'auto' ? 'Auto Cascade' : settings.primaryModel,
+      isStreaming: true,
+    };
+
+    setMessages((prev) => [...prev, userMessage], text || attachment?.name, true, targetSessionId);
+    if (attachment) {
+      setSessions((prevSessions) =>
+        prevSessions.map((s) => {
+          if (s.id !== targetSessionId) return s;
+          const prevFiles = s.uploadedFiles || [];
+          const nextEntry = {
+            fileName: attachment.name || (hasImage ? 'uploaded-image.png' : 'uploaded-file'),
+            fileType: attachment.mimeType || 'application/octet-stream',
+            summary: text ? text.slice(0, 180) : `Uploaded ${attachment.name}`,
+            uploadedAt: new Date().toISOString(),
+          };
+          const deduped = [nextEntry, ...prevFiles.filter((f) => f.fileName !== nextEntry.fileName)].slice(0, 30);
+          return { ...s, uploadedFiles: deduped };
+        })
+      );
+      if (hasDoc) {
+        saveLibraryItem({
+          type: 'file',
+          title: attachment.name || 'अपलोड फ़ाइल',
+          prompt: text || `${attachment.name} का विश्लेषण करें`,
+          fileName: attachment.name,
+          fileMimeType: attachment.mimeType,
+          inputSummary: `MIME: ${attachment.mimeType}`,
+          sessionId: targetSessionId,
+        }).catch(() => {});
+      }
+    }
+    setStreamingReply({ sessionId: targetSessionId, message: initialAiMessage });
+    setIsLoading(true);
+
+    const classifyHeaders: Record<string, string> = {};
+    const safeGem = toSafeIsoHeader(settings.geminiApiKey);
+    const safeGrq = toSafeIsoHeader(settings.groqApiKey);
+    const safeOr = toSafeIsoHeader(settings.openrouterApiKey);
+    const safeCfAcct = toSafeIsoHeader(settings.cloudflareAccountId);
+    const safeCfTok = toSafeIsoHeader(settings.cloudflareApiToken);
+    if (safeGem) classifyHeaders['x-gemini-api-key'] = safeGem;
+    if (safeGrq) classifyHeaders['x-groq-api-key'] = safeGrq;
+    if (safeOr) classifyHeaders['x-openrouter-api-key'] = safeOr;
+    if (safeCfAcct) classifyHeaders['x-cloudflare-account-id'] = safeCfAcct;
+    if (safeCfTok) classifyHeaders['x-cloudflare-api-token'] = safeCfTok;
+
+    const decision = text.trim().length > 0
+      ? await routeAutoHybridCascadeAsync(text, hasImage, hasDoc, settings.primaryModel, classifyHeaders, Boolean(recentChatImageUrl))
+      : routeAutoHybridCascade(text, hasImage, hasDoc, settings.primaryModel);
+
+    console.info('[Cascade Routing Decision]:', decision);
+
+    const activeEditSourceUrl = rawAttachmentImageUrl || recentChatImageUrl;
+
+    if (decision.intent === 'IMAGE_GENERATION' && !hasImage && !hasDoc) {
+      // Undo optimistic chat placeholders and delegate directly to Image Studio generator
+      setStreamingReply(null);
+      setMessages((prev) => prev.filter((m) => m.id !== userMessage.id), undefined, true, targetSessionId);
+      activeStreamAbortRef.current = null;
+      isSendingRef.current = false;
+      setIsLoading(false);
+      handleGenerateImage(text);
+      return;
+    }
+
+    if (decision.intent === 'IMAGE_EDITING' && activeEditSourceUrl) {
+      setStreamingReply({
+        sessionId: targetSessionId,
+        message: {
+          ...initialAiMessage,
+          content: '🎨 Pixel-Preserving Image-to-Image पाइपलाइन (Cloudflare FLUX.2 / Gemini) से आपकी तस्वीर एडिट की जा रही है...',
+          modelName: 'Image Edit Pipeline',
+        },
+      });
+
+      try {
+        const compressedSource = activeEditSourceUrl.startsWith('data:image/')
+          ? (await compressImageDataUrl(activeEditSourceUrl)).dataUrl
+          : activeEditSourceUrl;
+        const reqBody: Record<string, any> = {
+          prompt: text,
+          aspectRatio: 'match_input_image',
+          conversationId: targetSessionId,
+          sourceImage: compressedSource,
+        };
+        if (settings.geminiApiKey) reqBody.apiKey = settings.geminiApiKey;
+
+        const fbHeaders = await getFirebaseAuthHeaders();
+        const rawEditHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-gemini-api-key': settings.geminiApiKey || '',
+          'x-groq-api-key': settings.groqApiKey || '',
+          'x-openrouter-api-key': settings.openrouterApiKey || '',
+          'x-cloudflare-account-id': settings.cloudflareAccountId || '',
+          'x-cloudflare-api-token': settings.cloudflareApiToken || '',
+          ...getAuthHeaders(),
+          ...fbHeaders,
+        };
+        const editHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawEditHeaders)) {
+          const cleanVal = Array.from(String(v || '')).filter((c) => c.charCodeAt(0) <= 255).join('').trim();
+          if (cleanVal) editHeaders[k] = cleanVal;
+        }
+
+        const editAbort = new AbortController();
+        activeStreamAbortRef.current = editAbort;
+        const editTimer = setTimeout(() => editAbort.abort(), 90000);
+        const res = await fetch('/api/generate-image', {
+          method: 'POST',
+          headers: editHeaders,
+          body: JSON.stringify(reqBody),
+          signal: editAbort.signal,
+        }).finally(() => clearTimeout(editTimer));
+
+        const rawEditText = await res.text();
+        let data: any = {};
+        if (rawEditText && !rawEditText.trim().startsWith('<')) {
+          try {
+            data = JSON.parse(rawEditText);
+          } catch {
+            data = { error: rawEditText };
+          }
+        }
+        if (res.ok && data.imageUrl) {
+          const noteLine = data.diagnosticNote ? `\n\n_${data.diagnosticNote}_` : '';
+          const outputText = `यहाँ आपकी एडिट की गई इमेज तैयार है! 🎨✨\n\n**प्रॉम्प्ट:** *"${text}"*${noteLine}`;
+          setStreamingReply(null);
+          setMessages((prev) => [
+            ...prev,
+            {
+              ...initialAiMessage,
+              content: outputText,
+              generatedImageUrl: data.imageUrl,
+              modelName: data.engine || data.model || 'Hybrid Image Edit Engine',
+              provider: data.provider || 'Hybrid Vision + Flux',
+              latencyMs: data.latencyMs,
+              isStreaming: false,
+            },
+          ], undefined, true, targetSessionId);
+          saveLibraryItem({
+            type: 'image',
+            title: text.slice(0, 80) || 'AI फोटो एडिट',
+            prompt: text,
+            sourceImageUri: compressedSource,
+            imageUrl: data.imageUrl,
+            isEditedImage: true,
+            modelName: data.engine || data.model || 'Hybrid Image Edit Engine',
+            provider: data.provider || 'Cloudflare FLUX.2 / NIM',
+            sessionId: targetSessionId,
+          }).catch(() => {});
+        } else {
+          throw new Error(
+            data.rawError ||
+              data.error ||
+              (rawEditText.trim().startsWith('<')
+                ? `इमेज एडिटिंग सर्वर टाइमआउट / व्यस्त (HTTP ${res.status})। कृपया पुनः प्रयास करें।`
+                : `Image editing failed (HTTP ${res.status})`)
+          );
+        }
+      } catch (err: any) {
+        setStreamingReply(null);
+        if (err?.name !== 'AbortError') {
+          setMessages((prev) => [
+            ...prev,
+            {
+              ...initialAiMessage,
+              content: `इमेज एडिट करने में त्रुटि: ${err.message}`,
+              modelName: 'Image Edit Pipeline',
+              isStreaming: false,
+            },
+          ], undefined, true, targetSessionId);
+        }
+      } finally {
+        activeStreamAbortRef.current = null;
+        isSendingRef.current = false;
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    /**
+     * Exponential Backoff with Jitter function to gracefully handle 429 & 5xx errors
+     * preserving the user's active session state across attempts.
+     */
+    const calculateExponentialBackoffWithJitter = (
+      attempt: number,
+      baseDelayMs: number = 900,
+      maxDelayMs: number = 6000
+    ): number => {
+      const expDelay = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt));
+      return Math.floor(250 + Math.random() * (expDelay - 250));
+    };
+
+    const MAX_RETRIES = 2;
+    let attempt = 0;
+    let res: Response | null = null;
+
+    try {
+      // Lean Payload Trimming: strip base64 blobs & truncate oversized prior turns (ChromaDB holds full docs)
+      const historyPayload = priorMessagesSnapshot.map((m) => {
+        const cleaned = String(m.content || '')
+          .replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/g, '[Generated Image]')
+          .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\r\n]+/g, '[Image Data]');
+        return {
+          role: m.role,
+          content: cleaned.length > 3200 ? `${cleaned.slice(0, 3200)}\n...[trimmed]` : cleaned,
+        };
+      });
+
+      const toSafeHeaderValue = (val: string | undefined | null): string => toSafeIsoHeader(val);
+
+      // Run Firebase auth headers, RAG worker lookup, and image compression concurrently
+      const [fbHeaders, memoryContext, compressedAttachment] = await Promise.all([
+        getFirebaseAuthHeaders(),
+        ragWorkerRef.current
+          ? new Promise<string>((resolve) => {
+              const worker = ragWorkerRef.current!;
+              const handleMessage = (e: MessageEvent) => {
+                if (e.data?.type === 'RAG_MEMORY_RESULT') {
+                  clearTimeout(timeout);
+                  worker.removeEventListener('message', handleMessage);
+                  resolve(String(e.data.memoryAnchorString || '').slice(0, 3000));
+                }
+              };
+              const timeout = setTimeout(() => {
+                worker.removeEventListener('message', handleMessage);
+                resolve('');
+              }, 1800);
+              worker.addEventListener('message', handleMessage);
+              worker.postMessage({
+                type: 'FETCH_RAG_MEMORY',
+                payload: { userId: user?.id || 'anonymous', prompt: text },
+              });
+            })
+          : Promise.resolve(''),
+        attachment?.mimeType.startsWith('image/') && attachment.data.startsWith('data:image/')
+          ? compressImageDataUrl(attachment.data)
+              .then((c) => ({ ...attachment, data: c.dataUrl, mimeType: c.mimeType }))
+              .catch(() => attachment)
+          : Promise.resolve(attachment),
+      ]);
+
+      const rawHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+        'x-app-name': encodeURIComponent(settings.appName || 'Tattva AI'),
+        'x-gemini-api-key': toSafeHeaderValue(settings.geminiApiKey),
+        'x-groq-api-key': toSafeHeaderValue(settings.groqApiKey),
+        'x-openrouter-api-key': toSafeHeaderValue(settings.openrouterApiKey),
+        'x-cloudflare-account-id': toSafeHeaderValue(settings.cloudflareAccountId),
+        'x-cloudflare-api-token': toSafeHeaderValue(settings.cloudflareApiToken),
+        ...getAuthHeaders(),
+        ...fbHeaders,
+      };
+
+      const requestHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        const safeVal = toSafeHeaderValue(v);
+        if (safeVal) requestHeaders[k] = safeVal;
+      }
+
+      const safeAttachedImage = compressedAttachment;
+      const bodyObj: Record<string, any> = {
+        prompt: text,
+        clientMemoryContext: memoryContext || undefined,
+        history: historyPayload,
+        conversationId: targetSessionId,
+        sessionId: targetSessionId,
+        userId: user?.id || 'anonymous',
+        image: safeAttachedImage?.mimeType.startsWith('image/')
+          ? { data: safeAttachedImage.data, mimeType: safeAttachedImage.mimeType, name: safeAttachedImage.name }
+          : undefined,
+        file: safeAttachedImage && !safeAttachedImage.mimeType.startsWith('image/')
+          ? { data: safeAttachedImage.data, mimeType: safeAttachedImage.mimeType, name: safeAttachedImage.name }
+          : undefined,
+        documentText: attachment && !attachment.mimeType.startsWith('image/') && !attachment.data.startsWith('data:')
+          ? attachment.data
+          : undefined,
+        primaryModel: settings.primaryModel,
+        thinkingLevel: settings.thinkingLevel,
+        searchEnabled: settings.searchGrounding === true,
+        cascadeIntent: decision.intent,
+        appName: settings.appName || 'तत्व AI',
+        preferredLanguage: settings.preferredLanguage || 'auto',
+        stream: true,
+        councilMode: options?.councilMode === true,
+      };
+      const requestBody = JSON.stringify(bodyObj);
+
+      // Bounded retry loop with Exponential Backoff + Jitter for 429 & 5xx
+      while (attempt <= MAX_RETRIES) {
+        try {
+          res = await fetch('/api/chat', {
+            method: 'POST',
+            headers: requestHeaders,
+            body: requestBody,
+            signal: abortController.signal,
+          });
+
+          // Check if upstream returned a retryable 429 (Rate Limit/Quota) or 5xx server error
+          if (res.status === 429 || res.status >= 500) {
+            if (attempt < MAX_RETRIES) {
+              const jitterDelay = calculateExponentialBackoffWithJitter(attempt);
+              attempt++;
+              console.info(`[Exponential Backoff + Jitter] HTTP ${res.status}. Retrying attempt ${attempt}/${MAX_RETRIES} in ${jitterDelay}ms...`);
+
+              // Preserve session state and provide real-time reassurance in isolated active bubble
+              setStreamingReply({
+                sessionId: targetSessionId,
+                message: {
+                  ...initialAiMessage,
+                  content: `⏳ सर्वर व्यस्त है (${res!.status})। बैकऑफ पुनः प्रयास चालू है (${attempt}/${MAX_RETRIES})...`,
+                  isStreaming: true,
+                },
+              });
+
+              await new Promise((resolve) => setTimeout(resolve, jitterDelay));
+              continue; // Next attempt with new jitter delay
+            }
+          }
+
+          if (!res.ok) {
+            let errorMsg = `Server responded with ${res.status}`;
+            try {
+              const rawTxt = await res.text();
+              if (rawTxt && !rawTxt.trim().startsWith('<')) {
+                const parsed = JSON.parse(rawTxt);
+                if (parsed?.error) errorMsg = parsed.error;
+              }
+            } catch {
+              // Ignore non-JSON errors
+            }
+            const clientErr = new Error(errorMsg);
+            (clientErr as any).nonRetryable = res.status >= 400 && res.status < 500 && res.status !== 429;
+            throw clientErr;
+          }
+
+          // Successful connection established, break retry loop to process stream
+          break;
+        } catch (fetchErr: any) {
+          if (fetchErr.name === 'AbortError' || fetchErr.nonRetryable) throw fetchErr;
+
+          if (attempt < MAX_RETRIES) {
+            const jitterDelay = calculateExponentialBackoffWithJitter(attempt);
+            attempt++;
+            console.info(`[Exponential Backoff + Jitter] Connection error (${fetchErr.message}). Retrying attempt ${attempt}/${MAX_RETRIES} in ${jitterDelay}ms...`);
+
+            setStreamingReply({
+              sessionId: targetSessionId,
+              message: {
+                ...initialAiMessage,
+                content: `⏳ नेटवर्क पुनः प्रयास (${attempt}/${MAX_RETRIES})...`,
+                isStreaming: true,
+              },
+            });
+
+            await new Promise((resolve) => setTimeout(resolve, jitterDelay));
+            continue;
+          }
+          throw fetchErr;
+        }
+      }
+
+      if (!res || !res.ok) {
+        throw new Error('सभी पुनः प्रयास (retries) समाप्त हो गए। कृपया पुनः प्रयास करें।');
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      let fullAccumulated = '';
+      let accumulatedThought = '';
+      let detectedProcessSteps: ChatProcessStep[] = [];
+      let detectedModel = settings.primaryModel || 'gemini-4-hydrogen';
+      let detectedProvider = '';
+      let detectedModelId = '';
+      let detectedFriendlyName = '';
+      let detectedLatencyMs: number | undefined = undefined;
+      let detectedSources: Array<{ title: string; url: string }> = [];
+      let detectedImageUrl: string | undefined = undefined;
+      let detectedThinkingLevel = settings.thinkingLevel || 'MEDIUM';
+      let detectedIsFallback = false;
+      let detectedFallbackFrom: string | undefined = undefined;
+      let detectedFallbackReason: string | undefined = undefined;
+      let sseStreamError: string | undefined = undefined;
+
+      // Process Readable Stream (Server-Sent Events / Chunked Stream)
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let streamBuffer = '';
+
+        const flushActiveBubble = () => {
+          lastStreamFlushAtRef.current = performance.now();
+          setStreamingReply({
+            sessionId: targetSessionId,
+            message: {
+              ...initialAiMessage,
+              content: fullAccumulated,
+              modelName: detectedModel,
+              provider: detectedProvider || undefined,
+              modelId: detectedModelId || undefined,
+              friendlyName: detectedFriendlyName || undefined,
+              latencyMs: detectedLatencyMs,
+              generatedImageUrl: detectedImageUrl,
+              processSteps: detectedProcessSteps.length > 0 ? [...detectedProcessSteps] : undefined,
+              thoughtSummary: accumulatedThought || undefined,
+              thinkingLevel: detectedThinkingLevel,
+              isStreaming: true,
+            },
+          });
+        };
+
+        const scheduleStreamUiFlush = () => {
+          // Batch streaming token flushes (~40ms + RAF) and update ONLY the active assistant bubble
+          if (rafIdRef.current !== null || flushTimerRef.current !== null) return;
+          const elapsed = performance.now() - lastStreamFlushAtRef.current;
+          const delay = Math.max(0, 40 - elapsed);
+          const triggerRaf = () => {
+            flushTimerRef.current = null;
+            rafIdRef.current = requestAnimationFrame(() => {
+              rafIdRef.current = null;
+              flushActiveBubble();
+            });
+          };
+          if (delay <= 4) {
+            triggerRaf();
+          } else {
+            flushTimerRef.current = setTimeout(triggerRaf, delay);
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (streamBuffer.trim()) {
+              streamBuffer += '\n';
+            } else {
+              break;
+            }
+          } else {
+            streamBuffer += decoder.decode(value, { stream: true });
+          }
+
+          const lines = streamBuffer.split('\n');
+          streamBuffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmedLine = line.trim();
+            if (!trimmedLine || !trimmedLine.startsWith('data: ')) continue;
+            const dataStr = trimmedLine.slice(6).trim();
+            if (dataStr === '[DONE]') continue;
+
+            try {
+              const parsed = JSON.parse(dataStr);
+              if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
+              if (parsed.provider) detectedProvider = parsed.provider;
+              if (parsed.modelId) detectedModelId = parsed.modelId;
+              if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
+              if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
+
+              if (parsed.type === 'process_step' && parsed.step) {
+                const incomingStep = parsed.step as ChatProcessStep;
+                const existingIdx = detectedProcessSteps.findIndex((s) => s.id === incomingStep.id);
+                if (existingIdx >= 0) {
+                  detectedProcessSteps[existingIdx] = incomingStep;
+                } else {
+                  detectedProcessSteps.push(incomingStep);
+                }
+                scheduleStreamUiFlush();
+              } else if (parsed.type === 'thought_delta' && parsed.thought) {
+                accumulatedThought += parsed.thought;
+                if (parsed.model) detectedModel = parsed.model;
+                if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
+                scheduleStreamUiFlush();
+              } else if (parsed.type === 'device_bridge_command' || parsed.deviceBridgeCommand) {
+                const cmd = parsed.deviceBridgeCommand || parsed.payload || parsed;
+                if (cmd.tool === 'set_device_alarm') {
+                  try {
+                    const existing = JSON.parse(localStorage.getItem('tattva_device_alarms') || '[]');
+                    const newAlarm = {
+                      id: `alarm-${Date.now()}`,
+                      time: cmd.args?.time || '07:00',
+                      label: cmd.args?.label || 'Tattva AI Alarm',
+                      enabled: true,
+                      createdAt: new Date().toISOString(),
+                    };
+                    existing.unshift(newAlarm);
+                    localStorage.setItem('tattva_device_alarms', JSON.stringify(existing.slice(0, 20)));
+                    window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: newAlarm }));
+                  } catch {}
+                } else if (cmd.tool === 'control_device_flashlight') {
+                  const action = String(cmd.args?.action || 'toggle').toLowerCase();
+                  executeAndroidBridgeIntent({
+                    type: 'TOGGLE_HARDWARE',
+                    action: action === 'off' ? 'DISABLE' : 'ENABLE',
+                    target: 'Flashlight',
+                  }).catch(() => {});
+                }
+              }
+
+              if (parsed.error && !fullAccumulated.trim()) {
+                sseStreamError = typeof parsed.error === 'string'
+                  ? parsed.error
+                  : (parsed.error?.message || 'AI model stream error');
+              }
+              if (parsed.text) {
+                fullAccumulated += parsed.text;
+                if (parsed.model) detectedModel = parsed.model;
+                scheduleStreamUiFlush();
+              }
+              if (parsed.done) {
+                if (parsed.fullText) fullAccumulated = parsed.fullText;
+                if (parsed.model) detectedModel = parsed.model;
+                if (parsed.provider) detectedProvider = parsed.provider;
+                if (parsed.modelId) detectedModelId = parsed.modelId;
+                if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
+                if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
+                if (parsed.sources) detectedSources = parsed.sources;
+                if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
+                if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
+                if (typeof parsed.isFallback === 'boolean') detectedIsFallback = parsed.isFallback;
+                if (parsed.fallbackFrom) detectedFallbackFrom = parsed.fallbackFrom;
+                if (parsed.fallbackReason) detectedFallbackReason = parsed.fallbackReason;
+                if (Array.isArray(parsed.processSteps)) detectedProcessSteps = parsed.processSteps;
+                if (typeof parsed.thoughtSummary === 'string' && parsed.thoughtSummary) {
+                  accumulatedThought = parsed.thoughtSummary;
+                }
+              }
+            } catch {
+              // Ignore partial JSON chunks
+            }
+          }
+          if (done) break;
+        }
+      } else {
+        // Fallback for standard JSON or text response (never blindly call res.json() on HTML!)
+        const rawBody = await res.text();
+        let data: any = null;
+        try {
+          data = JSON.parse(rawBody);
+        } catch {
+          // Check if response is HTML from proxy / gateway / cold start
+          if (rawBody.trim().startsWith('<') || rawBody.includes('<!DOCTYPE') || contentType.includes('text/html')) {
+            throw new Error(
+              res.ok
+                ? 'सर्वर ने अमान्य HTML प्रतिक्रिया दी। कृपया पुनः प्रयास करें।'
+                : `सर्वर व्यस्त है (HTTP ${res.status})। कृपया पुनः प्रयास करें।`
+            );
+          }
+          data = { text: rawBody };
+        }
+        fullAccumulated = data?.text || data?.reply || '';
+        detectedModel = data?.model || settings.primaryModel;
+        detectedProvider = data?.provider || '';
+        detectedModelId = data?.modelId || '';
+        detectedFriendlyName = data?.friendlyName || '';
+        detectedLatencyMs = data?.latencyMs;
+        detectedSources = data?.sources || [];
+        if (data?.imageUrl) detectedImageUrl = data.imageUrl;
+        if (data?.thinkingLevel) detectedThinkingLevel = data.thinkingLevel;
+        if (typeof data?.isFallback === 'boolean') detectedIsFallback = data.isFallback;
+        if (data?.fallbackFrom) detectedFallbackFrom = data.fallbackFrom;
+        if (data?.fallbackReason) detectedFallbackReason = data.fallbackReason;
+        if (Array.isArray(data?.processSteps)) detectedProcessSteps = data.processSteps;
+        if (typeof data?.thoughtSummary === 'string' && data.thoughtSummary) {
+          accumulatedThought = data.thoughtSummary;
+        }
+        if (Array.isArray(data?.deviceBridgeCommands)) {
+          data.deviceBridgeCommands.forEach((cmd: any) => {
+            if (cmd.tool === 'set_device_alarm') {
+              try {
+                const existing = JSON.parse(localStorage.getItem('tattva_device_alarms') || '[]');
+                const newAlarm = {
+                  id: `alarm-${Date.now()}`,
+                  time: cmd.args?.time || '07:00',
+                  label: cmd.args?.label || 'Tattva AI Alarm',
+                  enabled: true,
+                  createdAt: new Date().toISOString(),
+                };
+                existing.unshift(newAlarm);
+                localStorage.setItem('tattva_device_alarms', JSON.stringify(existing.slice(0, 20)));
+                window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: newAlarm }));
+              } catch {}
+            } else if (cmd.tool === 'control_device_flashlight') {
+              const action = String(cmd.args?.action || 'toggle').toLowerCase();
+              executeAndroidBridgeIntent({
+                type: 'TOGGLE_HARDWARE',
+                action: action === 'off' ? 'DISABLE' : 'ENABLE',
+                target: 'Flashlight',
+              }).catch(() => {});
+            }
+          });
+        }
+      }
+
+      // Flush any pending timers/RAF and finalize complete message in session history
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+
+      if (!fullAccumulated.trim() && !detectedImageUrl) {
+        throw new Error(sseStreamError || 'AI मॉडल से कोई प्रतिक्रिया प्राप्त नहीं हुई (Empty response)');
+      }
+
+      setStreamingReply(null);
+      setMessages(
+        (prev) => [
+          ...prev,
+          {
+            ...initialAiMessage,
+            content: fullAccumulated,
+            modelName: detectedModel,
+            provider: detectedProvider,
+            modelId: detectedModelId,
+            friendlyName: detectedFriendlyName,
+            isFallback: detectedIsFallback,
+            fallbackFrom: detectedFallbackFrom,
+            fallbackReason: detectedFallbackReason,
+            latencyMs: detectedLatencyMs,
+            sources: detectedSources,
+            thinkingLevel: detectedThinkingLevel,
+            processSteps: detectedProcessSteps.length > 0 ? detectedProcessSteps : undefined,
+            thoughtSummary: accumulatedThought || undefined,
+            generatedImageUrl: detectedImageUrl,
+            isStreaming: false,
+          },
+        ],
+        undefined,
+        true,
+        targetSessionId
+      );
+
+      // Persist outputs cleanly into Library (code/widget/slides, generated image, or substantive Q&A)
+      if (detectedImageUrl) {
+        saveLibraryItem({
+          type: 'image',
+          title: text.slice(0, 80) || 'AI इमेज',
+          prompt: text,
+          sourceImageUri: rawAttachmentImageUrl,
+          imageUrl: detectedImageUrl,
+          isEditedImage: Boolean(rawAttachmentImageUrl),
+          modelName: detectedModel,
+          provider: detectedProvider,
+          sessionId: targetSessionId,
+        }).catch(() => {});
+      }
+      const { artifacts: parsedArtifacts } = detectInChatArtifacts(fullAccumulated, false);
+      const codeOrAppArtifact = parsedArtifacts.find(
+        (a) => a.type === 'code' || a.type === 'widget' || a.type === 'slides'
+      );
+      if (codeOrAppArtifact) {
+        saveLibraryItem({
+          type: 'code_app',
+          title: codeOrAppArtifact.title || text.slice(0, 60) || 'Code & App Output',
+          prompt: text,
+          outputText: fullAccumulated.slice(0, 4000),
+          previewHtml: codeOrAppArtifact.previewHtml || (codeOrAppArtifact.language === 'html' ? codeOrAppArtifact.rawContent : undefined),
+          rawCode: codeOrAppArtifact.rawContent,
+          language: codeOrAppArtifact.language || 'html',
+          target: codeOrAppArtifact.type === 'slides' ? 'slides' : codeOrAppArtifact.type === 'widget' ? 'widget' : 'web_app',
+          slides: codeOrAppArtifact.slides,
+          modelName: detectedModel,
+          provider: detectedProvider,
+          sessionId: targetSessionId,
+        }).catch(() => {});
+      } else if (fullAccumulated.trim().length >= 90 && (text.trim().length >= 6 || hasDoc || hasImage)) {
+        saveLibraryItem({
+          type: hasDoc ? 'file' : 'answer',
+          title: hasDoc && attachment?.name ? `${attachment.name} — विश्लेषण` : text.slice(0, 75),
+          prompt: text || (attachment?.name ? `${attachment.name} विश्लेषण` : 'प्रश्न'),
+          fileName: attachment?.name,
+          fileMimeType: attachment?.mimeType,
+          sourceImageUri: rawAttachmentImageUrl,
+          outputText: fullAccumulated,
+          modelName: detectedModel,
+          provider: detectedProvider,
+          sessionId: targetSessionId,
+        }).catch(() => {});
+      }
+    } catch (err: any) {
+      setStreamingReply(null);
+      if (err.name === 'AbortError') {
+        console.info('Stream generation stopped by user.');
+        return;
+      }
+      console.error('Chat generation error:', err);
+      const errorMessage = `क्षमा करें, प्रतिक्रिया उत्पन्न करने में समस्या आई: ${err.message}। कृपया पुनः प्रयास करें।`;
+      setStreamingReply(null);
+      setMessages(
+        (prev) => [
+          ...prev,
+          {
+            ...initialAiMessage,
+            content: errorMessage,
+            modelName: 'Cascade Fallback',
+            isStreaming: false,
+          },
+        ],
+        undefined,
+        true,
+        targetSessionId
+      );
+    } finally {
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      activeStreamAbortRef.current = null;
+      isSendingRef.current = false;
+      setIsLoading(false);
+    }
+  };
+
+  const handleStopStreaming = () => {
+    if (activeStreamAbortRef.current) {
+      activeStreamAbortRef.current.abort();
+      activeStreamAbortRef.current = null;
+    }
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    const activePartial = streamingReplyRef.current;
+    setStreamingReply(null);
+    if (activePartial && activePartial.message.content.trim()) {
+      setMessages(
+        (prev) => [
+          ...prev,
+          {
+            ...activePartial.message,
+            isStreaming: false,
+          },
+        ],
+        undefined,
+        true,
+        activePartial.sessionId
+      );
+    }
+    isSendingRef.current = false;
+    setIsLoading(false);
+  };
+
+  // Generate or Edit Image via Neural Diffusion / Gemini Image Studio endpoint
+  const handleGenerateImage = async (
+    prompt: string,
+    sourceImageDataUrl?: string,
+    aspectRatio: string = '1:1'
+  ) => {
+    if (!prompt.trim() || isSendingRef.current) return;
+    isSendingRef.current = true;
+    const targetSessionId = currentSessionId;
+    const isEdit = Boolean(sourceImageDataUrl && sourceImageDataUrl.trim().length > 20);
+
+    const userMessage: MobileChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: prompt,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      imageUri: isEdit ? sourceImageDataUrl : undefined,
+    };
+
+    const aiMessageId = `model-img-${Date.now()}`;
+    const initialAiMessage: MobileChatMessage = {
+      id: aiMessageId,
+      role: 'model',
+      content: isEdit
+        ? `🎨 Pixel-Preserving I2I से आपकी तस्वीर एडिट की जा रही है...\n*"${prompt}"*`
+        : `🎨 आपका AI चित्र तैयार किया जा रहा है...\n*"${prompt}"*`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      modelName: isEdit ? 'Cloudflare FLUX.2 / Gemini Edit' : 'Neural Creative Studio',
+      isStreaming: true,
+    };
+
+    setMessages((prev) => [...prev, userMessage, initialAiMessage], prompt, true, targetSessionId);
+    setIsLoading(true);
+    const startTime = Date.now();
+    let optimizedSource = sourceImageDataUrl;
+    if (isEdit && sourceImageDataUrl && sourceImageDataUrl.startsWith('data:image/')) {
+      optimizedSource = (await compressImageDataUrl(sourceImageDataUrl).catch(() => ({ dataUrl: sourceImageDataUrl }))).dataUrl;
+    }
+
+    const reqBody: Record<string, any> = {
+      prompt,
+      aspectRatio: aspectRatio || (isEdit ? 'match_input_image' : '1:1'),
+      apiKey: settings.geminiApiKey,
+    };
+    if (isEdit && optimizedSource) {
+      reqBody.sourceImage = optimizedSource;
+    }
+    const payloadBytes = new Blob([JSON.stringify(reqBody)]).size;
+
+    try {
+      const fbHeaders = await getFirebaseAuthHeaders();
+      const rawImgHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-gemini-api-key': settings.geminiApiKey || '',
+        'x-groq-api-key': settings.groqApiKey || '',
+        'x-openrouter-api-key': settings.openrouterApiKey || '',
+        'x-cloudflare-account-id': settings.cloudflareAccountId || '',
+        'x-cloudflare-api-token': settings.cloudflareApiToken || '',
+        ...getAuthHeaders(),
+        ...fbHeaders,
+      };
+      const imgHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawImgHeaders)) {
+        const cleanVal = Array.from(String(v || '')).filter((c) => c.charCodeAt(0) <= 255).join('').trim();
+        if (cleanVal) imgHeaders[k] = cleanVal;
+      }
+      const imgAbort = new AbortController();
+      activeStreamAbortRef.current = imgAbort;
+      const imgTimer = setTimeout(() => imgAbort.abort(), 90000);
+      const res = await fetch('/api/generate-image', {
+        method: 'POST',
+        headers: imgHeaders,
+        body: JSON.stringify(reqBody),
+        signal: imgAbort.signal,
+      }).finally(() => clearTimeout(imgTimer));
+
+      const latencyMs = Date.now() - startTime;
+      const rawText = await res.text();
+      let data: any = {};
+      if (rawText && !rawText.trim().startsWith('<')) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = { error: rawText };
+        }
+      } else if (rawText.trim().startsWith('<')) {
+        data = { error: `सर्वर गेटवे टाइमआउट (HTTP ${res.status})। कृपया पुनः प्रयास करें।` };
+      }
+
+      const responseBytes = new Blob([rawText]).size;
+
+      // Update forensic debug record for hidden header panel
+      setLastImageDebug({
+        timestamp: new Date().toISOString(),
+        prompt,
+        status: res.ok ? 'success' : 'error',
+        httpStatus: res.status,
+        corsPassed: true,
+        payloadSize: payloadBytes,
+        responseSizeBytes: responseBytes,
+        engine: data.engine || data.model || 'Unknown Engine',
+        imageUrl: data.imageUrl,
+        rawResponse: data,
+        rawError: !res.ok ? (data.rawError || data.error || `HTTP ${res.status}`) : undefined,
+        latencyMs,
+        diagnosticNote: data.diagnosticNote,
+      });
+
+      if (!res.ok) {
+        throw new Error(data.rawError || data.error || `Image generation failed with status ${res.status}`);
+      }
+
+      const noteLine = data.diagnosticNote ? `\n\n_${data.diagnosticNote}_` : '';
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === aiMessageId
+            ? {
+                ...m,
+                content: isEdit
+                  ? `यहाँ आपकी एडिट की गई इमेज तैयार है! 🎨✨\n\n**प्रॉम्प्ट:** *"${prompt}"*${noteLine}`
+                  : `यहाँ आपका AI चित्र तैयार है! 🎨✨\n\nप्रॉम्प्ट: *"${prompt}"*${noteLine}`,
+                generatedImageUrl: data.imageUrl,
+                modelName: data.engine || data.model || 'Creative Studio',
+                provider: data.provider || 'Flux / Gemini Studio',
+                latencyMs,
+                isStreaming: false,
+              }
+            : m
+        ),
+        undefined,
+        true,
+        targetSessionId
+      );
+      if (data.imageUrl) {
+        saveLibraryItem({
+          type: 'image',
+          title: prompt.slice(0, 80) || (isEdit ? 'AI फोटो एडिट' : 'AI इमेज'),
+          prompt,
+          sourceImageUri: isEdit ? optimizedSource : undefined,
+          imageUrl: data.imageUrl,
+          isEditedImage: isEdit,
+          modelName: data.engine || data.model || 'Creative Studio',
+          provider: data.provider || 'Flux / Gemini Studio',
+          sessionId: targetSessionId,
+        }).catch(() => {});
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === aiMessageId
+              ? { ...m, content: 'चित्र निर्माण रोक दिया गया।', isStreaming: false }
+              : m
+          ),
+          undefined,
+          true,
+          targetSessionId
+        );
+        return;
+      }
+      console.error('Image generation error:', err);
+      const latencyMs = Date.now() - startTime;
+
+      // Ensure lastImageDebug is captured even on network or CORS failure
+      setLastImageDebug((prev) => prev && prev.prompt === prompt ? prev : ({
+        timestamp: new Date().toISOString(),
+        prompt,
+        status: 'error',
+        httpStatus: 0,
+        corsPassed: false,
+        payloadSize: payloadBytes,
+        rawError: err.message || 'Network/CORS fetch error',
+        latencyMs,
+      }));
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === aiMessageId
+            ? {
+                ...m,
+                content: `क्षमा करें, चित्र जनरेट करने में समस्या आई: ${err.message}। कृपया पुनः प्रयास करें।`,
+                isStreaming: false,
+              }
+            : m
+        ),
+        undefined,
+        true,
+        targetSessionId
+      );
+    } finally {
+      activeStreamAbortRef.current = null;
+      isSendingRef.current = false;
+      setIsLoading(false);
+    }
+  };
+
+  const handleStartChatFromLanding = (
+    initialPrompt?: string,
+    actionType?: 'chat' | 'photo' | 'doc' | 'code'
+  ) => {
+    setCurrentScreen('chat');
+    if (initialPrompt) {
+      handleSendMessage(initialPrompt);
+    }
+  };
+
+  const handleRetryMessage = (messageId: string) => {
+    const currentMsgs = messages;
+    const msgIndex = currentMsgs.findIndex((m) => m.id === messageId);
+    if (msgIndex === -1) return;
+    const targetMsg = currentMsgs[msgIndex];
+
+    if (targetMsg.role === 'user') {
+      // User clicked retry on their own message bubble:
+      // Remove any subsequent AI response for this turn, and re-trigger handleSendMessage
+      // BUT do NOT push a duplicate user message into state!
+      const userText = targetMsg.content;
+      const attachment = targetMsg.imageUri
+        ? { data: targetMsg.imageUri, mimeType: 'image/jpeg', name: targetMsg.documentName || 'uploaded-image.jpg' }
+        : undefined;
+
+      // Remove this user message and any following AI response from state temporarily
+      setMessages((prev) => prev.filter((m, idx) => idx < msgIndex));
+
+      // Re-send cleanly
+      handleSendMessage(userText, attachment);
+    } else {
+      // User clicked retry on an AI response bubble:
+      // Find the corresponding preceding user message, remove both this AI response and that user message, then re-send
+      const prevUserMsgIndex = msgIndex - 1;
+      if (prevUserMsgIndex >= 0 && currentMsgs[prevUserMsgIndex].role === 'user') {
+        const userMsg = currentMsgs[prevUserMsgIndex];
+        const userText = userMsg.content;
+        const attachment = userMsg.imageUri
+          ? { data: userMsg.imageUri, mimeType: 'image/jpeg', name: userMsg.documentName || 'uploaded-image.jpg' }
+          : undefined;
+
+        // Remove from the preceding user message onwards
+        setMessages((prev) => prev.filter((_, idx) => idx < prevUserMsgIndex));
+
+        // Re-send cleanly
+        handleSendMessage(userText, attachment);
+      }
+    }
+  };
+
+  const handleOpenArtifactInDevLab = (artifact: InChatArtifact) => {
+    const looks3D =
+      artifact.widgetCategory === 'game' ||
+      /three(?:\.min)?\.js|importmap|from\s+['"]three['"]|WebGLRenderer/i.test(artifact.rawContent || '');
+    const draftTarget =
+      artifact.type === 'slides'
+        ? 'slides'
+        : looks3D
+        ? 'game_3d'
+        : artifact.type === 'widget'
+        ? artifact.widgetCategory === 'chart' || artifact.widgetCategory === 'calculator' || artifact.widgetCategory === 'simulation'
+          ? 'widget'
+          : 'mobile_apk'
+        : 'web_app';
+
+    setDevLabDraft({
+      title: artifact.title || 'Dev Lab Artifact',
+      rawContent: artifact.rawContent || '',
+      language: artifact.language || (artifact.type === 'widget' ? 'html' : 'text'),
+      target: draftTarget,
+      slides: artifact.slides,
+      prompt: `Upgrade and customize "${artifact.title || 'this project'}" in Dev Lab.`,
+    });
+    setCurrentScreen('dev_lab');
+  };
+
+  const handleSendDevLabToChat = (project: DevLabProject) => {
+    const fileList = (project.files || []).map((f) => `\`${f.path}\``).join(', ');
+    let block = '';
+    if (project.target === 'slides' && project.slides && project.slides.length > 0) {
+      block = `\`\`\`slides\n${JSON.stringify({ title: project.projectTitle, slides: project.slides }, null, 2)}\n\`\`\``;
+    } else {
+      block = `\`\`\`widget:${project.projectTitle}\n${project.previewHtml}\n\`\`\``;
+    }
+
+    const pushedMsg: MobileChatMessage = {
+      id: `devlab-${Date.now()}`,
+      role: 'model',
+      content: `🚀 **${project.projectTitle}** को डेवलपमेंट लैब्स (Development Labs) से सीधे चैट में भेजा गया है!\n\n${project.summary}${fileList ? `\n\n📁 **प्रोजेक्ट फ़ाइलें:** ${fileList}` : ''}\n\n${block}`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      modelName: project.modelUsed || settings.appName,
+      provider: project.providerUsed || 'Dev Labs',
+      friendlyName: project.modelUsed ? `${project.modelUsed} (Dev Labs)` : 'Dev Labs Studio',
+    };
+
+    setMessages((prev) => [...prev, pushedMsg], project.projectTitle);
+    setCurrentScreen('chat');
+  };
+
+  return (
+    <div className="min-h-screen bg-[#08090C] text-slate-100 flex flex-col font-sans selection:bg-violet-600/30 selection:text-violet-200">
+      {/* Offline Toast */}
+      <OfflineIndicator />
+
+      {/* Screen 0: Clean Login Screen for unauthenticated users */}
+      {currentScreen === 'login' && (
+        <LoginView
+          appName={settings.appName}
+          themeAccent={settings.themeAccent}
+          onSuccess={() => setCurrentScreen('chat')}
+        />
+      )}
+
+      {/* Screen 1: Welcome / Landing Screen matching screenshots 1, 2, 3 */}
+      {currentScreen === 'landing' && (
+        <LandingView
+          appName={settings.appName}
+          themeAccent={settings.themeAccent}
+          onStartChat={handleStartChatFromLanding}
+          onOpenPrivacy={() => setCurrentScreen('privacy')}
+          onOpenSettings={() => setCurrentScreen('settings')}
+          onOpenStudio={() => setCurrentScreen('studio')}
+          onOpenDocs={() => setCurrentScreen('docs')}
+          onOpenTasks={() => setCurrentScreen('tasks')}
+          onOpenForms={() => setCurrentScreen('forms')}
+          onOpenSlides={() => setCurrentScreen('slides')}
+          onOpenGmail={() => setCurrentScreen('gmail')}
+          onOpenCalendar={() => setCurrentScreen('calendar')}
+          onOpenClassroom={() => setCurrentScreen('classroom')}
+          onOpenDevLab={() => {
+            setDevLabDraft(null);
+            setCurrentScreen('dev_lab');
+          }}
+          onCycleTheme={cycleTheme}
+
+          onSetTheme={setTheme}
+          onOpenAuthModal={() => setShowAuthModal(true)}
+        />
+      )}
+
+      {/* Screen 2: Chat & Execution Interface */}
+      {currentScreen === 'chat' && (
+        <ChatView
+          appName={settings.appName}
+          themeAccent={settings.themeAccent}
+          messages={messages}
+          streamingMessage={
+            streamingReply && streamingReply.sessionId === currentSessionId
+              ? streamingReply.message
+              : null
+          }
+          onSendMessage={handleSendMessage}
+          onGenerateImage={handleGenerateImage}
+          isLoading={isLoading}
+          onBackToLanding={() => setCurrentScreen('landing')}
+          onOpenSettings={() => setCurrentScreen('settings')}
+          onOpenStudio={() => setCurrentScreen('studio')}
+          onOpenSidebar={() => setIsSidebarOpen(true)}
+          autoSpeak={settings.autoSpeak}
+          onToggleAutoSpeak={() =>
+            handleUpdateSettings({ autoSpeak: !settings.autoSpeak })
+          }
+          onCycleTheme={cycleTheme}
+          onSetTheme={setTheme}
+          lastImageDebug={lastImageDebug}
+          onOpenAuthModal={() => setShowAuthModal(true)}
+          onStopStreaming={handleStopStreaming}
+          primaryModel={settings.primaryModel}
+          onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
+          personaMode={settings.personaMode || 'mitra'}
+          onChangePersona={(mode) => handleUpdateSettings({ personaMode: mode })}
+          sessionId={currentSessionId}
+          customGeminiKey={settings.geminiApiKey}
+          preferredVoice={settings.preferredVoice || getPreferredVoice()}
+          preferredLanguage={settings.preferredLanguage || 'auto'}
+          speechRate={settings.speechRate}
+          onVoiceChange={(voice) => handleUpdateSettings({ preferredVoice: voice })}
+          onOpenGeoWeather={() => setShowGeoWeather(true)}
+          onRetryMessage={handleRetryMessage}
+          onOpenDevLab={() => {
+            setDevLabDraft(null);
+            setCurrentScreen('dev_lab');
+          }}
+          onOpenInDevLab={handleOpenArtifactInDevLab}
+          pendingDraft={chatPendingDraft}
+          onConsumePendingDraft={() => setChatPendingDraft(null)}
+          autoOpenMitraLive={pendingLiveModeLaunch}
+          onConsumedAutoOpenLive={() => setPendingLiveModeLaunch(false)}
+        />
+      )}
+
+      {/* Secondary Views Lazy Loaded via Suspense */}
+      <Suspense fallback={<LazyScreenFallback />}>
+        {currentScreen === 'library' && (
+          <LibraryView
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            onOpenInDevLab={(draft) => {
+              setDevLabDraft(draft);
+              setCurrentScreen('dev_lab');
+            }}
+            onOpenImageInChat={(imageUrl, suggestedPrompt) => {
+              setChatPendingDraft({
+                imageUrl,
+                text: suggestedPrompt || '',
+                nonce: Date.now(),
+              });
+              setCurrentScreen('chat');
+            }}
+            onAskInChat={(prompt) => {
+              setChatPendingDraft({
+                text: prompt,
+                nonce: Date.now(),
+              });
+              setCurrentScreen('chat');
+            }}
+          />
+        )}
+
+        {currentScreen === 'dev_lab' && (
+          <DevelopmentLab
+            appName={settings.appName}
+            themeAccent={settings.themeAccent}
+            primaryModel={settings.primaryModel || 'auto'}
+            customGeminiKey={settings.geminiApiKey}
+            initialDraft={devLabDraft}
+            onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
+            onBack={() => setCurrentScreen('chat')}
+            onSendToChat={handleSendDevLabToChat}
+          />
+        )}
+
+        {currentScreen === 'settings' && (
+          <SettingsView
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onBack={() => setCurrentScreen('chat')}
+            onClearHistory={handleClearHistory}
+          />
+        )}
+
+        {currentScreen === 'privacy' && (
+          <PrivacyPolicyView
+            appName={settings.appName}
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('landing')}
+            onOpenSettings={() => setCurrentScreen('settings')}
+            onClearHistory={handleClearHistory}
+          />
+        )}
+
+        {currentScreen === 'studio' && (
+          <div className="h-[100dvh] bg-[#08090C] flex flex-col overflow-hidden">
+            <header className="shrink-0 px-4 py-3 flex items-center justify-between border-b border-[#262935] bg-[#08090C]/90 backdrop-blur-md z-20 safe-top">
+              <button
+                onClick={() => setCurrentScreen('chat')}
+                className="min-h-[44px] px-2.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>चैट पर वापस जाएं</span>
+              </button>
+              <span className="font-display font-bold text-sm text-violet-300">
+                नींव मॉडल स्टूडियो (DAG Reasoner)
+              </span>
+            </header>
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y w-full">
+              <div className="max-w-5xl mx-auto w-full p-4 pb-16">
+                <FoundationalModelStudio language="hi" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {currentScreen === 'docs' && (
+          <GoogleDocsManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+          />
+        )}
+
+        {currentScreen === 'tasks' && (
+          <GoogleTasksManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+          />
+        )}
+
+        {currentScreen === 'classroom' && (
+          <GoogleClassroomManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('landing')}
+          />
+        )}
+
+        {currentScreen === 'forms' && (
+          <GoogleFormsManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+          />
+        )}
+
+        {currentScreen === 'slides' && (
+          <GoogleSlidesManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+          />
+        )}
+
+        {currentScreen === 'gmail' && (
+          <GoogleGmailManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+          />
+        )}
+
+        {currentScreen === 'calendar' && (
+          <GoogleCalendarManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+          />
+        )}
+
+        {currentScreen === 'contacts' && (
+          <GoogleContactsManager
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+            onStartChatWithPrompt={(prompt) => handleStartChatFromLanding(prompt, 'chat')}
+          />
+        )}
+
+        {currentScreen === 'self_healing' && (
+          <SelfHealingConsole
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+          />
+        )}
+
+        {currentScreen === 'gesture_diagnostic' && (
+          <HardwareGestureDiagnostic
+            themeAccent={settings.themeAccent}
+            onBack={() => setCurrentScreen('chat')}
+          />
+        )}
+      </Suspense>
+
+      {/* Slide-out Navigation Drawer with Gemini/ChatGPT Style Topic History */}
+      <SidebarDrawer
+        isOpen={isSidebarOpen}
+        onClose={() => setIsSidebarOpen(false)}
+        appName={settings.appName}
+        themeAccent={settings.themeAccent}
+        currentScreen={currentScreen}
+        onNavigate={(screen) => setCurrentScreen(screen)}
+        onNewChat={handleNewChat}
+        sessions={sessions}
+        currentSessionId={currentSessionId}
+        onSelectSession={handleSelectSession}
+        onRenameSession={handleRenameSession}
+        onDeleteSession={handleDeleteSession}
+        onTogglePinSession={handleTogglePinSession}
+        onOpenPhoneControls={() => {
+          if (currentScreen !== 'chat') setCurrentScreen('chat');
+          window.dispatchEvent(new CustomEvent('tattva:open_phone_controls'));
+        }}
+        onOpenBridgePanel={() => {
+          if (currentScreen !== 'chat') setCurrentScreen('chat');
+          window.dispatchEvent(new CustomEvent('tattva:open_bridge_panel'));
+        }}
+        onOpenMemoryInsight={() => {
+          if (currentScreen !== 'chat') setCurrentScreen('chat');
+          window.dispatchEvent(new CustomEvent('tattva:open_memory_insight'));
+        }}
+        onOpenGeoWeather={() => setShowGeoWeather(true)}
+        onOpenYouTubeLab={() => setShowYouTubeLab(true)}
+        primaryModel={settings.primaryModel}
+        onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
+        searchGrounding={settings.searchGrounding}
+        onToggleSearchGrounding={() => handleUpdateSettings({ searchGrounding: !settings.searchGrounding })}
+        autoSpeak={settings.autoSpeak}
+        onToggleAutoSpeak={() => handleUpdateSettings({ autoSpeak: !settings.autoSpeak })}
+        preferredVoice={settings.preferredVoice || getPreferredVoice()}
+        onVoiceChange={(voice) => {
+          const normalized = setPreferredVoice(voice);
+          handleUpdateSettings({ preferredVoice: normalized });
+        }}
+        onSetTheme={setTheme}
+        libraryCount={libraryCount}
+      />
+
+      {/* Proactive Background Alerts Toast Banner */}
+      <ProactiveNotificationBanner />
+
+      {/* Floating Mitra Gesture & Quick Assistant Widget */}
+      <FloatingMitraWidget
+        themeAccent={settings.themeAccent}
+        messages={messages}
+        onOpenMitraLive={() => {
+          if (currentScreen !== 'chat') setCurrentScreen('chat');
+          window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
+        }}
+        onSendMessage={handleSendMessage}
+      />
+
+      {/* Open-Meteo Live GeoMap Weather & 7-Day Forecast Studio (Lazy Loaded) */}
+      {showGeoWeather && (
+        <Suspense fallback={null}>
+          <GeoWeatherMapModal
+            isOpen={showGeoWeather}
+            onClose={() => setShowGeoWeather(false)}
+            themeAccent={settings.themeAccent}
+            onAskWeatherInChat={(prompt) => {
+              setCurrentScreen('chat');
+              handleSendMessage(prompt);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* In-Built Sidebar YouTube Lab Modal (Lazy Loaded) */}
+      {showYouTubeLab && (
+        <Suspense fallback={null}>
+          <YouTubeLabModal
+            isOpen={showYouTubeLab}
+            onClose={() => setShowYouTubeLab(false)}
+            themeAccent={settings.themeAccent}
+            onSendToChat={(prompt) => {
+              setCurrentScreen('chat');
+              handleSendMessage(prompt);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* Firebase Authentication & Profile Modal */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        themeAccent={settings.themeAccent}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
+  );
+}
+
+
