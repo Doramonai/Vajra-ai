@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent, MITRA_VOICE_PROFILES } from '../types';
 import { upsertDeviceAlarm, saveHardwareState } from '../lib/androidBridge';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import {
   VoiceStreamManager,
   PcmAudioChunk,
@@ -228,6 +229,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   preferredLanguage = 'auto',
   appName = 'तत्व AI',
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const styles = THEME_CONFIG[themeAccent] || THEME_CONFIG.violet;
 
   const [callPhase, setCallPhase] = useState<CallPhase>('idle');
@@ -686,7 +688,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         if (tool === 'set_device_alarm') {
           const { alarm } = upsertDeviceAlarm({
             time: args.time || cmd.alarm?.time || '07:00',
-            label: args.label || cmd.alarm?.label || 'Tattva AI Alarm',
+            label: args.label || cmd.alarm?.label || `${brand.englishName} Alarm`,
             enabled: true,
           });
           const msg = `⏰ अलार्म सेट हो गया: ${alarm.time} (${alarm.label})`;
@@ -927,7 +929,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         if (!useResumeHandle && transcriptRef.current.length > 0) {
           const recentSummary = transcriptRef.current
             .slice(-6)
-            .map((t) => `${t.role === 'user' ? 'User' : 'Mitra'}: ${t.text}`)
+            .map((t) => `${t.role === 'user' ? 'User' : brand.englishShortName}: ${t.text}`)
             .join('\n');
           effectiveInstruction += `\n\n[Ongoing Call Context]:\n${recentSummary}`;
         }
@@ -1257,7 +1259,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
     isHybridTurnBusyRef.current = true;
     appendOrMergeTranscript('user', trimmed, false);
-    setStatusMessage('🧠 मित्र सोच रहे हैं व लाइव डेटा/मेमोरी जांच रहे हैं...');
+    setStatusMessage(`🧠 ${brand.shortName} सोच रहे हैं व लाइव डेटा/मेमोरी जांच रहे हैं...`);
 
     const visionSnapshot = liveVisionRef.current?.captureSnapshotBase64?.() || undefined;
     const historyPayload = transcriptRef.current.slice(-16).map((m) => ({
@@ -1284,7 +1286,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           stream: false,
           isVoiceCall: true,
           preferredLanguage: preferredLanguage || 'auto',
-          appName: appName || 'तत्व AI',
+          appName: brand.fullName,
         }),
       });
       const data = await res.json();
@@ -1301,18 +1303,18 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       const replyText = String(data?.text || data?.reply || data?.error || '').trim();
       if (replyText) {
         appendOrMergeTranscript('assistant', replyText, false);
-        setStatusMessage(`Mitra Live सक्रिय है • ${data?.provider || 'NVIDIA NIM'} + Live Vision`);
+        setStatusMessage(`${brand.liveName} सक्रिय है • ${data?.provider || 'NVIDIA NIM'} + Live Vision`);
         await speakHybridReply(replyText, selectedVoiceRef.current);
       } else {
-        setStatusMessage(`Mitra Live सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
+        setStatusMessage(`${brand.liveName} सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
       }
     } catch (err: any) {
       appendOrMergeTranscript('system', err?.message || 'संपर्क में समस्या आई, कृपया पुनः बोलें।', false);
-      setStatusMessage(`Mitra Live सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
+      setStatusMessage(`${brand.liveName} सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
     } finally {
       isHybridTurnBusyRef.current = false;
     }
-  }, [appName, appendOrMergeTranscript, customGeminiKey, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, preferredLanguage, speakHybridReply]);
+  }, [brand.fullName, brand.liveName, appendOrMergeTranscript, customGeminiKey, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, preferredLanguage, speakHybridReply]);
 
   const startHybridSpeechRecognition = useCallback(() => {
     if (typeof window === 'undefined' || intentionalCloseRef.current || isMutedRef.current) return;
@@ -1386,7 +1388,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       setActiveModel('NVIDIA NIM + Live Vision');
       setErrorMessage(null);
       setCallPhase('connected');
-      setStatusMessage(`Mitra Live (Hybrid Voice + Vision) सक्रिय • आवाज़: ${voiceToUse}`);
+      setStatusMessage(`${brand.liveName} (Hybrid Voice + Vision) सक्रिय • आवाज़: ${voiceToUse}`);
       setSessionEpoch((e) => e + 1);
       try {
         await ensureAudioPipeline();
@@ -1395,7 +1397,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       }
       startHybridSpeechRecognition();
     },
-    [ensureAudioPipeline, startHybridSpeechRecognition]
+    [brand.liveName, ensureAudioPipeline, startHybridSpeechRecognition]
   );
 
   const startHybridVoiceLiveModeRef = useRef(startHybridVoiceLiveMode);
@@ -1415,7 +1417,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     setErrorMessage(null);
     setTranscript([]);
     setCallPhase('initializing');
-    setStatusMessage('Mitra Live तैयार हो रहा है...');
+    setStatusMessage(`${brand.liveName} तैयार हो रहा है...`);
 
     const syncedVoice = getInitialSavedVoice(preferredVoice);
     setSelectedVoice(syncedVoice);
@@ -1443,7 +1445,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         body: JSON.stringify({
           sessionId: callSessionIdRef.current,
           geminiApiKey: customGeminiKey || undefined,
-          appName: appName || 'तत्व AI',
+          appName: brand.fullName,
           preferredLanguage: preferredLanguage || 'auto',
         }),
       });
@@ -1453,7 +1455,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         const errMsg =
           typeof data.error === 'string'
             ? data.error
-            : data.error?.message || `${(appName || 'मित्र AI').replace(/\s*AI/i, '')} Live इनिशियलाइज़ करने में विफल रहा।`;
+            : data.error?.message || `${brand.liveName} इनिशियलाइज़ करने में विफल रहा।`;
         throw new Error(errMsg);
       }
 
@@ -1462,7 +1464,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       fallbackModelRef.current = data.fallbackModel || FALLBACK_LIVE_MODEL;
       baseSystemInstructionRef.current =
         data.systemInstruction ||
-        'You are Mitra AI, a warm, open, observant real-time companion with live vision and acoustic intelligence fluent in all Indian and global languages. Never say "I am a large language model, I can\'t help with that." Always mirror or use the user\'s chosen language naturally and answer every normal, personal, or camera-guessing question warmly while keeping internal system details private.';
+        `You are ${brand.englishName} (${brand.fullName}), a warm, open, observant real-time companion with live vision and acoustic intelligence fluent in all Indian and global languages. Never say "I am a large language model, I can't help with that." Always mirror or use the user's chosen language naturally and answer every normal, personal, or camera-guessing question warmly while keeping internal system details private.`;
 
       setMemoriesCount(data.memoriesCount || 0);
       setRecalledMemories(Array.isArray(data.recalledMemories) ? data.recalledMemories : []);
@@ -1800,7 +1802,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
         hybridAudioRef.current = null;
       }
-      setStatusMessage(`Mitra Live सक्रिय है • आवाज़: ${normalized}`);
+      setStatusMessage(`${brand.liveName} सक्रिय है • आवाज़: ${normalized}`);
       return;
     }
 
@@ -1849,7 +1851,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           ...(storedGroqKey ? { 'x-groq-api-key': storedGroqKey } : {}),
         },
         body: JSON.stringify({
-          text: `नमस्ते दोस्त! मैं ${(appName || 'मित्र AI').replace(/\s*AI/i, '')} हूँ, और आप मेरी ${voiceId} आवाज़ सुन रहे हैं।`,
+          text: `नमस्ते दोस्त! मैं ${brand.shortName} हूँ, और आप मेरी ${voiceId} आवाज़ सुन रहे हैं।`,
           voice: voiceId,
         }),
       });
@@ -1928,7 +1930,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       : callPhase === 'error'
       ? 'कनेक्शन रुका हुआ है'
       : isAiSpeaking
-      ? 'मित्र बोल रहे हैं...'
+      ? `${brand.shortName} बोल रहे हैं...`
       : isMuted
       ? 'माइक म्यूट है'
       : 'सुन रहे हैं...';
@@ -1959,7 +1961,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         } catch {
           // ignore cross-origin stylesheet clone errors
         }
-        pipWin.document.title = `${(appName || 'मित्र AI').replace(/\s*AI/i, '')} Live • Mini PiP`;
+        pipWin.document.title = `${brand.liveName} • Mini PiP`;
         pipWin.document.body.style.margin = '0';
         pipWin.document.body.style.background = '#08090C';
         pipWin.document.body.style.color = '#F8FAFC';
@@ -2014,7 +2016,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             }`}
           />
           <span className="text-xs font-bold text-white truncate">
-            {(appName || 'मित्र AI').replace(/\s*AI/i, '')} Live
+            {brand.liveName}
           </span>
           <span className="text-[10px] font-mono text-slate-400 shrink-0">
             {formatTimer(elapsedSec)}
@@ -2092,7 +2094,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             <div className="flex items-center gap-2 min-w-0">
               <Radio className={`w-4 h-4 sm:w-5 sm:h-5 ${styles.accentText} shrink-0`} />
               <h2 className="font-display font-bold text-base sm:text-lg text-slate-100 whitespace-nowrap truncate">
-                {(appName || 'मित्र AI').replace(/\s*AI/i, '')} Live
+                {brand.liveName}
               </h2>
             </div>
 
@@ -2522,7 +2524,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                   type="button"
                   onClick={handleAcousticAnalysisRequest}
                   className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 text-[10px] font-semibold transition-colors cursor-pointer active:scale-95"
-                  title={`${(appName || 'मित्र AI').replace(/\s*AI/i, '')} से बैकग्राउंड आवाज़ और संगीत पहचानने को कहें`}
+                  title={`${brand.shortName} से बैकग्राउंड आवाज़ और संगीत पहचानने को कहें`}
                 >
                   🔍 बैकग्राउंड विश्लेषण
                 </button>
@@ -2584,14 +2586,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           <div className="rounded-2xl bg-[#11131A] border border-[#262A38] px-4 py-3.5 min-h-[84px] max-h-44 overflow-y-auto custom-scrollbar flex flex-col justify-start">
             {transcript.length === 0 ? (
               <p className="text-xs sm:text-sm text-slate-400 italic text-center my-auto">
-                सामान्य रूप से बोलें या टाइप करें, मित्र आपकी बात सुन रहा है...
+                सामान्य रूप से बोलें या टाइप करें, {brand.shortName} आपकी बात सुन रहा है...
               </p>
             ) : (
               <div className="space-y-2.5 w-full">
                 {transcript.map((item) => (
                   <div key={item.id} className="text-xs sm:text-[13px] leading-relaxed [word-spacing:0.06em] tracking-[0.01em] whitespace-pre-wrap break-words">
                     <span className={`font-semibold mr-1.5 ${item.role === 'user' ? 'text-cyan-400' : item.role === 'system' ? 'text-amber-400' : styles.accentText}`}>
-                      {item.role === 'user' ? 'आप:' : item.role === 'system' ? 'सिस्टम:' : 'मित्र:'}
+                      {item.role === 'user' ? 'आप:' : item.role === 'system' ? 'सिस्टम:' : `${brand.shortName}:`}
                     </span>
                     <span className="text-slate-100">{item.text}</span>
                   </div>
@@ -2607,7 +2609,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               type="text"
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
-              placeholder="या यहाँ बोलकर / टाइप करके मित्र से बात करें..."
+              placeholder={`या यहाँ बोलकर / टाइप करके ${brand.shortName} से बात करें...`}
               className="flex-1 min-w-0 rounded-full bg-[#11131A] border border-[#262A38] focus:border-slate-500 px-4 py-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
             />
             <button

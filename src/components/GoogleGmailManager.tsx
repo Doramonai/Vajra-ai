@@ -16,7 +16,9 @@ import {
   getGmailUserProfile,
 } from '../lib/googleGmail';
 import { googleSignIn, getAccessToken, subscribeToAuth } from '../lib/googleDocs';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { ThemeAccent, ChatSession } from '../types';
+import { sanitizeRichHtml } from '../utils/htmlSanitize';
 import {
   ArrowLeft,
   Mail,
@@ -44,6 +46,7 @@ import {
 
 interface GoogleGmailManagerProps {
   themeAccent: ThemeAccent;
+  appName?: string;
   onBack: () => void;
   sessions?: ChatSession[];
   currentSessionId?: string;
@@ -53,10 +56,12 @@ type MailFolder = 'INBOX' | 'SENT' | 'STARRED' | 'UNREAD';
 
 export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
   themeAccent,
+  appName,
   onBack,
   sessions = [],
   currentSessionId,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [messages, setMessages] = useState<GmailMessageSummary[]>([]);
   const [selectedMessage, setSelectedMessage] = useState<GmailMessageDetail | null>(null);
   const [userProfile, setUserProfile] = useState<GmailUserProfile | null>(null);
@@ -304,7 +309,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
           0,
           250
         )}..."\n\nकृपया अपने विचार और फ़ीडबैक साझा करें।\n\nधन्यवाद,\n${
-          userProfile?.emailAddress || 'Tattva AI User'
+          userProfile?.emailAddress || `${brand.englishName} User`
         }`
       );
     } else {
@@ -735,7 +740,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                   {selectedMessage.bodyHtml ? (
                     <div
                       className="prose prose-invert max-w-none text-xs"
-                      dangerouslySetInnerHTML={{ __html: selectedMessage.bodyHtml }}
+                      dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(selectedMessage.bodyHtml) }}
                     />
                   ) : (
                     <p className="whitespace-pre-wrap">{selectedMessage.bodyText}</p>

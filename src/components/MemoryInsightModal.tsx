@@ -21,6 +21,7 @@ import {
 import { ThemeAccent } from '../types';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
 import { downloadFromApi } from '../utils/fileDownload';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface MemoryItem {
   id: string;
@@ -34,6 +35,7 @@ interface MemoryInsightModalProps {
   isOpen: boolean;
   onClose: () => void;
   themeAccent: ThemeAccent;
+  appName?: string;
   onInsertIntoPrompt?: (text: string) => void;
 }
 
@@ -41,8 +43,10 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
   isOpen,
   onClose,
   themeAccent,
+  appName,
   onInsertIntoPrompt,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [searchTopic, setSearchTopic] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [summary, setSummary] = useState('');
@@ -55,7 +59,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
   const quickTopics = [
     'Chroma Vector DB',
     'Google Workspace',
-    'Mitra Live',
+    brand.liveName,
     'Email & Docs',
     'Code',
   ];
@@ -304,7 +308,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
                         }`}
                       />
                       <span className="font-bold uppercase tracking-wider text-slate-300">
-                        {item.role === 'user' ? 'आप (You)' : 'मित्र AI (Assistant)'}
+                        {item.role === 'user' ? 'आप (You)' : `${brand.fullName} (Assistant)`}
                       </span>
                     </span>
 

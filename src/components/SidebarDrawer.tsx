@@ -3,6 +3,7 @@ import { RobotAvatar } from './RobotAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeAccent, AppScreen, ChatSession, MITRA_VOICE_PROFILES } from '../types';
 import { AVAILABLE_MODELS } from '../lib/models';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { useDebounce } from '../hooks/useDebounce';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -242,13 +243,18 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
           >
         {/* Drawer Header */}
         <div className="flex items-center justify-between pb-3.5 border-b border-[#262935]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <RobotAvatar size="sm" accent={themeAccent} pulse />
-            <div className="min-w-0">
-              <div className="font-display font-bold text-sm text-white truncate">{appName}</div>
-              <div className="text-[10px] text-slate-400">Personal AI Companion</div>
-            </div>
-          </div>
+          {(() => {
+            const brand = resolveActiveBrandIdentity(appName);
+            return (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <RobotAvatar size="sm" accent={themeAccent} pulse />
+                <div className="min-w-0">
+                  <div className="font-display font-bold text-sm text-white truncate">{brand.fullName}</div>
+                  <div className="text-[10px] text-slate-400 truncate">{brand.englishName} • {brand.taglineEn}</div>
+                </div>
+              </div>
+            );
+          })()}
           <button
             onClick={onClose}
             aria-label="Close menu"

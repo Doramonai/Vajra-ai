@@ -567,6 +567,22 @@ export function extractCloudflareTextFromJson(data: any): string {
   return '';
 }
 
+function buildCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSignal;
+  if (typeof (AbortSignal as any).any === 'function') {
+    return (AbortSignal as any).any([externalSignal, timeoutSignal]);
+  }
+  const ac = new AbortController();
+  if (externalSignal.aborted) {
+    ac.abort(externalSignal.reason);
+    return ac.signal;
+  }
+  externalSignal.addEventListener('abort', () => ac.abort(externalSignal.reason), { once: true });
+  timeoutSignal.addEventListener('abort', () => ac.abort(timeoutSignal.reason), { once: true });
+  return ac.signal;
+}
+
 export async function callCloudflareChatModel(
   modelId: string,
   messages: Array<{ role: string; content: any }>,
@@ -579,6 +595,7 @@ export async function callCloudflareChatModel(
     tools?: any[];
     toolChoice?: any;
     extraParams?: Record<string, any>;
+    signal?: AbortSignal;
   } = {}
 ): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? 60000;
@@ -615,7 +632,7 @@ export async function callCloudflareChatModel(
           ? { task: 'query', image: imageData, question: questionText }
           : { prompt: questionText, max_tokens: options.maxTokens ?? 1024 }
       ),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: buildCombinedSignal(timeoutMs, options.signal),
     });
   }
 
@@ -648,11 +665,11 @@ export async function callCloudflareChatModel(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(fullPayload),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: buildCombinedSignal(timeoutMs, options.signal),
   });
 
   // Auto-accept Cloudflare Model Agreement once on HTTP 403 (e.g., Llama 3.2 11B Vision)
-  if (res.status === 403) {
+  if (res.status === 403 && !options.signal?.aborted) {
     const errClone = await res.clone().text().catch(() => '');
     if (/model agreement|prompt\s*['"]?agree['"]?/i.test(errClone)) {
       await fetch(url, {
@@ -667,8 +684,9 @@ export async function callCloudflareChatModel(
           max_tokens: 8,
           stream: false,
         }),
-        signal: AbortSignal.timeout(10000),
+        signal: buildCombinedSignal(10000, options.signal),
       }).catch(() => {});
+      if (options.signal?.aborted) return res;
       res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -676,7 +694,7 @@ export async function callCloudflareChatModel(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(fullPayload),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: buildCombinedSignal(timeoutMs, options.signal),
       });
     }
   }
@@ -689,7 +707,7 @@ export async function callCloudflareChatModel(
     fullPayload.thinking !== undefined ||
     fullPayload.temperature !== undefined
   );
-  if ((res.status === 400 || res.status === 422) && hadExtraFields) {
+  if ((res.status === 400 || res.status === 422) && hadExtraFields && !options.signal?.aborted) {
     await res.text().catch(() => '');
     res = await fetch(url, {
       method: 'POST',
@@ -703,7 +721,7 @@ export async function callCloudflareChatModel(
         max_tokens: maxTokens,
         stream,
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: buildCombinedSignal(timeoutMs, options.signal),
     });
   }
 

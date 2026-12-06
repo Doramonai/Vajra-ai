@@ -26,8 +26,10 @@ import {
 import { RobotAvatar } from './RobotAvatar';
 import { ThemeAccent, MobileChatMessage } from '../types';
 import { executeAndroidBridgeIntent, getDeviceBatteryStatus, saveHardwareState, getStoredHardwareState } from '../lib/androidBridge';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface FloatingMitraWidgetProps {
+  appName?: string;
   themeAccent?: ThemeAccent;
   messages: MobileChatMessage[];
   onOpenMitraLive: () => void;
@@ -35,11 +37,13 @@ interface FloatingMitraWidgetProps {
 }
 
 export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
+  appName,
   themeAccent = 'cyan',
   messages,
   onOpenMitraLive,
   onSendMessage,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(true);
   const [summaryText, setSummaryText] = useState<string | null>(null);
@@ -133,7 +137,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
 
     const recentContext = messages
       .slice(-6)
-      .map((m) => `${m.role === 'user' ? 'आप' : 'मित्र'}: ${m.content}`)
+      .map((m) => `${m.role === 'user' ? 'आप' : brand.shortName}: ${m.content}`)
       .join('\n');
 
     try {
@@ -201,14 +205,14 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
               setIsOpen(true);
             }}
             className="group p-2.5 rounded-full bg-gradient-to-r from-cyan-500 via-indigo-600 to-violet-600 text-white shadow-xl shadow-cyan-500/30 border-2 border-white/20 hover:scale-110 active:scale-95 transition-all cursor-pointer relative flex items-center gap-2"
-            title="मित्र AI क्विक जेस्चर विजेट खोलें"
+            title={`${brand.fullName} क्विक जेस्चर विजेट खोलें`}
           >
             <div className="relative">
               <RobotAvatar size="sm" accent={themeAccent} pulse />
               <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
             </div>
             <span className="hidden group-hover:inline text-xs font-bold font-mono pr-1">
-              Mitra Widget
+              {brand.englishShortName} Widget
             </span>
           </button>
         </div>
@@ -221,7 +225,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
           <div className="flex items-center justify-between pb-2 border-b border-[#262935]">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-cyan-400 animate-pulse" />
-              <span className="font-bold text-xs text-white">Mitra Quick Assistant</span>
+              <span className="font-bold text-xs text-white">{brand.fullName} Quick Assistant</span>
               <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
                 PWA Widget
               </span>

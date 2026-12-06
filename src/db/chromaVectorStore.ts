@@ -13,11 +13,24 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { resolveContainedPath } from '../lib/securityShield.ts';
 
-const PRIMARY_STORE_PATH = process.env.CHROMA_PERSIST_PATH
-  ? path.resolve(process.env.CHROMA_PERSIST_PATH)
-  : path.join(process.cwd(), '.chroma-vector-store.json');
+const ALLOWED_STORE_ROOTS = [process.cwd(), '/tmp', os.tmpdir()];
+
+function resolveSafePrimaryStorePath(): string {
+  const defaultPath = path.join(process.cwd(), '.chroma-vector-store.json');
+  const raw = (process.env.CHROMA_PERSIST_PATH || '').trim();
+  if (!raw) return defaultPath;
+  const check = resolveContainedPath(raw, ALLOWED_STORE_ROOTS);
+  if (check.safe && check.resolvedPath) {
+    return check.resolvedPath;
+  }
+  return defaultPath;
+}
+
+const PRIMARY_STORE_PATH = resolveSafePrimaryStorePath();
 const FALLBACK_STORE_PATH = '/tmp/mitra-chroma-vector-store.json';
 export const CHROMA_VECTOR_DIMENSIONS = 128;
 export const CHROMA_SCHEMA_VERSION = 2;
@@ -496,9 +509,13 @@ export class ChromaClient {
   private lastWriteError: string | null = null;
 
   constructor(customStorePath?: string) {
-    this.customStorePath = customStorePath;
     if (customStorePath) {
-      this.activePath = customStorePath;
+      const check = resolveContainedPath(customStorePath, ALLOWED_STORE_ROOTS);
+      if (!check.safe || !check.resolvedPath) {
+        throw new Error(check.reason || 'Blocked unsafe ChromaDB storage path.');
+      }
+      this.customStorePath = check.resolvedPath;
+      this.activePath = check.resolvedPath;
     }
     this.loadFromDisk();
   }
@@ -668,15 +685,20 @@ export class ChromaClient {
     const primaryPath = this.activePath || this.customStorePath || PRIMARY_STORE_PATH;
     const backupPath = `${primaryPath}.bak`;
     const targetPath = kind === 'backup' ? backupPath : primaryPath;
+    const containedCheck = resolveContainedPath(targetPath, ALLOWED_STORE_ROOTS);
+    if (!containedCheck.safe || !containedCheck.resolvedPath) {
+      throw new Error(containedCheck.reason || 'Blocked unsafe ChromaDB export path.');
+    }
+    const safeTargetPath = containedCheck.resolvedPath;
     const filename =
       kind === 'backup' ? 'mitra-chroma-vector-store.bak.json' : 'mitra-chroma-vector-store.json';
 
     try {
-      if (fs.existsSync(targetPath)) {
-        const raw = fs.readFileSync(targetPath, 'utf8');
+      if (fs.existsSync(safeTargetPath)) {
+        const raw = fs.readFileSync(safeTargetPath, 'utf8');
         // Validate JSON integrity before serving
         JSON.parse(raw);
-        return { filename, path: targetPath, content: raw };
+        return { filename, path: safeTargetPath, content: raw };
       }
     } catch {
       // Fall through to self-heal from live in-memory store
@@ -684,11 +706,11 @@ export class ChromaClient {
 
     const fallbackSerialized = JSON.stringify(this.exportBackup(), null, 2);
     try {
-      this.atomicWriteFile(targetPath, fallbackSerialized);
+      this.atomicWriteFile(safeTargetPath, fallbackSerialized);
     } catch {
       // Best-effort disk heal
     }
-    return { filename, path: targetPath, content: fallbackSerialized };
+    return { filename, path: safeTargetPath, content: fallbackSerialized };
   }
 
   public flushSync(): void {

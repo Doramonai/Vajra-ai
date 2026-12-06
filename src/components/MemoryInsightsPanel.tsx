@@ -25,6 +25,7 @@ import { ThemeAccent, MobileChatMessage } from '../types';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
 import { downloadFromApi } from '../utils/fileDownload';
 import { motion, AnimatePresence } from 'motion/react';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface KnowledgeFragment {
   id: string;
@@ -38,6 +39,7 @@ interface MemoryInsightsPanelProps {
   isOpen: boolean;
   onClose: () => void;
   themeAccent: ThemeAccent;
+  appName?: string;
   messages: MobileChatMessage[];
 }
 
@@ -45,8 +47,10 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
   isOpen,
   onClose,
   themeAccent,
+  appName,
   messages,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [fragments, setFragments] = useState<KnowledgeFragment[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [summary, setSummary] = useState('');
@@ -96,7 +100,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
 
       const chromaFragments: KnowledgeFragment[] = items.slice(0, 4).map((item, idx) => ({
         id: item.id || `chroma-${idx}`,
-        source: `Chroma Vector Anchor (${item.role === 'user' ? 'User' : 'Mitra'})`,
+        source: `Chroma Vector Anchor (${item.role === 'user' ? 'User' : brand.shortName})`,
         content: String(item.text || '').slice(0, 220),
         relevance: typeof item.score === 'number' ? Math.min(0.99, Math.max(0.5, item.score)) : 0.88 - idx * 0.05,
         type: 'memory',

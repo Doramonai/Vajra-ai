@@ -8,6 +8,7 @@ import { LanguageSettingsPage } from './LanguageSettingsPage';
 import { getLanguageDisplayLabel } from '../data/languages';
 import { toSafeIsoHeader } from '../lib/firebase';
 import { downloadFromApi } from '../utils/fileDownload';
+import { BRAND_IDENTITIES, resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import {
   ArrowLeft,
   Key,
@@ -239,7 +240,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         method: 'POST',
         headers,
         body: JSON.stringify({
-          text: `नमस्ते दोस्त! मैं ${(settings.appName || 'तत्व AI').replace(/\s*AI/i, '')} हूँ, और आप मेरी ${voiceId} आवाज़ सुन रहे हैं।`,
+          text: `नमस्ते दोस्त! मैं ${resolveActiveBrandIdentity(settings.appName).shortName} हूँ, और आप मेरी ${voiceId} आवाज़ सुन रहे हैं।`,
           voice: voiceId,
         }),
       });
@@ -1884,11 +1885,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            {[
-              { name: 'तत्व AI', desc: 'Futuristic Intelligence (भविष्यगामी तत्व)' },
-              { name: 'मित्र AI', desc: 'Friendly AI Companion (आत्मीय AI मित्र)' },
-              { name: 'वज्र AI', desc: 'Powerful & Fearless AI (शक्तिशाली वज्र)' },
-            ].map((item) => {
+            {BRAND_IDENTITIES.map((item) => {
               const activeThemeBorder =
                 settings.themeAccent === 'violet'
                   ? 'border-violet-400'
@@ -1897,18 +1894,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   : settings.themeAccent === 'emerald'
                   ? 'border-emerald-400'
                   : 'border-cyan-400';
+              const isSelected = resolveActiveBrandIdentity(settings.appName).id === item.id;
               return (
                 <button
-                  key={item.name}
-                  onClick={() => onUpdateSettings({ appName: item.name })}
+                  key={item.id}
+                  onClick={() => onUpdateSettings({ appName: item.fullName })}
                   className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    settings.appName === item.name
+                    isSelected
                       ? `bg-[#151821] ${activeThemeBorder} text-white shadow-md`
                       : 'bg-[#08090C] border-[#262935] text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <div className="text-xs font-bold">{item.name}</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">{item.desc}</div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-bold">{item.fullName}</span>
+                    <span className="text-[10px] text-slate-400 font-mono">{item.englishName}</span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">
+                    {item.taglineEn} ({item.taglineHi})
+                  </div>
                 </button>
               );
             })}
@@ -1924,7 +1927,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>✍️ My Writing Style Twin (लेखन शैली कार्ड)</span>
           </div>
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            अपनी पसंदीदा लेखन शैली (जैसे: औपचारिक, हिंग्लिश, संक्षिप्त, या विशिष्ट अभिवादन) यहाँ सेव करें। तत्व AI ईमेल या संदेश ड्राफ्ट करते समय स्वतः आपकी इस शैली को अपनाएगा।
+            अपनी पसंदीदा लेखन शैली (जैसे: औपचारिक, हिंग्लिश, संक्षिप्त, या विशिष्ट अभिवादन) यहाँ सेव करें। <strong className="text-slate-200">{resolveActiveBrandIdentity(settings.appName).fullName}</strong> ईमेल या संदेश ड्राफ्ट करते समय स्वतः आपकी इस शैली को अपनाएगा।
           </p>
           <textarea
             value={settings.writingStyleCard || ''}
@@ -1958,7 +1961,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            चैट में <strong className="text-slate-200">&apos;सुने&apos;</strong> बटन, ऑटो-स्पीक और <strong className="text-slate-200">{(settings.appName || 'तत्व AI').replace(/\s*AI/i, '')} Live</strong> कॉल — तीनों में यही प्राकृतिक Gemini Neural HD आवाज़ बजेगी।
+            चैट में <strong className="text-slate-200">&apos;सुने&apos;</strong> बटन, ऑटो-स्पीक और <strong className="text-slate-200">{resolveActiveBrandIdentity(settings.appName).liveName}</strong> कॉल — तीनों में यही प्राकृतिक Gemini Neural HD आवाज़ बजेगी।
           </p>
 
           {/* Active Voice Banner & Speed Controls */}
@@ -2115,7 +2118,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
           <p className="text-[11px] text-slate-400">
-            जानें कि कैसे पावर बटन लॉन्ग-प्रेस जेस्चर को Gemini से Mitra AI पर रीप्रेत (Redirect) किया जाता है।
+            जानें कि कैसे पावर बटन लॉन्ग-प्रेस जेस्चर को Gemini से {resolveActiveBrandIdentity(settings.appName).fullName} पर रीप्रेत (Redirect) किया जाता है।
           </p>
           <div className="pt-1">
             <PWAInstallButton variant="sidebar" />
@@ -2181,6 +2184,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         isOpen={showGestureGuide}
         onClose={() => setShowGestureGuide(false)}
         themeAccent={settings.themeAccent}
+        appName={settings.appName}
       />
     </div>
   );

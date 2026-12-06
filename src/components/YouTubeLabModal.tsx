@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { toSafeIsoHeader } from '../lib/firebase';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 export interface YouTubeLabVideoItem {
   videoId: string;
@@ -59,6 +60,7 @@ interface YouTubeLabModalProps {
   onSendToChat?: (promptText: string) => void;
   themeAccent?: ThemeAccent;
   initialQuery?: string;
+  appName?: string;
 }
 
 interface CategoryPreset {
@@ -127,7 +129,9 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
   onClose,
   onSendToChat,
   initialQuery,
+  appName,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName || readSettingsContext().appName);
   const [query, setQuery] = useState('');
   const [activeCategoryId, setActiveCategoryId] = useState<string>('trending');
   const [videos, setVideos] = useState<YouTubeLabVideoItem[]>([]);
@@ -430,10 +434,10 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-white truncate">
-                🎬 YouTube Lab
+                🎬 {brand.fullName} • YouTube Lab
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                ट्रेंडिंग वीडियो देखें, असली ट्रांसक्रिप्ट पढ़ें, और AI से सारांश या सवाल-जवाब करें
+                ट्रेंडिंग वीडियो देखें, असली ट्रांसक्रिप्ट पढ़ें, और {brand.shortName} AI से सारांश या सवाल-जवाब करें
               </p>
             </div>
           </div>

@@ -14,9 +14,11 @@ import {
 } from 'lucide-react';
 import { Language, AppViewMode } from '../types';
 import { UI_STRINGS } from '../data/translations';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { Brain, MessageSquare, Zap } from 'lucide-react';
 
 interface HeaderProps {
+  appName?: string;
   language: Language;
   onLanguageChange: (lang: Language) => void;
   searchEnabled: boolean;
@@ -28,6 +30,7 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({
+  appName,
   language,
   onLanguageChange,
   searchEnabled,
@@ -39,6 +42,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [showInfoModal, setShowInfoModal] = useState(false);
   const t = UI_STRINGS[language];
+  const brand = resolveActiveBrandIdentity(appName);
 
   return (
     <header className="sticky top-0 z-30 border-b border-cyan-500/20 bg-slate-950/85 backdrop-blur-md px-4 py-3 text-slate-100">
@@ -58,7 +62,7 @@ export const Header: React.FC<HeaderProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-lg md:text-xl font-bold bg-gradient-to-r from-cyan-300 via-indigo-200 to-purple-300 bg-clip-text text-transparent tracking-tight">
-                {t.appTitle}
+                {appName ? brand.fullName : t.appTitle}
               </h1>
               <span className="hidden sm:inline-block text-[10px] font-semibold tracking-wider uppercase px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300">
                 v3.8 Ultra
@@ -236,7 +240,7 @@ export const Header: React.FC<HeaderProps> = ({
                     <tr>
                       <th className="p-2">फ़ीचर (Feature)</th>
                       <th className="p-2 text-slate-400">Gemini / GPT / Claude</th>
-                      <th className="p-2 text-cyan-400 font-bold">ApexAI Nexus</th>
+                      <th className="p-2 text-cyan-400 font-bold">{brand.fullName}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 text-slate-300">

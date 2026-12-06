@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { auth } from '../lib/firebase';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface PrivacyPolicyViewProps {
   appName: string;
@@ -167,6 +168,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
   onOpenSettings,
   onClearHistory,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const accent = ACCENT_STYLES[themeAccent] || ACCENT_STYLES.amber;
   const [activeFilter, setActiveFilter] = useState<PolicyFilter>('all');
   const [copiedSummary, setCopiedSummary] = useState(false);
@@ -211,10 +213,10 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
   const charterPlainText = useMemo(
     () =>
       [
-        `${appName} — आधुनिक गोपनीयता नीति और भरोसा चार्टर`,
+        `${brand.fullName} (${brand.englishName}) — आधुनिक गोपनीयता नीति और भरोसा चार्टर`,
         `अंतिम अद्यतन: नवंबर 2026 | Zero-Sale गारंटी | TLS 1.3 एन्क्रिप्टेड प्रॉक्सी`,
         ``,
-        `हमारा मूल सिद्धांत: आपकी बातचीत, आपकी फ़ोटो और आपके विचार केवल आपके हैं। ${appName} को "Privacy-First" और "Minimal Retention" के सिद्धांत पर बनाया गया है।`,
+        `हमारा मूल सिद्धांत: आपकी बातचीत, आपकी फ़ोटो और आपके विचार केवल आपके हैं। ${brand.fullName} को "Privacy-First" और "Minimal Retention" के सिद्धांत पर बनाया गया है।`,
         ``,
         `1. डेटा सुरक्षा (Data Security):`,
         `- सभी संचार TLS 1.3 एन्क्रिप्टेड HTTPS प्रॉक्सी से गुजरते हैं ताकि नेटवर्क स्तर पर कोई डेटा पढ़ न सके।`,
@@ -232,7 +234,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         `- Google Workspace (Gmail, Docs, Calendar आदि) केवल आपकी स्वैच्छिक OAuth अनुमति से ही जुड़ता है।`,
         `- आप किसी भी समय Settings या इसी पेज से 1 क्लिक में अपनी चैट हिस्ट्री मिटा सकते हैं।`,
       ].join('\n'),
-    [appName]
+    [brand.fullName, brand.englishName]
   );
 
   const handleCopyCharter = async () => {
@@ -251,7 +253,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `${appName.replace(/\s+/g, '_')}_Privacy_Charter.txt`;
+      anchor.download = `${brand.englishName.replace(/\s+/g, '_')}_Privacy_Charter.txt`;
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
@@ -377,7 +379,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             <ArrowLeft className="w-5 h-5" />
           </button>
           <span className="font-display font-bold text-base sm:text-lg text-white whitespace-nowrap shrink-0 truncate">
-            {appName} · गोपनीयता नीति
+            {brand.fullName} · गोपनीयता नीति
           </span>
         </div>
 
@@ -427,7 +429,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             </h1>
 
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-3xl">
-              हमारा मानना है कि भरोसेमंद AI वही है जो साफ-साफ बताए कि आपके शब्दों, तस्वीरों और आवाज़ के साथ क्या होता है। {appName} में आपकी निजी बातचीत आपके डिवाइस पर रहती है, अपलोड की गई फाइलें काम पूरा होते ही मेमोरी से मिट जाती हैं, और हर अनुमति का बटन पूरी तरह आपके हाथ में रहता है।
+              हमारा मानना है कि भरोसेमंद AI वही है जो साफ-साफ बताए कि आपके शब्दों, तस्वीरों और आवाज़ के साथ क्या होता है। {brand.fullName} में आपकी निजी बातचीत आपके डिवाइस पर रहती है, अपलोड की गई फाइलें काम पूरा होते ही मेमोरी से मिट जाती हैं, और हर अनुमति का बटन पूरी तरह आपके हाथ में रहता है।
             </p>
 
             {/* Three Core Trust Commitments */}
@@ -826,7 +828,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
 
           {/* Clean Institutional Footer */}
           <footer className="pt-6 border-t border-[#262935] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-            <span>© 2026 {appName} · Personal AI Companion</span>
+            <span>© 2026 {brand.fullName} ({brand.englishName}) · Personal AI Companion</span>
             <span>किसी भी गोपनीयता प्रश्न या डेटा नियंत्रण के लिए Settings देखें।</span>
           </footer>
         </div>

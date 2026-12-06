@@ -1,0 +1,79 @@
+export type BrandIdentityId = 'tattva' | 'mitra' | 'vajra' | 'custom';
+
+export interface BrandIdentityProfile {
+  id: BrandIdentityId;
+  fullName: string;
+  shortName: string;
+  englishName: string;
+  englishShortName: string;
+  liveName: string;
+  englishLiveName: string;
+  taglineHi: string;
+  taglineEn: string;
+}
+
+export const DEFAULT_APP_BRAND_NAME = 'तत्व AI';
+
+export const BRAND_IDENTITIES: BrandIdentityProfile[] = [
+  {
+    id: 'tattva',
+    fullName: 'तत्व AI',
+    shortName: 'तत्व',
+    englishName: 'Tattva AI',
+    englishShortName: 'Tattva',
+    liveName: 'तत्व Live',
+    englishLiveName: 'Tattva Live',
+    taglineHi: 'भविष्यगामी तत्व',
+    taglineEn: 'Futuristic Intelligence',
+  },
+  {
+    id: 'mitra',
+    fullName: 'मित्र AI',
+    shortName: 'मित्र',
+    englishName: 'Mitra AI',
+    englishShortName: 'Mitra',
+    liveName: 'मित्र Live',
+    englishLiveName: 'Mitra Live',
+    taglineHi: 'आत्मीय AI मित्र',
+    taglineEn: 'Friendly AI Companion',
+  },
+  {
+    id: 'vajra',
+    fullName: 'वज्र AI',
+    shortName: 'वज्र',
+    englishName: 'Vajra AI',
+    englishShortName: 'Vajra',
+    liveName: 'वज्र Live',
+    englishLiveName: 'Vajra Live',
+    taglineHi: 'शक्तिशाली वज्र',
+    taglineEn: 'Powerful & Fearless AI',
+  },
+];
+
+export function resolveActiveBrandIdentity(appName?: string | null): BrandIdentityProfile {
+  const trimmed = (appName || '').trim();
+  const normalized = trimmed.toLowerCase();
+
+  if (!trimmed || normalized.includes('तत्व') || normalized.includes('tattva') || normalized.includes('tatva')) {
+    return BRAND_IDENTITIES[0];
+  }
+  if (normalized.includes('मित्र') || normalized.includes('mitra')) {
+    return BRAND_IDENTITIES[1];
+  }
+  if (normalized.includes('वज्र') || normalized.includes('vajra')) {
+    return BRAND_IDENTITIES[2];
+  }
+
+  const shortName = trimmed.replace(/\s*AI$/i, '').trim() || trimmed;
+  return {
+    id: 'custom',
+    fullName: trimmed,
+    shortName,
+    englishName: trimmed,
+    englishShortName: shortName,
+    liveName: `${shortName} Live`,
+    englishLiveName: `${shortName} Live`,
+    taglineHi: 'पर्सनल AI साथी',
+    taglineEn: 'Personal AI Companion',
+  };
+}

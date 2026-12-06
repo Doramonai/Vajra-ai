@@ -21,6 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 export const BatteryStatusWidget: React.FC<{
   themeAccent?: ThemeAccent;
@@ -199,15 +200,18 @@ export const BatteryStatusWidget: React.FC<{
 
 interface AndroidAutomationBridgeProps {
   themeAccent: ThemeAccent;
+  appName?: string;
   activeIntents: AndroidIntent[];
   onOpenPhoneControls?: () => void;
 }
 
 export const AndroidAutomationBridge: React.FC<AndroidAutomationBridgeProps> = ({
   themeAccent,
+  appName,
   activeIntents,
   onOpenPhoneControls,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const accentStyles = {
     violet: 'border-violet-500/30 bg-violet-950/20 text-violet-300',
     amber: 'border-orange-500/30 bg-orange-950/20 text-orange-300',
@@ -349,7 +353,7 @@ export const AndroidAutomationBridge: React.FC<AndroidAutomationBridgeProps> = (
       <div className="p-3 rounded-2xl bg-gradient-to-br from-indigo-950/40 to-slate-950 border border-indigo-500/30 flex items-center justify-between">
          <div className="flex items-center gap-2">
             <Cpu className="w-3.5 h-3.5 text-indigo-400" />
-            <span className="text-[10px] font-bold text-indigo-200">Mitra OS Automation Pipeline</span>
+            <span className="text-[10px] font-bold text-indigo-200">{brand.englishShortName} OS Automation Pipeline</span>
          </div>
          <div className="text-[9px] font-mono text-slate-500">v1.2.4-bridge-active</div>
       </div>

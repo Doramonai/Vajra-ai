@@ -17,11 +17,17 @@ const getNodeBuiltin = <T = any>(id: string): T | null => {
 };
 
 const spawn: any = getNodeBuiltin('node:child_process')?.spawn ?? null;
-const dns: any = getNodeBuiltin('node:dns/promises');
 const net: any = getNodeBuiltin('node:net');
 const path: any = getNodeBuiltin('node:path') || { resolve: (...args: string[]) => args.join('/') };
 
 import { Type, type FunctionDeclaration } from '@google/genai';
+import {
+  isPrivateOrDisallowedIp,
+  isSafePublicHttpUrl,
+  assertSafePublicUrl,
+} from './securityShield.ts';
+
+export { isPrivateOrDisallowedIp, isSafePublicHttpUrl };
 
 export const LIVE_HINDI_CITY_MAP: Record<string, string> = {
   'दिल्ली': 'Delhi',
@@ -2988,117 +2994,6 @@ export function executeCalculateMathTool(rawExpr: string): {
   }
 }
 
-export function isPrivateOrDisallowedIp(ipInput: string): boolean {
-  let ip = (ipInput || '').trim().toLowerCase();
-  if (!ip) return true;
-  if (ip.startsWith('[') && ip.endsWith(']')) {
-    ip = ip.slice(1, -1);
-  }
-  const zoneIdx = ip.indexOf('%');
-  if (zoneIdx !== -1) ip = ip.slice(0, zoneIdx);
-
-  // Handle IPv4-mapped IPv6 addresses such as ::ffff:127.0.0.1 or ::ffff:7f00:1
-  if (ip.startsWith('::ffff:')) {
-    const rest = ip.slice(7);
-    if (net.isIPv4(rest)) {
-      ip = rest;
-    } else {
-      const hexMatch = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-      if (hexMatch) {
-        const hi = parseInt(hexMatch[1], 16);
-        const lo = parseInt(hexMatch[2], 16);
-        ip = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      } else {
-        return true;
-      }
-    }
-  }
-
-  if (net.isIPv4(ip)) {
-    const parts = ip.split('.').map((n) => Number(n));
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-    const [a, b] = parts;
-    if (a === 0) return true; // 0.0.0.0/8
-    if (a === 10) return true; // 10.0.0.0/8
-    if (a === 127) return true; // 127.0.0.0/8 loopback
-    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
-    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16
-    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-    if (a >= 224) return true; // Multicast & reserved
-    return false;
-  }
-
-  if (net.isIPv6(ip)) {
-    const normalized = ip.toLowerCase();
-    if (
-      normalized === '::1' ||
-      normalized === '::' ||
-      normalized === '0:0:0:0:0:0:0:1' ||
-      normalized === '0:0:0:0:0:0:0:0'
-    ) {
-      return true;
-    }
-    const firstHextet = normalized.split(':')[0] || '';
-    if (/^fe[89ab][0-9a-f]?$/i.test(firstHextet)) return true; // fe80::/10 link-local
-    if (/^f[cd][0-9a-f]{2}$/i.test(firstHextet)) return true; // fc00::/7 ULA
-    if (normalized.startsWith('2002:') || normalized.startsWith('64:ff9b:')) return true; // 6to4 / NAT64
-    return false;
-  }
-
-  return false;
-}
-
-export function isSafePublicHttpUrl(rawUrl: string): { safe: boolean; url?: URL; reason?: string } {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) {
-    return { safe: false, reason: 'Empty URL provided.' };
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return { safe: false, reason: 'Invalid URL format.' };
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { safe: false, reason: `Blocked unsupported URL scheme "${parsed.protocol}". Only HTTP/HTTPS is allowed.` };
-  }
-  if (parsed.username || parsed.password) {
-    return { safe: false, reason: 'Blocked URL containing embedded credentials.' };
-  }
-
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!host) {
-    return { safe: false, reason: 'Blocked URL with empty hostname.' };
-  }
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.localdomain') ||
-    host === 'metadata' ||
-    host === 'metadata.google.internal'
-  ) {
-    return { safe: false, reason: `Blocked private or internal hostname "${host}".` };
-  }
-
-  // Block integer / hex / octal obfuscated IPv4 hostnames (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
-  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
-    return { safe: false, reason: `Blocked numeric/hex IP literal hostname "${host}".` };
-  }
-  if (/^(?:0\d+\.|[0-9a-f]*0x)/i.test(host) && /^[0-9a-fx.]+$/i.test(host)) {
-    return { safe: false, reason: `Blocked obfuscated IP literal hostname "${host}".` };
-  }
-
-  if (net.isIP(host) && isPrivateOrDisallowedIp(host)) {
-    return { safe: false, reason: `Blocked private, loopback, or link-local IP address "${host}".` };
-  }
-
-  return { safe: true, url: parsed };
-}
-
 function decodeBasicHtmlEntities(text: string): string {
   return String(text || '')
     .replace(/&nbsp;/gi, ' ')
@@ -3152,7 +3047,7 @@ export interface FetchWebpageResult {
 
 export async function executeFetchWebpageTool(params: { url: string }): Promise<FetchWebpageResult> {
   const rawUrl = typeof params?.url === 'string' ? params.url.trim() : '';
-  const initialCheck = isSafePublicHttpUrl(rawUrl);
+  const initialCheck = await assertSafePublicUrl(rawUrl);
   if (!initialCheck.safe || !initialCheck.url) {
     return { status: 'error', url: rawUrl, error: initialCheck.reason || 'Invalid or unsafe URL.' };
   }
@@ -3163,25 +3058,16 @@ export async function executeFetchWebpageTool(params: { url: string }): Promise<
 
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const host = currentUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-      if (!net.isIP(host)) {
-        try {
-          const resolved = await dns.lookup(host, { all: true });
-          for (const entry of resolved) {
-            if (isPrivateOrDisallowedIp(entry.address)) {
-              return {
-                status: 'error',
-                url: rawUrl,
-                error: `Blocked host "${host}" resolving to private or internal IP (${entry.address}).`,
-              };
-            }
-          }
-        } catch {
-          // Allow fetch() to report genuine network/DNS errors or let mocked globalThis.fetch run in tests
-        }
+      const hopCheck = await assertSafePublicUrl(currentUrl.toString());
+      if (!hopCheck.safe || !hopCheck.url) {
+        return {
+          status: 'error',
+          url: rawUrl,
+          error: hopCheck.reason || 'Blocked unsafe destination URL.',
+        };
       }
 
-      const res = await fetch(currentUrl.toString(), {
+      const res = await fetch(hopCheck.url.toString(), {
         method: 'GET',
         redirect: 'manual',
         headers: {
@@ -3202,7 +3088,7 @@ export async function executeFetchWebpageTool(params: { url: string }): Promise<
         } catch {
           return { status: 'error', url: rawUrl, error: 'Invalid redirect URL.' };
         }
-        const redirectCheck = isSafePublicHttpUrl(resolvedRedirect.toString());
+        const redirectCheck = await assertSafePublicUrl(resolvedRedirect.toString());
         if (!redirectCheck.safe || !redirectCheck.url) {
           return {
             status: 'error',
@@ -3511,7 +3397,7 @@ async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promis
   languageLabel: string;
 } | null> {
   const rawBaseUrl = String(track.baseUrl || '').replace(/\\u0026/g, '&').trim();
-  const baseCheck = isSafePublicHttpUrl(rawBaseUrl);
+  const baseCheck = await assertSafePublicUrl(rawBaseUrl);
   if (!baseCheck.safe || !baseCheck.url) return null;
 
   const langCode = (track.languageCode || 'unknown').trim();
@@ -3542,7 +3428,10 @@ async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promis
 
   for (const targetUrl of candidateUrls) {
     try {
-      const capRes = await fetch(targetUrl, {
+      const targetCheck = await assertSafePublicUrl(targetUrl);
+      if (!targetCheck.safe || !targetCheck.url) continue;
+      const capRes = await fetch(targetCheck.url.toString(), {
+        redirect: 'manual',
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
@@ -3593,11 +3482,18 @@ async function fetchInnertubePlayerDetails(videoId: string): Promise<{
     },
   ];
 
+  const playerEndpoint = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+  const endpointCheck = await assertSafePublicUrl(playerEndpoint);
+  if (!endpointCheck.safe || !endpointCheck.url) {
+    return { captionTracks: [] };
+  }
+
   for (const ctx of clientContexts) {
     try {
       const { userAgent, ...clientPayload } = ctx;
-      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      const res = await fetch(endpointCheck.url.toString(), {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           'Content-Type': 'application/json',
           'User-Agent': userAgent,
@@ -3650,18 +3546,31 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
   let captionTracks: CaptionTrackCandidate[] = [];
 
   const [oembedOutcome, innertubeOutcome, watchOutcome] = await Promise.allSettled([
-    fetch(oembedUrl, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(4500),
-    }).then(async (r) => (r.ok ? r.json() : null)),
+    (async () => {
+      const check = await assertSafePublicUrl(oembedUrl);
+      if (!check.safe || !check.url) return null;
+      const r = await fetch(check.url.toString(), {
+        redirect: 'manual',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(4500),
+      });
+      return r.ok ? r.json() : null;
+    })(),
     fetchInnertubePlayerDetails(videoId),
-    fetch(`${watchUrl}&hl=en`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
-      },
-      signal: AbortSignal.timeout(5500),
-    }).then(async (r) => (r.ok ? r.text() : '')),
+    (async () => {
+      const watchTarget = `${watchUrl}&hl=en`;
+      const check = await assertSafePublicUrl(watchTarget);
+      if (!check.safe || !check.url) return '';
+      const r = await fetch(check.url.toString(), {
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+        },
+        signal: AbortSignal.timeout(5500),
+      });
+      return r.ok ? r.text() : '';
+    })(),
   ]);
 
   if (oembedOutcome.status === 'fulfilled' && oembedOutcome.value) {
@@ -3751,10 +3660,16 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
   // Final direct timedtext track list fallback if player tracks didn't yield captions
   if (!transcript) {
     try {
-      const listRes = await fetch(`https://www.youtube.com/api/timedtext?type=list&v=${videoId}`, {
-        signal: AbortSignal.timeout(4000),
-      });
-      if (listRes.ok) {
+      const listUrl = `https://www.youtube.com/api/timedtext?type=list&v=${videoId}`;
+      const listCheck = await assertSafePublicUrl(listUrl);
+      const listRes =
+        listCheck.safe && listCheck.url
+          ? await fetch(listCheck.url.toString(), {
+              redirect: 'manual',
+              signal: AbortSignal.timeout(4000),
+            })
+          : null;
+      if (listRes && listRes.ok) {
         const xml = await listRes.text();
         const trackAttrs = Array.from(xml.matchAll(/<track\b([^>]+)\/>/gi));
         for (const tm of trackAttrs.slice(0, 2)) {
@@ -3763,7 +3678,12 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
           const langCode = langMatch?.[1];
           if (!langCode) continue;
           const capUrl = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${encodeURIComponent(langCode)}${nameMatch?.[1] ? `&name=${encodeURIComponent(nameMatch[1])}` : ''}&fmt=json3`;
-          const capRes = await fetch(capUrl, { signal: AbortSignal.timeout(4000) });
+          const capCheck = await assertSafePublicUrl(capUrl);
+          if (!capCheck.safe || !capCheck.url) continue;
+          const capRes = await fetch(capCheck.url.toString(), {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(4000),
+          });
           if (capRes.ok) {
             const parsed = parseYouTubeCaptionPayload(await capRes.text());
             if (parsed.transcript.length > 15) {
@@ -3941,8 +3861,15 @@ export async function executeSearchYoutubeTool(params: {
   if (ytApiKey) {
     try {
       const apiUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(cleanQuery)}&key=${encodeURIComponent(ytApiKey)}`;
-      const apiRes = await fetch(apiUrl, { signal: AbortSignal.timeout(5500) });
-      if (apiRes.ok) {
+      const apiCheck = await assertSafePublicUrl(apiUrl);
+      const apiRes =
+        apiCheck.safe && apiCheck.url
+          ? await fetch(apiCheck.url.toString(), {
+              redirect: 'manual',
+              signal: AbortSignal.timeout(5500),
+            })
+          : null;
+      if (apiRes && apiRes.ok) {
         const data: any = await apiRes.json();
         const videos: YouTubeSearchVideoItem[] = [];
         for (const item of data?.items || []) {
@@ -3974,15 +3901,20 @@ export async function executeSearchYoutubeTool(params: {
   // 2. Keyless YouTube search results page parsing (ytInitialData videoRenderer)
   try {
     const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}&hl=en`;
-    const res = await fetch(searchUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
-      },
-      signal: AbortSignal.timeout(10500),
-    });
-    if (res.ok) {
+    const searchCheck = await assertSafePublicUrl(searchUrl);
+    const res =
+      searchCheck.safe && searchCheck.url
+        ? await fetch(searchCheck.url.toString(), {
+            redirect: 'manual',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+              'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+            },
+            signal: AbortSignal.timeout(10500),
+          })
+        : null;
+    if (res && res.ok) {
       const html = await res.text();
       const videos: YouTubeSearchVideoItem[] = [];
       const seenIds = new Set<string>();

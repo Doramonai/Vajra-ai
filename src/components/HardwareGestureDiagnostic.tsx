@@ -6,6 +6,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, Activity, Terminal, RefreshCw, Zap, Cpu, CheckCircle2 } from 'lucide-react';
 import { ThemeAccent } from '../types';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface GestureEventLog {
   id: string;
@@ -19,9 +20,11 @@ interface GestureEventLog {
 }
 
 export const HardwareGestureDiagnostic: React.FC<{
+  appName?: string;
   themeAccent?: ThemeAccent;
   onBack?: () => void;
-}> = ({ themeAccent = 'cyan', onBack }) => {
+}> = ({ appName, themeAccent = 'cyan', onBack }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [logs, setLogs] = useState<GestureEventLog[]>([]);
   const [isCapturing, setIsCapturing] = useState(true);
   const [interceptStats, setInterceptStats] = useState({
@@ -110,7 +113,7 @@ export const HardwareGestureDiagnostic: React.FC<{
               </span>
             </h1>
             <p className="text-xs text-slate-400">
-              रियल-टाइम हार्डवेयर की-डाउन और लॉन्ग-प्रेस जेस्चर इवेंट्स का विश्लेषण (Gemini vs Mitra AI Interceptor)
+              रियल-टाइम हार्डवेयर की-डाउन और लॉन्ग-प्रेस जेस्चर इवेंट्स का विश्लेषण (Gemini vs {brand.fullName} Interceptor)
             </p>
           </div>
         </div>
@@ -153,7 +156,7 @@ export const HardwareGestureDiagnostic: React.FC<{
 
         <div className="p-3.5 rounded-2xl bg-[#0c0e14] border border-[#262935] flex items-center justify-between">
           <div>
-            <span className="text-[11px] text-slate-400 font-mono">Mitra Intercepts</span>
+            <span className="text-[11px] text-slate-400 font-mono">{brand.englishShortName} Intercepts</span>
             <div className="text-lg font-bold text-emerald-400 font-mono mt-0.5">{interceptStats.interceptedCount}</div>
           </div>
           <ShieldCheck className="w-5 h-5 text-emerald-400" />
@@ -164,7 +167,7 @@ export const HardwareGestureDiagnostic: React.FC<{
       <div className="p-3 rounded-2xl bg-cyan-950/40 border border-cyan-500/30 text-xs text-cyan-200 flex items-start gap-2.5 flex-shrink-0 mb-3">
         <CheckCircle2 className="w-4 h-4 text-cyan-400 mt-0.5 flex-shrink-0" />
         <div className="space-y-1">
-          <span className="font-bold">डिबगिंग गाइड:</span> यदि आप पावर बटन या `Ctrl + Space` दबाते हैं और यहाँ `keydown` लॉग दिखाई देता है, तो इसका अर्थ है कि Mitra AI इवेंट को सफलतापूर्वक कैप्चर कर रहा है। यदि इवेंट गायब रहता है, तो इसका मतलब है कि ऑपरेटिंग सिस्टम (OS/Browser) स्तर पर वह जेस्चर सीधे Gemini या सिस्टम असिस्टेंट द्वारा इंटरसेप्ट किया जा रहा है।
+          <span className="font-bold">डिबगिंग गाइड:</span> यदि आप पावर बटन या `Ctrl + Space` दबाते हैं और यहाँ `keydown` लॉग दिखाई देता है, तो इसका अर्थ है कि {brand.fullName} इवेंट को सफलतापूर्वक कैप्चर कर रहा है। यदि इवेंट गायब रहता है, तो इसका मतलब है कि ऑपरेटिंग सिस्टम (OS/Browser) स्तर पर वह जेस्चर सीधे Gemini या सिस्टम असिस्टेंट द्वारा इंटरसेप्ट किया जा रहा है।
         </div>
       </div>
 

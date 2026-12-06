@@ -19,6 +19,7 @@ import {
 import { useAppAuth } from '../context/AuthContext';
 import { RobotAvatar } from './RobotAvatar';
 import { ThemeAccent } from '../types';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface LoginViewProps {
   appName: string;
@@ -40,6 +41,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     continueAsGuest,
   } = useAppAuth();
 
+  const brand = resolveActiveBrandIdentity(appName);
   const [mode, setMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -176,7 +178,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <RobotAvatar size="lg" accent={themeAccent} pulse />
           </div>
           <h1 className="font-display font-bold text-xl sm:text-2xl text-white tracking-tight flex items-center gap-2">
-            <span>{appName}</span>
+            <span>{brand.fullName}</span>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-500/40">
               सुरक्षित लॉगिन
             </span>

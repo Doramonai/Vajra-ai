@@ -63,6 +63,7 @@ import { sendGmailMessage } from '../lib/googleGmail';
 import { toSafeIsoHeader } from '../lib/firebase';
 import { prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
 import { triggerBlobDownload } from '../utils/fileDownload';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 export const TATTVA_QUIZ_FEEDBACK_EVENT = 'tattva:quiz_feedback';
 
@@ -107,6 +108,7 @@ function buildSettingsHeaders(): Record<string, string> {
 interface InChatArtifactWidgetProps {
   artifact: InChatArtifact;
   themeAccent: ThemeAccent;
+  appName?: string;
   isStreaming?: boolean;
   onRefinePrompt?: (refinePrompt: string) => void;
   onOpenInDevLab?: (artifact: InChatArtifact) => void;
@@ -115,10 +117,12 @@ interface InChatArtifactWidgetProps {
 export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   artifact,
   themeAccent,
+  appName,
   isStreaming = false,
   onRefinePrompt,
   onOpenInDevLab,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
@@ -459,7 +463,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
 <body>
   <div style="text-align:right;font-size:12px;color:#888;margin-bottom:20px;">दस्तावेज़ दिनांक: ${new Date().toLocaleDateString('hi-IN')}</div>
   <div>${formattedContent}</div>
-  <div class="footer"><span>तत्व AI / मित्र AI — अधिकृत दस्तावेज़</span><span>पृष्ठ 1</span></div>
+  <div class="footer"><span>${escapeHtml(brand.fullName)} (${escapeHtml(brand.englishName)}) — अधिकृत दस्तावेज़</span><span>पृष्ठ 1</span></div>
 </body>
 </html>`;
     triggerBlobDownload(htmlDoc, `${safeFilenameBase}.html`, 'text/html;charset=utf-8');
@@ -785,7 +789,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             </div>
             <div>
               <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
-                <span>Mitra Gmail कंपोज़र</span>
+                <span>{brand.shortName} Gmail कंपोज़र</span>
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-red-950 text-red-300 font-mono">
                   Draft Ready
                 </span>
@@ -915,7 +919,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             </div>
             <div>
               <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
-                <span>Mitra PDF इंजन</span>
+                <span>{brand.shortName} PDF इंजन</span>
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-300 font-mono">
                   ~{artifact.pageCount || 1} पृष्ठ
                 </span>
@@ -2221,7 +2225,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             title="ऑफ़लाइन चलाने के लिए .html फ़ाइल डाउनलोड करें"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>.HTML डाउनलोड करें</span>
+            <span>⬇️ Download HTML App</span>
           </button>
 
           {onOpenInDevLab && (

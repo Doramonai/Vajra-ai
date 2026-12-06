@@ -7,6 +7,7 @@ import { AVAILABLE_MODELS } from '../lib/models';
 import { UserProfileMenu } from './UserProfileMenu';
 import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, MITRA_VOICE_PROFILES, InChatArtifact } from '../types';
 import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import {
   speakTextSequence,
   stopSpeech,
@@ -80,6 +81,7 @@ interface ChatMessageBubbleItemProps {
   prevMsg: MobileChatMessage | null;
   accentStyles: any;
   themeAccent: ThemeAccent;
+  appName: string;
   isSpeaking: boolean;
   isCopied: boolean;
   isDownloadingPdf: boolean;
@@ -108,6 +110,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
   prevMsg,
   accentStyles,
   themeAccent,
+  appName,
   isSpeaking,
   isCopied,
   isDownloadingPdf,
@@ -382,6 +385,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   key={art.id}
                   artifact={art}
                   themeAccent={themeAccent}
+                  appName={appName}
                   isStreaming={Boolean(msg.isStreaming)}
                   onRefinePrompt={(prompt) => {
                     onSetInputText(prompt);
@@ -598,7 +602,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             ) : (
               <div className="flex items-center gap-1.5 font-mono text-[9px] text-slate-400 max-w-full">
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${msg.isFallback ? 'bg-amber-400' : 'bg-emerald-400'}`} />
-                <span className="truncate max-w-[170px] sm:max-w-[260px]">{msg.provider ? `${msg.provider} • ` : ''}{msg.friendlyName || msg.modelName || 'तत्व AI'}</span>
+                <span className="truncate max-w-[170px] sm:max-w-[260px]">{msg.provider ? `${msg.provider} • ` : ''}{msg.friendlyName || msg.modelName || resolveActiveBrandIdentity(appName).fullName}</span>
               </div>
             )}
           </div>
@@ -695,6 +699,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   autoOpenMitraLive = false,
   onConsumedAutoOpenLive,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [inputText, setInputText] = useState('');
   const [keyboardOffset, setKeyboardOffset] = useState(0);
 
@@ -1363,7 +1368,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: `${appNameRef.current || 'तत्व AI'} - आधिकारिक दस्तावेज़`,
+          title: `${resolveActiveBrandIdentity(appNameRef.current).fullName} - आधिकारिक दस्तावेज़`,
           content: content,
         }),
       });
@@ -1728,24 +1733,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div
             onClick={onOpenSettings}
             className="flex items-center gap-2 cursor-pointer select-none rounded-xl px-1.5 py-1 hover:bg-slate-800/40 transition-all min-w-0"
-            title={`${appName || 'तत्व AI'} - Personal AI Companion`}
+            title={`${brand.fullName} - ${brand.taglineEn}`}
           >
             <RobotAvatar size="sm" accent={themeAccent} pulse />
             <div className="min-w-0">
               <h1 className="font-display font-bold text-sm sm:text-base text-white tracking-tight truncate leading-tight">
-                {appName}
+                {brand.fullName}
               </h1>
               <div className="flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                 <span className="text-[10px] text-slate-400 font-medium truncate">
-                  ऑनलाइन • {appName || 'तत्व AI'}
+                  ऑनलाइन • {brand.fullName}
                 </span>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Action Controls: Mitra Live, User Profile & Settings */}
+        {/* Action Controls: Live Call, User Profile & Settings */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
           {onOpenAuthModal && (
             <UserProfileMenu
@@ -1758,10 +1763,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={() => setIsMitraLiveOpen(true)}
             className={`min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r ${accentStyles.userBubble} shadow-md text-white font-bold text-xs transition-all active:scale-95 cursor-pointer`}
-            title={`${(appName || 'मित्र AI').replace(/\s*AI/i, '')} Live — Direct Multimodal Voice & Vision Call`}
+            title={`${brand.liveName} — Direct Multimodal Voice & Vision Call`}
           >
             <Radio className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline">{(appName || 'मित्र AI').replace(/\s*AI/i, '')} Live</span>
+            <span className="hidden xs:inline">{brand.liveName}</span>
           </button>
 
           <button
@@ -1796,6 +1801,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <Suspense fallback={null}>
                   <AndroidAutomationBridge
                     themeAccent={themeAccent}
+                    appName={brand.fullName}
                     activeIntents={activeIntents}
                     onOpenPhoneControls={() => setShowPhoneDrawer(true)}
                   />
@@ -1906,6 +1912,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             prevMsg={msgIndex > 0 ? messages[msgIndex - 1] : null}
             accentStyles={accentStyles}
             themeAccent={themeAccent}
+            appName={brand.fullName}
             isSpeaking={currentlySpeakingId === msg.id}
             isCopied={copiedId === msg.id}
             isDownloadingPdf={downloadingPdfId === msg.id}
@@ -1932,6 +1939,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             prevMsg={messages.length > 0 ? messages[messages.length - 1] : null}
             accentStyles={accentStyles}
             themeAccent={themeAccent}
+            appName={brand.fullName}
             isSpeaking={currentlySpeakingId === streamingMessage.id}
             isCopied={copiedId === streamingMessage.id}
             isDownloadingPdf={downloadingPdfId === streamingMessage.id}
@@ -2504,7 +2512,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ? 'बोलिए... मैं सुन रहा हूँ...'
                   : attachedFile
                   ? 'इस फ़ोटो/फ़ाइल के बारे में पूछें...'
-                  : 'तत्व AI से कुछ भी पूछें...'
+                  : `${brand.fullName} से कुछ भी पूछें...`
               }
               className="flex-1 min-w-0 bg-transparent text-[15px] text-slate-100 placeholder-slate-500 resize-none focus:outline-none min-h-[40px] max-h-40 py-2 px-1 leading-relaxed"
             />
@@ -2563,6 +2571,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             isOpen={showMemoryInsight}
             onClose={() => setShowMemoryInsight(false)}
             themeAccent={themeAccent}
+            appName={brand.fullName}
             messages={messages}
           />
         </Suspense>
@@ -2591,7 +2600,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           >
             <div className="w-full flex items-center justify-between mb-3 px-2">
               <span className="text-xs font-mono text-cyan-300">
-                {lightboxImage.modelName || 'Tattva AI Image Studio'}
+                {lightboxImage.modelName || `${brand.englishName} Image Studio`}
               </span>
               <div className="flex items-center gap-2">
                 <button

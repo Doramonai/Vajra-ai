@@ -7,19 +7,23 @@ import React, { useState } from 'react';
 import { Sparkles, Radio, Smartphone, Zap, CheckCircle2, X, ArrowRight, ShieldCheck, HelpCircle } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { RobotAvatar } from './RobotAvatar';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface GestureOnboardingModalProps {
   isOpen: boolean;
   onClose: () => void;
   themeAccent?: ThemeAccent;
+  appName?: string;
 }
 
 export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
   isOpen,
   onClose,
   themeAccent = 'cyan',
+  appName,
 }) => {
   if (!isOpen) return null;
+  const brand = resolveActiveBrandIdentity(appName);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fadeIn font-sans">
@@ -31,7 +35,7 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
               <Sparkles className="w-4 h-4 animate-pulse" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">Mitra AI जेस्चर गाइड (Gesture Guide)</h2>
+              <h2 className="text-sm font-bold text-white">{brand.fullName} जेस्चर गाइड (Gesture Guide)</h2>
               <p className="text-[10px] text-slate-400">पावर बटन और लॉन्ग-प्रेस जेस्चर सेटिंग्स</p>
             </div>
           </div>
@@ -72,7 +76,7 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
             <div className="space-y-0.5 text-xs">
               <h3 className="font-bold text-slate-200">Gemini इंटरसेप्शन को बायपास करना</h3>
               <p className="text-slate-400 leading-relaxed">
-                Mitra AI का उच्च-प्राथमिकता वाला कैप्चर लिसनर (High-Priority Capturing) डिफ़ॉल्ट OS असिस्टेंट को ओवरराइड करके सीधे <span className="text-indigo-300 font-bold">Mitra Live</span> ओवर्ले को ट्रिगर करता है।
+                {brand.fullName} का उच्च-प्राथमिकता वाला कैप्चर लिसनर (High-Priority Capturing) डिफ़ॉल्ट OS असिस्टेंट को ओवरराइड करके सीधे <span className="text-indigo-300 font-bold">{brand.liveName}</span> ओवर्ले को ट्रिगर करता है।
               </p>
             </div>
           </div>

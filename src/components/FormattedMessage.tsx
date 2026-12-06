@@ -16,6 +16,7 @@ import 'prismjs/components/prism-cpp';
 import 'prismjs/components/prism-java';
 import { Copy, Check, Terminal, Code2 } from 'lucide-react';
 import { markdownProfiler } from '../utils/markdownProfiler';
+import { sanitizeCodeHighlightHtml } from '../utils/htmlSanitize';
 
 interface FormattedMessageProps {
   content: string;
@@ -252,7 +253,7 @@ const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean 
         <div className="p-3.5 overflow-x-auto text-xs sm:text-[13px] leading-relaxed font-mono bg-[#090b0f] custom-scrollbar">
           <pre className="!bg-transparent !p-0 !m-0 !overflow-visible">
             <code
-              dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+              dangerouslySetInnerHTML={{ __html: sanitizeCodeHighlightHtml(highlightedHtml) }}
               className={`language-${chunk.language}`}
             />
             {!chunk.isClosed && isStreaming && (

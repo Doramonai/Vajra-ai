@@ -66,6 +66,7 @@ import { compressImageDataUrl } from './utils/imageCompress';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from './lib/libraryStore';
 import { detectInChatArtifacts } from './utils/artifactDetector';
 import { executeAndroidBridgeIntent, upsertDeviceAlarm } from './lib/androidBridge';
+import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from './lib/brandIdentity';
 
 const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '', // Server-side environment securely holds the primary key; client remains clean
@@ -76,19 +77,18 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSpeak: false,
   speechRate: 1.0,
   searchGrounding: false,
-  appName: 'तत्व AI',
+  appName: DEFAULT_APP_BRAND_NAME,
   thinkingLevel: 'MEDIUM',
   preferredVoice: getPreferredVoice(),
   preferredLanguage: 'auto',
 };
 
-const buildWelcomeGreeting = (appName: string = 'तत्व AI', id: string = 'welcome-0'): MobileChatMessage => {
-  const cleanName = appName || 'तत्व AI';
-  const brandShort = cleanName.replace(/\s*AI/i, '');
+const buildWelcomeGreeting = (appName: string = DEFAULT_APP_BRAND_NAME, id: string = 'welcome-0'): MobileChatMessage => {
+  const brand = resolveActiveBrandIdentity(appName);
   return {
     id,
     role: 'model',
-    content: `नमस्ते! 🤗 मैं ${brandShort} हूँ — आपकी personal AI companion। पढ़ाई, काम, coding, planning, photos और files में साथ हूँ। आज किस चीज़ में मदद चाहिए?
+    content: `नमस्ते! 🤗 मैं ${brand.shortName} हूँ — आपकी personal AI companion। पढ़ाई, काम, coding, planning, photos और files में साथ हूँ। आज किस चीज़ में मदद चाहिए?
 
 आप मुझसे कुछ भी पूछ सकते हैं:
 • ✍️ **बात करो**: लेखन, योजना, विचार या पढ़ाई के सवाल
@@ -96,11 +96,11 @@ const buildWelcomeGreeting = (appName: string = 'तत्व AI', id: string = 
 • 📄 **पढ़वाओ**: PDF या नोट्स का सारांश और मुख्य बिंदु
 • 🎨 **बनाओ**: कोड, चेकलिस्ट या डिजिटल चित्र`,
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    modelName: cleanName,
+    modelName: brand.fullName,
   };
 };
 
-const INITIAL_GREETING: MobileChatMessage = buildWelcomeGreeting('तत्व AI', 'welcome-0');
+const INITIAL_GREETING: MobileChatMessage = buildWelcomeGreeting(DEFAULT_APP_BRAND_NAME, 'welcome-0');
 
 const INITIAL_SESSION_ID = 'session-default';
 const DEFAULT_INITIAL_SESSION: ChatSession = {
@@ -334,9 +334,13 @@ function AppContent() {
     return () => clearTimeout(timer);
   }, [sessions, currentSessionId, loaded]);
 
-  // Dynamically synchronize the welcome greeting persona if the user changes appName
+  // Dynamically synchronize the active brand title & welcome greeting if the user changes appName
   useEffect(() => {
-    const activeName = settings.appName || 'तत्व AI';
+    const brand = resolveActiveBrandIdentity(settings.appName);
+    const activeName = brand.fullName;
+    if (typeof document !== 'undefined') {
+      document.title = `${brand.fullName} • ${brand.englishName} — Personal AI Assistant`;
+    }
     setSessions((prev) =>
       prev.map((session) => {
         if (
@@ -783,7 +787,7 @@ function AppContent() {
       const rawHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream',
-        'x-app-name': encodeURIComponent(settings.appName || 'Tattva AI'),
+        'x-app-name': encodeURIComponent(resolveActiveBrandIdentity(settings.appName).fullName),
         'x-gemini-api-key': toSafeHeaderValue(settings.geminiApiKey),
         'x-groq-api-key': toSafeHeaderValue(settings.groqApiKey),
         'x-openrouter-api-key': toSafeHeaderValue(settings.openrouterApiKey),
@@ -820,7 +824,7 @@ function AppContent() {
         thinkingLevel: settings.thinkingLevel,
         searchEnabled: settings.searchGrounding === true,
         cascadeIntent: decision.intent,
-        appName: settings.appName || 'तत्व AI',
+        appName: resolveActiveBrandIdentity(settings.appName).fullName,
         preferredLanguage: settings.preferredLanguage || 'auto',
         stream: true,
         councilMode: options?.councilMode === true,
@@ -1016,7 +1020,7 @@ function AppContent() {
                 if (cmd?.tool === 'set_device_alarm') {
                   upsertDeviceAlarm({
                     time: cmd.args?.time || cmd.alarm?.time || '07:00',
-                    label: cmd.args?.label || cmd.alarm?.label || 'Tattva AI Alarm',
+                    label: cmd.args?.label || cmd.alarm?.label || `${resolveActiveBrandIdentity(settings.appName).englishName} Alarm`,
                     enabled: true,
                   });
                 } else if (cmd?.tool === 'control_device_flashlight') {
@@ -1142,7 +1146,7 @@ function AppContent() {
             if (cmd?.tool === 'set_device_alarm') {
               upsertDeviceAlarm({
                 time: cmd.args?.time || cmd.alarm?.time || '07:00',
-                label: cmd.args?.label || cmd.alarm?.label || 'Tattva AI Alarm',
+                label: cmd.args?.label || cmd.alarm?.label || `${resolveActiveBrandIdentity(settings.appName).englishName} Alarm`,
                 enabled: true,
               });
             } else if (cmd?.tool === 'control_device_flashlight') {
@@ -1870,6 +1874,7 @@ function AppContent() {
         {currentScreen === 'gmail' && (
           <GoogleGmailManager
             themeAccent={settings.themeAccent}
+            appName={settings.appName}
             onBack={() => setCurrentScreen('chat')}
             sessions={sessions}
             currentSessionId={currentSessionId}
@@ -1879,6 +1884,7 @@ function AppContent() {
         {currentScreen === 'calendar' && (
           <GoogleCalendarManager
             themeAccent={settings.themeAccent}
+            appName={settings.appName}
             onBack={() => setCurrentScreen('chat')}
             sessions={sessions}
             currentSessionId={currentSessionId}
@@ -1888,6 +1894,7 @@ function AppContent() {
         {currentScreen === 'contacts' && (
           <GoogleContactsManager
             themeAccent={settings.themeAccent}
+            appName={settings.appName}
             onBack={() => setCurrentScreen('chat')}
             sessions={sessions}
             currentSessionId={currentSessionId}
@@ -1905,6 +1912,7 @@ function AppContent() {
         {currentScreen === 'gesture_diagnostic' && (
           <HardwareGestureDiagnostic
             themeAccent={settings.themeAccent}
+            appName={settings.appName}
             onBack={() => setCurrentScreen('chat')}
           />
         )}
@@ -1961,6 +1969,7 @@ function AppContent() {
       {/* Floating Mitra Gesture & Quick Assistant Widget */}
       <FloatingMitraWidget
         themeAccent={settings.themeAccent}
+        appName={settings.appName}
         messages={messages}
         onOpenMitraLive={() => {
           if (currentScreen !== 'chat') setCurrentScreen('chat');
@@ -1991,6 +2000,7 @@ function AppContent() {
             isOpen={showYouTubeLab}
             onClose={() => setShowYouTubeLab(false)}
             themeAccent={settings.themeAccent}
+            appName={settings.appName}
             onSendToChat={(prompt) => {
               setCurrentScreen('chat');
               handleSendMessage(prompt);
@@ -2006,6 +2016,7 @@ function AppContent() {
             isOpen={showMorningBriefing}
             onClose={() => setShowMorningBriefing(false)}
             themeAccent={settings.themeAccent}
+            appName={settings.appName}
           />
         </Suspense>
       )}

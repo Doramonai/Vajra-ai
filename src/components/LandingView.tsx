@@ -3,6 +3,7 @@ import { RobotAvatar } from './RobotAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UserProfileMenu } from './UserProfileMenu';
 import { ThemeAccent } from '../types';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import {
   MessageSquare,
   Image as ImageIcon,
@@ -67,6 +68,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onSetTheme,
   onOpenAuthModal,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [showSignInModal, setShowSignInModal] = useState(false);
   const [userName, setUserName] = useState(() => localStorage.getItem('tatva_ai_user_name') || '');
   const [userEmail, setUserEmail] = useState(() => localStorage.getItem('tatva_ai_user_email') || '');
@@ -127,10 +129,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
           <RobotAvatar size="sm" accent={themeAccent} pulse />
           <div className="flex items-center gap-1.5">
             <span className="font-display font-bold text-base sm:text-lg tracking-tight text-white">
-              {appName}
+              {brand.fullName}
             </span>
             <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-400 font-mono">
-              AI
+              {brand.englishShortName}
             </span>
           </div>
         </div>
@@ -203,7 +205,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight font-display">
           आपका काम। <br />
           <span className={`bg-gradient-to-r ${accentClasses.gradientText} bg-clip-text text-transparent`}>
-            {appName} के साथ।
+            {brand.fullName} के साथ।
           </span>
         </h1>
 
@@ -217,7 +219,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
           onClick={() => onStartChat()}
           className={`mt-6 w-full sm:w-auto min-w-[240px] px-6 py-3.5 rounded-2xl text-sm font-bold text-white flex items-center justify-center gap-2 shadow-xl shadow-black/40 transition-all active:scale-[0.98] ${accentClasses.btn}`}
         >
-          <span>{appName} से बात करें</span>
+          <span>{brand.fullName} से बात करें</span>
           <ArrowRight className="w-4 h-4" />
         </button>
 
@@ -432,8 +434,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
         {/* Footer */}
         <footer className="mt-6 text-center text-[10px] text-slate-500">
-          Powered by Google Gemini Reverse-Cascade API <br />
-          {appName} • A thoughtful personal AI companion for everyday work
+          Multi-Provider AI Cascade (Groq • NVIDIA • Gemini • Cloudflare • OpenRouter) <br />
+          {brand.fullName} ({brand.englishName}) • A thoughtful personal AI companion for everyday work
         </footer>
       </main>
 
@@ -450,7 +452,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
             <div className="text-center mb-4">
               <RobotAvatar size="sm" accent={themeAccent} className="mx-auto mb-2" />
-              <h3 className="text-lg font-bold font-display">{appName} में साइन इन करें</h3>
+              <h3 className="text-lg font-bold font-display">{brand.fullName} में साइन इन करें</h3>
               <p className="text-xs text-slate-400 mt-1">अपने चैट इतिहास और प्राथमिकताओं को सहेजें</p>
             </div>
 

@@ -3,6 +3,7 @@ import { X, Sun, Volume2, Play, Pause, RotateCcw, CheckSquare, CloudSun, Newspap
 import { ThemeAccent } from '../types';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { speakTextSequence, stopSpeech } from '../utils/voiceEngine';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 interface BriefingData {
   greeting: string;
@@ -16,13 +17,16 @@ interface MorningBriefingModalProps {
   isOpen: boolean;
   onClose: () => void;
   themeAccent?: ThemeAccent;
+  appName?: string;
 }
 
 export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
   isOpen,
   onClose,
   themeAccent = 'cyan',
+  appName,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [briefing, setBriefing] = useState<BriefingData | null>(null);
@@ -90,9 +94,9 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
             </div>
             <div>
               <h2 id="briefing-title" className="text-base font-bold text-white flex items-center gap-2">
-                <span>🌅 Daily Executive Briefing</span>
+                <span>🌅 {brand.fullName} • Daily Executive Briefing</span>
               </h2>
-              <p className="text-[11px] text-slate-400">Personal Chief-of-Staff Morning Dashboard</p>
+              <p className="text-[11px] text-slate-400">{brand.englishName} Personal Chief-of-Staff Morning Dashboard</p>
             </div>
           </div>
 
@@ -129,7 +133,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
             <div className="py-16 text-center space-y-3">
               <Loader2 className="w-8 h-8 text-amber-400 animate-spin mx-auto" />
               <p className="text-sm text-slate-300 font-medium">
-                तत्व AI चीफ-ऑफ-स्टाफ आपका मॉर्निंग ब्रीफ तैयार कर रहे हैं...
+                {brand.fullName} चीफ-ऑफ-स्टाफ आपका मॉर्निंग ब्रीफ तैयार कर रहे हैं...
               </p>
             </div>
           )}

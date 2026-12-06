@@ -28,12 +28,14 @@ import {
   deleteGoogleContact,
 } from '../lib/googleContacts';
 import { googleSignIn, subscribeToAuth } from '../lib/googleDocs';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { ThemeAccent, ChatSession } from '../types';
 import { ProgressBar } from './ProgressBar';
 
 interface GoogleContactsManagerProps {
   onBack: () => void;
   themeAccent?: ThemeAccent;
+  appName?: string;
   sessions?: ChatSession[];
   currentSessionId?: string;
   onStartChatWithPrompt?: (prompt: string) => void;
@@ -42,6 +44,7 @@ interface GoogleContactsManagerProps {
 export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
   onBack,
   themeAccent = 'violet',
+  appName,
   sessions,
   currentSessionId,
   onStartChatWithPrompt,
@@ -462,7 +465,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
                   <label className="block text-slate-400 mb-1 font-semibold">कंपनी/संस्था (Company)</label>
                   <input
                     type="text"
-                    placeholder="e.g. Tattva AI"
+                    placeholder={`e.g. ${resolveActiveBrandIdentity(appName).englishName}`}
                     value={contactOrg}
                     onChange={(e) => setContactOrg(e.target.value)}
                     className="w-full bg-[#08090C] border border-[#262935] rounded-xl px-3 py-2 text-white outline-none focus:border-cyan-500"

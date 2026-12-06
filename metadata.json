@@ -1,6 +1,6 @@
 {
-  "name": "ApexAI Nexus - Ultra Agent OS",
-  "description": "An autonomous AI agent workstation outperforming single models through tri-brain consensus (Gemini, ChatGPT, Claude), real-time web grounding, deep multi-step reasoning, and live artifact execution.",
+  "name": "Tattva AI • Mitra AI • Vajra AI",
+  "description": "Multi-identity personal AI assistant (Tattva AI, Mitra AI, Vajra AI) powered by multi-provider AI routing (Groq, NVIDIA NIM, Google Gemini, Cloudflare Workers AI, OpenRouter, Sarvam), live web grounding, image editing, YouTube Lab, and interactive 3D/Chart studios.",
   "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

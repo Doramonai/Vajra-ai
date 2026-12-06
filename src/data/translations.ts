@@ -2,7 +2,7 @@ import { AgentMode } from '../types';
 
 export const UI_STRINGS = {
   hi: {
-    appTitle: 'अपेक्स एआई नेक्सस',
+    appTitle: 'तत्व AI',
     appSubtitle: 'अल्ट्रा-पावरफुल स्वायत्त मल्टी-मॉडल एजेंट ओएस',
     badgeStatus: 'कोर ऑनलाइन',
     badgeEngine: 'ट्राइ-ब्रेन सिंथेसिस इंजन (Gemini + ChatGPT + Claude)',
@@ -73,7 +73,7 @@ export const UI_STRINGS = {
     ],
   },
   en: {
-    appTitle: 'ApexAI Nexus',
+    appTitle: 'Tattva AI',
     appSubtitle: 'Ultra Autonomous Multi-Model Agent OS',
     badgeStatus: 'CORE ONLINE',
     badgeEngine: 'Tri-Brain Synthesis Engine (Gemini + ChatGPT + Claude)',
@@ -131,7 +131,7 @@ export const UI_STRINGS = {
     whyBetterPoints: [
       {
         title: 'Tri-Brain Consensus & Debias',
-        desc: 'Single models possess blindspots. Apex cross-critiques Claude, GPT, and Gemini perspectives to eliminate hallucinations.',
+        desc: 'Single models possess blindspots. Multi-brain synthesis cross-critiques Claude, GPT, and Gemini perspectives to eliminate hallucinations.',
       },
       {
         title: 'Live Tavily Web Grounding',

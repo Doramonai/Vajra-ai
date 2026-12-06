@@ -37,11 +37,13 @@ import {
   deleteLocalCalendarEvent,
 } from '../lib/googleCalendar';
 import { getAccessToken, googleSignIn, subscribeToAuth } from '../lib/googleDocs';
+import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { ThemeAccent } from '../types';
 
 interface GoogleCalendarManagerProps {
   onBack: () => void;
   themeAccent?: ThemeAccent;
+  appName?: string;
   sessions?: Array<{ id: string; title: string; messages: any[] }>;
   currentSessionId?: string;
 }
@@ -56,9 +58,11 @@ interface ConflictInfo {
 export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
   onBack,
   themeAccent = 'violet',
+  appName,
   sessions,
   currentSessionId,
 }) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isLocalMode, setIsLocalMode] = useState<boolean>(false);
   const [events, setEvents] = useState<GoogleCalendarEvent[]>([]);
@@ -367,7 +371,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
   // AI Smart Schedule: Extract upcoming meeting or schedule details from active session
   const handleAiSmartDraft = () => {
     if (!sessions || !currentSessionId) {
-      setEventSummary('Tattva AI प्रोजेक्ट समीक्षा');
+      setEventSummary(`${brand.englishName} प्रोजेक्ट समीक्षा`);
       setEventDescription('एजेंडा: आगामी माइलस्टोन्स एवं आर्किटेक्चरल रिव्यु।');
       return;
     }
@@ -378,7 +382,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
       setEventSummary(`चर्चा: ${text.slice(0, 45)}...`);
       setEventDescription(`सत्र सारांश (${current.title}):\n${text.slice(0, 180)}`);
     } else {
-      setEventSummary('Tattva AI टीम मीटिंग');
+      setEventSummary(`${brand.englishName} टीम मीटिंग`);
       setEventDescription('कार्यप्रणाली एवं आगामी टास्क नियोजन');
     }
   };
@@ -1268,7 +1272,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   required
                   value={eventSummary}
                   onChange={(e) => setEventSummary(e.target.value)}
-                  placeholder="उदा. Tattva AI स्प्रिंट रिव्यु या क्लाइंट कॉल"
+                  placeholder={`उदा. ${brand.englishName} स्प्रिंट रिव्यु या क्लाइंट कॉल`}
                   className="w-full bg-[#151722] border border-[#272a38] rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                 />
               </div>
