@@ -1,19 +1,30 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   User as FirebaseUser,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   GithubAuthProvider,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
   updateProfile,
   onAuthStateChanged,
   onIdTokenChanged,
   signOut as firebaseSignOut,
 } from 'firebase/auth';
-import { auth, googleAuthProvider, db, getFirebaseAuthHeaders } from '../lib/firebase';
+import {
+  auth,
+  googleAuthProvider,
+  db,
+  getFirebaseAuthHeaders,
+  mapFirebaseAuthError,
+  TATTVA_FIREBASE_AUTH_STATE_EVENT,
+  type FirebaseAuthIssueState,
+} from '../lib/firebase';
 import { setInMemoryAccessToken, clearWorkspaceSession } from '../lib/googleDocs';
-import { doc, setDoc, getDocFromServer, enableNetwork, disableNetwork } from 'firebase/firestore';
+import { doc, setDoc, getDocFromServer } from 'firebase/firestore';
 
 export interface AppUser {
   id: string;
@@ -21,6 +32,7 @@ export interface AppUser {
   displayName: string | null;
   photoUrl: string | null;
   provider: 'google' | 'github' | 'email' | 'guest';
+  emailVerified?: boolean;
 }
 
 export enum OperationType {
@@ -80,12 +92,19 @@ interface AuthContextType {
   isLoading: boolean;
   persistenceChecked: boolean;
   isAuthenticated: boolean;
+  firebaseAuthIssue: FirebaseAuthIssueState | null;
+  refreshAuthSession: (forceRefresh?: boolean) => Promise<string | null>;
+  clearAuthIssue: () => void;
   continueAsGuest: () => void;
   signInWithGoogle: () => Promise<AppUser>;
+  signInWithGoogleRedirect: () => Promise<void>;
+  switchGoogleAccount: () => Promise<AppUser>;
   signInWithGithub: () => Promise<AppUser>;
   signInWithEmail: (email: string, pass: string) => Promise<AppUser>;
   signUpWithEmail: (email: string, pass: string, name?: string) => Promise<AppUser>;
   resetPassword: (email: string) => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshProfileName: (name: string) => Promise<void>;
   signOut: () => Promise<void>;
   getAuthHeaders: () => Record<string, string>;
 }
@@ -113,6 +132,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [idToken, setIdToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [persistenceChecked, setPersistenceChecked] = useState(false);
+  const [firebaseAuthIssue, setFirebaseAuthIssue] = useState<FirebaseAuthIssueState | null>(null);
+  const prevFirebaseUidRef = useRef<string | null>(
+    user && user.provider !== 'guest' ? user.id : null
+  );
+
+  const clearAuthIssue = useCallback(() => {
+    setFirebaseAuthIssue(null);
+  }, []);
+
+  const refreshAuthSession = useCallback(async (forceRefresh = true): Promise<string | null> => {
+    try {
+      const fbUser = auth.currentUser;
+      if (!fbUser) {
+        setFirebaseAuthIssue({
+          code: 'FIREBASE_TOKEN_MISSING',
+          message: 'No active user session found. Please sign in.',
+          requiresReauth: true,
+          timestamp: new Date().toISOString(),
+        });
+        return null;
+      }
+      const freshToken = await fbUser.getIdToken(forceRefresh);
+      setIdToken(freshToken);
+      setFirebaseAuthIssue(null);
+      return freshToken;
+    } catch (err: any) {
+      const issue: FirebaseAuthIssueState = {
+        code: err?.code || 'TOKEN_REFRESH_FAILED',
+        message: err?.message || 'Failed to refresh authentication session.',
+        requiresReauth: true,
+        timestamp: new Date().toISOString(),
+      };
+      setFirebaseAuthIssue(issue);
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleAuthIssue = (e: Event) => {
+      const customEvent = e as CustomEvent<FirebaseAuthIssueState>;
+      if (customEvent?.detail) {
+        setFirebaseAuthIssue(customEvent.detail);
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(TATTVA_FIREBASE_AUTH_STATE_EVENT, handleAuthIssue);
+      return () => {
+        window.removeEventListener(TATTVA_FIREBASE_AUTH_STATE_EVENT, handleAuthIssue);
+      };
+    }
+  }, []);
 
   // Clean up legacy tokens, verify Firestore connection, and attach Firebase ID Token to /api/* calls
   useEffect(() => {
@@ -139,9 +209,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (window as unknown as { __tattvaFirebaseFetchPatched?: boolean }).__tattvaFirebaseFetchPatched = true;
       const patchedFetch: typeof window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
         const isBackendApi =
           urlStr.startsWith('/api/') ||
-          (typeof window !== 'undefined' && urlStr.startsWith(`${window.location.origin}/api/`));
+          urlStr === '/chat' ||
+          urlStr.startsWith('/chat?') ||
+          urlStr === '/transcribe' ||
+          urlStr.startsWith('/transcribe?') ||
+          urlStr === '/tts' ||
+          urlStr.startsWith('/tts?') ||
+          urlStr.startsWith('/export/') ||
+          (origin.length > 0 &&
+            (urlStr.startsWith(`${origin}/api/`) ||
+              urlStr === `${origin}/chat` ||
+              urlStr.startsWith(`${origin}/chat?`) ||
+              urlStr === `${origin}/transcribe` ||
+              urlStr === `${origin}/tts` ||
+              urlStr.startsWith(`${origin}/export/`)));
 
         if (isBackendApi) {
           try {
@@ -182,25 +266,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Sync user state with backend Chroma Vector DB and Firestore
   const syncUserToDatabase = useCallback(async (appUser: AppUser, token?: string | null) => {
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'x-user-id': appUser.id,
-      };
       if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        };
 
-      // 1. Sync to Chroma Vector DB users collection via server endpoint
-      await fetch('/api/users/sync', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          uid: appUser.id,
-          email: appUser.email || '',
-          displayName: appUser.displayName || '',
-          photoUrl: appUser.photoUrl || '',
-        }),
-      }).catch(() => {});
+        // 1. Sync to Chroma Vector DB users collection via server endpoint
+        await fetch('/api/users/sync', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            email: appUser.email || '',
+            displayName: appUser.displayName || '',
+            photoUrl: appUser.photoUrl || '',
+          }),
+        }).catch(() => {});
+      }
 
       // 2. Sync to Firestore user profile (Zero-Trust: only when signed into Firebase)
       if (auth.currentUser && auth.currentUser.uid === appUser.id) {
@@ -238,30 +320,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // 1. Persistence-Check Effect: Validates Firebase session token upon app startup without delaying initial load
+  // 1. Resolve OAuth redirect return & safety hydration timeout
   useEffect(() => {
     let isMounted = true;
+    const safetyTimer = setTimeout(() => {
+      if (isMounted) setPersistenceChecked(true);
+    }, 3500);
 
-    const performPersistenceCheck = async () => {
+    const resolveRedirectAndPersistence = async () => {
       try {
-        const currentUser = auth.currentUser;
-        if (currentUser) {
-          const freshToken = await currentUser.getIdToken(false);
-          if (isMounted) setIdToken(freshToken);
+        const redirectResult = await getRedirectResult(auth).catch((err) => {
+          const mapped = mapFirebaseAuthError(err);
+          if (!mapped.isCancelled && isMounted) {
+            setFirebaseAuthIssue({
+              code: mapped.code,
+              message: mapped.message,
+              requiresReauth: false,
+              timestamp: new Date().toISOString(),
+            });
+          }
+          return null;
+        });
+        if (redirectResult?.user && isMounted) {
+          const token = await redirectResult.user.getIdToken().catch(() => null);
+          if (isMounted) setIdToken(token);
         }
       } catch (err) {
-        console.info('[Persistence-Check] Token validation completed with notice:', err);
-      } finally {
-        if (isMounted) {
-          setPersistenceChecked(true);
-        }
+        console.info('[Persistence-Check] Redirect/token check notice:', err);
       }
     };
 
-    performPersistenceCheck();
+    resolveRedirectAndPersistence();
 
     return () => {
       isMounted = false;
+      clearTimeout(safetyTimer);
     };
   }, []);
 
@@ -283,10 +376,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsubscribe();
   }, []);
 
-  // 3. Listen for Firebase Auth state changes
+  // 3. Listen for Firebase Auth state changes (including cross-account Gmail switching)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser: FirebaseUser | null) => {
       if (fbUser) {
+        const prevUid = prevFirebaseUidRef.current;
+        if (prevUid && prevUid !== fbUser.uid) {
+          // Switching directly from Account A -> Account B: purge Account A's Workspace tokens and local caches
+          clearWorkspaceSession();
+          setInMemoryAccessToken(null, fbUser);
+          try {
+            localStorage.removeItem('tatva_ai_user_email');
+            localStorage.removeItem('tatva_ai_user_name');
+          } catch {
+            // ignore
+          }
+        }
+        prevFirebaseUidRef.current = fbUser.uid;
+
         const providerId = fbUser.providerData?.[0]?.providerId || '';
         let provider: AppUser['provider'] = 'email';
         if (providerId.includes('google')) provider = 'google';
@@ -298,14 +405,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
           photoUrl: fbUser.photoURL,
           provider,
+          emailVerified: fbUser.emailVerified,
         };
 
         const token = await fbUser.getIdToken().catch(() => null);
         setIdToken(token);
         setUser(appUser);
-        localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
+        setFirebaseAuthIssue(null);
+        try {
+          localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
+        } catch {
+          // ignore
+        }
         syncUserToDatabase(appUser, token);
       } else {
+        prevFirebaseUidRef.current = null;
         setIdToken(null);
         // If not signed into Firebase, keep local user only if explicitly marked as guest
         setUser((prev) => {
@@ -338,12 +452,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(guestUser));
   }, []);
 
-  // Google OAuth Sign In via Built-In Firebase Auth
+  const buildMappedAuthError = (err: unknown): Error & { code?: string } => {
+    const mapped = mapFirebaseAuthError(err);
+    const wrapped = new Error(mapped.message) as Error & { code?: string };
+    wrapped.code = mapped.code;
+    return wrapped;
+  };
+
+  // Google OAuth Sign In via Built-In Firebase Auth (with Account Picker enabled)
   const signInWithGoogle = async (): Promise<AppUser> => {
     setIsLoading(true);
     try {
+      const prevUid = auth.currentUser?.uid || null;
       const result = await signInWithPopup(auth, googleAuthProvider);
       const fbUser = result.user;
+      if (prevUid && prevUid !== fbUser.uid) {
+        clearWorkspaceSession();
+        setInMemoryAccessToken(null, fbUser);
+      }
+      prevFirebaseUidRef.current = fbUser.uid;
       // Basic public Google sign-in grants profile/email only — Workspace OAuth is connected separately.
       const token = await fbUser.getIdToken().catch(() => null);
       setIdToken(token);
@@ -354,13 +481,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Google User',
         photoUrl: fbUser.photoURL,
         provider: 'google',
+        emailVerified: fbUser.emailVerified,
       };
       setUser(appUser);
+      setFirebaseAuthIssue(null);
       localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
       await syncUserToDatabase(appUser, token);
       return appUser;
+    } catch (err) {
+      throw buildMappedAuthError(err);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  // Switch cleanly to another Gmail account (purging previous account's Workspace tokens)
+  const switchGoogleAccount = async (): Promise<AppUser> => {
+    clearWorkspaceSession();
+    setInMemoryAccessToken(null, null);
+    return signInWithGoogle();
+  };
+
+  // Redirect fallback for iframes or mobile browsers blocking popups
+  const signInWithGoogleRedirect = async (): Promise<void> => {
+    setIsLoading(true);
+    try {
+      clearWorkspaceSession();
+      setInMemoryAccessToken(null, null);
+      await signInWithRedirect(auth, googleAuthProvider);
+    } catch (err) {
+      setIsLoading(false);
+      throw buildMappedAuthError(err);
     }
   };
 
@@ -368,9 +519,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGithub = async (): Promise<AppUser> => {
     setIsLoading(true);
     try {
+      const prevUid = auth.currentUser?.uid || null;
       const githubProvider = new GithubAuthProvider();
       const result = await signInWithPopup(auth, githubProvider);
       const fbUser = result.user;
+      if (prevUid && prevUid !== fbUser.uid) {
+        clearWorkspaceSession();
+        setInMemoryAccessToken(null, fbUser);
+      }
+      prevFirebaseUidRef.current = fbUser.uid;
       const token = await fbUser.getIdToken().catch(() => null);
       setIdToken(token);
 
@@ -380,11 +537,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'GitHub User',
         photoUrl: fbUser.photoURL,
         provider: 'github',
+        emailVerified: fbUser.emailVerified,
       };
       setUser(appUser);
+      setFirebaseAuthIssue(null);
       localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
       await syncUserToDatabase(appUser, token);
       return appUser;
+    } catch (err) {
+      throw buildMappedAuthError(err);
     } finally {
       setIsLoading(false);
     }
@@ -394,8 +555,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithEmail = async (email: string, pass: string): Promise<AppUser> => {
     setIsLoading(true);
     try {
+      const prevUid = auth.currentUser?.uid || null;
       const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
       const fbUser = cred.user;
+      if (prevUid && prevUid !== fbUser.uid) {
+        clearWorkspaceSession();
+        setInMemoryAccessToken(null, fbUser);
+      }
+      prevFirebaseUidRef.current = fbUser.uid;
       const token = await fbUser.getIdToken().catch(() => null);
       setIdToken(token);
 
@@ -405,25 +572,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
         photoUrl: fbUser.photoURL,
         provider: 'email',
+        emailVerified: fbUser.emailVerified,
       };
       setUser(appUser);
+      setFirebaseAuthIssue(null);
       localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
       await syncUserToDatabase(appUser, token);
       return appUser;
+    } catch (err) {
+      throw buildMappedAuthError(err);
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Email & Password Sign Up
+  // Email & Password Sign Up (also sends email verification link best-effort)
   const signUpWithEmail = async (email: string, pass: string, name?: string): Promise<AppUser> => {
     setIsLoading(true);
     try {
+      const prevUid = auth.currentUser?.uid || null;
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), pass);
       const fbUser = cred.user;
+      if (prevUid && prevUid !== fbUser.uid) {
+        clearWorkspaceSession();
+        setInMemoryAccessToken(null, fbUser);
+      }
+      prevFirebaseUidRef.current = fbUser.uid;
       if (name && name.trim()) {
         await updateProfile(fbUser, { displayName: name.trim() });
       }
+      sendEmailVerification(fbUser).catch(() => {});
       const token = await fbUser.getIdToken().catch(() => null);
       setIdToken(token);
 
@@ -433,11 +611,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: name?.trim() || fbUser.email?.split('@')[0] || 'User',
         photoUrl: fbUser.photoURL,
         provider: 'email',
+        emailVerified: fbUser.emailVerified,
       };
       setUser(appUser);
+      setFirebaseAuthIssue(null);
       localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
       await syncUserToDatabase(appUser, token);
       return appUser;
+    } catch (err) {
+      throw buildMappedAuthError(err);
     } finally {
       setIsLoading(false);
     }
@@ -445,7 +627,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Password Reset
   const resetPassword = async (email: string): Promise<void> => {
-    await sendPasswordResetEmail(auth, email.trim());
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+    } catch (err) {
+      throw buildMappedAuthError(err);
+    }
+  };
+
+  // Resend Email Verification
+  const resendVerificationEmail = async (): Promise<void> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      throw new Error('कोई सक्रिय उपयोगकर्ता लॉगिन नहीं है।');
+    }
+    try {
+      await sendEmailVerification(fbUser);
+    } catch (err) {
+      throw buildMappedAuthError(err);
+    }
+  };
+
+  // Update Display Name
+  const refreshProfileName = async (name: string): Promise<void> => {
+    const fbUser = auth.currentUser;
+    const clean = name.trim();
+    if (!fbUser || !clean) return;
+    await updateProfile(fbUser, { displayName: clean });
+    const updatedUser: AppUser = {
+      id: fbUser.uid,
+      email: fbUser.email,
+      displayName: clean,
+      photoUrl: fbUser.photoURL,
+      provider: user?.provider || 'email',
+      emailVerified: fbUser.emailVerified,
+    };
+    setUser(updatedUser);
+    localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(updatedUser));
+    await syncUserToDatabase(updatedUser, idToken);
   };
 
   // Secure Sign Out
@@ -453,12 +671,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(true);
     try {
       await firebaseSignOut(auth).catch(() => {});
+      prevFirebaseUidRef.current = null;
       setIdToken(null);
       setUser(null);
+      setFirebaseAuthIssue(null);
       clearWorkspaceSession();
       setInMemoryAccessToken(null, null);
       localStorage.removeItem(LOCAL_STORAGE_USER_KEY);
       localStorage.removeItem('tattva_google_oauth_token');
+      localStorage.removeItem('tatva_ai_user_email');
+      localStorage.removeItem('tatva_ai_user_name');
     } finally {
       setIsLoading(false);
     }
@@ -466,12 +688,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Request Headers for API communication ensuring user isolation with Firebase ID Token
   const getAuthHeaders = (): Record<string, string> => {
-    const headers: Record<string, string> = {
-      'x-user-id': user?.id || 'anonymous',
-    };
-    if (user?.email) {
-      headers['x-user-email'] = user.email;
-    }
+    const headers: Record<string, string> = {};
     if (idToken) {
       headers['Authorization'] = `Bearer ${idToken}`;
     }
@@ -485,12 +702,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         persistenceChecked,
         isAuthenticated: Boolean(user),
+        firebaseAuthIssue,
+        refreshAuthSession,
+        clearAuthIssue,
         continueAsGuest,
         signInWithGoogle,
+        signInWithGoogleRedirect,
+        switchGoogleAccount,
         signInWithGithub,
         signInWithEmail,
         signUpWithEmail,
         resetPassword,
+        resendVerificationEmail,
+        refreshProfileName,
         signOut,
         getAuthHeaders,
       }}

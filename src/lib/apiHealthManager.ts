@@ -22,6 +22,102 @@ export type ErrorClassification =
   | 'NETWORK_ERROR'
   | 'SERVER_ERROR_500';
 
+export type DetailedErrorCategory =
+  | 'FIREBASE_AUTH_ERROR'
+  | 'MISSING_PROVIDER_API_KEY'
+  | 'INVALID_PROVIDER_API_KEY'
+  | 'EXPIRED_PROVIDER_API_KEY'
+  | 'PROVIDER_QUOTA_EXCEEDED'
+  | 'PROVIDER_SERVER_ERROR'
+  | 'NETWORK_CONNECTION_ERROR'
+  | 'SERVER_CONFIG_MISSING';
+
+export const ERROR_CATEGORY_LABELS: Record<DetailedErrorCategory, string> = {
+  FIREBASE_AUTH_ERROR: 'Firebase Authentication Error',
+  MISSING_PROVIDER_API_KEY: 'Missing Provider API Key',
+  INVALID_PROVIDER_API_KEY: 'Invalid Provider API Key',
+  EXPIRED_PROVIDER_API_KEY: 'Expired Provider API Key',
+  PROVIDER_QUOTA_EXCEEDED: 'Provider Quota Exceeded',
+  PROVIDER_SERVER_ERROR: 'Provider Server Error',
+  NETWORK_CONNECTION_ERROR: 'Network Connection Error',
+  SERVER_CONFIG_MISSING: 'Server Configuration Missing',
+};
+
+export function classifyProviderErrorCategory(rawError: unknown, statusCode?: number): DetailedErrorCategory {
+  const msg = String((rawError as any)?.message || rawError || '').toLowerCase();
+
+  // Missing key
+  if (
+    msg.includes('not configured') ||
+    msg.includes('missing') ||
+    msg.includes('no api key') ||
+    msg.includes('key not provided')
+  ) {
+    return 'MISSING_PROVIDER_API_KEY';
+  }
+
+  // Quota
+  if (
+    statusCode === 429 ||
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('exhausted')
+  ) {
+    return 'PROVIDER_QUOTA_EXCEEDED';
+  }
+
+  // Expired
+  if (
+    msg.includes('expired') ||
+    msg.includes('billing is disabled') ||
+    msg.includes('subscription')
+  ) {
+    return 'EXPIRED_PROVIDER_API_KEY';
+  }
+
+  // Invalid key
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('invalid_api_key') ||
+    msg.includes('key not found') ||
+    msg.includes('forbidden') ||
+    msg.includes('unauthorized') ||
+    msg.includes('invalid api key') ||
+    msg.includes('permission_denied')
+  ) {
+    return 'INVALID_PROVIDER_API_KEY';
+  }
+
+  // Network connection error
+  if (
+    msg.includes('econnrefused') ||
+    msg.includes('fetch failed') ||
+    msg.includes('enotfound') ||
+    msg.includes('etimedout') ||
+    msg.includes('network') ||
+    msg.includes('timeout')
+  ) {
+    return 'NETWORK_CONNECTION_ERROR';
+  }
+
+  // Server error
+  if (
+    (statusCode && statusCode >= 500) ||
+    msg.includes('bad gateway') ||
+    msg.includes('service unavailable') ||
+    msg.includes('internal server error') ||
+    msg.includes('upstream')
+  ) {
+    return 'PROVIDER_SERVER_ERROR';
+  }
+
+  return 'PROVIDER_SERVER_ERROR';
+}
+
 export interface ProviderHealthState {
   provider: ProviderId;
   displayName: string;
@@ -354,6 +450,29 @@ class CentralApiHealthManager {
     if (this.fallbackHistory.length > this.maxFallbackHistory) {
       this.fallbackHistory.pop();
     }
+  }
+
+  public resetProvider(provider: ProviderId) {
+    const p = this.providers.get(provider);
+    if (!p) return;
+    p.connectivity = 'connected';
+    p.quotaStatus = 'ok';
+    p.lastErrorClass = 'OK';
+    p.lastErrorMessage = null;
+    p.lastErrorAt = null;
+  }
+
+  public syncProviderSlot(
+    provider: ProviderId,
+    status: {
+      connectivity?: 'connected' | 'degraded' | 'unconfigured' | 'unreachable';
+      authStatus?: 'authenticated_env' | 'authenticated_custom' | 'missing_key' | 'invalid_key' | 'public_no_key';
+    }
+  ) {
+    const p = this.providers.get(provider);
+    if (!p) return;
+    if (status.connectivity) p.connectivity = status.connectivity;
+    if (status.authStatus) p.authStatus = status.authStatus;
   }
 
   public resetTransientErrors() {

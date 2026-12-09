@@ -2,16 +2,18 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Embedded Chroma-Compatible Persistent Vector Database (ChromaVectorStore v2)
+ * Embedded Chroma-Compatible Persistent Vector Database (ChromaVectorStore v3)
  * Features:
- * - Atomic temp-file + rename disk persistence (.chroma-vector-store.json + .bak recovery)
- * - Write-coalescing concurrency lock to prevent mid-write corruption
- * - 128-dim L2-normalized hybrid semantic embeddings (English, Hinglish, Hindi Devanagari)
- * - Automatic embedding dimension mismatch detection & safe re-embedding
- * - Full CRUD (add, upsert, update, delete, query) + JSON Backup & Validated Restore
- * - Zero external SQL server dependencies
+ * - Atomic temp-file (unique sequence + fsync) + rename disk persistence (.chroma-vector-store.json + .bak recovery)
+ * - Non-blocking async background persistence + serialized write-mutex & per-key concurrency locks
+ * - Explicit separation between lexical-hash baseline vectors ('lexical_hash_v2', 128-dim) and genuine neural embeddings ('neural_dense')
+ * - Per-document embeddingModel / embeddingVersion / embeddingKind / embeddingDimensions provenance
+ * - Non-destructive dimension mismatch quarantine & safe fallback (never drops stored records)
+ * - O(1) secondary userId, sessionId, and contentHash indexes for strict isolation & fast retrieval
+ * - SHA-256 checksum-validated JSON backups & automatic pre-restore / pre-migration rollback protection
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,10 +21,23 @@ import { resolveContainedPath } from '../lib/securityShield.ts';
 
 const ALLOWED_STORE_ROOTS = [process.cwd(), '/tmp', os.tmpdir()];
 
+function isTestRunnerEnv(): boolean {
+  if (process.env.NODE_ENV === 'test') return true;
+  if (process.env.npm_lifecycle_event === 'test') return true;
+  if (Array.isArray(process.execArgv) && process.execArgv.some((a) => a.includes('--test'))) return true;
+  if (Array.isArray(process.argv) && process.argv.some((a) => a.includes('--test') || a.includes('.test.ts') || a.includes('/tests/'))) return true;
+  return false;
+}
+
 function resolveSafePrimaryStorePath(): string {
   const defaultPath = path.join(process.cwd(), '.chroma-vector-store.json');
   const raw = (process.env.CHROMA_PERSIST_PATH || '').trim();
-  if (!raw) return defaultPath;
+  if (!raw) {
+    if (isTestRunnerEnv()) {
+      return path.join(os.tmpdir(), `chroma-test-store-${process.pid}.json`);
+    }
+    return defaultPath;
+  }
   const check = resolveContainedPath(raw, ALLOWED_STORE_ROOTS);
   if (check.safe && check.resolvedPath) {
     return check.resolvedPath;
@@ -33,12 +48,64 @@ function resolveSafePrimaryStorePath(): string {
 const PRIMARY_STORE_PATH = resolveSafePrimaryStorePath();
 const FALLBACK_STORE_PATH = '/tmp/mitra-chroma-vector-store.json';
 export const CHROMA_VECTOR_DIMENSIONS = 128;
-export const CHROMA_SCHEMA_VERSION = 2;
+export const CHROMA_SCHEMA_VERSION = 3;
+export const BASELINE_EMBEDDER_MODEL = 'chroma-hybrid-128d-v2';
+export const BASELINE_EMBEDDER_VERSION = 'v2';
+
+export type EmbeddingKind = 'lexical_hash_v2' | 'neural_dense';
+
+export interface EmbeddingProvenance {
+  embeddingModel: string;
+  embeddingVersion: string;
+  embeddingKind: EmbeddingKind;
+  embeddingDimensions: number;
+}
+
+export function classifyEmbedderModel(
+  modelId?: string | null,
+  dimensions?: number
+): EmbeddingProvenance {
+  const rawModel = (modelId || '').trim();
+  const dims = typeof dimensions === 'number' && dimensions > 0 ? dimensions : CHROMA_VECTOR_DIMENSIONS;
+  if (
+    !rawModel ||
+    rawModel === BASELINE_EMBEDDER_MODEL ||
+    rawModel.startsWith('chroma-hybrid-') ||
+    rawModel.startsWith('hash-')
+  ) {
+    return {
+      embeddingModel: BASELINE_EMBEDDER_MODEL,
+      embeddingVersion: BASELINE_EMBEDDER_VERSION,
+      embeddingKind: 'lexical_hash_v2',
+      embeddingDimensions: dims,
+    };
+  }
+  if (rawModel === 'external-dense' && dims <= CHROMA_VECTOR_DIMENSIONS) {
+    return {
+      embeddingModel: rawModel,
+      embeddingVersion: 'v1',
+      embeddingKind: 'lexical_hash_v2',
+      embeddingDimensions: dims,
+    };
+  }
+  const verMatch = rawModel.match(/(?:-v|embed-)(\d+(?:\.\d+)?|\d+[a-z]?)$/i);
+  return {
+    embeddingModel: rawModel,
+    embeddingVersion: verMatch ? `v${verMatch[1]}` : 'v1',
+    embeddingKind: 'neural_dense',
+    embeddingDimensions: dims,
+  };
+}
 
 export interface ChromaVectorDocument<M = Record<string, any>> {
   id: string;
   text: string;
   embedding: number[];
+  embeddingModel?: string;
+  embeddingVersion?: string;
+  embeddingKind?: EmbeddingKind;
+  embeddingDimensions?: number;
+  dimensionMismatch?: boolean;
   metadata: M;
   createdAt: string;
   updatedAt: string;
@@ -46,9 +113,10 @@ export interface ChromaVectorDocument<M = Record<string, any>> {
 
 export interface ChromaQueryResult<M = Record<string, any>> {
   document: ChromaVectorDocument<M>;
-  similarity: number; // 0.0 to 1.0 (hybrid cosine + lexical + recency relevance)
-  vectorSimilarity: number; // pure cosine similarity
+  similarity: number; // 0.0 to 1.0 (hybrid cosine + BM25-lexical + recency relevance)
+  vectorSimilarity: number; // pure cosine similarity (0 when incompatible/unavailable)
   distance: number; // 1.0 - similarity
+  embeddingKind: EmbeddingKind;
 }
 
 export interface ChromaBackupSnapshot {
@@ -56,17 +124,42 @@ export interface ChromaBackupSnapshot {
   vectorDimensions: number;
   exportedAt: string;
   totalVectors: number;
-  collectionMeta?: Record<string, { expectedDimensions: number | null; embedderModel: string; allowLocalFallback: boolean }>;
+  checksum?: string;
+  collectionMeta?: Record<
+    string,
+    {
+      expectedDimensions: number | null;
+      embedderModel: string;
+      embedderVersion?: string;
+      embeddingKind?: EmbeddingKind;
+      allowLocalFallback: boolean;
+    }
+  >;
   collections: Record<string, ChromaVectorDocument<any>[]>;
 }
 
 export interface ChromaCollectionOptions {
   expectedDimensions?: number | null;
   embedderModel?: string;
+  embedderVersion?: string;
+  embeddingKind?: EmbeddingKind;
   allowLocalFallback?: boolean;
 }
 
-function tokenizeText(text: string): string[] {
+function isDisallowedUserKey(uid?: unknown): boolean {
+  if (typeof uid !== 'string') return true;
+  const trimmed = uid.trim();
+  return (
+    !trimmed ||
+    trimmed === 'anonymous' ||
+    trimmed === 'anonymous-device' ||
+    trimmed === 'guest' ||
+    trimmed.startsWith('guest-') ||
+    trimmed === 'dev_user'
+  );
+}
+
+export function tokenizeText(text: string): string[] {
   if (!text || typeof text !== 'string') return [];
   return text
     .toLowerCase()
@@ -77,9 +170,9 @@ function tokenizeText(text: string): string[] {
 }
 
 /**
- * Deterministic semantic dense vector embedding generator.
- * Produces an L2-normalized 128-dimensional dense vector from unigrams, bigrams,
- * and character trigrams (supporting English, Hinglish, and Devanagari Hindi).
+ * Deterministic lexical-hash projection vector generator (NOT a neural semantic model).
+ * Produces an L2-normalized 128-dimensional sparse-to-dense hash projection from word unigrams,
+ * bigrams, and character trigrams (supporting English, Hinglish, and Devanagari Hindi).
  */
 export function generateEmbedding(text: string, dimensions: number = CHROMA_VECTOR_DIMENSIONS): number[] {
   const vector = new Float32Array(dimensions);
@@ -90,7 +183,7 @@ export function generateEmbedding(text: string, dimensions: number = CHROMA_VECT
   const clean = text.toLowerCase().trim();
   const tokens = tokenizeText(clean);
 
-  // 1. Word unigram hashing
+  // 1. Word unigram FNV-1a hashing
   for (const token of tokens) {
     let hash = 0x811c9dc5;
     for (let i = 0; i < token.length; i++) {
@@ -102,7 +195,7 @@ export function generateEmbedding(text: string, dimensions: number = CHROMA_VECT
     vector[idx] += weight;
   }
 
-  // 2. Word bigram hashing for phrase-level RAG accuracy
+  // 2. Word bigram hashing for phrase-level lexical matching
   for (let i = 0; i < tokens.length - 1; i++) {
     const bigram = `${tokens[i]}_${tokens[i + 1]}`;
     let hash = 0x811c9dc5;
@@ -146,17 +239,23 @@ export function generateEmbedding(text: string, dimensions: number = CHROMA_VECT
 }
 
 /**
- * Calculates Cosine Similarity between two normalized vectors safely.
+ * Calculates Cosine Similarity between two vectors safely (handles non-normalized neural embeddings too).
  */
 export function cosineSimilarity(a: number[], b: number[]): number {
   if (!a || !b || a.length !== b.length || a.length === 0) return 0;
   let dot = 0;
+  let normA = 0;
+  let normB = 0;
   for (let i = 0; i < a.length; i++) {
     const av = Number.isFinite(a[i]) ? a[i] : 0;
     const bv = Number.isFinite(b[i]) ? b[i] : 0;
     dot += av * bv;
+    normA += av * av;
+    normB += bv * bv;
   }
-  return Math.max(0, Math.min(1, dot));
+  if (normA <= 0 || normB <= 0) return 0;
+  const cos = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  return Math.max(0, Math.min(1, cos));
 }
 
 function isFiniteVector(emb: unknown): emb is number[] {
@@ -174,25 +273,134 @@ function isValidVector(emb: unknown, expectedDims: number | null = CHROMA_VECTOR
 }
 
 function lexicalOverlapBoost(queryText: string, docText: string): number {
-  const qTokens = tokenizeText(queryText);
+  const qTokens = Array.from(new Set(tokenizeText(queryText)));
   if (qTokens.length === 0 || !docText) return 0;
   const docLower = docText.toLowerCase();
-  let hits = 0;
+  const docTokens = tokenizeText(docLower);
+  const docLenNorm = docTokens.length > 0 ? Math.max(0.6, Math.min(1.4, 120 / (docTokens.length + 60))) : 1;
+
+  let weightedHits = 0;
+  let maxWeight = 0;
   for (const qt of qTokens) {
-    if (docLower.includes(qt)) hits += 1;
+    // Longer/rarer tokens carry higher IDF-like weight
+    const w = Math.log(qt.length + 1.2);
+    maxWeight += w;
+    if (docLower.includes(qt)) {
+      weightedHits += w;
+    }
   }
-  return Math.min(1, hits / qTokens.length);
+  if (maxWeight <= 0) return 0;
+  const baseRatio = weightedHits / maxWeight;
+  return Math.min(1, baseRatio * (0.85 + 0.15 * docLenNorm));
+}
+
+export function computeSnapshotChecksum(payload: {
+  schemaVersion: number;
+  vectorDimensions: number;
+  totalVectors: number;
+  collectionMeta?: ChromaBackupSnapshot['collectionMeta'];
+  collections: Record<string, ChromaVectorDocument<any>[]>;
+}): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(String(payload.schemaVersion));
+  hash.update('|');
+  hash.update(String(payload.vectorDimensions));
+  hash.update('|');
+  hash.update(String(payload.totalVectors));
+  const sortedColNames = Object.keys(payload.collections || {}).sort();
+  for (const colName of sortedColNames) {
+    hash.update('|C:');
+    hash.update(colName);
+    const docs = payload.collections[colName] || [];
+    hash.update(`#${docs.length}`);
+    for (const d of docs) {
+      hash.update('|D:');
+      hash.update(String(d?.id || ''));
+      hash.update(':');
+      hash.update(String(d?.updatedAt || d?.createdAt || ''));
+      hash.update(':');
+      hash.update(String((d?.text || '').length));
+      hash.update(':');
+      hash.update(String(Array.isArray(d?.embedding) ? d.embedding.length : 0));
+    }
+  }
+  return hash.digest('hex');
+}
+
+export function verifyBackupSnapshot(
+  snapshot: Partial<ChromaBackupSnapshot> & { collections?: Record<string, any[]> }
+): { valid: boolean; reason?: string; checksumVerified: boolean } {
+  if (!snapshot || typeof snapshot !== 'object') {
+    return { valid: false, reason: 'Invalid ChromaDB backup snapshot format', checksumVerified: false };
+  }
+  const rawCollections = snapshot.collections && typeof snapshot.collections === 'object' ? snapshot.collections : (snapshot as any);
+  if (!rawCollections || typeof rawCollections !== 'object' || Array.isArray(rawCollections)) {
+    return { valid: false, reason: 'Missing collections map in backup snapshot', checksumVerified: false };
+  }
+
+  let docCount = 0;
+  const normalizedCols: Record<string, ChromaVectorDocument<any>[]> = {};
+  for (const [colName, docs] of Object.entries(rawCollections)) {
+    if (
+      colName === 'schemaVersion' ||
+      colName === 'vectorDimensions' ||
+      colName === 'exportedAt' ||
+      colName === 'totalVectors' ||
+      colName === 'collectionMeta' ||
+      colName === 'checksum'
+    ) {
+      continue;
+    }
+    if (!Array.isArray(docs)) {
+      return { valid: false, reason: `Collection "${colName}" must be an array`, checksumVerified: false };
+    }
+    for (const d of docs) {
+      if (!d || typeof d !== 'object' || typeof d.id !== 'string' || !d.id.trim()) {
+        return { valid: false, reason: `Invalid document entry in collection "${colName}"`, checksumVerified: false };
+      }
+      if (d.embedding !== undefined && !Array.isArray(d.embedding)) {
+        return { valid: false, reason: `Invalid embedding array for doc "${d.id}" in "${colName}"`, checksumVerified: false };
+      }
+      docCount++;
+    }
+    normalizedCols[colName] = docs;
+  }
+
+  if (typeof snapshot.checksum === 'string' && snapshot.checksum.trim()) {
+    const expected = computeSnapshotChecksum({
+      schemaVersion: Number(snapshot.schemaVersion) || CHROMA_SCHEMA_VERSION,
+      vectorDimensions: Number(snapshot.vectorDimensions) || CHROMA_VECTOR_DIMENSIONS,
+      totalVectors: typeof snapshot.totalVectors === 'number' ? snapshot.totalVectors : docCount,
+      collectionMeta: snapshot.collectionMeta,
+      collections: normalizedCols,
+    });
+    if (expected !== snapshot.checksum.trim()) {
+      return {
+        valid: false,
+        reason: 'Backup checksum verification failed (snapshot corrupted or tampered)',
+        checksumVerified: false,
+      };
+    }
+    return { valid: true, checksumVerified: true };
+  }
+
+  return { valid: true, checksumVerified: false };
 }
 
 /**
- * Chroma-compatible Vector Collection with Strict Vector Dimension Safety
+ * Chroma-compatible Vector Collection with Strict Vector Dimension Safety & Secondary Indexes
  */
 export class ChromaCollection<M = Record<string, any>> {
   public name: string;
   public expectedDimensions: number | null;
   public embedderModel: string;
+  public embedderVersion: string;
+  public embeddingKind: EmbeddingKind;
   public allowLocalFallback: boolean;
   private documents: Map<string, ChromaVectorDocument<M>> = new Map();
+  private userIndex: Map<string, Set<string>> = new Map();
+  private sessionIndex: Map<string, Set<string>> = new Map();
+  private hashIndex: Map<string, Set<string>> = new Map();
   private onMutate?: () => void;
   private onDimensionRepair?: () => void;
 
@@ -205,7 +413,7 @@ export class ChromaCollection<M = Record<string, any>> {
     this.name = name;
     this.onMutate = onMutate;
     this.onDimensionRepair = onDimensionRepair;
-    const isDenseExternalCol = name.startsWith('docs_');
+    const isDenseExternalCol = name.startsWith('docs_') || name.startsWith('memories_neural_');
     this.allowLocalFallback = options?.allowLocalFallback ?? !isDenseExternalCol;
     this.expectedDimensions =
       options?.expectedDimensions !== undefined
@@ -213,26 +421,134 @@ export class ChromaCollection<M = Record<string, any>> {
         : isDenseExternalCol
           ? null
           : CHROMA_VECTOR_DIMENSIONS;
-    this.embedderModel =
-      options?.embedderModel || (isDenseExternalCol ? 'external-dense' : 'chroma-hybrid-128d-v2');
+    const defaultModel = isDenseExternalCol ? 'external-dense' : BASELINE_EMBEDDER_MODEL;
+    const rawModel = options?.embedderModel || defaultModel;
+    const prov = classifyEmbedderModel(rawModel, this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS);
+    this.embedderModel = rawModel;
+    this.embedderVersion = options?.embedderVersion || prov.embeddingVersion;
+    this.embeddingKind = options?.embeddingKind || (isDenseExternalCol ? 'neural_dense' : prov.embeddingKind);
   }
 
-  public getMeta(): { expectedDimensions: number | null; embedderModel: string; allowLocalFallback: boolean } {
+  public getMeta(): {
+    expectedDimensions: number | null;
+    embedderModel: string;
+    embedderVersion: string;
+    embeddingKind: EmbeddingKind;
+    allowLocalFallback: boolean;
+  } {
     return {
       expectedDimensions: this.expectedDimensions,
       embedderModel: this.embedderModel,
+      embedderVersion: this.embedderVersion,
+      embeddingKind: this.embeddingKind,
       allowLocalFallback: this.allowLocalFallback,
     };
   }
 
-  private resolveEmbeddingForWrite(itemEmbedding: unknown, text: string): number[] {
+  private indexDocument(doc: ChromaVectorDocument<M>): void {
+    const meta: any = doc.metadata || {};
+    const uid = typeof meta.userId === 'string' && !isDisallowedUserKey(meta.userId)
+      ? meta.userId.trim()
+      : typeof meta.uid === 'string' && !isDisallowedUserKey(meta.uid)
+        ? meta.uid.trim()
+        : '';
+    if (uid) {
+      let set = this.userIndex.get(uid);
+      if (!set) {
+        set = new Set();
+        this.userIndex.set(uid, set);
+      }
+      set.add(doc.id);
+    }
+
+    const sid = typeof meta.conversationId === 'string' && meta.conversationId.trim()
+      ? meta.conversationId.trim()
+      : typeof meta.sessionId === 'string' && meta.sessionId.trim()
+        ? meta.sessionId.trim()
+        : '';
+    if (sid) {
+      let set = this.sessionIndex.get(sid);
+      if (!set) {
+        set = new Set();
+        this.sessionIndex.set(sid, set);
+      }
+      set.add(doc.id);
+    }
+
+    const hashKey = typeof meta.contentHash === 'string' && meta.contentHash.trim()
+      ? `${uid}:${meta.contentHash.trim()}`
+      : '';
+    if (hashKey && uid) {
+      let set = this.hashIndex.get(hashKey);
+      if (!set) {
+        set = new Set();
+        this.hashIndex.set(hashKey, set);
+      }
+      set.add(doc.id);
+    }
+  }
+
+  private deindexDocument(doc: ChromaVectorDocument<M>): void {
+    const meta: any = doc.metadata || {};
+    const uid = typeof meta.userId === 'string' ? meta.userId.trim() : typeof meta.uid === 'string' ? meta.uid.trim() : '';
+    if (uid) {
+      const set = this.userIndex.get(uid);
+      if (set) {
+        set.delete(doc.id);
+        if (set.size === 0) this.userIndex.delete(uid);
+      }
+    }
+    const sid = typeof meta.conversationId === 'string' && meta.conversationId.trim()
+      ? meta.conversationId.trim()
+      : typeof meta.sessionId === 'string' && meta.sessionId.trim()
+        ? meta.sessionId.trim()
+        : '';
+    if (sid) {
+      const set = this.sessionIndex.get(sid);
+      if (set) {
+        set.delete(doc.id);
+        if (set.size === 0) this.sessionIndex.delete(sid);
+      }
+    }
+    const hashKey = typeof meta.contentHash === 'string' && meta.contentHash.trim()
+      ? `${uid}:${meta.contentHash.trim()}`
+      : '';
+    if (hashKey && uid) {
+      const set = this.hashIndex.get(hashKey);
+      if (set) {
+        set.delete(doc.id);
+        if (set.size === 0) this.hashIndex.delete(hashKey);
+      }
+    }
+  }
+
+  private resolveEmbeddingForWrite(
+    itemEmbedding: unknown,
+    text: string,
+    explicitModel?: string,
+    explicitVersion?: string
+  ): {
+    embedding: number[];
+    embeddingModel: string;
+    embeddingVersion: string;
+    embeddingKind: EmbeddingKind;
+    embeddingDimensions: number;
+    dimensionMismatch: boolean;
+  } {
     if (isFiniteVector(itemEmbedding)) {
       if (this.expectedDimensions === null) {
         this.expectedDimensions = itemEmbedding.length;
-        return itemEmbedding;
       }
       if (itemEmbedding.length === this.expectedDimensions) {
-        return itemEmbedding;
+        const prov = classifyEmbedderModel(explicitModel || this.embedderModel, itemEmbedding.length);
+        return {
+          embedding: itemEmbedding,
+          embeddingModel: prov.embeddingModel,
+          embeddingVersion: explicitVersion || prov.embeddingVersion,
+          embeddingKind: prov.embeddingKind,
+          embeddingDimensions: itemEmbedding.length,
+          dimensionMismatch: false,
+        };
       }
       this.onDimensionRepair?.();
       if (!this.allowLocalFallback) {
@@ -241,7 +557,14 @@ export class ChromaCollection<M = Record<string, any>> {
         );
       }
       const targetDims = this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS;
-      return generateEmbedding(text, targetDims);
+      return {
+        embedding: generateEmbedding(text, targetDims),
+        embeddingModel: BASELINE_EMBEDDER_MODEL,
+        embeddingVersion: BASELINE_EMBEDDER_VERSION,
+        embeddingKind: 'lexical_hash_v2',
+        embeddingDimensions: targetDims,
+        dimensionMismatch: false,
+      };
     }
 
     if (!this.allowLocalFallback) {
@@ -254,26 +577,51 @@ export class ChromaCollection<M = Record<string, any>> {
       this.onDimensionRepair?.();
     }
     const targetDims = this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS;
-    return generateEmbedding(text, targetDims);
+    return {
+      embedding: generateEmbedding(text, targetDims),
+      embeddingModel: BASELINE_EMBEDDER_MODEL,
+      embeddingVersion: BASELINE_EMBEDDER_VERSION,
+      embeddingKind: 'lexical_hash_v2',
+      embeddingDimensions: targetDims,
+      dimensionMismatch: false,
+    };
   }
 
-  public add(items: Array<{
-    id: string;
-    text: string;
-    metadata?: M;
-    embedding?: number[];
-  }>): void {
+  public add(
+    items: Array<{
+      id: string;
+      text: string;
+      metadata?: M;
+      embedding?: number[];
+      embeddingModel?: string;
+      embeddingVersion?: string;
+    }>
+  ): void {
     const now = new Date().toISOString();
     for (const item of items) {
-      const emb = this.resolveEmbeddingForWrite(item.embedding, item.text);
-      this.documents.set(item.id, {
+      const existing = this.documents.get(item.id);
+      if (existing) this.deindexDocument(existing);
+      const resolved = this.resolveEmbeddingForWrite(
+        item.embedding,
+        item.text,
+        item.embeddingModel,
+        item.embeddingVersion
+      );
+      const doc: ChromaVectorDocument<M> = {
         id: item.id,
         text: item.text,
-        embedding: emb,
+        embedding: resolved.embedding,
+        embeddingModel: resolved.embeddingModel,
+        embeddingVersion: resolved.embeddingVersion,
+        embeddingKind: resolved.embeddingKind,
+        embeddingDimensions: resolved.embeddingDimensions,
+        dimensionMismatch: resolved.dimensionMismatch,
         metadata: (item.metadata || {}) as M,
         createdAt: now,
         updatedAt: now,
-      });
+      };
+      this.documents.set(item.id, doc);
+      this.indexDocument(doc);
     }
     this.onMutate?.();
   }
@@ -283,15 +631,28 @@ export class ChromaCollection<M = Record<string, any>> {
     text: string;
     metadata?: M;
     embedding?: number[];
+    embeddingModel?: string;
+    embeddingVersion?: string;
   }): ChromaVectorDocument<M> {
     const existing = this.documents.get(item.id);
+    if (existing) this.deindexDocument(existing);
     const now = new Date().toISOString();
-    const emb = this.resolveEmbeddingForWrite(item.embedding, item.text);
+    const resolved = this.resolveEmbeddingForWrite(
+      item.embedding,
+      item.text,
+      item.embeddingModel,
+      item.embeddingVersion
+    );
 
     const doc: ChromaVectorDocument<M> = {
       id: item.id,
       text: item.text,
-      embedding: emb,
+      embedding: resolved.embedding,
+      embeddingModel: resolved.embeddingModel,
+      embeddingVersion: resolved.embeddingVersion,
+      embeddingKind: resolved.embeddingKind,
+      embeddingDimensions: resolved.embeddingDimensions,
+      dimensionMismatch: resolved.dimensionMismatch,
       metadata: {
         ...(existing?.metadata || {}),
         ...(item.metadata || {}),
@@ -301,24 +662,65 @@ export class ChromaCollection<M = Record<string, any>> {
     };
 
     this.documents.set(item.id, doc);
+    this.indexDocument(doc);
     this.onMutate?.();
     return doc;
   }
 
-  public update(id: string, patch: { text?: string; metadata?: Partial<M>; embedding?: number[] }): ChromaVectorDocument<M> | null {
+  public update(
+    id: string,
+    patch: {
+      text?: string;
+      metadata?: Partial<M>;
+      embedding?: number[];
+      embeddingModel?: string;
+      embeddingVersion?: string;
+    }
+  ): ChromaVectorDocument<M> | null {
     const existing = this.documents.get(id);
     if (!existing) return null;
+    this.deindexDocument(existing);
+
     const nextText = typeof patch.text === 'string' ? patch.text : existing.text;
     let nextEmb = existing.embedding;
+    let embeddingModel = existing.embeddingModel || this.embedderModel;
+    let embeddingVersion = existing.embeddingVersion || this.embedderVersion;
+    let embeddingKind = existing.embeddingKind || this.embeddingKind;
+    let embeddingDimensions = existing.embeddingDimensions || existing.embedding.length;
+    let dimensionMismatch = Boolean(existing.dimensionMismatch);
+
     if (patch.embedding) {
-      nextEmb = this.resolveEmbeddingForWrite(patch.embedding, nextText);
+      const resolved = this.resolveEmbeddingForWrite(
+        patch.embedding,
+        nextText,
+        patch.embeddingModel,
+        patch.embeddingVersion
+      );
+      nextEmb = resolved.embedding;
+      embeddingModel = resolved.embeddingModel;
+      embeddingVersion = resolved.embeddingVersion;
+      embeddingKind = resolved.embeddingKind;
+      embeddingDimensions = resolved.embeddingDimensions;
+      dimensionMismatch = resolved.dimensionMismatch;
     } else if (typeof patch.text === 'string' && this.allowLocalFallback) {
-      nextEmb = generateEmbedding(nextText, this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS);
+      const targetDims = this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS;
+      nextEmb = generateEmbedding(nextText, targetDims);
+      embeddingModel = BASELINE_EMBEDDER_MODEL;
+      embeddingVersion = BASELINE_EMBEDDER_VERSION;
+      embeddingKind = 'lexical_hash_v2';
+      embeddingDimensions = targetDims;
+      dimensionMismatch = false;
     }
+
     const updated: ChromaVectorDocument<M> = {
       ...existing,
       text: nextText,
       embedding: nextEmb,
+      embeddingModel,
+      embeddingVersion,
+      embeddingKind,
+      embeddingDimensions,
+      dimensionMismatch,
       metadata: {
         ...existing.metadata,
         ...(patch.metadata || {}),
@@ -326,18 +728,79 @@ export class ChromaCollection<M = Record<string, any>> {
       updatedAt: new Date().toISOString(),
     };
     this.documents.set(id, updated);
+    this.indexDocument(updated);
     this.onMutate?.();
     return updated;
+  }
+
+  public getByUser(userId: string): ChromaVectorDocument<M>[] {
+    if (isDisallowedUserKey(userId)) return [];
+    const ids = this.userIndex.get(userId.trim());
+    if (!ids || ids.size === 0) return [];
+    const out: ChromaVectorDocument<M>[] = [];
+    for (const id of ids) {
+      const doc = this.documents.get(id);
+      if (doc) out.push(doc);
+    }
+    return out;
+  }
+
+  public getByUserSession(userId: string, sessionId: string): ChromaVectorDocument<M>[] {
+    if (isDisallowedUserKey(userId)) return [];
+    const uid = userId.trim();
+    const sid = (sessionId || '').trim();
+    if (!sid) return this.getByUser(uid);
+
+    const userIds = this.userIndex.get(uid);
+    const sessionIds = this.sessionIndex.get(sid);
+    if (!userIds || !sessionIds || userIds.size === 0 || sessionIds.size === 0) return [];
+
+    const out: ChromaVectorDocument<M>[] = [];
+    // Iterate the smaller set for O(min(|userDocs|, |sessionDocs|))
+    if (userIds.size <= sessionIds.size) {
+      for (const id of userIds) {
+        if (sessionIds.has(id)) {
+          const doc = this.documents.get(id);
+          if (doc) out.push(doc);
+        }
+      }
+    } else {
+      for (const id of sessionIds) {
+        if (userIds.has(id)) {
+          const doc = this.documents.get(id);
+          if (doc) out.push(doc);
+        }
+      }
+    }
+    return out;
+  }
+
+  public findByContentHash(userId: string, contentHash: string): ChromaVectorDocument<M>[] {
+    if (isDisallowedUserKey(userId) || !contentHash.trim()) return [];
+    const ids = this.hashIndex.get(`${userId.trim()}:${contentHash.trim()}`);
+    if (!ids || ids.size === 0) return [];
+    const out: ChromaVectorDocument<M>[] = [];
+    for (const id of ids) {
+      const doc = this.documents.get(id);
+      if (doc) out.push(doc);
+    }
+    return out;
   }
 
   public query(options: {
     queryText?: string;
     queryEmbedding?: number[];
     nResults?: number;
+    offset?: number;
+    userId?: string;
+    sessionId?: string;
     where?: (doc: ChromaVectorDocument<M>) => boolean;
   }): ChromaQueryResult<M>[] {
-    const nResults = options.nResults || 10;
+    const nResults = Math.max(1, options.nResults || 10);
+    const offset = Math.max(0, options.offset || 0);
+
     let queryEmb: number[] | null = null;
+    let queryKind: EmbeddingKind = this.embeddingKind;
     if (isFiniteVector(options.queryEmbedding)) {
       if (this.expectedDimensions !== null && options.queryEmbedding.length !== this.expectedDimensions) {
         console.warn(
@@ -346,19 +809,42 @@ export class ChromaCollection<M = Record<string, any>> {
         this.onDimensionRepair?.();
       } else {
         queryEmb = options.queryEmbedding;
+        queryKind = this.embeddingKind;
       }
     } else if (options.queryText && this.allowLocalFallback) {
       if ((options.queryEmbedding as number[] | undefined)?.length) {
         this.onDimensionRepair?.();
       }
       queryEmb = generateEmbedding(options.queryText, this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS);
+      queryKind = 'lexical_hash_v2';
     }
 
-    const allDocs = Array.from(this.documents.values());
-    const candidates = options.where ? allDocs.filter(options.where) : allDocs;
+    // Use indexed user/session narrowing first so we NEVER scan other users' records when userId is provided
+    let baseDocs: ChromaVectorDocument<M>[];
+    if (options.userId !== undefined) {
+      if (isDisallowedUserKey(options.userId)) {
+        return [];
+      }
+      baseDocs = options.sessionId
+        ? this.getByUserSession(options.userId, options.sessionId)
+        : this.getByUser(options.userId);
+    } else if (options.sessionId) {
+      const sids = this.sessionIndex.get(options.sessionId.trim());
+      baseDocs = [];
+      if (sids) {
+        for (const id of sids) {
+          const d = this.documents.get(id);
+          if (d) baseDocs.push(d);
+        }
+      }
+    } else {
+      baseDocs = Array.from(this.documents.values());
+    }
+
+    const candidates = options.where ? baseDocs.filter(options.where) : baseDocs;
+    if (candidates.length === 0) return [];
 
     if (!queryEmb) {
-      // Pure lexical + recency ranking when dense query embedding is unavailable
       if (options.queryText) {
         return candidates
           .map((doc) => {
@@ -368,38 +854,46 @@ export class ChromaCollection<M = Record<string, any>> {
               similarity: lex,
               vectorSimilarity: 0,
               distance: Math.max(0, 1.0 - lex),
+              embeddingKind: doc.embeddingKind || this.embeddingKind,
             };
           })
           .sort((a, b) => b.similarity - a.similarity)
-          .slice(0, nResults);
+          .slice(offset, offset + nResults);
       }
       return candidates
         .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-        .slice(0, nResults)
+        .slice(offset, offset + nResults)
         .map((doc) => ({
           document: doc,
           similarity: 1.0,
           vectorSimilarity: 1.0,
           distance: 0.0,
+          embeddingKind: doc.embeddingKind || this.embeddingKind,
         }));
     }
 
     const nowMs = Date.now();
     const scored: ChromaQueryResult<M>[] = candidates.map((doc) => {
       let docEmb = doc.embedding;
-      if (!isValidVector(docEmb, queryEmb!.length)) {
+      if (doc.dimensionMismatch || !isValidVector(docEmb, queryEmb!.length)) {
         if (this.allowLocalFallback && queryEmb!.length === CHROMA_VECTOR_DIMENSIONS) {
           this.onDimensionRepair?.();
           docEmb = generateEmbedding(doc.text, CHROMA_VECTOR_DIMENSIONS);
           doc.embedding = docEmb;
+          doc.embeddingModel = BASELINE_EMBEDDER_MODEL;
+          doc.embeddingVersion = BASELINE_EMBEDDER_VERSION;
+          doc.embeddingKind = 'lexical_hash_v2';
+          doc.embeddingDimensions = CHROMA_VECTOR_DIMENSIONS;
+          doc.dimensionMismatch = false;
         } else {
-          // Never compare vectors of different lengths
+          // Never drop or compare mismatched dense vectors; degrade cleanly to lexical overlap
           const lexOnly = options.queryText ? lexicalOverlapBoost(options.queryText, doc.text) : 0;
           return {
             document: doc,
-            similarity: lexOnly * 0.25,
+            similarity: lexOnly * 0.35,
             vectorSimilarity: 0,
-            distance: 1.0 - lexOnly * 0.25,
+            distance: 1.0 - lexOnly * 0.35,
+            embeddingKind: doc.embeddingKind || this.embeddingKind,
           };
         }
       }
@@ -407,20 +901,27 @@ export class ChromaCollection<M = Record<string, any>> {
       const vectorSim = cosineSimilarity(queryEmb!, docEmb);
       const lexBoost = options.queryText ? lexicalOverlapBoost(options.queryText, doc.text) : 0;
       const ageHours = Math.max(0, (nowMs - new Date(doc.updatedAt).getTime()) / 3600000);
-      const recencyBoost = Math.exp(-ageHours / 168) * 0.08;
-      const combinedSim = Math.min(1, vectorSim * 0.72 + lexBoost * 0.2 + recencyBoost);
+      const recencyBoost = Math.exp(-ageHours / 168) * 0.06;
+      const importanceRaw = Number((doc.metadata as any)?.importanceScore);
+      const importanceBoost = Number.isFinite(importanceRaw) ? Math.min(0.08, Math.max(0, importanceRaw * 0.04)) : 0;
+
+      // Neural embeddings carry stronger semantic signal weight than lexical hash projections
+      const vectorWeight = queryKind === 'neural_dense' ? 0.78 : 0.68;
+      const lexWeight = queryKind === 'neural_dense' ? 0.14 : 0.24;
+      const combinedSim = Math.min(1, vectorSim * vectorWeight + lexBoost * lexWeight + recencyBoost + importanceBoost);
 
       return {
         document: doc,
         similarity: combinedSim,
         vectorSimilarity: vectorSim,
         distance: Math.max(0, 1.0 - combinedSim),
+        embeddingKind: doc.embeddingKind || queryKind,
       };
     });
 
     return scored
       .sort((a, b) => b.similarity - a.similarity)
-      .slice(0, nResults);
+      .slice(offset, offset + nResults);
   }
 
   public get(id: string): ChromaVectorDocument<M> | undefined {
@@ -432,6 +933,9 @@ export class ChromaCollection<M = Record<string, any>> {
   }
 
   public delete(id: string): boolean {
+    const existing = this.documents.get(id);
+    if (!existing) return false;
+    this.deindexDocument(existing);
     const existed = this.documents.delete(id);
     if (existed) {
       this.onMutate?.();
@@ -443,6 +947,27 @@ export class ChromaCollection<M = Record<string, any>> {
     let deletedCount = 0;
     for (const [id, doc] of this.documents.entries()) {
       if (predicate(doc)) {
+        this.deindexDocument(doc);
+        this.documents.delete(id);
+        deletedCount++;
+      }
+    }
+    if (deletedCount > 0) {
+      this.onMutate?.();
+    }
+    return deletedCount;
+  }
+
+  public deleteByUser(userId: string, predicate?: (doc: ChromaVectorDocument<M>) => boolean): number {
+    if (isDisallowedUserKey(userId)) return 0;
+    const ids = this.userIndex.get(userId.trim());
+    if (!ids || ids.size === 0) return 0;
+    let deletedCount = 0;
+    for (const id of Array.from(ids)) {
+      const doc = this.documents.get(id);
+      if (!doc) continue;
+      if (!predicate || predicate(doc)) {
+        this.deindexDocument(doc);
         this.documents.delete(id);
         deletedCount++;
       }
@@ -457,37 +982,96 @@ export class ChromaCollection<M = Record<string, any>> {
     return this.documents.size;
   }
 
+  public countByUser(userId: string): number {
+    if (isDisallowedUserKey(userId)) return 0;
+    return this.userIndex.get(userId.trim())?.size || 0;
+  }
+
+  public countDimensionMismatches(): number {
+    let count = 0;
+    for (const doc of this.documents.values()) {
+      if (
+        doc.dimensionMismatch ||
+        !isFiniteVector(doc.embedding) ||
+        (this.expectedDimensions !== null && doc.embedding.length !== this.expectedDimensions)
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   public clear(): void {
     this.documents.clear();
+    this.userIndex.clear();
+    this.sessionIndex.clear();
+    this.hashIndex.clear();
     this.onMutate?.();
   }
 
   public _hydrate(docs: ChromaVectorDocument<M>[]): number {
     this.documents.clear();
+    this.userIndex.clear();
+    this.sessionIndex.clear();
+    this.hashIndex.clear();
     let repairs = 0;
+
     for (const d of docs) {
+      if (!d || typeof d.id !== 'string') continue;
       if (isFiniteVector(d.embedding)) {
         if (this.expectedDimensions === null) {
           this.expectedDimensions = d.embedding.length;
         }
         if (d.embedding.length === this.expectedDimensions) {
-          this.documents.set(d.id, d);
+          const prov = classifyEmbedderModel(d.embeddingModel || this.embedderModel, d.embedding.length);
+          const hydratedDoc: ChromaVectorDocument<M> = {
+            ...d,
+            embeddingModel: d.embeddingModel || prov.embeddingModel,
+            embeddingVersion: d.embeddingVersion || prov.embeddingVersion,
+            embeddingKind: d.embeddingKind || prov.embeddingKind,
+            embeddingDimensions: d.embeddingDimensions || d.embedding.length,
+            dimensionMismatch: false,
+          };
+          this.documents.set(d.id, hydratedDoc);
+          this.indexDocument(hydratedDoc);
           continue;
         }
       }
+
       if (!this.allowLocalFallback) {
-        // Drop invalid/mismatched vectors in strict dense collections rather than polluting dimensions
+        // Non-destructive: preserve record with dimensionMismatch flag so data is NEVER silently dropped
         repairs++;
+        const actualDims = Array.isArray(d.embedding) ? d.embedding.length : 0;
+        const quarantinedDoc: ChromaVectorDocument<M> = {
+          ...d,
+          embedding: isFiniteVector(d.embedding) ? d.embedding : [],
+          embeddingModel: d.embeddingModel || this.embedderModel,
+          embeddingVersion: d.embeddingVersion || this.embedderVersion,
+          embeddingKind: d.embeddingKind || this.embeddingKind,
+          embeddingDimensions: actualDims,
+          dimensionMismatch: true,
+        };
+        this.documents.set(d.id, quarantinedDoc);
+        this.indexDocument(quarantinedDoc);
         continue;
       }
+
       if (Array.isArray(d.embedding) && d.embedding.length > 0) {
         repairs++;
       }
-      const normalizedEmb = generateEmbedding(d.text || '', this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS);
-      this.documents.set(d.id, {
+      const targetDims = this.expectedDimensions || CHROMA_VECTOR_DIMENSIONS;
+      const normalizedEmb = generateEmbedding(d.text || '', targetDims);
+      const repairedDoc: ChromaVectorDocument<M> = {
         ...d,
         embedding: normalizedEmb,
-      });
+        embeddingModel: BASELINE_EMBEDDER_MODEL,
+        embeddingVersion: BASELINE_EMBEDDER_VERSION,
+        embeddingKind: 'lexical_hash_v2',
+        embeddingDimensions: targetDims,
+        dimensionMismatch: false,
+      };
+      this.documents.set(d.id, repairedDoc);
+      this.indexDocument(repairedDoc);
     }
     return repairs;
   }
@@ -501,6 +1085,9 @@ export class ChromaClient {
   private saveTimeout: NodeJS.Timeout | null = null;
   private isWriting = false;
   private dirty = false;
+  private writeSeq = 0;
+  private writeQueue: Promise<void> = Promise.resolve();
+  private operationLocks: Map<string, Promise<any>> = new Map();
   private activePath: string = PRIMARY_STORE_PATH;
   private readonly customStorePath?: string;
   private lastPersistedAt: string | null = null;
@@ -520,6 +1107,31 @@ export class ChromaClient {
     this.loadFromDisk();
   }
 
+  /**
+   * Serializes concurrent async mutating operations for a given lock key (e.g. `user:<uid>`)
+   * so interleaved reads + upserts + consolidations never race or corrupt state.
+   */
+  public async withWriteLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    const key = lockKey || '__global__';
+    const prev = this.operationLocks.get(key) || Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    const chained = prev.then(() => gate, () => gate);
+    this.operationLocks.set(key, chained);
+
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.operationLocks.get(key) === chained) {
+        this.operationLocks.delete(key);
+      }
+    }
+  }
+
   public getOrCreateCollection<M = Record<string, any>>(
     name: string,
     options?: ChromaCollectionOptions
@@ -537,7 +1149,10 @@ export class ChromaClient {
       this.collections.set(name, col);
     } else if (options) {
       if (options.embedderModel && col.embedderModel === 'external-dense') {
+        const prov = classifyEmbedderModel(options.embedderModel, options.expectedDimensions || undefined);
         col.embedderModel = options.embedderModel;
+        col.embedderVersion = options.embedderVersion || prov.embeddingVersion;
+        col.embeddingKind = options.embeddingKind || prov.embeddingKind;
       }
       if (
         options.expectedDimensions !== undefined &&
@@ -574,15 +1189,35 @@ export class ChromaClient {
     return this.activePath;
   }
 
+  public getPersistPath(): string {
+    return this.activePath;
+  }
+
   public getPersistenceTelemetry() {
     const externalChromaUrl = (process.env.CHROMA_SERVER_URL || '').trim();
     const isUsingCustomPersistPath = Boolean(process.env.CHROMA_PERSIST_PATH);
-    const collectionDimensions: Record<string, { dimensions: number | null; embedder: string; count: number }> = {};
+    let dimensionMismatchesActive = 0;
+    const collectionDimensions: Record<
+      string,
+      {
+        dimensions: number | null;
+        embedder: string;
+        embedderVersion: string;
+        embeddingKind: EmbeddingKind;
+        count: number;
+        mismatches: number;
+      }
+    > = {};
     this.collections.forEach((col, name) => {
+      const mismatches = col.countDimensionMismatches();
+      dimensionMismatchesActive += mismatches;
       collectionDimensions[name] = {
         dimensions: col.expectedDimensions,
         embedder: col.embedderModel,
+        embedderVersion: col.embedderVersion,
+        embeddingKind: col.embeddingKind,
         count: col.count(),
+        mismatches,
       };
     });
     return {
@@ -595,6 +1230,7 @@ export class ChromaClient {
       lastPersistedAt: this.lastPersistedAt,
       totalWrites: this.totalWrites,
       dimensionMismatchesFixed: this.dimensionMismatchesFixed,
+      dimensionMismatchesActive,
       lastWriteError: this.lastWriteError,
       volumeStrategy: isUsingCustomPersistPath
         ? 'Mounted CHROMA_PERSIST_PATH persistent volume'
@@ -602,78 +1238,165 @@ export class ChromaClient {
     };
   }
 
-  public exportBackup(): ChromaBackupSnapshot {
+  private buildSnapshotEnvelope(): ChromaBackupSnapshot {
     const collections: Record<string, ChromaVectorDocument<any>[]> = {};
-    const collectionMeta: Record<string, { expectedDimensions: number | null; embedderModel: string; allowLocalFallback: boolean }> = {};
+    const collectionMeta: ChromaBackupSnapshot['collectionMeta'] = {};
     this.collections.forEach((col, name) => {
       collections[name] = col.getAll();
       collectionMeta[name] = col.getMeta();
+    });
+    const totalVectors = this.countTotalVectors();
+    const checksum = computeSnapshotChecksum({
+      schemaVersion: CHROMA_SCHEMA_VERSION,
+      vectorDimensions: CHROMA_VECTOR_DIMENSIONS,
+      totalVectors,
+      collectionMeta,
+      collections,
     });
     return {
       schemaVersion: CHROMA_SCHEMA_VERSION,
       vectorDimensions: CHROMA_VECTOR_DIMENSIONS,
       exportedAt: new Date().toISOString(),
-      totalVectors: this.countTotalVectors(),
+      totalVectors,
+      checksum,
       collectionMeta,
       collections,
     };
   }
 
+  public exportBackup(): ChromaBackupSnapshot {
+    return this.buildSnapshotEnvelope();
+  }
+
+  public writeSafetyBackupFile(label = 'pre-migration'): string | null {
+    try {
+      const targetPrimary = this.customStorePath || PRIMARY_STORE_PATH;
+      const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 32) || 'safety';
+      const safetyPath = `${targetPrimary}.${safeLabel}.bak`;
+      const check = resolveContainedPath(safetyPath, ALLOWED_STORE_ROOTS);
+      if (!check.safe || !check.resolvedPath) return null;
+      const envelope = this.buildSnapshotEnvelope();
+      this.atomicWriteFileSync(check.resolvedPath, JSON.stringify(envelope), false);
+      return check.resolvedPath;
+    } catch {
+      return null;
+    }
+  }
+
   public restoreBackup(
     snapshot: Partial<ChromaBackupSnapshot> & { collections?: Record<string, any[]> },
     mode: 'merge' | 'replace' = 'merge'
-  ): { restoredCollections: string[]; restoredVectors: number; repairsPerformed: number } {
-    const rawCollections = snapshot?.collections || (snapshot as any);
-    if (!rawCollections || typeof rawCollections !== 'object') {
-      throw new Error('Invalid ChromaDB backup snapshot format');
+  ): {
+    restoredCollections: string[];
+    restoredVectors: number;
+    repairsPerformed: number;
+    checksumVerified: boolean;
+    safetyBackupPath: string | null;
+  } {
+    const validation = verifyBackupSnapshot(snapshot);
+    if (!validation.valid) {
+      throw new Error(validation.reason || 'Invalid ChromaDB backup snapshot format');
     }
+
+    const rawCollections = snapshot?.collections || (snapshot as any);
+    // Always preserve an atomic pre-restore rollback snapshot & disk safety backup before mutating live collections
+    const rollbackSnapshot = this.buildSnapshotEnvelope();
+    const safetyBackupPath = mode === 'replace' ? this.writeSafetyBackupFile('pre-restore') : null;
 
     const restoredCollections: string[] = [];
     let restoredVectors = 0;
     let repairsPerformed = 0;
 
-    for (const [colName, docs] of Object.entries(rawCollections)) {
-      if (!Array.isArray(docs)) continue;
-      if (
-        colName === 'schemaVersion' ||
-        colName === 'vectorDimensions' ||
-        colName === 'exportedAt' ||
-        colName === 'totalVectors' ||
-        colName === 'collectionMeta'
-      ) {
-        continue;
-      }
-
-      const colMeta = snapshot?.collectionMeta?.[colName];
-      const col = colMeta ? this.getOrCreateCollection(colName, colMeta) : this.getOrCreateCollection(colName);
+    try {
       if (mode === 'replace') {
-        col.clear();
-      }
-
-      const targetDim = colMeta?.expectedDimensions ?? col.expectedDimensions ?? CHROMA_VECTOR_DIMENSIONS;
-      for (const rawDoc of docs) {
-        if (!rawDoc || typeof rawDoc.id !== 'string') continue;
-        const hasValid =
-          Array.isArray(rawDoc.embedding) &&
-          rawDoc.embedding.length === targetDim &&
-          rawDoc.embedding.every((n: any) => typeof n === 'number' && Number.isFinite(n));
-        if (!hasValid && Array.isArray(rawDoc.embedding) && rawDoc.embedding.length > 0) {
-          repairsPerformed++;
-          this.dimensionMismatchesFixed++;
+        const incomingColNames = new Set(
+          Object.keys(rawCollections).filter(
+            (k) =>
+              Array.isArray((rawCollections as any)[k]) &&
+              k !== 'schemaVersion' &&
+              k !== 'vectorDimensions' &&
+              k !== 'exportedAt' &&
+              k !== 'totalVectors' &&
+              k !== 'collectionMeta' &&
+              k !== 'checksum'
+          )
+        );
+        for (const [existingName, existingCol] of Array.from(this.collections.entries())) {
+          if (!incomingColNames.has(existingName)) {
+            if (existingName.startsWith('docs_') || existingName.startsWith('memories_neural_')) {
+              this.collections.delete(existingName);
+            } else {
+              existingCol.clear();
+            }
+          }
         }
-        col.upsert({
-          id: rawDoc.id,
-          text: String(rawDoc.text || ''),
-          metadata: rawDoc.metadata || {},
-          embedding: hasValid ? rawDoc.embedding : undefined,
-        });
-        restoredVectors++;
       }
-      restoredCollections.push(colName);
-    }
 
-    this.flushSync();
-    return { restoredCollections, restoredVectors, repairsPerformed };
+      for (const [colName, docs] of Object.entries(rawCollections)) {
+        if (!Array.isArray(docs)) continue;
+        if (
+          colName === 'schemaVersion' ||
+          colName === 'vectorDimensions' ||
+          colName === 'exportedAt' ||
+          colName === 'totalVectors' ||
+          colName === 'collectionMeta' ||
+          colName === 'checksum'
+        ) {
+          continue;
+        }
+
+        const colMeta = snapshot?.collectionMeta?.[colName];
+        const col = colMeta ? this.getOrCreateCollection(colName, colMeta) : this.getOrCreateCollection(colName);
+        if (mode === 'replace') {
+          col.clear();
+        }
+
+        const targetDim = colMeta?.expectedDimensions ?? col.expectedDimensions ?? CHROMA_VECTOR_DIMENSIONS;
+        for (const rawDoc of docs) {
+          if (!rawDoc || typeof rawDoc.id !== 'string') continue;
+          const hasValid =
+            isFiniteVector(rawDoc.embedding) &&
+            (targetDim === null || rawDoc.embedding.length === targetDim);
+
+          if (!hasValid && Array.isArray(rawDoc.embedding) && rawDoc.embedding.length > 0) {
+            repairsPerformed++;
+            this.dimensionMismatchesFixed++;
+          }
+
+          if (!hasValid && !col.allowLocalFallback) {
+            // Preserve mismatched dense vector document safely in quarantined state without dropping data
+            col._hydrate([...col.getAll().filter((x) => x.id !== rawDoc.id), rawDoc]);
+          } else {
+            col.upsert({
+              id: rawDoc.id,
+              text: String(rawDoc.text || ''),
+              metadata: rawDoc.metadata || {},
+              embedding: hasValid ? rawDoc.embedding : undefined,
+              embeddingModel: rawDoc.embeddingModel || col.embedderModel,
+              embeddingVersion: rawDoc.embeddingVersion || col.embedderVersion,
+            });
+          }
+          restoredVectors++;
+        }
+        restoredCollections.push(colName);
+      }
+
+      this.flushSync();
+      return {
+        restoredCollections,
+        restoredVectors,
+        repairsPerformed,
+        checksumVerified: validation.checksumVerified,
+        safetyBackupPath,
+      };
+    } catch (err) {
+      // Automatic rollback on restore failure
+      for (const [name, col] of this.collections.entries()) {
+        const origDocs = rollbackSnapshot.collections[name] || [];
+        col._hydrate(origDocs);
+      }
+      throw err;
+    }
   }
 
   public getStoreFilePayload(kind: 'primary' | 'backup' = 'primary'): {
@@ -696,7 +1419,6 @@ export class ChromaClient {
     try {
       if (fs.existsSync(safeTargetPath)) {
         const raw = fs.readFileSync(safeTargetPath, 'utf8');
-        // Validate JSON integrity before serving
         JSON.parse(raw);
         return { filename, path: safeTargetPath, content: raw };
       }
@@ -706,7 +1428,7 @@ export class ChromaClient {
 
     const fallbackSerialized = JSON.stringify(this.exportBackup(), null, 2);
     try {
-      this.atomicWriteFile(safeTargetPath, fallbackSerialized);
+      this.atomicWriteFileSync(safeTargetPath, fallbackSerialized);
     } catch {
       // Best-effort disk heal
     }
@@ -719,7 +1441,17 @@ export class ChromaClient {
       this.saveTimeout = null;
     }
     this.dirty = true;
-    this.saveToDisk();
+    this.saveToDiskSync();
+  }
+
+  public async flushAsync(): Promise<void> {
+    if (this.saveTimeout) {
+      clearTimeout(this.saveTimeout);
+      this.saveTimeout = null;
+    }
+    this.dirty = true;
+    this.writeQueue = this.writeQueue.then(() => this.saveToDiskAsync(), () => this.saveToDiskAsync());
+    await this.writeQueue;
   }
 
   private scheduleSave(): void {
@@ -728,21 +1460,31 @@ export class ChromaClient {
       clearTimeout(this.saveTimeout);
     }
     this.saveTimeout = setTimeout(() => {
-      this.saveToDisk();
+      this.writeQueue = this.writeQueue.then(
+        () => this.saveToDiskAsync(),
+        () => this.saveToDiskAsync()
+      );
     }, 80);
   }
 
-  private atomicWriteFile(targetPath: string, payload: string): boolean {
+  private atomicWriteFileSync(targetPath: string, payload: string, createBackup = true): boolean {
     const dir = path.dirname(targetPath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+    const seq = ++this.writeSeq;
+    const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${seq}`;
     const bakPath = `${targetPath}.bak`;
 
     try {
-      fs.writeFileSync(tmpPath, payload, 'utf8');
-      if (fs.existsSync(targetPath)) {
+      const fd = fs.openSync(tmpPath, 'w', 0o600);
+      try {
+        fs.writeFileSync(fd, payload, 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (createBackup && fs.existsSync(targetPath)) {
         try {
           fs.copyFileSync(targetPath, bakPath);
         } catch {
@@ -750,7 +1492,7 @@ export class ChromaClient {
         }
       }
       fs.renameSync(tmpPath, targetPath);
-      if (!fs.existsSync(bakPath)) {
+      if (createBackup && !fs.existsSync(bakPath)) {
         try {
           fs.copyFileSync(targetPath, bakPath);
         } catch {
@@ -767,9 +1509,38 @@ export class ChromaClient {
     }
   }
 
-  private saveToDisk(): void {
+  private async atomicWriteFileAsync(targetPath: string, payload: string): Promise<boolean> {
+    const dir = path.dirname(targetPath);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const seq = ++this.writeSeq;
+    const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${seq}`;
+    const bakPath = `${targetPath}.bak`;
+
+    try {
+      const fh = await fs.promises.open(tmpPath, 'w', 0o600);
+      try {
+        await fh.writeFile(payload, 'utf8');
+        await fh.sync();
+      } finally {
+        await fh.close();
+      }
+      if (fs.existsSync(targetPath)) {
+        await fs.promises.copyFile(targetPath, bakPath).catch(() => {});
+      }
+      await fs.promises.rename(tmpPath, targetPath);
+      if (!fs.existsSync(bakPath)) {
+        await fs.promises.copyFile(targetPath, bakPath).catch(() => {});
+      }
+      return true;
+    } finally {
+      if (fs.existsSync(tmpPath)) {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+      }
+    }
+  }
+
+  private saveToDiskSync(): void {
     if (this.isWriting) {
-      // Marked dirty; next pass will flush
       this.dirty = true;
       return;
     }
@@ -778,26 +1549,12 @@ export class ChromaClient {
     try {
       while (this.dirty) {
         this.dirty = false;
-        const collections: Record<string, ChromaVectorDocument<any>[]> = {};
-        const collectionMeta: Record<string, { expectedDimensions: number | null; embedderModel: string; allowLocalFallback: boolean }> = {};
-        this.collections.forEach((col, name) => {
-          collections[name] = col.getAll();
-          collectionMeta[name] = col.getMeta();
-        });
-
-        const envelope: ChromaBackupSnapshot = {
-          schemaVersion: CHROMA_SCHEMA_VERSION,
-          vectorDimensions: CHROMA_VECTOR_DIMENSIONS,
-          exportedAt: new Date().toISOString(),
-          totalVectors: this.countTotalVectors(),
-          collectionMeta,
-          collections,
-        };
+        const envelope = this.buildSnapshotEnvelope();
         const serialized = JSON.stringify(envelope);
 
         const targetPrimary = this.customStorePath || PRIMARY_STORE_PATH;
         try {
-          this.atomicWriteFile(targetPrimary, serialized);
+          this.atomicWriteFileSync(targetPrimary, serialized);
           this.activePath = targetPrimary;
           this.lastPersistedAt = envelope.exportedAt;
           this.totalWrites += 1;
@@ -807,7 +1564,48 @@ export class ChromaClient {
             this.lastWriteError = primaryErr?.message || 'Disk persistence failed';
           } else {
             try {
-              this.atomicWriteFile(FALLBACK_STORE_PATH, serialized);
+              this.atomicWriteFileSync(FALLBACK_STORE_PATH, serialized);
+              this.activePath = FALLBACK_STORE_PATH;
+              this.lastPersistedAt = envelope.exportedAt;
+              this.totalWrites += 1;
+              this.lastWriteError = null;
+            } catch (fallbackErr: any) {
+              this.lastWriteError = fallbackErr?.message || primaryErr?.message || 'Disk persistence failed';
+            }
+          }
+        }
+      }
+    } finally {
+      this.isWriting = false;
+    }
+  }
+
+  private async saveToDiskAsync(): Promise<void> {
+    if (this.isWriting) {
+      this.dirty = true;
+      return;
+    }
+
+    this.isWriting = true;
+    try {
+      while (this.dirty) {
+        this.dirty = false;
+        const envelope = this.buildSnapshotEnvelope();
+        const serialized = JSON.stringify(envelope);
+
+        const targetPrimary = this.customStorePath || PRIMARY_STORE_PATH;
+        try {
+          await this.atomicWriteFileAsync(targetPrimary, serialized);
+          this.activePath = targetPrimary;
+          this.lastPersistedAt = envelope.exportedAt;
+          this.totalWrites += 1;
+          this.lastWriteError = null;
+        } catch (primaryErr: any) {
+          if (this.customStorePath) {
+            this.lastWriteError = primaryErr?.message || 'Disk persistence failed';
+          } else {
+            try {
+              await this.atomicWriteFileAsync(FALLBACK_STORE_PATH, serialized);
               this.activePath = FALLBACK_STORE_PATH;
               this.lastPersistedAt = envelope.exportedAt;
               this.totalWrites += 1;
@@ -825,10 +1623,11 @@ export class ChromaClient {
 
   private loadFromDisk(): void {
     const pathsToTry = this.customStorePath
-      ? [this.customStorePath, `${this.customStorePath}.bak`]
+      ? [this.customStorePath, `${this.customStorePath}.bak`, `${this.customStorePath}.pre-migration.bak`]
       : [
           PRIMARY_STORE_PATH,
           `${PRIMARY_STORE_PATH}.bak`,
+          `${PRIMARY_STORE_PATH}.pre-migration.bak`,
           FALLBACK_STORE_PATH,
           `${FALLBACK_STORE_PATH}.bak`,
         ];
@@ -839,6 +1638,9 @@ export class ChromaClient {
         const raw = fs.readFileSync(storePath, 'utf8');
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') continue;
+
+        const check = verifyBackupSnapshot(parsed);
+        if (!check.valid) continue;
 
         const collectionMap =
           parsed.collections && typeof parsed.collections === 'object' && !Array.isArray(parsed.collections)
@@ -858,8 +1660,8 @@ export class ChromaClient {
           }
         }
 
-        if (loadedAny || parsed.schemaVersion === CHROMA_SCHEMA_VERSION) {
-          this.activePath = storePath.endsWith('.bak') ? storePath.slice(0, -4) : storePath;
+        if (loadedAny || parsed.schemaVersion >= 2) {
+          this.activePath = storePath.replace(/(?:\.pre-migration)?\.bak$/, '');
           this.lastPersistedAt = typeof parsed.exportedAt === 'string' ? parsed.exportedAt : null;
           return;
         }

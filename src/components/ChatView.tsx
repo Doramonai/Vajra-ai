@@ -790,6 +790,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; modelName?: string } | null>(null);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Auto-restore unsent chat draft on session load
+  useEffect(() => {
+    if (!sessionId) return;
+    try {
+      const savedDraft = sessionStorage.getItem(`tattva_draft_${sessionId}`);
+      if (savedDraft && !inputText) {
+        setInputText(savedDraft);
+      }
+    } catch {
+      // ignore
+    }
+  }, [sessionId]);
+
+  // Debounced auto-save unsent chat draft to sessionStorage
+  useEffect(() => {
+    if (!sessionId) return;
+    const timer = setTimeout(() => {
+      try {
+        if (inputText.trim()) {
+          sessionStorage.setItem(`tattva_draft_${sessionId}`, inputText);
+        } else {
+          sessionStorage.removeItem(`tattva_draft_${sessionId}`);
+        }
+      } catch {
+        // ignore
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [inputText, sessionId]);
 
 
 
@@ -877,25 +920,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
           // ignore storage quota limits
         }
 
-        // Silent background RAG adaptive learning (NEVER generates any visible AI chat reply)
-        fetch('/api/memory/reaction', {
-          method: 'POST',
-          keepalive: true,
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userId || 'anonymous',
-          },
-          body: JSON.stringify({
-            userId: userId || 'anonymous',
-            sessionId: sessionId || 'session-default',
-            messageId: msgId,
-            emoji: emojiChoice,
-            action: isUnset ? 'remove' : 'set',
-            aiResponseExcerpt: (aiContent || '').slice(0, 900),
-            userPromptExcerpt: (prevUserPrompt || '').slice(0, 500),
-            modelName: modelName || undefined,
-          }),
-        }).catch(() => {});
+        // Silent background RAG adaptive learning (requires authenticated Firebase user)
+        if (userId && userId !== 'anonymous' && !userId.startsWith('guest-')) {
+          fetch('/api/memory/reaction', {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              sessionId: sessionId || 'session-default',
+              messageId: msgId,
+              emoji: emojiChoice,
+              action: isUnset ? 'remove' : 'set',
+              aiResponseExcerpt: (aiContent || '').slice(0, 900),
+              userPromptExcerpt: (prevUserPrompt || '').slice(0, 500),
+              modelName: modelName || undefined,
+            }),
+          }).catch(() => {});
+        }
 
         return updated;
       });
@@ -1392,6 +1435,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     e.target.value = '';
     if (!file) return;
 
+    const MAX_FILE_BYTES = 30 * 1024 * 1024; // 30MB
+    if (file.size > MAX_FILE_BYTES) {
+      setAttachmentError('फ़ाइल बहुत बड़ी है (अधिकतम 30MB)। कृपया छोटी फ़ाइल चुनें।');
+      setTimeout(() => setAttachmentError(null), 5000);
+      return;
+    }
+
     const lowerName = file.name.toLowerCase();
     const isBinary =
       file.type.startsWith('image/') ||
@@ -1464,6 +1514,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!imgItem) return;
     const blobFile = imgItem.getAsFile();
     if (!blobFile) return;
+    const MAX_FILE_BYTES = 30 * 1024 * 1024;
+    if (blobFile.size > MAX_FILE_BYTES) {
+      setAttachmentError('पेस्ट की गई फ़ोटो बहुत बड़ी है (अधिकतम 30MB)।');
+      setTimeout(() => setAttachmentError(null), 5000);
+      return;
+    }
     e.preventDefault();
     try {
       const att = await fileToCompressedAttachment(blobFile, `clipboard-image-${Date.now()}.png`);
@@ -1657,6 +1713,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     setInputText('');
     setAttachedFile(null);
+    try {
+      if (sessionId) sessionStorage.removeItem(`tattva_draft_${sessionId}`);
+    } catch {}
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
@@ -2095,18 +2154,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Voice / Export Error Toast */}
-          {(voiceError || pdfError) && (
+          {/* Voice / Export / Attachment Error Toast */}
+          {(voiceError || pdfError || attachmentError) && (
             <div className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-rose-950/90 border border-rose-500/50 text-xs text-rose-200 shadow-xl animate-fadeIn">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
-                <span className="truncate">{voiceError || pdfError}</span>
+                <span className="truncate">{voiceError || pdfError || attachmentError}</span>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setVoiceError(null);
                   setPdfError(null);
+                  setAttachmentError(null);
                 }}
                 className="text-slate-400 hover:text-white p-1 rounded-full cursor-pointer shrink-0"
               >
@@ -2212,6 +2272,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </span>
             )}
           </div>
+
+          {/* Offline Draft Protection Banner */}
+          {!isOnline && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-950/80 border border-amber-500/40 text-xs text-amber-200 animate-fadeIn">
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping shrink-0" />
+              <span className="font-medium text-[11px]">
+                ऑफलाइन मोड सक्रिय — आपका ड्राफ्ट सुरक्षित है और इंटरनेट री-कनेक्ट होते ही तैयार रहेगा।
+              </span>
+            </div>
+          )}
 
           {/* Attachment Preview Chip */}
           {attachedFile && (

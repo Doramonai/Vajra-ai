@@ -436,6 +436,18 @@ export const speakTextSequence = async (text: string, options: SpeechOptions = {
     // Optimization: If offline or user prefers instant response, or if server TTS takes more than 600ms,
     // we fall back instantly to browser natural speech synthesis for zero latency.
     // To ensure zero delay, we race fetchGeminiTtsAudio with a 700ms timeout or fallback to browser speech immediately if offline.
+    // Pipelined audio prefetch queue: fetch chunk[i+1] in background while chunk[i] plays
+    let nextChunkPromise: Promise<{ audioBase64: string; mimeType: string } | null> | null =
+      chunks.length > 0
+        ? fetchGeminiTtsAudio(
+            chunks[0],
+            targetVoice,
+            controller.signal,
+            options.customGeminiKey,
+            options.customGroqKey
+          ).catch(() => null)
+        : null;
+
     for (let i = 0; i < chunks.length; i++) {
       if (isStoppedManually || runId !== playbackRunCounter) {
         return;
@@ -443,19 +455,21 @@ export const speakTextSequence = async (text: string, options: SpeechOptions = {
 
       options.onChunkChange?.(i, chunks.length);
 
-      // Fetch Gemini Neural HD TTS (with server-side Groq Orpheus fallback)
-      let payload: { audioBase64: string; mimeType: string } | null = null;
-      try {
-        payload = await fetchGeminiTtsAudio(
-          chunks[i],
+      // Start prefetching next chunk immediately while this one prepares to play
+      const currentPayloadPromise = nextChunkPromise;
+      if (i + 1 < chunks.length) {
+        nextChunkPromise = fetchGeminiTtsAudio(
+          chunks[i + 1],
           targetVoice,
           controller.signal,
           options.customGeminiKey,
           options.customGroqKey
-        );
-      } catch {
-        payload = null;
+        ).catch(() => null);
+      } else {
+        nextChunkPromise = null;
       }
+
+      const payload = currentPayloadPromise ? await currentPayloadPromise : null;
 
       if (isStoppedManually || runId !== playbackRunCounter) {
         return;

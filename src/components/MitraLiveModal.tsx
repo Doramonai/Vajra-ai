@@ -293,6 +293,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const resumeHandleRef = useRef<string | null>(null);
   const wsPathRef = useRef<string>('/live-ws');
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptsRef = useRef<number>(0);
   const primaryModelRef = useRef<string>(PRIMARY_LIVE_MODEL);
   const fallbackModelRef = useRef<string>(FALLBACK_LIVE_MODEL);
   const activeModelRef = useRef<string>(PRIMARY_LIVE_MODEL);
@@ -537,6 +539,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         clearInterval(pingTimerRef.current);
         pingTimerRef.current = null;
       }
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      reconnectAttemptsRef.current = 0;
       if (previewAudioRef.current) {
         try {
           previewAudioRef.current.pause();
@@ -770,8 +777,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
 
         if (tool === 'browse_device_files') {
-          const query = String(args.query || 'recent').trim();
-          const msg = `📁 फ़ाइल खोज: "${query}" से संबंधित स्थानीय फ़ाइलें जांची गईं`;
+          const query = String(args.query || args.folder || 'recent').trim();
+          const msg = `📁 फ़ाइल जांच ("${query}"): ब्राउज़र सुरक्षा नीति के कारण डिवाइस के स्थानीय फ़ोल्डर सीधे नहीं पढ़े जा सकते; सक्रिय सत्र की अपलोड की गई फ़ाइलें जांची गईं।`;
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
@@ -925,42 +932,51 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       ws.onopen = () => {
         if (wsRef.current !== ws || intentionalCloseRef.current) return;
 
-        let effectiveInstruction = baseSystemInstructionRef.current;
-        if (!useResumeHandle && transcriptRef.current.length > 0) {
-          const recentSummary = transcriptRef.current
-            .slice(-6)
-            .map((t) => `${t.role === 'user' ? 'User' : brand.englishShortName}: ${t.text}`)
-            .join('\n');
-          effectiveInstruction += `\n\n[Ongoing Call Context]:\n${recentSummary}`;
-        }
+        void (async () => {
+          const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({} as Record<string, string>));
+          if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN || intentionalCloseRef.current) return;
 
-        ws.send(
-          JSON.stringify({
-            type: 'start',
-            model: modelToUse,
-            fallbackModel: fallbackModelRef.current,
-            voice: voiceToUse,
-            systemInstruction: effectiveInstruction,
-            resumeHandle:
-              useResumeHandle && resumeHandleRef.current
-                ? resumeHandleRef.current
-                : undefined,
-            customGeminiKey:
-              customGeminiKey && customGeminiKey.trim().length > 5
-                ? customGeminiKey.trim()
-                : undefined,
-          })
-        );
+          const bearerRaw = fbHeaders['Authorization'] || fbHeaders['authorization'] || '';
+          const authToken = bearerRaw.toLowerCase().startsWith('bearer ') ? bearerRaw.slice(7).trim() : undefined;
 
-        pingTimerRef.current = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            try {
-              ws.send(JSON.stringify({ type: 'ping' }));
-            } catch {
-              // ignore
-            }
+          let effectiveInstruction = baseSystemInstructionRef.current;
+          if (!useResumeHandle && transcriptRef.current.length > 0) {
+            const recentSummary = transcriptRef.current
+              .slice(-6)
+              .map((t) => `${t.role === 'user' ? 'User' : brand.englishShortName}: ${t.text}`)
+              .join('\n');
+            effectiveInstruction += `\n\n[Ongoing Call Context]:\n${recentSummary}`;
           }
-        }, 25000);
+
+          ws.send(
+            JSON.stringify({
+              type: 'start',
+              model: modelToUse,
+              fallbackModel: fallbackModelRef.current,
+              voice: voiceToUse,
+              systemInstruction: effectiveInstruction,
+              resumeHandle:
+                useResumeHandle && resumeHandleRef.current
+                  ? resumeHandleRef.current
+                  : undefined,
+              customGeminiKey:
+                customGeminiKey && customGeminiKey.trim().length > 5
+                  ? customGeminiKey.trim()
+                  : undefined,
+              ...(authToken ? { authToken } : {}),
+            })
+          );
+
+          pingTimerRef.current = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, 25000);
+        })();
       };
 
       ws.onmessage = async (event) => {
@@ -1001,6 +1017,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           }
           setupCompleteRef.current = true;
           isSilentReconnectRef.current = false;
+          reconnectAttemptsRef.current = 0;
           setErrorMessage(null);
           setCallPhase('connected');
           setStatusMessage(`Gemini Live सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
@@ -1074,8 +1091,19 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
 
         if (msg.goAway) {
-          isSilentReconnectRef.current = true;
-          connectLiveWebSocket(activeModelRef.current, selectedVoiceRef.current, Boolean(resumeHandleRef.current));
+          if (reconnectAttemptsRef.current < 3) {
+            const attempt = reconnectAttemptsRef.current++;
+            isSilentReconnectRef.current = true;
+            if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = setTimeout(() => {
+              if (!intentionalCloseRef.current) {
+                connectLiveWebSocket(activeModelRef.current, selectedVoiceRef.current, Boolean(resumeHandleRef.current));
+              }
+            }, Math.min(4000, 400 * Math.pow(2, attempt)));
+          } else {
+            setCallPhase('error');
+            setErrorMessage('लाइव सत्र पुनः कनेक्ट करने की अधिकतम सीमा पूरी हुई। कृपया कॉल फिर से शुरू करें।');
+          }
           return;
         }
 
@@ -1087,9 +1115,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             connectLiveWebSocket(fallbackModelRef.current, selectedVoiceRef.current, false);
             return;
           }
-          if (setupCompleteRef.current && resumeHandleRef.current && code !== 1000) {
+          if (setupCompleteRef.current && resumeHandleRef.current && code !== 1000 && reconnectAttemptsRef.current < 3) {
+            const attempt = reconnectAttemptsRef.current++;
             isSilentReconnectRef.current = true;
-            connectLiveWebSocket(activeModelRef.current, selectedVoiceRef.current, true);
+            if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = setTimeout(() => {
+              if (!intentionalCloseRef.current) {
+                connectLiveWebSocket(activeModelRef.current, selectedVoiceRef.current, true);
+              }
+            }, Math.min(4000, 400 * Math.pow(2, attempt)));
             return;
           }
           if (code !== 1000) {
@@ -1165,9 +1199,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           return;
         }
 
-        if (setupCompleteRef.current && resumeHandleRef.current && ev.code !== 1000) {
+        if (setupCompleteRef.current && resumeHandleRef.current && ev.code !== 1000 && ev.code !== 4001 && reconnectAttemptsRef.current < 3) {
+          const attempt = reconnectAttemptsRef.current++;
           isSilentReconnectRef.current = true;
-          connectLiveWebSocket(activeModelRef.current, selectedVoiceRef.current, true);
+          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = setTimeout(() => {
+            if (!intentionalCloseRef.current) {
+              connectLiveWebSocket(activeModelRef.current, selectedVoiceRef.current, true);
+            }
+          }, Math.min(4000, 400 * Math.pow(2, attempt)));
           return;
         }
 

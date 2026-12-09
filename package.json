@@ -9,21 +9,29 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit --skipLibCheck",
+    "test": "tsx --test tests/*.test.ts",
+    "test:e2e": "tsx tests/browser/e2e.playwright.ts",
+    "test:e2e:install": "playwright install chromium"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/d3": "^7.4.3",
+    "@types/dompurify": "^3.0.5",
     "@types/leaflet": "^1.9.22",
     "@types/ws": "^8.18.2",
     "@vis.gl/react-google-maps": "^1.10.2",
     "@vitejs/plugin-react": "^6.1.1",
     "d3": "^7.9.2",
+    "dompurify": "^3.5.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^13.2.0",
     "firebase-admin": "^14.5.0",
+    "helmet": "^8.3.0",
+    "hpp": "^0.2.3",
     "http-proxy-middleware": "^4.2.1",
     "leaflet": "^1.9.4",
     "localforage": "^1.10.0",
@@ -36,7 +44,8 @@
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
     "vite": "^8.3.0",
-    "ws": "^8.22.2"
+    "ws": "^8.22.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -48,6 +57,7 @@
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
     "eslint": "^10.15.0",
+    "playwright": "^1.65.2",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

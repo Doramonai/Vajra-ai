@@ -106,6 +106,9 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
   // Self-Healing Auto-Fix Trigger State
   const [isSelfHealingActive, setIsSelfHealingActive] = useState(false);
   const [healingLog, setHealingLog] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const healingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
   const t = UI_STRINGS[language];
 
@@ -140,14 +143,12 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-id': userId || 'anonymous',
         },
         body: JSON.stringify({
           instruction: textToRun,
           language,
           mode: agentMode,
           searchEnabled,
-          userId: userId || 'anonymous',
         }),
         signal: controller.signal,
       });
@@ -179,11 +180,15 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
 
   // Run initial preset on first render if no result
   useEffect(() => {
+    isMountedRef.current = true;
     if (!result) {
       handleExecuteDecomposition(COMPLEX_PRESETS[0].instruction);
     }
     return () => {
+      isMountedRef.current = false;
       abortControllerRef.current?.abort();
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (healingTimerRef.current) clearTimeout(healingTimerRef.current);
     };
   }, [language]);
 
@@ -197,7 +202,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     if (!result?.finalFulfillment) return;
     navigator.clipboard.writeText(result.finalFulfillment);
     setCopiedFulfillment(true);
-    setTimeout(() => setCopiedFulfillment(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setCopiedFulfillment(false);
+    }, 2000);
   };
 
   const handleDownloadMarkdown = () => {
@@ -231,6 +239,14 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
       const trimmedCtx = typeof errorCtx === 'string' ? errorCtx.trim() : '';
       if (!trimmedCtx) {
         const scanRes = await fetch('/api/diagnostics/scan');
+        if (scanRes.status === 401 || scanRes.status === 403) {
+          setHealingLog(
+            language === 'hi'
+              ? '🔒 सिस्टम डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए उपलब्ध है।'
+              : '🔒 System diagnostics require an authorized admin account.'
+          );
+          return;
+        }
         const scanData = scanRes.ok ? await scanRes.json() : null;
         if (scanData && (!scanData.issues || scanData.issues.length === 0)) {
           setHealingLog(
@@ -250,6 +266,17 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
           component: 'DAG Reasoner Core',
         }),
       });
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        setHealingLog(
+          res.status === 401 || res.status === 403
+            ? (language === 'hi'
+                ? '🔒 ऑटो-हीलिंग विश्लेषण केवल एडमिन खाते के लिए सुरक्षित है।'
+                : '🔒 Auto-healing analysis is restricted to authorized administrators.')
+            : `⚠️ Diagnostics notice: ${errPayload?.error || `HTTP ${res.status}`}`
+        );
+        return;
+      }
       const data = await res.json();
       if (data.noActionNeeded) {
         setHealingLog(
@@ -265,7 +292,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     } catch (err: any) {
       setHealingLog(`⚠️ Diagnostics check failed: ${err?.message || 'network error'}`);
     } finally {
-      setTimeout(() => setIsSelfHealingActive(false), 4500);
+      if (healingTimerRef.current) clearTimeout(healingTimerRef.current);
+      healingTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setIsSelfHealingActive(false);
+      }, 4500);
     }
   };
 

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Brain,
   Search,
@@ -55,6 +55,8 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const quickTopics = [
     'Chroma Vector DB',
@@ -106,10 +108,26 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       handleSearchMemory('');
+    } else {
+      searchAbortRef.current?.abort();
     }
+    return () => {
+      searchAbortRef.current?.abort();
+    };
   }, [isOpen]);
 
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+      if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
+    };
+  }, []);
+
   const handleSearchMemory = async (topic: string) => {
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
+
     setIsSearching(true);
     setSearchError(null);
     setSearchTopic(topic);
@@ -123,9 +141,11 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
           ...fbHeaders,
         },
         body: JSON.stringify({ topic }),
+        signal: ctrl.signal,
       });
 
       const data = await res.json();
+      if (ctrl.signal.aborted) return;
       if (data.ok) {
         setSummary(data.summary || '');
         setResults(Array.isArray(data.items) ? data.items : []);
@@ -133,10 +153,13 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
         setSearchError(data.error || 'Chroma Vector DB search failed');
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       setSearchError(err?.message || 'Memory search connection error');
       console.warn('Memory search error:', err);
     } finally {
-      setIsSearching(false);
+      if (searchAbortRef.current === ctrl) {
+        setIsSearching(false);
+      }
     }
   };
 
@@ -158,7 +181,8 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
     const out = await downloadFromApi(endpoint, fallbackName);
     setIsDownloading(false);
     setDownloadMsg(out.ok ? `✅ ${out.filename} डाउनलोड पूर्ण` : `⚠️ ${out.error || 'डाउनलोड विफल'}`);
-    setTimeout(() => setDownloadMsg(null), 4500);
+    if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
+    downloadTimerRef.current = setTimeout(() => setDownloadMsg(null), 4500);
   };
 
   if (!isOpen) return null;

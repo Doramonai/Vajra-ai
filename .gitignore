@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+.chroma-vector-store.json
+.chroma-vector-store*.json
+.chroma-vector-store*.bak*
+*.bak
+*.bak.json
+.user-provider-settings.json*
+*.db
+*.sqlite*
+test-results/

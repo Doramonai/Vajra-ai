@@ -135,7 +135,10 @@ export function readWorkspaceSession(now: number = Date.now()): WorkspaceOAuthSe
           // Enforce strict upper bound so stored TTL never exceeds 50 minutes
           const maxAllowedExpiry = now + WORKSPACE_TOKEN_TTL_MS;
           const effectiveExpiry = Math.min(parsed.expiresAt, maxAllowedExpiry);
-          if (effectiveExpiry > now) {
+          const activeFirebaseUid = auth.currentUser?.uid || null;
+          const uidMatchesActiveUser =
+            !activeFirebaseUid || !parsed.uid || parsed.uid === activeFirebaseUid;
+          if (effectiveExpiry > now && uidMatchesActiveUser) {
             const validSession: WorkspaceOAuthSession = {
               token: parsed.token,
               expiresAt: effectiveExpiry,
@@ -148,7 +151,7 @@ export function readWorkspaceSession(now: number = Date.now()): WorkspaceOAuthSe
             return validSession;
           }
         }
-        // Expired or malformed entry — purge immediately
+        // Expired, cross-user mismatched, or malformed entry — purge immediately
         removeStoredWorkspaceSession();
         cachedSession = null;
         cachedAccessToken = null;
@@ -161,7 +164,9 @@ export function readWorkspaceSession(now: number = Date.now()): WorkspaceOAuthSe
   }
 
   // Fallback for non-window environments or memory-hydrated tests
-  if (cachedSession && cachedSession.token && cachedSession.expiresAt > now) {
+  const activeFirebaseUid = auth.currentUser?.uid || null;
+  const cachedUidValid = !activeFirebaseUid || !cachedSession?.uid || cachedSession.uid === activeFirebaseUid;
+  if (cachedSession && cachedSession.token && cachedSession.expiresAt > now && cachedUidValid) {
     return cachedSession;
   }
   cachedSession = null;
@@ -286,12 +291,23 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
       return { user: result.user, accessToken: session.token };
     } catch (error: any) {
       console.error('Google Workspace Sign-in error:', error);
-      const msg = String(error?.message || error?.code || '');
-      if (msg.includes('popup-blocked')) {
-        throw new Error('ब्राउज़र ने साइन-इन पॉपअप ब्लॉक कर दिया है। कृपया पॉपअप की अनुमति दें और पुनः प्रयास करें।');
+      const code = String(error?.code || '');
+      const msg = String(error?.message || code || '');
+      const lower = `${code} ${msg}`.toLowerCase();
+      if (lower.includes('popup-blocked')) {
+        throw new Error('ब्राउज़र ने Google Workspace साइन-इन पॉपअप ब्लॉक कर दिया है। कृपया पॉपअप की अनुमति दें और पुनः प्रयास करें।');
       }
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+      if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
         throw new Error('साइन-इन प्रक्रिया रद्द कर दी गई। जारी रखने के लिए कृपया पुनः साइन इन करें।');
+      }
+      if (lower.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location?.hostname : '';
+        throw new Error(`यह डोमेन (${host}) Firebase Authorized Domains में सूचीबद्ध नहीं है। कृपया एडमिन से डोमेन जोड़ने को कहें।`);
+      }
+      if (lower.includes('access_denied') || lower.includes('admin_policy_enforced')) {
+        throw new Error(
+          'Google Workspace अनुमति अस्वीकृत हुई (OAuth Testing / Admin Policy)। मुख्य ऐप AI चैट आपके Gmail से सामान्य रूप से चलता रहेगा; Workspace APIs के लिए इस Gmail को Google Cloud OAuth Test Users में जोड़ना आवश्यक है।'
+        );
       }
       throw error;
     } finally {

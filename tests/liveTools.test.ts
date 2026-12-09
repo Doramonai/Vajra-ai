@@ -201,3 +201,27 @@ test('sanitizePhoneTarget and buildPhoneQuickActionSpec handle call, whatsapp, s
   assert.equal(chatRes.phoneQuickAction?.url, 'https://wa.me/919876543210?text=Hi');
 });
 
+test('calculate_math evaluates safe arithmetic via AST parser and blocks arbitrary JS injection', async () => {
+  const pct = await executeChatToolCall('calculate_math', { expression: '15% of 2000' });
+  assert.equal(pct.status, 'success');
+  assert.equal(pct.numericResult, 300);
+
+  const fnExpr = await executeChatToolCall('calculate_math', { expression: 'sqrt(144) + pow(2, 5) * (10 - 7)' });
+  assert.equal(fnExpr.status, 'success');
+  assert.equal(fnExpr.numericResult, 108);
+
+  const rightAssoc = await executeChatToolCall('calculate_math', { expression: '2 ** 3 ** 2' });
+  assert.equal(rightAssoc.status, 'success');
+  assert.equal(rightAssoc.numericResult, 512);
+
+  for (const malicious of [
+    'process.exit(1)',
+    'globalThis.fetch',
+    '(new Function("return 42"))()',
+    'constructor.constructor("return this")()',
+  ]) {
+    const blocked = await executeChatToolCall('calculate_math', { expression: malicious });
+    assert.equal(blocked.status, 'error', `Must reject injection payload: ${malicious}`);
+  }
+});
+

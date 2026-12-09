@@ -160,9 +160,14 @@ export function isSafePublicHttpUrl(rawUrl: string): { safe: boolean; url?: URL;
   return { safe: true, url: parsed };
 }
 
+export interface AssertSafePublicUrlOptions {
+  dnsLookupFn?: (hostname: string) => Promise<Array<{ address: string }>>;
+  allowDnsFailureForOfflineTest?: boolean;
+}
+
 export async function assertSafePublicUrl(
   rawUrl: string,
-  options: { dnsLookupFn?: (hostname: string) => Promise<Array<{ address: string }>> } = {}
+  options: AssertSafePublicUrlOptions = {}
 ): Promise<{ safe: boolean; url?: URL; reason?: string }> {
   const initialCheck = isSafePublicHttpUrl(rawUrl);
   if (!initialCheck.safe || !initialCheck.url) {
@@ -174,32 +179,217 @@ export async function assertSafePublicUrl(
     const lookupFn =
       options.dnsLookupFn ||
       (dns && typeof dns.lookup === 'function' ? (h: string) => dns.lookup(h, { all: true }) : null);
-    if (lookupFn) {
-      try {
-        const resolved = await Promise.race([
-          lookupFn(host),
-          new Promise<Array<{ address: string }>>((_, reject) =>
-            setTimeout(() => reject(new Error('DNS lookup timeout')), 2500)
-          ),
-        ]);
-        if (Array.isArray(resolved)) {
-          for (const entry of resolved) {
-            const addr = typeof entry === 'string' ? entry : entry?.address;
-            if (addr && isPrivateOrDisallowedIp(addr)) {
-              return {
-                safe: false,
-                reason: `Blocked host "${host}" resolving to private or internal IP (${addr}).`,
-              };
-            }
-          }
-        }
-      } catch {
-        // Allow genuine fetch/mock network handling if DNS isn't reachable in offline test environments
+    if (!lookupFn) {
+      if (options.allowDnsFailureForOfflineTest === true) {
+        return initialCheck;
       }
+      return {
+        safe: false,
+        reason: 'DNS resolution failed or timed out.',
+      };
+    }
+
+    try {
+      const resolved = await Promise.race([
+        lookupFn(host),
+        new Promise<Array<{ address: string }>>((_, reject) =>
+          setTimeout(() => reject(new Error('DNS lookup timeout')), 2500)
+        ),
+      ]);
+      if (!Array.isArray(resolved) || resolved.length === 0) {
+        if (options.allowDnsFailureForOfflineTest === true) {
+          return initialCheck;
+        }
+        return {
+          safe: false,
+          reason: 'DNS resolution failed or timed out.',
+        };
+      }
+      for (const entry of resolved) {
+        const addr = typeof entry === 'string' ? entry : entry?.address;
+        if (addr && isPrivateOrDisallowedIp(addr)) {
+          return {
+            safe: false,
+            reason: `Blocked host "${host}" resolving to private or internal IP (${addr}).`,
+          };
+        }
+      }
+    } catch {
+      if (options.allowDnsFailureForOfflineTest === true) {
+        return initialCheck;
+      }
+      return {
+        safe: false,
+        reason: 'DNS resolution failed or timed out.',
+      };
     }
   }
 
   return initialCheck;
+}
+
+export interface SafeFetchPublicUrlOptions extends AssertSafePublicUrlOptions {
+  maxRedirects?: number;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  fetchImpl?: typeof fetch;
+}
+
+const DEFAULT_SAFE_FETCH_TIMEOUT_MS = 12000;
+const DEFAULT_SAFE_FETCH_MAX_REDIRECTS = 3;
+const DEFAULT_SAFE_FETCH_MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
+  const valid = signals.filter((s): s is AbortSignal => Boolean(s));
+  if (valid.length === 0) return undefined;
+  if (valid.length === 1) return valid[0];
+  if (typeof (AbortSignal as any).any === 'function') {
+    return (AbortSignal as any).any(valid);
+  }
+  const ac = new AbortController();
+  for (const sig of valid) {
+    if (sig.aborted) {
+      ac.abort(sig.reason);
+      return ac.signal;
+    }
+    sig.addEventListener('abort', () => ac.abort(sig.reason), { once: true });
+  }
+  return ac.signal;
+}
+
+function wrapResponseWithByteCap(res: Response, maxBytes: number, finalUrl: string): Response {
+  const contentLengthHeader = res.headers?.get?.('content-length');
+  if (contentLengthHeader) {
+    const declaredLen = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      res.body?.cancel?.().catch(() => {});
+      throw new Error(`Response body exceeds maximum allowed size of ${maxBytes} bytes.`);
+    }
+  }
+
+  const nullBodyStatus = res.status === 204 || res.status === 205 || res.status === 304;
+  if (!res.body || nullBodyStatus || typeof ReadableStream === 'undefined') {
+    return res;
+  }
+
+  const reader = res.body.getReader();
+  let totalBytes = 0;
+
+  const cappedStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => {});
+            controller.error(new Error(`Response body exceeds maximum allowed size of ${maxBytes} bytes.`));
+            return;
+          }
+          controller.enqueue(value);
+        }
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason).catch(() => {});
+    },
+  });
+
+  const wrapped = new Response(cappedStream, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+  try {
+    Object.defineProperty(wrapped, 'url', {
+      get: () => finalUrl,
+      configurable: true,
+    });
+  } catch {
+    // ignore if non-configurable
+  }
+  return wrapped;
+}
+
+export async function safeFetchPublicUrl(
+  rawUrl: string,
+  fetchInit: RequestInit = {},
+  options: SafeFetchPublicUrlOptions = {}
+): Promise<Response> {
+  const maxRedirects = Math.max(0, Math.min(5, options.maxRedirects ?? DEFAULT_SAFE_FETCH_MAX_REDIRECTS));
+  const timeoutMs = Math.max(250, options.timeoutMs ?? DEFAULT_SAFE_FETCH_TIMEOUT_MS);
+  const maxResponseBytes = Math.max(1024, options.maxResponseBytes ?? DEFAULT_SAFE_FETCH_MAX_BYTES);
+  const fetchFn = options.fetchImpl || globalThis.fetch;
+
+  if (typeof fetchFn !== 'function') {
+    throw new Error('Fetch implementation is unavailable.');
+  }
+
+  let currentUrl = String(rawUrl || '').trim();
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const combinedSignal = combineSignals([fetchInit.signal ?? undefined, timeoutSignal]);
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const check = await assertSafePublicUrl(currentUrl, {
+      dnsLookupFn: options.dnsLookupFn,
+      allowDnsFailureForOfflineTest: options.allowDnsFailureForOfflineTest,
+    });
+    if (!check.safe || !check.url) {
+      throw new Error(check.reason || 'Blocked unsafe external URL.');
+    }
+
+    // Revalidate DNS immediately before fetch connection to defeat DNS rebinding attacks
+    // (Fail-closed alternative for runtimes where socket connection-pinning is unavailable)
+    const revalidationCheck = await assertSafePublicUrl(check.url.toString(), {
+      dnsLookupFn: options.dnsLookupFn,
+      allowDnsFailureForOfflineTest: options.allowDnsFailureForOfflineTest,
+    });
+    if (!revalidationCheck.safe || !revalidationCheck.url) {
+      throw new Error(revalidationCheck.reason || 'Blocked potential DNS rebinding attack: target IP changed to private or disallowed address.');
+    }
+
+    const res = await fetchFn(revalidationCheck.url.toString(), {
+      ...fetchInit,
+      redirect: 'manual',
+      signal: combinedSignal,
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
+      const location = res.headers?.get?.('location');
+      if (!location) {
+        throw new Error(`Redirect (${res.status}) missing Location header.`);
+      }
+      if (hop >= maxRedirects) {
+        throw new Error(`Exceeded maximum redirect hops (${maxRedirects}).`);
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, revalidationCheck.url);
+      } catch {
+        throw new Error('Blocked invalid redirect Location URL.');
+      }
+      const redirectCheck = await assertSafePublicUrl(nextUrl.toString(), {
+        dnsLookupFn: options.dnsLookupFn,
+        allowDnsFailureForOfflineTest: options.allowDnsFailureForOfflineTest,
+      });
+      if (!redirectCheck.safe || !redirectCheck.url) {
+        throw new Error(redirectCheck.reason || `Blocked unsafe redirect target "${nextUrl.toString()}".`);
+      }
+      currentUrl = redirectCheck.url.toString();
+      continue;
+    }
+
+    return wrapResponseWithByteCap(res, maxResponseBytes, revalidationCheck.url.toString());
+  }
+
+  throw new Error(`Exceeded maximum redirect hops (${maxRedirects}).`);
 }
 
 const INVISIBLE_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
@@ -405,10 +595,47 @@ const DEFAULT_ALLOWED_ORIGIN_PATTERNS: RegExp[] = [
   /^https:\/\/(?:[a-z0-9-]+\.)*cloud\.google\.com$/i,
 ];
 
-export function isAllowedCorsOrigin(origin?: string | null, extraAllowedCsv?: string): boolean {
+export function extractRequestHost(
+  headers?: Record<string, string | string[] | undefined> | null
+): string {
+  if (!headers || typeof headers !== 'object') return '';
+  const raw = headers['x-forwarded-host'] ?? headers['host'];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof val !== 'string') return '';
+  return val.split(',')[0].trim().toLowerCase();
+}
+
+export function isAllowedCorsOrigin(
+  origin?: string | null,
+  extraAllowedCsv?: string,
+  requestHost?: string | null
+): boolean {
   if (!origin) return true; // same-origin / non-browser clients
   const trimmed = String(origin).trim();
   if (!trimmed || trimmed === 'null') return false;
+
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+    return false;
+  }
+
+  const normalizedRequestHost =
+    typeof requestHost === 'string' ? requestHost.split(',')[0].trim().toLowerCase() : '';
+  if (normalizedRequestHost) {
+    const hostWithoutPort = normalizedRequestHost.replace(/:(?:80|443)$/, '');
+    if (
+      parsedOrigin.host.toLowerCase() === normalizedRequestHost ||
+      parsedOrigin.host.toLowerCase() === hostWithoutPort ||
+      parsedOrigin.hostname.toLowerCase() === hostWithoutPort
+    ) {
+      return true;
+    }
+  }
 
   const envOrigins = String(
     extraAllowedCsv !== undefined
@@ -421,6 +648,106 @@ export function isAllowedCorsOrigin(origin?: string | null, extraAllowedCsv?: st
 
   if (envOrigins.includes(trimmed)) return true;
   return DEFAULT_ALLOWED_ORIGIN_PATTERNS.some((rx) => rx.test(trimmed));
+}
+
+export function isAllowedCorsOriginForRequest(
+  origin?: string | null,
+  headers?: Record<string, string | string[] | undefined> | null,
+  extraAllowedCsv?: string
+): boolean {
+  if (isAllowedCorsOrigin(origin, extraAllowedCsv, extractRequestHost(headers))) {
+    return true;
+  }
+  if (headers && headers['host'] && headers['x-forwarded-host']) {
+    const rawHost = headers['host'];
+    const hostVal = (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.split(',')[0].trim().toLowerCase();
+    if (hostVal && isAllowedCorsOrigin(origin, extraAllowedCsv, hostVal)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const DANGEROUS_OUTBOUND_SCHEME_RE = /^(?:javascript|vbscript):|^data:(?:text\/html|text\/javascript|application\/xhtml\+xml)/i;
+
+function isDangerousOutboundUri(rawUri: string): boolean {
+  const normalized = String(rawUri || '')
+    .replace(/[\u0000-\u0020\u200B-\u200F\uFEFF]+/g, '')
+    .trim();
+  if (!normalized) return false;
+  if (/^data:image\//i.test(normalized)) return false;
+  return DANGEROUS_OUTBOUND_SCHEME_RE.test(normalized);
+}
+
+export function sanitizeAiOutboundLinks(markdownText: string): string {
+  if (!markdownText || typeof markdownText !== 'string') return '';
+
+  // Preserve inline data:image/... payloads untouched
+  const preservedImages: string[] = [];
+  let text = markdownText.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, (match) => {
+    const token = `__OUTBOUND_DATA_IMG_${preservedImages.length}__`;
+    preservedImages.push(match);
+    return token;
+  });
+
+  // Preserve fenced code blocks so legitimate code tutorials are not corrupted
+  const preservedCodeBlocks: string[] = [];
+  text = text.replace(/```[\s\S]*?```/g, (block) => {
+    const token = `__OUTBOUND_CODE_BLOCK_${preservedCodeBlocks.length}__`;
+    preservedCodeBlocks.push(block);
+    return token;
+  });
+
+  // 1. Strip dangerous Markdown images ![alt](dangerous_uri)
+  text = text.replace(/!\[([^\]]*)\]\(([^)\r\n]+)\)/g, (full, alt: string, rawTarget: string) => {
+    const urlPart = rawTarget
+      .trim()
+      .replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, '')
+      .replace(/^<|>$/g, '');
+    if (isDangerousOutboundUri(urlPart)) {
+      return alt ? `[Blocked unsafe image: ${alt}]` : '[Blocked unsafe image]';
+    }
+    return full;
+  });
+
+  // 2. Strip dangerous Markdown links [label](dangerous_uri)
+  text = text.replace(/\[([^\]]+)\]\(([^)\r\n]+)\)/g, (full, label: string, rawTarget: string) => {
+    const urlPart = rawTarget
+      .trim()
+      .replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, '')
+      .replace(/^<|>$/g, '');
+    if (isDangerousOutboundUri(urlPart)) {
+      return label;
+    }
+    return full;
+  });
+
+  // 3. Strip dangerous HTML href/src/action/formaction attributes
+  text = text.replace(
+    /\b(href|src|action|formaction|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (full, attr: string, dq?: string, sq?: string, bare?: string) => {
+      const val = dq ?? sq ?? bare ?? '';
+      if (isDangerousOutboundUri(val)) {
+        return `${attr}="#blocked"`;
+      }
+      return full;
+    }
+  );
+
+  // 4. Strip any remaining bare javascript:, vbscript:, or data:text/html URIs in prose
+  text = text.replace(
+    /\b(?:javascript|vbscript):[^\s<>()"'\]]*|\bdata:(?:text\/html|text\/javascript|application\/xhtml\+xml)[^\s<>()"'\]]*/gi,
+    '[blocked-unsafe-link]'
+  );
+
+  for (let i = 0; i < preservedCodeBlocks.length; i++) {
+    text = text.replace(`__OUTBOUND_CODE_BLOCK_${i}__`, preservedCodeBlocks[i]);
+  }
+  for (let i = 0; i < preservedImages.length; i++) {
+    text = text.replace(`__OUTBOUND_DATA_IMG_${i}__`, preservedImages[i]);
+  }
+
+  return text;
 }
 
 export function sanitizeErrorMessage(err: unknown, fallback = 'Internal server error'): string {

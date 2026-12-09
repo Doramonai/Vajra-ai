@@ -17,6 +17,7 @@ import 'prismjs/components/prism-java';
 import { Copy, Check, Terminal, Code2 } from 'lucide-react';
 import { markdownProfiler } from '../utils/markdownProfiler';
 import { sanitizeCodeHighlightHtml } from '../utils/htmlSanitize';
+import { sanitizeAiOutboundLinks } from '../lib/securityShield';
 
 interface FormattedMessageProps {
   content: string;
@@ -490,7 +491,8 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({ c
   const renderStartTimeRef = useRef(performance.now());
   renderStartTimeRef.current = performance.now();
 
-  const chunks = useMemo(() => parseMessageChunks(content), [content]);
+  const sanitizedContent = useMemo(() => sanitizeAiOutboundLinks(content), [content]);
+  const chunks = useMemo(() => parseMessageChunks(sanitizedContent), [sanitizedContent]);
 
   useEffect(() => {
     const renderDuration = performance.now() - renderStartTimeRef.current;

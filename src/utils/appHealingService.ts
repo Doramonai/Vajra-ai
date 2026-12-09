@@ -4,6 +4,7 @@
  */
 
 import { getDeviceBatteryStatus } from '../lib/androidBridge';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 
 export interface AppHealingResult {
   timestamp: string;
@@ -88,9 +89,13 @@ export async function executeFullAppHealing(): Promise<AppHealingResult> {
   let realIssuesCount = 0;
 
   try {
+    const authHeaders = await getFirebaseAuthHeaders();
     const res = await fetch('/api/self-healing/execute-app-heal', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ trigger: 'real_diagnostics_recovery', timestamp: Date.now() }),
     });
 
@@ -114,7 +119,9 @@ export async function executeFullAppHealing(): Promise<AppHealingResult> {
       });
     }
 
-    const scanRes = await fetch('/api/diagnostics/scan');
+    const scanRes = await fetch('/api/diagnostics/scan', {
+      headers: authHeaders,
+    });
     if (scanRes.ok) {
       const scanData = await scanRes.json();
       if (typeof scanData.healthScore === 'number') {

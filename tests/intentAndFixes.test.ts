@@ -479,13 +479,14 @@ test('registerSessionFile + recall_session_memory tool preserve uploaded documen
   const convId = `test-conv-55-turns-${Date.now()}`;
   await registerSessionFile({
     conversationId: convId,
+    userId: 'test-user',
     fileName: 'project_budget_q4.pdf',
     mimeType: 'application/pdf',
     summary: 'Q4 budget total is Rs 18,45,000 with cloud infrastructure cap Rs 4,20,000.',
     fullText: 'Quarterly Budget Report Q4 2026. Total allocation: Rs 18,45,000. Cloud infrastructure allocation: Rs 4,20,000. Marketing: Rs 3,10,000. Secret audit token: DELTA-9942.',
   });
 
-  const activeFiles = getSessionFiles(convId);
+  const activeFiles = getSessionFiles(convId, 'test-user');
   assert.equal(activeFiles.length, 1);
   assert.equal(activeFiles[0].fileName, 'project_budget_q4.pdf');
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { RobotAvatar } from './RobotAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UserProfileMenu } from './UserProfileMenu';
@@ -13,10 +13,6 @@ import {
   ShieldCheck,
   Sparkles,
   Cpu,
-  Lock,
-  UserCheck,
-  X,
-  Palette,
   Settings,
   CheckSquare,
   FileSpreadsheet,
@@ -69,10 +65,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onOpenAuthModal,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
-  const [showSignInModal, setShowSignInModal] = useState(false);
-  const [userName, setUserName] = useState(() => localStorage.getItem('tatva_ai_user_name') || '');
-  const [userEmail, setUserEmail] = useState(() => localStorage.getItem('tatva_ai_user_email') || '');
-  const [signedIn, setSignedIn] = useState(() => !!localStorage.getItem('tatva_ai_user_email'));
 
   // Dynamic theme accent styling
   const accentClasses = {
@@ -105,17 +97,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
       borderGlow: 'hover:border-emerald-500/40 hover:shadow-emerald-500/10',
     },
   }[themeAccent];
-
-  const handleSaveProfile = () => {
-    if (userEmail.trim()) {
-      localStorage.setItem('tatva_ai_user_email', userEmail.trim());
-      if (userName.trim()) {
-        localStorage.setItem('tatva_ai_user_name', userName.trim());
-      }
-      setSignedIn(true);
-    }
-    setShowSignInModal(false);
-  };
 
   return (
     <div className="min-h-screen bg-[#08090C] text-slate-100 flex flex-col relative overflow-hidden font-sans">
@@ -438,66 +419,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
           {brand.fullName} ({brand.englishName}) • A thoughtful personal AI companion for everyday work
         </footer>
       </main>
-
-      {/* Sign In Dialog */}
-      {showSignInModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="relative w-full max-w-sm bg-[#111318] border border-[#262935] rounded-3xl p-6 shadow-2xl text-slate-100">
-            <button
-              onClick={() => setShowSignInModal(false)}
-              className="absolute top-4 right-4 p-1 rounded-full bg-slate-800 text-slate-400 hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
-            <div className="text-center mb-4">
-              <RobotAvatar size="sm" accent={themeAccent} className="mx-auto mb-2" />
-              <h3 className="text-lg font-bold font-display">{brand.fullName} में साइन इन करें</h3>
-              <p className="text-xs text-slate-400 mt-1">अपने चैट इतिहास और प्राथमिकताओं को सहेजें</p>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                  आपका नाम
-                </label>
-                <input
-                  type="text"
-                  value={userName}
-                  onChange={(e) => setUserName(e.target.value)}
-                  placeholder="अपना नाम दर्ज करें"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#08090C] border border-[#262935] text-xs text-slate-200 focus:outline-none focus:border-violet-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                  ईमेल पता
-                </label>
-                <input
-                  type="email"
-                  value={userEmail}
-                  onChange={(e) => setUserEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#08090C] border border-[#262935] text-xs text-slate-200 focus:outline-none focus:border-violet-500"
-                />
-              </div>
-
-              <button
-                onClick={handleSaveProfile}
-                className={`w-full py-2.5 rounded-xl text-xs font-bold text-white shadow-md ${accentClasses.btn}`}
-              >
-                सहेजें व जारी रखें (Save & Continue)
-              </button>
-
-              <div className="pt-2 text-center text-[11px] text-slate-500 flex items-center justify-center gap-1">
-                <Lock className="w-3 h-3 text-emerald-400" />
-                <span>स्थानीय सुरक्षित व एन्क्रिप्टेड स्टोरेज</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

@@ -198,7 +198,16 @@ export const NVIDIA_RERANK_MODELS = [
   },
 ] as const;
 
-export function resolveNvidiaApiKey(): string {
+export function resolveNvidiaApiKey(customKey?: unknown): string {
+  if (customKey !== undefined) {
+    if (typeof customKey === 'string') {
+      const cleaned = customKey.trim();
+      if (cleaned && cleaned.length > 5 && cleaned !== 'undefined' && cleaned !== 'null' && !cleaned.includes('your_nvidia_api_key')) {
+        return cleaned;
+      }
+    }
+    return '';
+  }
   const key = (process.env.NVIDIA_API_KEY || '').trim();
   if (!key || key === 'undefined' || key === 'null' || key.includes('your_nvidia_api_key')) {
     return '';

@@ -61,7 +61,7 @@ export async function listCourses(token: string): Promise<ClassroomCourse[]> {
 }
 
 export async function listCoursework(token: string, courseId: string): Promise<CourseWork[]> {
-  const url = `https://classroom.googleapis.com/v1/courses/${courseId}/courseWork`;
+  const url = `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -72,7 +72,7 @@ export async function listCoursework(token: string, courseId: string): Promise<C
 }
 
 export async function listAnnouncements(token: string, courseId: string): Promise<Announcement[]> {
-  const url = `https://classroom.googleapis.com/v1/courses/${courseId}/announcements`;
+  const url = `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });

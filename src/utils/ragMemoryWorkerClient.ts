@@ -8,6 +8,8 @@
  * Manages the background Web Worker thread for Chroma Vector DB RAG memory injection.
  */
 
+import { getFirebaseAuthHeaders } from '../lib/firebase';
+
 class RagMemoryWorkerManager {
   private worker: Worker | null = null;
   private isSupported = typeof window !== 'undefined' && 'Worker' in window;
@@ -26,14 +28,22 @@ class RagMemoryWorkerManager {
     }
   }
 
-  async fetchMemoryContext(userId: string, prompt: string): Promise<string> {
+  async fetchMemoryContext(_userId: string, prompt: string, sessionId?: string): Promise<string> {
+    const authHeaders = await getFirebaseAuthHeaders().catch(() => ({} as Record<string, string>));
+    if (!authHeaders.Authorization) {
+      return '';
+    }
+
     if (!this.worker || !this.isSupported) {
       // Fallback direct async fetch if Worker unavailable
       try {
         const res = await fetch('/api/rag/memory', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId, prompt }),
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          body: JSON.stringify({ prompt, ...(sessionId ? { sessionId } : {}) }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -62,7 +72,7 @@ class RagMemoryWorkerManager {
       this.worker!.addEventListener('message', handleMessage);
       this.worker!.postMessage({
         type: 'FETCH_RAG_MEMORY',
-        payload: { userId, prompt },
+        payload: { prompt, sessionId, authHeaders },
       });
     });
   }

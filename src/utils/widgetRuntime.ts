@@ -800,12 +800,39 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
     }, { passive: false });
   }
 
+  var trackedObservers = [];
+  var trackedRenderers = [];
+  function trackObserver(ro) {
+    if (ro && trackedObservers.indexOf(ro) === -1) trackedObservers.push(ro);
+  }
+  function trackRenderer(renderer) {
+    if (renderer && trackedRenderers.indexOf(renderer) === -1) trackedRenderers.push(renderer);
+  }
+  window.__tattvaCleanup3d = function() {
+    for (var i = 0; i < trackedObservers.length; i++) {
+      try { trackedObservers[i].disconnect(); } catch(e) {}
+    }
+    trackedObservers = [];
+    for (var j = 0; j < trackedRenderers.length; j++) {
+      try {
+        if (typeof trackedRenderers[j].setAnimationLoop === 'function') {
+          trackedRenderers[j].setAnimationLoop(null);
+        }
+        if (typeof trackedRenderers[j].dispose === 'function') {
+          trackedRenderers[j].dispose();
+        }
+      } catch(e) {}
+    }
+    trackedRenderers = [];
+  };
+
   function interceptRenderer() {
     if (window.THREE && window.THREE.WebGLRenderer && !window.THREE.WebGLRenderer.__hooked) {
       var origRender = window.THREE.WebGLRenderer.prototype.render;
       window.THREE.WebGLRenderer.prototype.render = function(scene, camera) {
         var selfRenderer = this;
         var domEl = this.domElement;
+        trackRenderer(selfRenderer);
         try {
           var targetDpr = window.__v3d_pixel_ratio || Math.min(window.devicePixelRatio || 1, 2);
           if (typeof selfRenderer.setPixelRatio === 'function' && selfRenderer.__v3dLastDpr !== targetDpr) {
@@ -825,6 +852,16 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
           domEl.__orbitControlsInitialized = true;
           domEl.style.touchAction = 'none';
           domEl.style.cursor = 'grab';
+
+          if (!domEl.__ctxLostHooked) {
+            domEl.__ctxLostHooked = true;
+            domEl.addEventListener('webglcontextlost', function(ev) {
+              try { ev.preventDefault(); } catch(e) {}
+              if (domEl.__autoResizeObserver) {
+                try { domEl.__autoResizeObserver.disconnect(); } catch(e) {}
+              }
+            }, false);
+          }
 
           if ((domEl.clientWidth < 10 || domEl.clientHeight < 10) && window.innerWidth > 40 && window.innerHeight > 40) {
             selfRenderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -849,6 +886,8 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
                 }
               });
               ro.observe(domEl.parentElement);
+              domEl.__autoResizeObserver = ro;
+              trackObserver(ro);
             } catch(e) {}
           }
 
@@ -891,6 +930,14 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
       clearInterval(timer);
     }
   }, 60);
+  window.addEventListener('pagehide', function() {
+    clearInterval(timer);
+    if (typeof window.__tattvaCleanup3d === 'function') window.__tattvaCleanup3d();
+  });
+  window.addEventListener('beforeunload', function() {
+    clearInterval(timer);
+    if (typeof window.__tattvaCleanup3d === 'function') window.__tattvaCleanup3d();
+  });
 })();
 </script>`
     : '';
@@ -986,6 +1033,37 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
     try { window.parent.postMessage({ type: 'WIDGET_RUNTIME_ERROR', error: reason }, '*'); } catch(err) {}
     showBanner('Module Error: ', reason, '#450a0a', '#ef4444', '#fecaca', false);
   });
+
+  // Track requestAnimationFrame loops so iframe unload cancels active animations cleanly
+  if (typeof window.requestAnimationFrame === 'function' && typeof window.cancelAnimationFrame === 'function') {
+    var trackedRafIds = new Set();
+    var origRaf = window.requestAnimationFrame.bind(window);
+    var origCancelRaf = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = function(cb) {
+      var id = origRaf(function(ts) {
+        trackedRafIds.delete(id);
+        return cb(ts);
+      });
+      trackedRafIds.add(id);
+      if (trackedRafIds.size > 60) {
+        var first = trackedRafIds.values().next().value;
+        if (first !== undefined) trackedRafIds.delete(first);
+      }
+      return id;
+    };
+    window.cancelAnimationFrame = function(id) {
+      trackedRafIds.delete(id);
+      return origCancelRaf(id);
+    };
+    var cancelAllTrackedRafs = function() {
+      trackedRafIds.forEach(function(id) {
+        try { origCancelRaf(id); } catch(err) {}
+      });
+      trackedRafIds.clear();
+    };
+    window.addEventListener('pagehide', cancelAllTrackedRafs);
+    window.addEventListener('beforeunload', cancelAllTrackedRafs);
+  }
   ${
     includeBlankWatchdog
       ? `setTimeout(function() {

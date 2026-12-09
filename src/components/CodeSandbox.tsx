@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Language, CodeSimulationResult } from '../types';
 import { UI_STRINGS } from '../data/translations';
+import { prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 import {
   Play,
   Copy,
@@ -24,34 +26,64 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language }) => {
     useState<CodeSimulationResult | null>(null);
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<'code' | 'sandbox' | 'preview'>('code');
+  const simAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      simAbortRef.current?.abort();
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const t = UI_STRINGS[language];
   const isHtml = code.trim().startsWith('<') || code.includes('<!DOCTYPE') || code.includes('<html');
+  const preparedPreviewHtml = useMemo(
+    () => (isHtml ? prepareRunnableHtmlDocument(code, { title: 'Sandbox Live Preview' }) : ''),
+    [code, isHtml]
+  );
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   const handleRunSimulation = async () => {
+    simAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    simAbortRef.current = ctrl;
     setIsRunning(true);
     setActiveTab('sandbox');
     try {
+      const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
       const response = await fetch('/api/agent/simulate-code', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...fbHeaders },
         body: JSON.stringify({ code }),
+        signal: ctrl.signal,
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || data.status === 'error') {
+        setSimulationResult({
+          output: data?.error || `Simulation failed (HTTP ${response.status})`,
+          status: 'error',
+          complexity: data?.complexity || { time: 'Unknown', space: 'Unknown' },
+          securityScore: data?.securityScore || 'Warning',
+          analysis: data?.analysis || 'Execution engine returned an error.',
+        });
+        return;
+      }
       setSimulationResult(data);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       setSimulationResult({
         output: 'Simulation failed to connect to execution engine.',
         status: 'error',
         complexity: { time: 'Unknown', space: 'Unknown' },
         securityScore: 'Warning',
-        analysis: 'Network or execution error',
+        analysis: err?.message || 'Network or execution error',
       });
     } finally {
       setIsRunning(false);
@@ -137,9 +169,9 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language }) => {
       {activeTab === 'preview' && isHtml && (
         <div className="p-2 bg-[#0d0f14] border-t border-[#262935] rounded-b-xl min-h-[250px]">
           <iframe
-            srcDoc={code}
+            srcDoc={preparedPreviewHtml || code}
             title="Sandbox Live Preview"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             className="w-full h-72 border-0 rounded"
           />
         </div>

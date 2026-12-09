@@ -62,6 +62,7 @@ export type ValidatedLiveWsMessage =
       systemInstruction?: string;
       resumeHandle?: string;
       customGeminiKey?: string;
+      authToken?: string;
       languageCodes?: string[];
       modelCoercedFrom?: string;
     }
@@ -158,6 +159,10 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
       typeof msg.customGeminiKey === 'string' && msg.customGeminiKey.trim().length > 5
         ? msg.customGeminiKey.trim()
         : undefined;
+    const authToken =
+      typeof msg.authToken === 'string' && msg.authToken.trim().length > 0
+        ? msg.authToken.trim().slice(0, 4096)
+        : undefined;
     const languageCodes = Array.isArray(msg.languageCodes)
       ? msg.languageCodes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 8)
       : undefined;
@@ -173,6 +178,7 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
         systemInstruction,
         resumeHandle,
         customGeminiKey,
+        authToken,
         languageCodes,
         modelCoercedFrom: normalizedModel.coercedFrom,
       },

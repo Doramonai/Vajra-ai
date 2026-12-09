@@ -72,8 +72,8 @@ test('recordSilentReactionFeedback persists to ChromaDB + .bak on disk and build
     assert.ok(directiveCompact.includes('STRICT PRIVACY RULE'));
 
     // Verify atomic JSON + .bak persistence on disk
-    const storePath = path.join(process.cwd(), '.chroma-vector-store.json');
-    assert.equal(fs.existsSync(storePath), true, 'Expected .chroma-vector-store.json on disk');
+    const storePath = chromaDb.getPersistPath();
+    assert.equal(fs.existsSync(storePath), true, 'Expected store file on disk');
     const rawDisk = fs.readFileSync(storePath, 'utf-8');
     assert.ok(rawDisk.includes(testUserId), 'Expected reaction feedback serialized in ChromaDB store file');
 

@@ -4,6 +4,7 @@
  */
 
 import { setInMemoryAccessToken } from './googleDocs';
+import { auth } from './firebase';
 
 export interface GoogleCalendarEvent {
   id: string;
@@ -34,7 +35,12 @@ export interface GoogleCalendarEvent {
 }
 
 const CALENDAR_BASE_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary';
-const LOCAL_CALENDAR_KEY = 'mitra_local_calendar_events_v2';
+const LOCAL_CALENDAR_KEY_PREFIX = 'mitra_local_calendar_events_v3_';
+
+function getScopedCalendarKey(): string {
+  const uid = auth.currentUser?.uid || 'guest';
+  return `${LOCAL_CALENDAR_KEY_PREFIX}${uid}`;
+}
 
 /**
  * Detects if Google Calendar API is disabled or unconfigured in the Google Cloud Project
@@ -53,12 +59,13 @@ export function isCalendarApiDisabled(err: any): boolean {
 }
 
 /**
- * Local Calendar Storage for zero-cost / offline calendar management
+ * Local Calendar Storage for zero-cost / offline calendar management (strictly per-UID)
  */
 export function getLocalCalendarEvents(): GoogleCalendarEvent[] {
   if (typeof window === 'undefined') return [];
+  const scopedKey = getScopedCalendarKey();
   try {
-    const saved = localStorage.getItem(LOCAL_CALENDAR_KEY);
+    const saved = localStorage.getItem(scopedKey);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
@@ -98,7 +105,7 @@ export function getLocalCalendarEvents(): GoogleCalendarEvent[] {
   ];
 
   try {
-    localStorage.setItem(LOCAL_CALENDAR_KEY, JSON.stringify(initialEvents));
+    localStorage.setItem(scopedKey, JSON.stringify(initialEvents));
   } catch {
     // ignore
   }
@@ -129,7 +136,7 @@ export function saveLocalCalendarEvent(event: {
   const updated = [newEvent, ...list];
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(LOCAL_CALENDAR_KEY, JSON.stringify(updated));
+      localStorage.setItem(getScopedCalendarKey(), JSON.stringify(updated));
     } catch {
       // ignore
     }
@@ -142,7 +149,7 @@ export function deleteLocalCalendarEvent(eventId: string): void {
   const updated = list.filter((e) => e.id !== eventId);
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(LOCAL_CALENDAR_KEY, JSON.stringify(updated));
+      localStorage.setItem(getScopedCalendarKey(), JSON.stringify(updated));
     } catch {
       // ignore
     }
@@ -172,7 +179,7 @@ export function updateLocalCalendarEvent(
   list[idx] = updatedEvent;
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(LOCAL_CALENDAR_KEY, JSON.stringify(list));
+      localStorage.setItem(getScopedCalendarKey(), JSON.stringify(list));
     } catch {
       // ignore
     }

@@ -96,17 +96,24 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
               {user.displayName || 'प्रमाणीकृत उपयोगकर्ता'}
             </div>
             <div className="text-[10px] text-slate-400 truncate font-mono">
-              {user.email || 'अज्ञात ईमेल'}
+              {user.email || (user.provider === 'guest' ? 'अतिथि सत्र (Guest Session)' : 'अज्ञात ईमेल')}
             </div>
             <div className="flex items-center gap-1.5 pt-1">
-              <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 font-mono">
-                <ShieldCheck className="w-2.5 h-2.5" />
-                <span>FIREBASE {user.provider.toUpperCase()}</span>
-              </span>
+              {user.provider === 'guest' ? (
+                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-500/30 flex items-center gap-1 font-mono">
+                  <Sparkles className="w-2.5 h-2.5" />
+                  <span>GUEST MODE</span>
+                </span>
+              ) : (
+                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 font-mono">
+                  <ShieldCheck className="w-2.5 h-2.5" />
+                  <span>FIREBASE {user.provider.toUpperCase()}</span>
+                </span>
+              )}
             </div>
           </div>
 
-          {/* Quick Action: Account Info */}
+          {/* Quick Action: Account Info / Switch */}
           <button
             onClick={() => {
               setIsOpen(false);
@@ -116,9 +123,9 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
           >
             <div className="flex items-center gap-2">
               <KeyRound className="w-3.5 h-3.5 text-blue-400" />
-              <span>खाता विवरण व सुरक्षा</span>
+              <span>{user.provider === 'guest' ? 'Google / ईमेल से साइन इन करें' : 'खाता बदलें व सुरक्षा'}</span>
             </div>
-            <span className="text-[10px] text-slate-500">देखें</span>
+            <span className="text-[10px] text-slate-500">{user.provider === 'guest' ? 'लॉगिन' : 'देखें'}</span>
           </button>
 
           {/* Sign Out Button */}

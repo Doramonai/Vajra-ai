@@ -122,3 +122,26 @@ test('All Workspace libs and 8 Google*Manager components share googleDocs hub wi
   assert.match(classroomLib, /from '\.\/googleDocs'/);
   assert.doesNotMatch(classroomLib, /new GoogleAuthProvider\s*\(/);
 });
+
+test('Multi-Gmail account chooser and Firebase auth error mapper work for secondary Gmail logins', async () => {
+  const firebaseSource = fs.readFileSync(path.join(ROOT, 'src/lib/firebase.ts'), 'utf8');
+  assert.match(firebaseSource, /prompt:\s*['"]select_account['"]/);
+
+  const { mapFirebaseAuthError } = await import('../src/lib/firebase.ts');
+
+  const blocked = mapFirebaseAuthError({ code: 'auth/popup-blocked', message: 'Popup blocked' });
+  assert.equal(blocked.isPopupBlocked, true);
+  assert.match(blocked.message, /Redirect/i);
+
+  const unauthorized = mapFirebaseAuthError({ code: 'auth/unauthorized-domain', message: 'Domain not authorized' });
+  assert.equal(unauthorized.isUnauthorizedDomain, true);
+  assert.match(unauthorized.message, /Authorized Domains/i);
+
+  const conflict = mapFirebaseAuthError({ code: 'auth/account-exists-with-different-credential' });
+  assert.equal(conflict.isCancelled, false);
+  assert.equal(conflict.code, 'auth/account-exists-with-different-credential');
+
+  const closed = mapFirebaseAuthError({ code: 'auth/popup-closed-by-user' });
+  assert.equal(closed.isCancelled, true);
+});
+

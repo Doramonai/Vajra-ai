@@ -128,15 +128,24 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   const [iframeKey, setIframeKey] = useState(0);
   const [deviceView, setDeviceView] = useState<'desktop' | 'mobile'>('desktop');
   const [widgetRuntimeError, setWidgetRuntimeError] = useState<string | null>(null);
+  const inlineIframeRef = useRef<HTMLIFrameElement>(null);
+  const modalIframeRef = useRef<HTMLIFrameElement>(null);
 
   // Clear runtime error when raw code changes
   useEffect(() => {
     setWidgetRuntimeError(null);
   }, [artifact.rawContent]);
 
-  // Capture runtime errors from inside sandboxed widget iframe
+  // Capture runtime errors strictly from this widget's own sandboxed iframes
   useEffect(() => {
     const handleWidgetMessage = (e: MessageEvent) => {
+      const allowedSources = [
+        inlineIframeRef.current?.contentWindow,
+        modalIframeRef.current?.contentWindow,
+      ].filter(Boolean);
+      if (allowedSources.length === 0 || !allowedSources.includes(e.source as Window)) {
+        return;
+      }
       if (e.data && e.data.type === 'WIDGET_RUNTIME_ERROR') {
         const rawErr = e.data.error;
         const msg = typeof rawErr === 'string' ? rawErr : JSON.stringify(rawErr || 'Widget runtime error');
@@ -2185,6 +2194,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 </div>
               ) : (
                 <iframe
+                  ref={isModal ? modalIframeRef : inlineIframeRef}
                   key={iframeKey}
                   srcDoc={preparedWidgetHtml || artifact.rawContent}
                   title={artifact.title}

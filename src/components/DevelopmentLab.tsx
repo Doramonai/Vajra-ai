@@ -366,6 +366,8 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const [project, setProject] = useState<DevLabProject | null>(initialProject);
   const [activeFilePath, setActiveFilePath] = useState<string>(initialProject?.files[0]?.path || '');
   const gutterRef = useRef<HTMLDivElement>(null);
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
+  const buildAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const syncSavedApps = async () => {
@@ -374,12 +376,17 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     };
     syncSavedApps();
     window.addEventListener(TATTVA_LIBRARY_UPDATED_EVENT, syncSavedApps);
-    return () => window.removeEventListener(TATTVA_LIBRARY_UPDATED_EVENT, syncSavedApps);
+    return () => {
+      window.removeEventListener(TATTVA_LIBRARY_UPDATED_EVENT, syncSavedApps);
+      buildAbortRef.current?.abort();
+    };
   }, []);
 
-  // Listen for iframe console bridge messages
+  // Listen for iframe console bridge messages strictly from our active preview iframe
   useEffect(() => {
     const handleMessage = (e: MessageEvent) => {
+      const targetWin = previewIframeRef.current?.contentWindow;
+      if (!targetWin || e.source !== targetWin) return;
       if (e.data && e.data.type === 'DEVLAB_CONSOLE') {
         const newLog: DevLabConsoleLog = {
           id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -488,9 +495,11 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     const targetToUse = overrideTarget ?? buildTarget;
     if (!finalPrompt || isBuilding) return;
 
+    buildAbortRef.current?.abort();
     setIsBuilding(true);
     setBuildError(null);
     const controller = new AbortController();
+    buildAbortRef.current = controller;
     const timer = setTimeout(() => controller.abort(), 95000);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -1512,6 +1521,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   <div className="w-16 h-1.5 rounded-full bg-[#2a3042]" />
                 </div>
                 <iframe
+                  ref={previewIframeRef}
                   key={`mobile-${previewKey}`}
                   title={project.projectTitle}
                   srcDoc={livePreviewHtml}
@@ -1525,6 +1535,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   <div className="w-12 h-1 rounded-full bg-[#2a3042]" />
                 </div>
                 <iframe
+                  ref={previewIframeRef}
                   key={`tablet-${previewKey}`}
                   title={project.projectTitle}
                   srcDoc={livePreviewHtml}
@@ -1534,6 +1545,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
               </div>
             ) : (
               <iframe
+                ref={previewIframeRef}
                 key={`desktop-${previewKey}`}
                 title={project.projectTitle}
                 srcDoc={livePreviewHtml}

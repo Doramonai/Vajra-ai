@@ -106,6 +106,8 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     return () => clearInterval(interval);
   }, [isLiveMonitoring]);
 
+  const [authRequiredNotice, setAuthRequiredNotice] = useState<string | null>(null);
+
   const fetchStatus = async (silent = false) => {
     if (!silent) setIsLoading(true);
     try {
@@ -116,6 +118,15 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         fetch('/api/health/manager', { headers: customHeaders }).catch(() => null),
         fetch('/api/diagnostics/scan', { headers: customHeaders }).catch(() => null),
       ]);
+      if (statusRes.status === 401 || statusRes.status === 403) {
+        setAuthRequiredNotice('🔒 सेल्फ-हीलिंग व सिस्टम डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए सुरक्षित है। कृपया एडमिन खाते से साइन-इन करें।');
+        setStatus(null);
+        return;
+      }
+      if (!statusRes.ok) {
+        throw new Error(`Status check returned HTTP ${statusRes.status}`);
+      }
+      setAuthRequiredNotice(null);
       const data = await statusRes.json();
       const roundtripLatency = Math.max(1, typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - t0);
       setStatus(data);
@@ -148,6 +159,10 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
 
       // Run a live file & env scan first so we never trigger simulated alerts
       const scanRes = await fetch('/api/diagnostics/scan', { headers: customHeaders });
+      if (scanRes.status === 401 || scanRes.status === 403) {
+        setAuthRequiredNotice('🔒 सिस्टम डायग्नोस्टिक्स व ऑटो-हीलिंग केवल अधिकृत एडमिन खाते के लिए सुरक्षित है।');
+        return;
+      }
       const scanData = scanRes.ok ? await scanRes.json() : null;
       if (scanData) setDiagnosticsScan(scanData);
 
@@ -182,7 +197,11 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthRequiredNotice(data?.error || `Auto-fix blocked (HTTP ${res.status})`);
+        return;
+      }
       if (data.healingReport) {
         setHealingReports((prev) => [
           {
@@ -216,7 +235,16 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
           ...getCustomKeyHeaders(),
         },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRecoveryMessage(
+          res.status === 401 || res.status === 403
+            ? '🔒 रिकवरी प्रोटोकॉल केवल अधिकृत एडमिन खाते के लिए उपलब्ध है।'
+            : `त्रुटि: ${data?.error || `HTTP ${res.status}`}`
+        );
+        setTimeout(() => setRecoveryMessage(null), 6000);
+        return;
+      }
       if (Array.isArray(data.serverActions)) {
         setRecoveryActions(data.serverActions);
       }
@@ -283,6 +311,12 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
           <span className="hidden xs:inline">रिफ्रेश</span>
         </button>
       </header>
+
+      {authRequiredNotice && (
+        <div className="mb-5 p-3.5 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs font-medium">
+          {authRequiredNotice}
+        </div>
+      )}
 
       {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

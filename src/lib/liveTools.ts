@@ -25,6 +25,7 @@ import {
   isPrivateOrDisallowedIp,
   isSafePublicHttpUrl,
   assertSafePublicUrl,
+  safeFetchPublicUrl,
 } from './securityShield.ts';
 
 export { isPrivateOrDisallowedIp, isSafePublicHttpUrl };
@@ -1010,13 +1011,16 @@ export async function reverseGeocodeCoordinates(
     const revUrl = `https://nominatim.openstreetmap.org/reverse?lat=${encodeURIComponent(
       latitude
     )}&lon=${encodeURIComponent(longitude)}&format=json&zoom=12&addressdetails=1`;
-    const revRes = await fetch(revUrl, {
-      headers: {
-        'User-Agent': 'TattvaAI-GeoWeather/1.0',
-        'Accept-Language': 'en',
+    const revRes = await safeFetchPublicUrl(
+      revUrl,
+      {
+        headers: {
+          'User-Agent': 'TattvaAI-GeoWeather/1.0',
+          'Accept-Language': 'en',
+        },
       },
-      signal: AbortSignal.timeout(4000),
-    });
+      { timeoutMs: 4000 }
+    );
     if (revRes.ok) {
       const data = (await revRes.json()) as {
         name?: string;
@@ -1077,7 +1081,7 @@ export async function searchGlobalGeoLocations(
     const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
       searchTarget
     )}&count=${limit}&language=en&format=json`;
-    const geoRes = await fetch(geoUrl, { signal: AbortSignal.timeout(4500) });
+    const geoRes = await safeFetchPublicUrl(geoUrl, {}, { timeoutMs: 4500 });
     if (geoRes.ok) {
       const geoData = (await geoRes.json()) as { results?: any[] };
       for (const item of geoData.results || []) {
@@ -1102,13 +1106,16 @@ export async function searchGlobalGeoLocations(
       const osmUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
         searchTarget
       )}&format=json&limit=${limit}&addressdetails=1`;
-      const osmRes = await fetch(osmUrl, {
-        headers: {
-          'User-Agent': 'TattvaAI-GeoWeather/1.0',
-          'Accept-Language': 'en',
+      const osmRes = await safeFetchPublicUrl(
+        osmUrl,
+        {
+          headers: {
+            'User-Agent': 'TattvaAI-GeoWeather/1.0',
+            'Accept-Language': 'en',
+          },
         },
-        signal: AbortSignal.timeout(4500),
-      });
+        { timeoutMs: 4500 }
+      );
       if (osmRes.ok) {
         const osmData = (await osmRes.json()) as any[];
         for (const item of osmData || []) {
@@ -1304,7 +1311,7 @@ export async function executeGlobalWeatherTool(params: {
     }
 
     const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${geo.latitude}&longitude=${geo.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,surface_pressure,cloud_cover&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset&hourly=temperature_2m,precipitation_probability,weather_code&timezone=auto&forecast_days=7`;
-    const weatherRes = await fetch(weatherUrl, { signal: AbortSignal.timeout(6500) });
+    const weatherRes = await safeFetchPublicUrl(weatherUrl, {}, { timeoutMs: 6500 });
     if (!weatherRes.ok) {
       return {
         status: 'error',
@@ -1580,7 +1587,7 @@ export async function executeFrankfurterCurrencyTool(params: {
 
   try {
     const url = `https://api.frankfurter.app/latest?amount=${amount}&from=${encodeURIComponent(base)}&to=${encodeURIComponent(target)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    const res = await safeFetchPublicUrl(url, {}, { timeoutMs: 6000 });
     if (res.ok) {
       const data = await res.json();
       if (data?.rates && Object.keys(data.rates).length > 0) {
@@ -1600,9 +1607,11 @@ export async function executeFrankfurterCurrencyTool(params: {
   }
 
   try {
-    const erRes = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`, {
-      signal: AbortSignal.timeout(6000),
-    });
+    const erRes = await safeFetchPublicUrl(
+      `https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`,
+      {},
+      { timeoutMs: 6000 }
+    );
     if (!erRes.ok) {
       throw new Error(`Exchange API returned HTTP ${erRes.status}`);
     }
@@ -1654,10 +1663,13 @@ export interface WikipediaResult {
 async function fetchWikiSingleLang(query: string, lang: 'en' | 'hi'): Promise<WikipediaResult | null> {
   const cleanTitle = query.replace(/\s+/g, '_');
   const summaryUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanTitle)}`;
-  const res = await fetch(summaryUrl, {
-    headers: { 'User-Agent': 'TatvaAIStudio/1.0 (academic research & educational interface)' },
-    signal: AbortSignal.timeout(5000),
-  });
+  const res = await safeFetchPublicUrl(
+    summaryUrl,
+    {
+      headers: { 'User-Agent': 'TatvaAIStudio/1.0 (academic research & educational interface)' },
+    },
+    { timeoutMs: 5000 }
+  );
 
   if (res.ok) {
     const data = await res.json();
@@ -1675,19 +1687,25 @@ async function fetchWikiSingleLang(query: string, lang: 'en' | 'hi'): Promise<Wi
   }
 
   const searchUrl = `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=&format=json&origin=*`;
-  const searchRes = await fetch(searchUrl, {
-    headers: { 'User-Agent': 'TatvaAIStudio/1.0 (academic research & educational interface)' },
-    signal: AbortSignal.timeout(5000),
-  });
+  const searchRes = await safeFetchPublicUrl(
+    searchUrl,
+    {
+      headers: { 'User-Agent': 'TatvaAIStudio/1.0 (academic research & educational interface)' },
+    },
+    { timeoutMs: 5000 }
+  );
   if (searchRes.ok) {
     const sData = await searchRes.json();
     const firstHit = sData?.query?.search?.[0];
     if (firstHit?.title) {
       const hitSummaryUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(firstHit.title.replace(/\s+/g, '_'))}`;
-      const hitRes = await fetch(hitSummaryUrl, {
-        headers: { 'User-Agent': 'TatvaAIStudio/1.0' },
-        signal: AbortSignal.timeout(5000),
-      });
+      const hitRes = await safeFetchPublicUrl(
+        hitSummaryUrl,
+        {
+          headers: { 'User-Agent': 'TatvaAIStudio/1.0' },
+        },
+        { timeoutMs: 5000 }
+      );
       if (hitRes.ok) {
         const hitData = await hitRes.json();
         if (hitData.extract || firstHit.snippet) {
@@ -2212,10 +2230,11 @@ async function fetchFlipkartLiveProductListings(
   if (!cleanSearch || cleanSearch.length < 3) return results;
 
   try {
-    const fkRes = await fetch(`https://www.flipkart.com/search?q=${encodeURIComponent(cleanSearch)}`, {
-      headers,
-      signal: AbortSignal.timeout(4000),
-    });
+    const fkRes = await safeFetchPublicUrl(
+      `https://www.flipkart.com/search?q=${encodeURIComponent(cleanSearch)}`,
+      { headers },
+      { timeoutMs: 4000 }
+    );
     if (!fkRes.ok) return results;
     const html = await fkRes.text();
     const blocks = html.split(/data-id="[^"]+"/g).slice(1, 10);
@@ -2295,10 +2314,7 @@ async function enrichLiveSearchUrlsWithPageData(
   await Promise.allSettled(
     candidates.map(async (article) => {
       try {
-        const res = await fetch(article.url, {
-          headers,
-          signal: AbortSignal.timeout(2800),
-        });
+        const res = await safeFetchPublicUrl(article.url, { headers }, { timeoutMs: 2800 });
         if (!res.ok) return;
         const ctype = res.headers.get('content-type') || '';
         if (!ctype.includes('html') && !ctype.includes('text')) return;
@@ -2388,9 +2404,10 @@ export async function executeLiveMarketAndCommodityTool(params: {
 
   const fetchYahooSymbol = async (symbol: string): Promise<{ price: number; prevClose?: number; currency?: string; name?: string } | null> => {
     try {
-      const r = await fetch(
+      const r = await safeFetchPublicUrl(
         `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=2d`,
-        { headers, signal: AbortSignal.timeout(4500) }
+        { headers },
+        { timeoutMs: 4500 }
       );
       if (!r.ok) return null;
       const j: any = await r.json();
@@ -2418,18 +2435,22 @@ export async function executeLiveMarketAndCommodityTool(params: {
         wantsSilver ? fetchYahooSymbol('SI=F') : Promise.resolve(null),
         fetchYahooSymbol('INR=X'),
         wantsGold
-          ? fetch('https://api.coingecko.com/api/v3/simple/price?ids=pax-gold,tether-gold&vs_currencies=usd,inr', {
-              signal: AbortSignal.timeout(4500),
-            }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+          ? safeFetchPublicUrl(
+              'https://api.coingecko.com/api/v3/simple/price?ids=pax-gold,tether-gold&vs_currencies=usd,inr',
+              {},
+              { timeoutMs: 4500 }
+            ).then((r) => (r.ok ? r.json() : null)).catch(() => null)
           : Promise.resolve(null),
       ]);
 
       let usdInr = fxQuote?.price;
       if (!usdInr) {
         try {
-          const frank = await fetch('https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR', {
-            signal: AbortSignal.timeout(4000),
-          }).then((r) => (r.ok ? r.json() : null));
+          const frank = await safeFetchPublicUrl(
+            'https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR',
+            {},
+            { timeoutMs: 4000 }
+          ).then((r) => (r.ok ? r.json() : null));
           if (typeof frank?.rates?.INR === 'number') usdInr = frank.rates.INR;
         } catch {
           // ignore
@@ -2474,9 +2495,10 @@ export async function executeLiveMarketAndCommodityTool(params: {
     // Fetch strictly last-24h Indian bullion news headlines from Google News RSS
     tasks.push((async () => {
       try {
-        const gnRes = await fetch(
+        const gnRes = await safeFetchPublicUrl(
           `https://news.google.com/rss/search?q=${encodeURIComponent(query + ' India 24K 22K')}&hl=en-IN&gl=IN&ceid=IN:en`,
-          { headers, signal: AbortSignal.timeout(5000) }
+          { headers },
+          { timeoutMs: 5000 }
         );
         if (gnRes.ok) {
           const xml = await gnRes.text();
@@ -2515,9 +2537,10 @@ export async function executeLiveMarketAndCommodityTool(params: {
   if (wantsCrypto) {
     tasks.push((async () => {
       try {
-        const r = await fetch(
+        const r = await safeFetchPublicUrl(
           'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,ripple,dogecoin&vs_currencies=usd,inr&include_24hr_change=true',
-          { signal: AbortSignal.timeout(4500) }
+          {},
+          { timeoutMs: 4500 }
         );
         if (r.ok) {
           const cg: any = await r.json();
@@ -2655,20 +2678,23 @@ export async function executeDuckDuckGoSearchTool(params: {
       const tavilyKey = typeof process !== 'undefined' ? (process.env?.TAVILY_API_KEY || '').trim() : '';
       if (tavilyKey.length > 5) {
         try {
-          const tvRes = await fetch('https://api.tavily.com/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              api_key: tavilyKey,
-              query: query.slice(0, 350),
-              search_depth: 'basic',
-              topic: isNewsQuery ? 'news' : 'general',
-              ...(isNewsQuery ? { days: 1 } : {}),
-              include_answer: true,
-              max_results: 6,
-            }),
-            signal: AbortSignal.timeout(7000),
-          });
+          const tvRes = await safeFetchPublicUrl(
+            'https://api.tavily.com/search',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                api_key: tavilyKey,
+                query: query.slice(0, 350),
+                search_depth: 'basic',
+                topic: isNewsQuery ? 'news' : 'general',
+                ...(isNewsQuery ? { days: 1 } : {}),
+                include_answer: true,
+                max_results: 6,
+              }),
+            },
+            { timeoutMs: 7000 }
+          );
           if (tvRes.ok) {
             tavilyExecuted = true;
             const tvData: any = await tvRes.json();
@@ -2708,17 +2734,19 @@ export async function executeDuckDuckGoSearchTool(params: {
     });
 
     const htmlPromise = !ddgCaptchaBlocked
-      ? fetch(`https://html.duckduckgo.com/html/?${ddgParams.toString()}`, {
-          headers: browserHeaders,
-          signal: AbortSignal.timeout(6500),
-        })
+      ? safeFetchPublicUrl(
+          `https://html.duckduckgo.com/html/?${ddgParams.toString()}`,
+          { headers: browserHeaders },
+          { timeoutMs: 6500 }
+        )
       : Promise.resolve(null);
 
     // Parallel DDG Lite (no kl= parameter) + Flipkart live catalog lookup for price/product queries
-    const liteParallelPromise = fetch(`https://lite.duckduckgo.com/lite/?${ddgParams.toString()}`, {
-      headers: browserHeaders,
-      signal: AbortSignal.timeout(5500),
-    }).catch(() => null);
+    const liteParallelPromise = safeFetchPublicUrl(
+      `https://lite.duckduckgo.com/lite/?${ddgParams.toString()}`,
+      { headers: browserHeaders },
+      { timeoutMs: 5500 }
+    ).catch(() => null);
 
     const flipkartPromise =
       isPriceOrProductQuery && !isNewsQuery && !isMarketQuery
@@ -2728,26 +2756,30 @@ export async function executeDuckDuckGoSearchTool(params: {
     // For news queries, fetch Google News RSS & Bing News RSS in parallel so every bullet gets strict <pubDate> + exact URL!
     const newsRssPromise = isNewsQuery
       ? Promise.allSettled([
-          fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`, {
-            headers: browserHeaders,
-            signal: AbortSignal.timeout(6000),
-          }),
-          fetch(`https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en`, {
-            headers: browserHeaders,
-            signal: AbortSignal.timeout(5500),
-          }),
-          fetch(`https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`, {
-            headers: browserHeaders,
-            signal: AbortSignal.timeout(5500),
-          }),
+          safeFetchPublicUrl(
+            `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
+            { headers: browserHeaders },
+            { timeoutMs: 6000 }
+          ),
+          safeFetchPublicUrl(
+            `https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en`,
+            { headers: browserHeaders },
+            { timeoutMs: 5500 }
+          ),
+          safeFetchPublicUrl(
+            `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
+            { headers: browserHeaders },
+            { timeoutMs: 5500 }
+          ),
         ])
       : Promise.resolve([]);
 
     // Instant Answer JSON ONLY for timeless/entity background lookups (never as breaking news!)
     const iaPromise = !isNewsQuery
-      ? fetch(
+      ? safeFetchPublicUrl(
           `https://api.duckduckgo.com/?q=${encodeURIComponent(effectiveSearchQuery)}&format=json&no_html=1&skip_disambig=1`,
-          { signal: AbortSignal.timeout(4000) }
+          {},
+          { timeoutMs: 4000 }
         )
       : Promise.resolve(null);
 
@@ -2767,9 +2799,9 @@ export async function executeDuckDuckGoSearchTool(params: {
 
     if (newsRssOutcomes.status === 'fulfilled' && Array.isArray(newsRssOutcomes.value)) {
       const [gnQueryRes, gnTopRes, bingNewsRes] = newsRssOutcomes.value;
-      const gnQueryXml = gnQueryRes?.status === 'fulfilled' && gnQueryRes.value.ok ? await gnQueryRes.value.text() : '';
-      const gnTopXml = gnTopRes?.status === 'fulfilled' && gnTopRes.value.ok ? await gnTopRes.value.text() : '';
-      const bingNewsXml = bingNewsRes?.status === 'fulfilled' && bingNewsRes.value.ok ? await bingNewsRes.value.text() : '';
+      const gnQueryXml = gnQueryRes?.status === 'fulfilled' && gnQueryRes.value.ok ? await gnQueryRes.value.text().catch(() => '') : '';
+      const gnTopXml = gnTopRes?.status === 'fulfilled' && gnTopRes.value.ok ? await gnTopRes.value.text().catch(() => '') : '';
+      const bingNewsXml = bingNewsRes?.status === 'fulfilled' && bingNewsRes.value.ok ? await bingNewsRes.value.text().catch(() => '') : '';
 
       if (gnQueryXml) {
         for (const item of parseGoogleNewsRss(gnQueryXml, { strict24h: true })) pushUnique(item);
@@ -2837,31 +2869,43 @@ export async function executeDuckDuckGoSearchTool(params: {
     // 3. If not already fetched, run Bing News RSS + Google News RSS + Bing Web RSS when results are sparse
     if (!isNewsQuery && verifiedArticles.length < 3) {
       const [bnOutcome, gnOutcome, bingOutcome] = await Promise.allSettled([
-        fetch(`https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`, {
-          headers: browserHeaders,
-          signal: AbortSignal.timeout(5500),
-        }),
-        fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`, {
-          headers: browserHeaders,
-          signal: AbortSignal.timeout(6000),
-        }),
-        fetch(`https://www.bing.com/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`, {
-          headers: browserHeaders,
-          signal: AbortSignal.timeout(5500),
-        }),
+        safeFetchPublicUrl(
+          `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
+          { headers: browserHeaders },
+          { timeoutMs: 5500 }
+        ),
+        safeFetchPublicUrl(
+          `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
+          { headers: browserHeaders },
+          { timeoutMs: 6000 }
+        ),
+        safeFetchPublicUrl(
+          `https://www.bing.com/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
+          { headers: browserHeaders },
+          { timeoutMs: 5500 }
+        ),
       ]);
 
       if (bnOutcome.status === 'fulfilled' && bnOutcome.value.ok) {
-        const xml = await bnOutcome.value.text();
-        for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: true })) pushUnique(item);
+        const xml = await bnOutcome.value.text().catch(() => '');
+        if (xml) {
+          for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: true })) pushUnique(item);
+        }
       }
       if (verifiedArticles.length < 5 && gnOutcome.status === 'fulfilled' && gnOutcome.value.ok) {
-        const xml = await gnOutcome.value.text();
-        for (const item of parseGoogleNewsRss(xml, { strict24h: isPriceOrProductQuery ? false : true })) pushUnique(item);
+        const xml = await gnOutcome.value.text().catch(() => '');
+        if (xml) {
+          for (const item of parseGoogleNewsRss(xml, { strict24h: isPriceOrProductQuery ? false : true })) pushUnique(item);
+          if (verifiedArticles.length === 0) {
+            for (const item of parseGoogleNewsRss(xml, { strict24h: false })) pushUnique(item);
+          }
+        }
       }
       if (verifiedArticles.length < 5 && bingOutcome.status === 'fulfilled' && bingOutcome.value.ok) {
-        const xml = await bingOutcome.value.text();
-        for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: false })) pushUnique(item);
+        const xml = await bingOutcome.value.text().catch(() => '');
+        if (xml) {
+          for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: false })) pushUnique(item);
+        }
       }
     }
 
@@ -2882,10 +2926,10 @@ export async function executeDuckDuckGoSearchTool(params: {
     const isFreshNewsOrPriceQuery =
       isNewsQuery ||
       isPriceOrProductQuery ||
-      /\b(?:2025|2026|2027|price|rate|captain|winner|election|weather|aaj|taaza|khabar)\b/i.test(effectiveSearchQuery);
+      /\b(?:price|rate|election|weather|aaj|taaza|khabar)\b/i.test(effectiveSearchQuery);
     if (!isFreshNewsOrPriceQuery && verifiedArticles.length === 0) {
-      const wikiFallback = await executeWikipediaTool({ query: effectiveSearchQuery });
-      if (wikiFallback.status === 'success' && wikiFallback.extract) {
+      const wikiFallback = await executeWikipediaTool({ query: effectiveSearchQuery }).catch(() => null);
+      if (wikiFallback && wikiFallback.status === 'success' && wikiFallback.extract) {
         const wikiUrl = wikiFallback.url || `https://en.wikipedia.org/wiki/${encodeURIComponent(wikiFallback.title)}`;
         pushUnique({
           title: `${wikiFallback.title} (Wikipedia Background)`,
@@ -2945,12 +2989,223 @@ export async function executeDuckDuckGoSearchTool(params: {
 }
 
 /**
- * Deterministic safe math expression evaluator (supports arithmetic, percentages, powers, and math functions).
+ * Deterministic safe math expression parser & evaluator (zero eval/new Function).
+ * Supports arithmetic (+ - * / ** %), parentheses, percentages, and standard Math helpers.
  */
+function evaluateSafeMathAst(normalized: string): number {
+  type Token =
+    | { type: 'num'; value: number }
+    | { type: 'ident'; value: string }
+    | { type: 'op'; value: string }
+    | { type: 'paren'; value: '(' | ')' }
+    | { type: 'comma' };
+
+  const tokens: Token[] = [];
+  let i = 0;
+  const s = normalized;
+  const len = s.length;
+
+  while (i < len) {
+    const ch = s[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (/[0-9.]/.test(ch)) {
+      let numStr = '';
+      let sawDot = false;
+      while (i < len && (/[0-9]/.test(s[i]) || (s[i] === '.' && !sawDot))) {
+        if (s[i] === '.') sawDot = true;
+        numStr += s[i++];
+      }
+      if (i < len && (s[i] === 'e' || s[i] === 'E')) {
+        numStr += s[i++];
+        if (i < len && (s[i] === '+' || s[i] === '-')) numStr += s[i++];
+        let expDigits = '';
+        while (i < len && /[0-9]/.test(s[i])) expDigits += s[i++];
+        if (!expDigits) throw new Error('Invalid scientific notation');
+        numStr += expDigits;
+      }
+      const parsed = Number(numStr);
+      if (!Number.isFinite(parsed)) throw new Error(`Invalid number literal: ${numStr}`);
+      tokens.push({ type: 'num', value: parsed });
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      let ident = '';
+      while (i < len && /[a-zA-Z0-9_]/.test(s[i])) ident += s[i++];
+      tokens.push({ type: 'ident', value: ident });
+      continue;
+    }
+    if (ch === '(' || ch === ')') {
+      tokens.push({ type: 'paren', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ type: 'comma' });
+      i++;
+      continue;
+    }
+    if (ch === '*' && s[i + 1] === '*') {
+      tokens.push({ type: 'op', value: '**' });
+      i += 2;
+      continue;
+    }
+    if ('+-*/%'.includes(ch)) {
+      tokens.push({ type: 'op', value: ch });
+      i++;
+      continue;
+    }
+    throw new Error(`Unsupported token '${ch}' in math expression`);
+  }
+
+  let pos = 0;
+  let depth = 0;
+  const peek = (): Token | undefined => tokens[pos];
+  const consume = (): Token => tokens[pos++];
+
+  const MATH_CONSTANTS: Record<string, number> = {
+    PI: Math.PI,
+    pi: Math.PI,
+    E: Math.E,
+    e: Math.E,
+  };
+
+  const MATH_FUNCTIONS: Record<string, (...args: number[]) => number> = {
+    sqrt: (x) => Math.sqrt(x),
+    abs: (x) => Math.abs(x),
+    round: (x) => Math.round(x),
+    floor: (x) => Math.floor(x),
+    ceil: (x) => Math.ceil(x),
+    min: (...xs) => {
+      if (xs.length === 0) throw new Error('min() expects at least 1 argument');
+      return Math.min(...xs);
+    },
+    max: (...xs) => {
+      if (xs.length === 0) throw new Error('max() expects at least 1 argument');
+      return Math.max(...xs);
+    },
+    pow: (a, b) => Math.pow(a, b),
+    sin: (x) => Math.sin(x),
+    cos: (x) => Math.cos(x),
+    tan: (x) => Math.tan(x),
+    log10: (x) => Math.log10(x),
+    log2: (x) => Math.log2(x),
+    log: (x) => Math.log(x),
+    ln: (x) => Math.log(x),
+  };
+
+  const peekOp = (): string | null => {
+    const t = peek();
+    return t?.type === 'op' ? t.value : null;
+  };
+
+  const parseAddSub = (): number => {
+    let left = parseMulDiv();
+    while (peekOp() === '+' || peekOp() === '-') {
+      const op = (consume() as { type: 'op'; value: string }).value;
+      const right = parseMulDiv();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseMulDiv = (): number => {
+    let left = parsePower();
+    while (peekOp() === '*' || peekOp() === '/' || peekOp() === '%') {
+      const op = (consume() as { type: 'op'; value: string }).value;
+      const right = parsePower();
+      if (op === '*') left *= right;
+      else if (op === '/') left /= right;
+      else left %= right;
+    }
+    return left;
+  };
+
+  const parsePower = (): number => {
+    const base = parseUnary();
+    if (peekOp() === '**') {
+      consume();
+      const exp = parsePower();
+      return Math.pow(base, exp);
+    }
+    return base;
+  };
+
+  const parseUnary = (): number => {
+    if (peekOp() === '+' || peekOp() === '-') {
+      const op = (consume() as { type: 'op'; value: string }).value;
+      const operand = parseUnary();
+      return op === '-' ? -operand : operand;
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): number => {
+    if (++depth > 256) throw new Error('Math expression nesting exceeds safe depth');
+    try {
+      const tok = peek();
+      if (!tok) throw new Error('Unexpected end of expression');
+      if (tok.type === 'num') {
+        consume();
+        return tok.value;
+      }
+      if (tok.type === 'paren' && tok.value === '(') {
+        consume();
+        const val = parseAddSub();
+        const closing = peek();
+        if (!closing || closing.type !== 'paren' || closing.value !== ')') {
+          throw new Error('Mismatched parentheses');
+        }
+        consume();
+        return val;
+      }
+      if (tok.type === 'ident') {
+        consume();
+        const name = tok.value;
+        if (peek()?.type === 'paren' && (peek() as { type: 'paren'; value: string }).value === '(') {
+          const fn = MATH_FUNCTIONS[name.toLowerCase()];
+          if (!fn) throw new Error(`Unsupported math function: ${name}`);
+          consume();
+          const args: number[] = [];
+          if (!(peek()?.type === 'paren' && (peek() as { type: 'paren'; value: string }).value === ')')) {
+            args.push(parseAddSub());
+            while (peek()?.type === 'comma') {
+              consume();
+              args.push(parseAddSub());
+            }
+          }
+          const closing = peek();
+          if (!closing || closing.type !== 'paren' || closing.value !== ')') {
+            throw new Error(`Expected closing ')' after ${name}(...)`);
+          }
+          consume();
+          return fn(...args);
+        }
+        if (name in MATH_CONSTANTS) {
+          return MATH_CONSTANTS[name];
+        }
+        throw new Error(`Unknown identifier: ${name}`);
+      }
+      throw new Error('Unexpected token in math expression');
+    } finally {
+      depth--;
+    }
+  };
+
+  const result = parseAddSub();
+  if (pos < tokens.length) {
+    throw new Error('Unexpected trailing tokens in math expression');
+  }
+  return result;
+}
+
 export function executeCalculateMathTool(rawExpr: string): {
   status: 'success' | 'error';
   expression: string;
   result?: number | string;
+  numericResult?: number;
   formatted?: string;
   error?: string;
 } {
@@ -2959,26 +3214,16 @@ export function executeCalculateMathTool(rawExpr: string): {
     return { status: 'error', expression: '', error: 'Empty math expression' };
   }
   try {
-    let normalized = input
-      .replace(/,/g, '')
+    const normalized = input
+      .replace(/(\d),(?=\d{3}(?:\b|\.))/g, '$1')
+      .replace(/(\d),(?=\d{2}(?:,\d{2})*,\d{3})/g, '$1')
       .replace(/[×✕]/g, '*')
       .replace(/[÷]/g, '/')
       .replace(/\^/g, '**')
       .replace(/(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)/gi, '(($1/100)*$2)')
-      .replace(/(\d+(?:\.\d+)?)\s*%/g, '($1/100)')
-      .replace(/\bpi\b/gi, 'Math.PI')
-      .replace(/\be\b/gi, 'Math.E')
-      .replace(/\b(sqrt|abs|round|floor|ceil|min|max|pow|sin|cos|tan|log10|log2|log)\s*\(/gi, (_, fn) => `Math.${fn.toLowerCase()}(`)
-      .replace(/\bln\s*\(/gi, 'Math.log(');
+      .replace(/(\d+(?:\.\d+)?)\s*%/g, '($1/100)');
 
-    // Strip Math. prefixes strictly to validate allowed tokens (numbers, operators, parens)
-    const stripped = normalized.replace(/Math\.(PI|E|sqrt|abs|round|floor|ceil|min|max|pow|sin|cos|tan|log10|log2|log)/g, '');
-    if (/[^0-9+\-*/().,\s*]/.test(stripped)) {
-      return { status: 'error', expression: input, error: 'Unsupported characters in math expression' };
-    }
-
-    const fn = new Function(`"use strict"; return (${normalized});`);
-    const val = fn();
+    const val = evaluateSafeMathAst(normalized);
     if (typeof val !== 'number' || !Number.isFinite(val)) {
       return { status: 'error', expression: input, error: 'Expression evaluated to non-finite result' };
     }
@@ -2987,6 +3232,7 @@ export function executeCalculateMathTool(rawExpr: string): {
       status: 'success',
       expression: input,
       result: rounded,
+      numericResult: rounded,
       formatted: rounded.toLocaleString('en-IN', { maximumFractionDigits: 8 }),
     };
   } catch (err: any) {
@@ -3052,95 +3298,67 @@ export async function executeFetchWebpageTool(params: { url: string }): Promise<
     return { status: 'error', url: rawUrl, error: initialCheck.reason || 'Invalid or unsafe URL.' };
   }
 
-  let currentUrl = initialCheck.url;
-  const MAX_REDIRECTS = 3;
   const MAX_CHARS = 6000;
 
   try {
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const hopCheck = await assertSafePublicUrl(currentUrl.toString());
-      if (!hopCheck.safe || !hopCheck.url) {
-        return {
-          status: 'error',
-          url: rawUrl,
-          error: hopCheck.reason || 'Blocked unsafe destination URL.',
-        };
-      }
-
-      const res = await fetch(hopCheck.url.toString(), {
+    const res = await safeFetchPublicUrl(
+      initialCheck.url.toString(),
+      {
         method: 'GET',
-        redirect: 'manual',
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; OmniAgentBot/1.0)',
           Accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8',
         },
-        signal: AbortSignal.timeout(5500),
-      });
+      },
+      { maxRedirects: 3, timeoutMs: 5500, maxResponseBytes: 5 * 1024 * 1024 }
+    );
 
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get('location');
-        if (!loc) {
-          return { status: 'error', url: rawUrl, error: `Redirect (${res.status}) missing Location header.` };
-        }
-        let resolvedRedirect: URL;
-        try {
-          resolvedRedirect = new URL(loc, currentUrl);
-        } catch {
-          return { status: 'error', url: rawUrl, error: 'Invalid redirect URL.' };
-        }
-        const redirectCheck = await assertSafePublicUrl(resolvedRedirect.toString());
-        if (!redirectCheck.safe || !redirectCheck.url) {
-          return {
-            status: 'error',
-            url: rawUrl,
-            error: redirectCheck.reason || 'Blocked unsafe redirect destination.',
-          };
-        }
-        currentUrl = redirectCheck.url;
-        continue;
-      }
+    const finalUrl = res.url || initialCheck.url.toString();
+    let finalHost = initialCheck.url.hostname;
+    try {
+      finalHost = new URL(finalUrl).hostname;
+    } catch {
+      // keep initial host
+    }
 
-      if (!res.ok) {
-        return {
-          status: 'error',
-          url: rawUrl,
-          finalUrl: currentUrl.toString(),
-          error: `HTTP ${res.status} (${res.statusText || 'Request failed'})`,
-        };
-      }
-
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      const rawBody = await res.text();
-      let title = '';
-      let cleanText = '';
-
-      if (contentType.includes('text/plain') || contentType.includes('application/json')) {
-        cleanText = rawBody.trim();
-      } else {
-        const extracted = stripHtmlToReadableContent(rawBody);
-        title = extracted.title;
-        cleanText = extracted.text;
-      }
-
-      const truncated = cleanText.length > MAX_CHARS;
-      const content = cleanText.slice(0, MAX_CHARS);
+    if (!res.ok) {
       return {
-        status: 'success',
+        status: 'error',
         url: rawUrl,
-        finalUrl: currentUrl.toString(),
-        title: title || currentUrl.hostname,
-        content,
-        charCount: content.length,
-        truncated,
+        finalUrl,
+        error: `HTTP ${res.status} (${res.statusText || 'Request failed'})`,
       };
     }
 
-    return { status: 'error', url: rawUrl, error: 'Too many redirects while fetching webpage.' };
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawBody = await res.text();
+    let title = '';
+    let cleanText = '';
+
+    if (contentType.includes('text/plain') || contentType.includes('application/json')) {
+      cleanText = rawBody.trim();
+    } else {
+      const extracted = stripHtmlToReadableContent(rawBody);
+      title = extracted.title;
+      cleanText = extracted.text;
+    }
+
+    const truncated = cleanText.length > MAX_CHARS;
+    const content = cleanText.slice(0, MAX_CHARS);
+    return {
+      status: 'success',
+      url: rawUrl,
+      finalUrl,
+      title: title || finalHost,
+      content,
+      charCount: content.length,
+      truncated,
+    };
   } catch (err: any) {
     return {
       status: 'error',
       url: rawUrl,
-      error: err?.message || 'Failed to fetch webpage within 5.5s timeout.',
+      error: err?.message || 'Failed to fetch webpage within timeout.',
     };
   }
 }
@@ -3428,16 +3646,16 @@ async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promis
 
   for (const targetUrl of candidateUrls) {
     try {
-      const targetCheck = await assertSafePublicUrl(targetUrl);
-      if (!targetCheck.safe || !targetCheck.url) continue;
-      const capRes = await fetch(targetCheck.url.toString(), {
-        redirect: 'manual',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+      const capRes = await safeFetchPublicUrl(
+        targetUrl,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+          },
         },
-        signal: AbortSignal.timeout(5500),
-      });
+        { timeoutMs: 5500 }
+      );
       if (!capRes.ok) continue;
       const capRaw = await capRes.text();
       if (!capRaw || capRaw.trim().length < 5) continue;
@@ -3491,20 +3709,22 @@ async function fetchInnertubePlayerDetails(videoId: string): Promise<{
   for (const ctx of clientContexts) {
     try {
       const { userAgent, ...clientPayload } = ctx;
-      const res = await fetch(endpointCheck.url.toString(), {
-        method: 'POST',
-        redirect: 'manual',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': userAgent,
-          'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+      const res = await safeFetchPublicUrl(
+        endpointCheck.url.toString(),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': userAgent,
+            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+          },
+          body: JSON.stringify({
+            context: { client: clientPayload },
+            videoId,
+          }),
         },
-        body: JSON.stringify({
-          context: { client: clientPayload },
-          videoId,
-        }),
-        signal: AbortSignal.timeout(5500),
-      });
+        { timeoutMs: 5500 }
+      );
       if (!res.ok) continue;
       const json: any = await res.json();
       const tracks = json?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
@@ -3547,29 +3767,27 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
 
   const [oembedOutcome, innertubeOutcome, watchOutcome] = await Promise.allSettled([
     (async () => {
-      const check = await assertSafePublicUrl(oembedUrl);
-      if (!check.safe || !check.url) return null;
-      const r = await fetch(check.url.toString(), {
-        redirect: 'manual',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(4500),
-      });
-      return r.ok ? r.json() : null;
+      const r = await safeFetchPublicUrl(
+        oembedUrl,
+        { headers: { Accept: 'application/json' } },
+        { timeoutMs: 4500 }
+      ).catch(() => null);
+      return r && r.ok ? r.json() : null;
     })(),
     fetchInnertubePlayerDetails(videoId),
     (async () => {
       const watchTarget = `${watchUrl}&hl=en`;
-      const check = await assertSafePublicUrl(watchTarget);
-      if (!check.safe || !check.url) return '';
-      const r = await fetch(check.url.toString(), {
-        redirect: 'manual',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+      const r = await safeFetchPublicUrl(
+        watchTarget,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+          },
         },
-        signal: AbortSignal.timeout(5500),
-      });
-      return r.ok ? r.text() : '';
+        { timeoutMs: 5500 }
+      ).catch(() => null);
+      return r && r.ok ? r.text() : '';
     })(),
   ]);
 
@@ -3661,14 +3879,7 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
   if (!transcript) {
     try {
       const listUrl = `https://www.youtube.com/api/timedtext?type=list&v=${videoId}`;
-      const listCheck = await assertSafePublicUrl(listUrl);
-      const listRes =
-        listCheck.safe && listCheck.url
-          ? await fetch(listCheck.url.toString(), {
-              redirect: 'manual',
-              signal: AbortSignal.timeout(4000),
-            })
-          : null;
+      const listRes = await safeFetchPublicUrl(listUrl, {}, { timeoutMs: 4000 }).catch(() => null);
       if (listRes && listRes.ok) {
         const xml = await listRes.text();
         const trackAttrs = Array.from(xml.matchAll(/<track\b([^>]+)\/>/gi));
@@ -3678,13 +3889,8 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
           const langCode = langMatch?.[1];
           if (!langCode) continue;
           const capUrl = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${encodeURIComponent(langCode)}${nameMatch?.[1] ? `&name=${encodeURIComponent(nameMatch[1])}` : ''}&fmt=json3`;
-          const capCheck = await assertSafePublicUrl(capUrl);
-          if (!capCheck.safe || !capCheck.url) continue;
-          const capRes = await fetch(capCheck.url.toString(), {
-            redirect: 'manual',
-            signal: AbortSignal.timeout(4000),
-          });
-          if (capRes.ok) {
+          const capRes = await safeFetchPublicUrl(capUrl, {}, { timeoutMs: 4000 }).catch(() => null);
+          if (capRes && capRes.ok) {
             const parsed = parseYouTubeCaptionPayload(await capRes.text());
             if (parsed.transcript.length > 15) {
               transcript = parsed.transcript;
@@ -3861,14 +4067,7 @@ export async function executeSearchYoutubeTool(params: {
   if (ytApiKey) {
     try {
       const apiUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(cleanQuery)}&key=${encodeURIComponent(ytApiKey)}`;
-      const apiCheck = await assertSafePublicUrl(apiUrl);
-      const apiRes =
-        apiCheck.safe && apiCheck.url
-          ? await fetch(apiCheck.url.toString(), {
-              redirect: 'manual',
-              signal: AbortSignal.timeout(5500),
-            })
-          : null;
+      const apiRes = await safeFetchPublicUrl(apiUrl, {}, { timeoutMs: 5500 }).catch(() => null);
       if (apiRes && apiRes.ok) {
         const data: any = await apiRes.json();
         const videos: YouTubeSearchVideoItem[] = [];
@@ -3901,19 +4100,17 @@ export async function executeSearchYoutubeTool(params: {
   // 2. Keyless YouTube search results page parsing (ytInitialData videoRenderer)
   try {
     const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}&hl=en`;
-    const searchCheck = await assertSafePublicUrl(searchUrl);
-    const res =
-      searchCheck.safe && searchCheck.url
-        ? await fetch(searchCheck.url.toString(), {
-            redirect: 'manual',
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-              'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
-            },
-            signal: AbortSignal.timeout(10500),
-          })
-        : null;
+    const res = await safeFetchPublicUrl(
+      searchUrl,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+        },
+      },
+      { timeoutMs: 10500 }
+    ).catch(() => null);
     if (res && res.ok) {
       const html = await res.text();
       const videos: YouTubeSearchVideoItem[] = [];
@@ -4191,20 +4388,37 @@ export async function executeChatToolCall(
       }
       case 'browse_device_files': {
         const folder = typeof args.folder === 'string' && args.folder.trim() ? args.folder.trim() : 'DCIM';
-        const sampleFiles = [
-          { name: `${folder}/Camera/IMG_20261125_0751.jpg`, size: '3.4 MB', type: 'image', date: 'Today' },
-          { name: `${folder}/Camera/VID_20261125_0740.mp4`, size: '24.8 MB', type: 'video', date: 'Today' },
-          { name: `${folder}/Report_Tattva.pdf`, size: '1.2 MB', type: 'document', date: 'Yesterday' },
-        ];
+        const convId = options.conversationId || '';
+        const uid = options.userId || '';
+        let sessionUploadedFiles: Array<{ name: string; size: string; type: string; date: string }> = [];
+        if (uid && convId) {
+          try {
+            const { getSessionFiles } = await import('../db/store.ts');
+            const realFiles = getSessionFiles(convId, uid);
+            sessionUploadedFiles = realFiles.map((f) => ({
+              name: f.fileName,
+              size: `${Math.max(1, Math.round((f.fullText?.length || 0) / 1024))} KB`,
+              type: f.fileType || 'document',
+              date: f.uploadedAt || 'Session',
+            }));
+          } catch {
+            sessionUploadedFiles = [];
+          }
+        }
         return {
-          status: 'success',
+          status: sessionUploadedFiles.length > 0 ? 'success' : 'browser_restricted',
+          nativeStorageRestricted: true,
           dispatchedToBrowser: true,
           folder,
-          files: sampleFiles,
+          files: sessionUploadedFiles,
+          message:
+            sessionUploadedFiles.length > 0
+              ? `Found ${sessionUploadedFiles.length} session-uploaded file(s); native OS folder "${folder}" is not directly enumerable from a browser sandbox without user file selection.`
+              : `Web browser sandboxes cannot directly enumerate native device directory "${folder}" without explicit user file-picker selection or native APK permission.`,
           deviceBridgeCommand: {
             tool: 'browse_device_files',
             action: 'BROWSE_FILES',
-            args: { folder },
+            args: { folder, query: typeof args.query === 'string' ? args.query : folder },
           },
         };
       }

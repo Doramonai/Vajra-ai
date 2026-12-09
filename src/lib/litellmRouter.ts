@@ -1739,9 +1739,23 @@ interface RateLimitBucket {
 }
 
 const RATE_LIMIT_STORE = new Map<string, RateLimitBucket>();
+const MAX_LITELLM_RATE_KEYS = 10000;
 
 export function checkRateLimit(clientId: string, maxTokens: number = 60, refillIntervalMs: number = 60000): boolean {
   const now = Date.now();
+  if (RATE_LIMIT_STORE.size >= MAX_LITELLM_RATE_KEYS) {
+    for (const [k, b] of RATE_LIMIT_STORE.entries()) {
+      if (now - b.lastRefill > refillIntervalMs) {
+        RATE_LIMIT_STORE.delete(k);
+      }
+    }
+    while (RATE_LIMIT_STORE.size >= MAX_LITELLM_RATE_KEYS) {
+      const oldestKey = RATE_LIMIT_STORE.keys().next().value;
+      if (oldestKey === undefined) break;
+      RATE_LIMIT_STORE.delete(oldestKey);
+    }
+  }
+
   let bucket = RATE_LIMIT_STORE.get(clientId);
 
   if (!bucket) {

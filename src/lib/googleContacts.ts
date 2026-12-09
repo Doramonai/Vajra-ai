@@ -4,6 +4,7 @@
  */
 
 import { getAccessToken, setInMemoryAccessToken } from './googleDocs';
+import { auth } from './firebase';
 
 export interface GoogleContact {
   resourceName: string;
@@ -17,58 +18,33 @@ export interface GoogleContact {
   isFavorite?: boolean;
 }
 
-const LOCAL_CONTACTS_KEY = 'tatva_ai_local_contacts';
+const LOCAL_CONTACTS_KEY_PREFIX = 'tatva_ai_local_contacts_';
 
-// Load stored contacts from localStorage
+function getScopedContactsKey(): string {
+  const uid = auth.currentUser?.uid || 'guest';
+  return `${LOCAL_CONTACTS_KEY_PREFIX}${uid}`;
+}
+
+// Load stored contacts from UID-scoped localStorage (never leaks across users or pre-seeds personal PII)
 function getLocalContacts(): GoogleContact[] {
+  if (typeof localStorage === 'undefined') return [];
   try {
-    const saved = localStorage.getItem(LOCAL_CONTACTS_KEY);
+    localStorage.removeItem('tatva_ai_local_contacts');
+    const saved = localStorage.getItem(getScopedContactsKey());
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     }
   } catch {
     // fallback
   }
-
-  // Pre-seeded workspace demo contacts
-  const defaultContacts: GoogleContact[] = [
-    {
-      resourceName: 'people/c101',
-      name: 'सुजीत सिंह (Sujit Singh)',
-      email: 'sg69sujitsingh11223344@gmail.com',
-      phoneNumber: '+91 98765 43210',
-      organization: 'Tattva AI Technologies',
-      jobTitle: 'Lead Product Engineer',
-      isFavorite: true,
-    },
-    {
-      resourceName: 'people/c102',
-      name: 'अंजलि शर्मा (Anjali Sharma)',
-      email: 'anjali.sharma@tattva.ai',
-      phoneNumber: '+91 91234 56789',
-      organization: 'Google Workspace Team',
-      jobTitle: 'Senior UX Architect',
-      isFavorite: true,
-    },
-    {
-      resourceName: 'people/c103',
-      name: 'विक्रम मेहरा (Vikram Mehra)',
-      email: 'vikram.mehra@devstudio.com',
-      phoneNumber: '+91 99887 76655',
-      organization: 'Cloud AI Labs',
-      jobTitle: 'DevOps & Infrastructure Lead',
-      isFavorite: false,
-    },
-  ];
-
-  localStorage.setItem(LOCAL_CONTACTS_KEY, JSON.stringify(defaultContacts));
-  return defaultContacts;
+  return [];
 }
 
 function saveLocalContacts(contacts: GoogleContact[]) {
+  if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(LOCAL_CONTACTS_KEY, JSON.stringify(contacts));
+    localStorage.setItem(getScopedContactsKey(), JSON.stringify(contacts));
   } catch {
     // ignore
   }

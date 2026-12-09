@@ -251,6 +251,7 @@ export interface MobileChatMessage {
 export interface AppSettings {
   geminiApiKey: string;
   groqApiKey?: string;
+  nvidiaApiKey?: string;
   openrouterApiKey?: string;
   cloudflareAccountId?: string;
   cloudflareApiToken?: string;

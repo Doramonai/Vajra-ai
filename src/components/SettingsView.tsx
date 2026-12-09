@@ -6,7 +6,8 @@ import { getPreferredVoice, setPreferredVoice, stopSpeech } from '../utils/voice
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageSettingsPage } from './LanguageSettingsPage';
 import { getLanguageDisplayLabel } from '../data/languages';
-import { toSafeIsoHeader } from '../lib/firebase';
+import { toSafeIsoHeader, authenticatedFetch, classifyClientApiFailure } from '../lib/firebase';
+import { useAppAuth } from '../context/AuthContext';
 import { downloadFromApi } from '../utils/fileDownload';
 import { BRAND_IDENTITIES, resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import {
@@ -32,6 +33,8 @@ import {
   Mic,
   Languages,
   ChevronRight,
+  AlertTriangle,
+  LogIn,
 } from 'lucide-react';
 import { BatteryStatusWidget } from './AndroidAutomationBridge';
 import { PhoneNotificationDeviceControl } from './PhoneNotificationDeviceControl';
@@ -44,12 +47,144 @@ interface SettingsViewProps {
   onClearHistory: () => void;
 }
 
+type ProviderPingStatus =
+  | 'idle'
+  | 'loading'
+  | 'valid'
+  | 'invalid'
+  | 'not_configured'
+  | 'auth_required'
+  | 'quota_exceeded'
+  | 'connection_failed'
+  | 'server_error';
+
+interface ProviderPingResult {
+  status: ProviderPingStatus;
+  message: string;
+  latency?: number;
+  errorCategory?: string;
+}
+
+const INITIAL_PING_STATE: ProviderPingResult = { status: 'idle', message: '' };
+
+function mapFailureToPingResult(httpStatus: number | undefined, payload: any, rawErr?: unknown): ProviderPingResult {
+  const classified = classifyClientApiFailure(httpStatus, payload, rawErr);
+  const latency = typeof payload?.latencyMs === 'number' ? payload.latencyMs : undefined;
+
+  if (classified.isFirebaseAuthError) {
+    return {
+      status: 'auth_required',
+      message: 'Authentication Required — Refresh your Firebase session above to test this provider.',
+      latency,
+      errorCategory: 'FIREBASE_AUTH_ERROR',
+    };
+  }
+  if (classified.category === 'MISSING_PROVIDER_API_KEY') {
+    return {
+      status: 'not_configured',
+      message: classified.message || 'Not Configured — Enter an API key above to enable testing.',
+      latency,
+      errorCategory: classified.category,
+    };
+  }
+  if (classified.category === 'INVALID_PROVIDER_API_KEY' || classified.category === 'EXPIRED_PROVIDER_API_KEY') {
+    return {
+      status: 'invalid',
+      message: classified.message || 'Invalid or expired provider API key.',
+      latency,
+      errorCategory: classified.category,
+    };
+  }
+  if (classified.category === 'PROVIDER_QUOTA_EXCEEDED') {
+    return {
+      status: 'quota_exceeded',
+      message: classified.message || 'Provider quota exceeded.',
+      latency,
+      errorCategory: classified.category,
+    };
+  }
+  if (classified.category === 'NETWORK_CONNECTION_ERROR') {
+    return {
+      status: 'connection_failed',
+      message: classified.message || 'Connection failed.',
+      latency,
+      errorCategory: classified.category,
+    };
+  }
+  return {
+    status: 'server_error',
+    message: classified.message || 'Provider server error.',
+    latency,
+    errorCategory: classified.category,
+  };
+}
+
+function getProviderBadgeMeta(
+  configured: boolean,
+  sourceLabel: string | undefined,
+  pingResult: ProviderPingResult,
+  optional: boolean
+): { label: string; className: string } {
+  switch (pingResult.status) {
+    case 'valid':
+      return {
+        label: typeof pingResult.latency === 'number' ? `Valid · ${pingResult.latency}ms` : 'Valid',
+        className: 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40',
+      };
+    case 'invalid':
+      return {
+        label: 'Invalid API Key',
+        className: 'bg-rose-950/60 text-rose-300 border-rose-500/40',
+      };
+    case 'quota_exceeded':
+      return {
+        label: 'Quota Exceeded',
+        className: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
+      };
+    case 'connection_failed':
+      return {
+        label: 'Connection Failed',
+        className: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
+      };
+    case 'server_error':
+      return {
+        label: 'Provider Error',
+        className: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
+      };
+    case 'auth_required':
+      return {
+        label: 'Authentication Required',
+        className: 'bg-amber-950/60 text-amber-200 border-amber-500/40',
+      };
+    case 'not_configured':
+      return {
+        label: optional ? 'Not Configured · Optional' : 'Not Configured',
+        className: 'bg-slate-900 text-slate-300 border-slate-700',
+      };
+    default:
+      if (configured) {
+        return {
+          label: sourceLabel ? `Configured · ${sourceLabel}` : 'Configured',
+          className: 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30',
+        };
+      }
+      return {
+        label: optional ? 'Not Configured · Optional' : 'Not Configured',
+        className: 'bg-slate-900 text-slate-300 border-slate-700',
+      };
+  }
+}
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   onUpdateSettings,
   onBack,
   onClearHistory,
 }) => {
+  const { user, firebaseAuthIssue, refreshAuthSession, clearAuthIssue, signOut } = useAppAuth();
+  const isFirebaseSignedIn = Boolean(user && user.provider !== 'guest');
+  const [isRefreshingSession, setIsRefreshingSession] = useState(false);
+
   // Key inputs & visibility
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -59,14 +194,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showGroqKey, setShowGroqKey] = useState(false);
   const [groqKeySaveMessage, setGroqKeySaveMessage] = useState<string | null>(null);
 
+  const [nvidiaKeyInput, setNvidiaKeyInput] = useState('');
+  const [showNvidiaKey, setShowNvidiaKey] = useState(false);
+  const [nvidiaKeySaveMessage, setNvidiaKeySaveMessage] = useState<string | null>(null);
+
   const [openrouterKeyInput, setOpenrouterKeyInput] = useState('');
   const [showOpenrouterKey, setShowOpenrouterKey] = useState(false);
   const [openrouterKeySaveMessage, setOpenrouterKeySaveMessage] = useState<string | null>(null);
-  const [openrouterPingResult, setOpenrouterPingResult] = useState<{
-    status: 'idle' | 'loading' | 'success' | 'error';
-    message: string;
-    latency?: number;
-  }>({ status: 'idle', message: '' });
+  const [openrouterPingResult, setOpenrouterPingResult] = useState<ProviderPingResult>(INITIAL_PING_STATE);
   const hasConfiguredCustomOpenrouterKey = !!(settings.openrouterApiKey && settings.openrouterApiKey.trim().length > 0);
   const showOpenrouterKeyTimerRef = useRef<any>(null);
 
@@ -83,51 +218,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Backend key status detection
   const [internalKeyStatus, setInternalKeyStatus] = useState<{
+    isAdmin?: boolean;
     geminiConfigured: boolean;
     geminiSource: string;
+    geminiHint?: string | null;
     groqConfigured: boolean;
     groqSource: string;
+    groqHint?: string | null;
     nvidiaConfigured?: boolean;
     nvidiaSource?: string;
+    nvidiaHint?: string | null;
     cloudflareConfigured?: boolean;
     cloudflareAccountConfigured?: boolean;
     cloudflareSource?: string;
+    cloudflareHint?: string | null;
     openrouterConfigured?: boolean;
     openrouterSource?: string;
+    openrouterHint?: string | null;
   } | null>(null);
 
-
   // Dedicated Ping / Health Check States
-  const [geminiPingResult, setGeminiPingResult] = useState<{
-    status: 'idle' | 'loading' | 'success' | 'error';
-    message: string;
-    latency?: number;
-  }>({ status: 'idle', message: '' });
-
-  const [groqPingResult, setGroqPingResult] = useState<{
-    status: 'idle' | 'loading' | 'success' | 'error';
-    message: string;
-    latency?: number;
-  }>({ status: 'idle', message: '' });
-
-  const [nvidiaPingResult, setNvidiaPingResult] = useState<{
-    status: 'idle' | 'loading' | 'success' | 'error';
-    message: string;
-    latency?: number;
-  }>({ status: 'idle', message: '' });
-
-  const [cfPingResult, setCfPingResult] = useState<{
-    status: 'idle' | 'loading' | 'success' | 'error';
-    message: string;
-    latency?: number;
-  }>({ status: 'idle', message: '' });
+  const [geminiPingResult, setGeminiPingResult] = useState<ProviderPingResult>(INITIAL_PING_STATE);
+  const [groqPingResult, setGroqPingResult] = useState<ProviderPingResult>(INITIAL_PING_STATE);
+  const [nvidiaPingResult, setNvidiaPingResult] = useState<ProviderPingResult>(INITIAL_PING_STATE);
+  const [cfPingResult, setCfPingResult] = useState<ProviderPingResult>(INITIAL_PING_STATE);
 
   // Diagnostics states
   const [modelDiagnostics, setModelDiagnostics] = useState<any>(null);
   const [isTestingModels, setIsTestingModels] = useState(false);
   const [imageDiagnostics, setImageDiagnostics] = useState<any>(null);
   const [isTestingImage, setIsTestingImage] = useState(false);
-
 
   // Central API Health Manager & ChromaDB Persistence Diagnostics
   const [healthManagerData, setHealthManagerData] = useState<any>(null);
@@ -171,12 +291,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         isError: true,
       });
     }
-    setTimeout(() => setChromaDownloadStatus((prev) => ({ ...prev, message: null })), 5000);
+    if (chromaTimerRef.current) clearTimeout(chromaTimerRef.current);
+    chromaTimerRef.current = setTimeout(
+      () => setChromaDownloadStatus((prev) => ({ ...prev, message: null })),
+      5000
+    );
   };
 
   const showKeyTimerRef = useRef<any>(null);
   const showGroqKeyTimerRef = useRef<any>(null);
+  const showNvidiaKeyTimerRef = useRef<any>(null);
   const showCfTokenTimerRef = useRef<any>(null);
+  const chromaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Voice & Gemini HD TTS Preview States
   const [voiceFilter, setVoiceFilter] = useState<'all' | 'female' | 'male'>('all');
@@ -208,7 +334,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       stopPreviewAudio();
       if (showKeyTimerRef.current) clearTimeout(showKeyTimerRef.current);
       if (showGroqKeyTimerRef.current) clearTimeout(showGroqKeyTimerRef.current);
+      if (showNvidiaKeyTimerRef.current) clearTimeout(showNvidiaKeyTimerRef.current);
       if (showCfTokenTimerRef.current) clearTimeout(showCfTokenTimerRef.current);
+      if (showOpenrouterKeyTimerRef.current) clearTimeout(showOpenrouterKeyTimerRef.current);
+      if (chromaTimerRef.current) clearTimeout(chromaTimerRef.current);
     };
   }, []);
 
@@ -236,7 +365,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (safeGroq.length > 5) {
         headers['x-groq-api-key'] = safeGroq;
       }
-      const res = await fetch('/api/tts', {
+      const res = await authenticatedFetch('/api/tts', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -272,6 +401,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const hasConfiguredCustomGeminiKey = !!(settings.geminiApiKey && settings.geminiApiKey.trim().length > 0);
   const hasConfiguredCustomGroqKey = !!(settings.groqApiKey && settings.groqApiKey.trim().length > 0);
+  const hasConfiguredCustomNvidiaKey = !!(settings.nvidiaApiKey && settings.nvidiaApiKey.trim().length > 0);
   const hasConfiguredCustomCloudflare = !!(
     settings.cloudflareAccountId &&
     settings.cloudflareAccountId.trim().length >= 8 &&
@@ -283,22 +413,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const headers: Record<string, string> = {};
     const safeGemini = toSafeIsoHeader(settings.geminiApiKey);
     const safeGroq = toSafeIsoHeader(settings.groqApiKey);
+    const safeNvidia = toSafeIsoHeader(settings.nvidiaApiKey);
     const safeOpenRouter = toSafeIsoHeader(settings.openrouterApiKey);
     const safeCfAccount = toSafeIsoHeader(settings.cloudflareAccountId);
     const safeCfToken = toSafeIsoHeader(settings.cloudflareApiToken);
     if (safeGemini) headers['x-gemini-api-key'] = safeGemini;
     if (safeGroq) headers['x-groq-api-key'] = safeGroq;
+    if (safeNvidia) headers['x-nvidia-api-key'] = safeNvidia;
     if (safeOpenRouter) headers['x-openrouter-api-key'] = safeOpenRouter;
     if (safeCfAccount) headers['x-cloudflare-account-id'] = safeCfAccount;
     if (safeCfToken) headers['x-cloudflare-api-token'] = safeCfToken;
     return headers;
   };
 
-  const refreshHealthManager = async () => {
+  const applyServerProviderStatus = (data: any) => {
+    const p = data?.providers;
+    if (!p) return;
+    const formatSource = (src: string | undefined) =>
+      src === 'user_saved'
+        ? 'Saved Account Key'
+        : src === 'custom_header'
+        ? 'Custom Key'
+        : src === 'server_env'
+        ? 'Server Env'
+        : undefined;
+
+    setInternalKeyStatus({
+      isAdmin: Boolean(data?.isAdmin),
+      geminiConfigured: Boolean(p.gemini?.configured),
+      geminiSource: formatSource(p.gemini?.source) || (settings.geminiApiKey ? 'Custom Key' : 'Not Configured'),
+      geminiHint: p.gemini?.maskedHint || null,
+      groqConfigured: Boolean(p.groq?.configured),
+      groqSource: formatSource(p.groq?.source) || (settings.groqApiKey ? 'Custom Key' : 'Not Configured'),
+      groqHint: p.groq?.maskedHint || null,
+      nvidiaConfigured: Boolean(p.nvidia?.configured),
+      nvidiaSource: formatSource(p.nvidia?.source) || (settings.nvidiaApiKey ? 'Custom Key' : 'Not Configured'),
+      nvidiaHint: p.nvidia?.maskedHint || null,
+      cloudflareConfigured: Boolean(p.cloudflare?.configured),
+      cloudflareAccountConfigured: Boolean(p.cloudflare?.accountConfigured),
+      cloudflareSource: formatSource(p.cloudflare?.source) || (hasConfiguredCustomCloudflare ? 'Custom Key' : 'Not Configured'),
+      cloudflareHint: p.cloudflare?.maskedHint || null,
+      openrouterConfigured: Boolean(p.openrouter?.configured),
+      openrouterSource: formatSource(p.openrouter?.source) || (hasConfiguredCustomOpenrouterKey ? 'Custom Key' : 'Not Configured'),
+      openrouterHint: p.openrouter?.maskedHint || null,
+    });
+  };
+
+  const refreshHealthManager = async (allowAdminCheck = Boolean(internalKeyStatus?.isAdmin)) => {
+    if (!isFirebaseSignedIn || !allowAdminCheck) {
+      return;
+    }
     setIsLoadingHealth(true);
     try {
       const headers = buildCustomKeyHeaders();
-      const res = await fetch('/api/health/manager', { headers });
+      const res = await authenticatedFetch('/api/health/manager', { headers });
       if (res.ok) {
         const data = await res.json();
         setHealthManagerData(data);
@@ -310,37 +478,114 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // Load backend key status & health snapshot on mount and when custom keys change
-  useEffect(() => {
+  const loadProviderSettingsStatus = async () => {
     const headers = buildCustomKeyHeaders();
-
-    fetch('/api/status/keys', { headers })
-      .then((r) => r.json())
-      .then((data) => setInternalKeyStatus(data))
-      .catch(() => {
-        setInternalKeyStatus({
-          geminiConfigured: Boolean(settings.geminiApiKey),
-          geminiSource: settings.geminiApiKey ? 'Custom Key' : 'Not Configured',
-          groqConfigured: Boolean(settings.groqApiKey),
-          groqSource: settings.groqApiKey ? 'Custom Key' : 'None',
-          openrouterConfigured: hasConfiguredCustomOpenrouterKey,
-          openrouterSource: hasConfiguredCustomOpenrouterKey ? 'Custom Key' : 'None',
-          cloudflareConfigured: hasConfiguredCustomCloudflare,
-          cloudflareAccountConfigured: Boolean(settings.cloudflareAccountId?.trim()),
-          cloudflareSource: hasConfiguredCustomCloudflare ? 'Custom Key' : 'None',
-        });
+    if (!isFirebaseSignedIn) {
+      setInternalKeyStatus({
+        isAdmin: false,
+        geminiConfigured: hasConfiguredCustomGeminiKey,
+        geminiSource: hasConfiguredCustomGeminiKey ? 'Custom Key' : '',
+        groqConfigured: hasConfiguredCustomGroqKey,
+        groqSource: hasConfiguredCustomGroqKey ? 'Custom Key' : '',
+        nvidiaConfigured: hasConfiguredCustomNvidiaKey,
+        nvidiaSource: hasConfiguredCustomNvidiaKey ? 'Custom Key' : '',
+        openrouterConfigured: hasConfiguredCustomOpenrouterKey,
+        openrouterSource: hasConfiguredCustomOpenrouterKey ? 'Custom Key' : '',
+        cloudflareConfigured: hasConfiguredCustomCloudflare,
+        cloudflareAccountConfigured: Boolean(settings.cloudflareAccountId?.trim()),
+        cloudflareSource: hasConfiguredCustomCloudflare ? 'Custom Key' : '',
       });
+      return;
+    }
 
-    refreshHealthManager();
+    try {
+      const res = await authenticatedFetch('/api/user/provider-settings', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        applyServerProviderStatus(data);
+        if (data?.isAdmin) {
+          void refreshHealthManager(true);
+        }
+        return;
+      }
+    } catch {
+      // ignore and fall back cleanly below
+    }
+
+    setInternalKeyStatus({
+      isAdmin: false,
+      geminiConfigured: hasConfiguredCustomGeminiKey,
+      geminiSource: hasConfiguredCustomGeminiKey ? 'Custom Key' : '',
+      groqConfigured: hasConfiguredCustomGroqKey,
+      groqSource: hasConfiguredCustomGroqKey ? 'Custom Key' : '',
+      nvidiaConfigured: hasConfiguredCustomNvidiaKey,
+      nvidiaSource: hasConfiguredCustomNvidiaKey ? 'Custom Key' : '',
+      openrouterConfigured: hasConfiguredCustomOpenrouterKey,
+      openrouterSource: hasConfiguredCustomOpenrouterKey ? 'Custom Key' : '',
+      cloudflareConfigured: hasConfiguredCustomCloudflare,
+      cloudflareAccountConfigured: Boolean(settings.cloudflareAccountId?.trim()),
+      cloudflareSource: hasConfiguredCustomCloudflare ? 'Custom Key' : '',
+    });
+  };
+
+  const persistProviderKeysToServer = async (
+    patch: Record<string, string | null>
+  ): Promise<{ persistedOnServer: boolean; error?: string }> => {
+    if (!isFirebaseSignedIn) {
+      return { persistedOnServer: false };
+    }
+    try {
+      const res = await authenticatedFetch('/api/user/provider-settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...buildCustomKeyHeaders(),
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) {
+        applyServerProviderStatus(data);
+        return { persistedOnServer: true };
+      }
+      const classified = classifyClientApiFailure(res.status, data);
+      return {
+        persistedOnServer: false,
+        error: classified.isFirebaseAuthError
+          ? 'Saved locally, but Firebase session needs refresh to sync to your account.'
+          : classified.message,
+      };
+    } catch (err: any) {
+      return { persistedOnServer: false, error: err?.message || 'Unable to sync to server' };
+    }
+  };
+
+  const handleRefreshFirebaseSession = async () => {
+    setIsRefreshingSession(true);
+    try {
+      const ok = await refreshAuthSession();
+      if (ok) {
+        clearAuthIssue();
+        await loadProviderSettingsStatus();
+      }
+    } finally {
+      setIsRefreshingSession(false);
+    }
+  };
+
+  // Load backend key status & health snapshot on mount and when custom keys or auth user change
+  useEffect(() => {
+    void loadProviderSettingsStatus();
   }, [
+    user?.id,
+    user?.provider,
     settings.geminiApiKey,
     settings.groqApiKey,
+    settings.nvidiaApiKey,
     settings.openrouterApiKey,
     settings.cloudflareAccountId,
     settings.cloudflareApiToken,
   ]);
-
-
 
   // Auto-hide Gemini Key after 2.5s on peek
   const handleToggleShowKey = () => {
@@ -366,7 +611,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSaveGeminiKey = () => {
+  // Auto-hide NVIDIA Key after 2.5s on peek
+  const handleToggleShowNvidiaKey = () => {
+    if (showNvidiaKey) {
+      setShowNvidiaKey(false);
+      if (showNvidiaKeyTimerRef.current) clearTimeout(showNvidiaKeyTimerRef.current);
+    } else {
+      setShowNvidiaKey(true);
+      if (showNvidiaKeyTimerRef.current) clearTimeout(showNvidiaKeyTimerRef.current);
+      showNvidiaKeyTimerRef.current = setTimeout(() => setShowNvidiaKey(false), 2500);
+    }
+  };
+
+  const handleSaveGeminiKey = async () => {
     const trimmed = apiKeyInput.trim();
     if (!trimmed) {
       setKeySaveMessage('⚠️ कृपया पहले एक वैध Gemini API Key दर्ज करें');
@@ -376,19 +633,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onUpdateSettings({ geminiApiKey: trimmed });
     setApiKeyInput('');
     setShowKey(false);
-    setKeySaveMessage('🔒 कस्टम Gemini API Key सहेजी गई!');
+    setGeminiPingResult(INITIAL_PING_STATE);
+    const sync = await persistProviderKeysToServer({ geminiApiKey: trimmed });
+    setKeySaveMessage(
+      sync.error
+        ? `⚠️ ${sync.error}`
+        : sync.persistedOnServer
+        ? '🔒 कस्टम Gemini API Key खाते में सुरक्षित रूप से सहेजी गई!'
+        : '🔒 कस्टम Gemini API Key सहेजी गई!'
+    );
     setTimeout(() => setKeySaveMessage(null), 3500);
   };
 
-  const handleRemoveGeminiKey = () => {
+  const handleRemoveGeminiKey = async () => {
     onUpdateSettings({ geminiApiKey: '' });
     setApiKeyInput('');
     setShowKey(false);
-    setKeySaveMessage('🗑️ कस्टम Gemini Key हटा दी गई। आंतरिक कुंजी सक्रिय है।');
+    setGeminiPingResult(INITIAL_PING_STATE);
+    await persistProviderKeysToServer({ geminiApiKey: null });
+    setKeySaveMessage('🗑️ कस्टम Gemini Key हटा दी गई।');
     setTimeout(() => setKeySaveMessage(null), 3500);
   };
 
-  const handleSaveGroqKey = () => {
+  const handleSaveGroqKey = async () => {
     const trimmed = groqKeyInput.trim();
     if (!trimmed) {
       setGroqKeySaveMessage('⚠️ कृपया पहले एक वैध Groq API Key दर्ज करें');
@@ -398,16 +665,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onUpdateSettings({ groqApiKey: trimmed });
     setGroqKeyInput('');
     setShowGroqKey(false);
-    setGroqKeySaveMessage('🔒 कस्टम Groq API Key सक्रिय कर दी गई!');
+    setGroqPingResult(INITIAL_PING_STATE);
+    const sync = await persistProviderKeysToServer({ groqApiKey: trimmed });
+    setGroqKeySaveMessage(
+      sync.error
+        ? `⚠️ ${sync.error}`
+        : sync.persistedOnServer
+        ? '🔒 कस्टम Groq API Key खाते में सहेजी गई!'
+        : '🔒 कस्टम Groq API Key सक्रिय कर दी गई!'
+    );
     setTimeout(() => setGroqKeySaveMessage(null), 3500);
   };
 
-  const handleRemoveGroqKey = () => {
+  const handleRemoveGroqKey = async () => {
     onUpdateSettings({ groqApiKey: '' });
     setGroqKeyInput('');
     setShowGroqKey(false);
+    setGroqPingResult(INITIAL_PING_STATE);
+    await persistProviderKeysToServer({ groqApiKey: null });
     setGroqKeySaveMessage('🗑️ कस्टम Groq Key हटा दी गई।');
     setTimeout(() => setGroqKeySaveMessage(null), 3500);
+  };
+
+  const handleSaveNvidiaKey = async () => {
+    const trimmed = nvidiaKeyInput.trim();
+    if (!trimmed) {
+      setNvidiaKeySaveMessage('⚠️ कृपया पहले एक वैध NVIDIA NIM API Key दर्ज करें');
+      setTimeout(() => setNvidiaKeySaveMessage(null), 3000);
+      return;
+    }
+    onUpdateSettings({ nvidiaApiKey: trimmed });
+    setNvidiaKeyInput('');
+    setShowNvidiaKey(false);
+    setNvidiaPingResult(INITIAL_PING_STATE);
+    const sync = await persistProviderKeysToServer({ nvidiaApiKey: trimmed });
+    setNvidiaKeySaveMessage(
+      sync.error
+        ? `⚠️ ${sync.error}`
+        : sync.persistedOnServer
+        ? '🔒 कस्टम NVIDIA NIM API Key खाते में सहेजी गई!'
+        : '🔒 कस्टम NVIDIA NIM API Key सहेजी गई!'
+    );
+    setTimeout(() => setNvidiaKeySaveMessage(null), 3500);
+  };
+
+  const handleRemoveNvidiaKey = async () => {
+    onUpdateSettings({ nvidiaApiKey: '' });
+    setNvidiaKeyInput('');
+    setShowNvidiaKey(false);
+    setNvidiaPingResult(INITIAL_PING_STATE);
+    await persistProviderKeysToServer({ nvidiaApiKey: null });
+    setNvidiaKeySaveMessage('🗑️ कस्टम NVIDIA NIM Key हटा दी गई।');
+    setTimeout(() => setNvidiaKeySaveMessage(null), 3500);
   };
 
   // Auto-hide Cloudflare Token after 2.5s on peek
@@ -422,7 +731,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSaveCloudflareCreds = () => {
+  const handleSaveCloudflareCreds = async () => {
     const trimmedAccount = (cfAccountIdInput || settings.cloudflareAccountId || '').trim();
     const trimmedToken = (cfApiTokenInput || settings.cloudflareApiToken || '').trim();
     if (!/^[a-zA-Z0-9_-]{8,64}$/.test(trimmedAccount) || trimmedToken.length < 10) {
@@ -437,26 +746,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setCfAccountIdInput('');
     setCfApiTokenInput('');
     setShowCfToken(false);
-    setCfSaveMessage('🔒 Cloudflare Workers AI क्रेडेंशियल सहेजे गए!');
+    setCfPingResult(INITIAL_PING_STATE);
+    const sync = await persistProviderKeysToServer({
+      cloudflareAccountId: trimmedAccount,
+      cloudflareApiToken: trimmedToken,
+    });
+    setCfSaveMessage(
+      sync.error
+        ? `⚠️ ${sync.error}`
+        : sync.persistedOnServer
+        ? '🔒 Cloudflare Workers AI क्रेडेंशियल खाते में सहेजे गए!'
+        : '🔒 Cloudflare Workers AI क्रेडेंशियल सहेजे गए!'
+    );
     setTimeout(() => setCfSaveMessage(null), 3500);
   };
 
-  const handleRemoveCloudflareCreds = () => {
+  const handleRemoveCloudflareCreds = async () => {
     onUpdateSettings({ cloudflareAccountId: '', cloudflareApiToken: '' });
     setCfAccountIdInput('');
     setCfApiTokenInput('');
     setShowCfToken(false);
+    setCfPingResult(INITIAL_PING_STATE);
+    await persistProviderKeysToServer({ cloudflareAccountId: null, cloudflareApiToken: null });
     setCfSaveMessage('🗑️ कस्टम Cloudflare क्रेडेंशियल हटा दिए गए।');
     setTimeout(() => setCfSaveMessage(null), 3500);
   };
 
-  const handleSaveOpenrouterKey = () => {
+  const handleSaveOpenrouterKey = async () => {
     const trimmed = openrouterKeyInput.trim();
     if (trimmed) {
       onUpdateSettings({ openrouterApiKey: trimmed });
-      setOpenrouterKeySaveMessage('✅ OpenRouter API Key सहेजी गई!');
+      setOpenrouterPingResult(INITIAL_PING_STATE);
+      const sync = await persistProviderKeysToServer({ openrouterApiKey: trimmed });
+      setOpenrouterKeySaveMessage(
+        sync.error
+          ? `⚠️ ${sync.error}`
+          : sync.persistedOnServer
+          ? '✅ OpenRouter API Key खाते में सहेजी गई!'
+          : '✅ OpenRouter API Key सहेजी गई!'
+      );
     } else {
       onUpdateSettings({ openrouterApiKey: '' });
+      setOpenrouterPingResult(INITIAL_PING_STATE);
+      await persistProviderKeysToServer({ openrouterApiKey: null });
       setOpenrouterKeySaveMessage('🗑️ OpenRouter API Key हटाई गई');
     }
     setOpenrouterKeyInput('');
@@ -464,10 +796,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTimeout(() => setOpenrouterKeySaveMessage(null), 3500);
   };
 
-  const handleRemoveOpenrouterKey = () => {
+  const handleRemoveOpenrouterKey = async () => {
     onUpdateSettings({ openrouterApiKey: '' });
     setOpenrouterKeyInput('');
     setShowOpenrouterKey(false);
+    setOpenrouterPingResult(INITIAL_PING_STATE);
+    await persistProviderKeysToServer({ openrouterApiKey: null });
     setOpenrouterKeySaveMessage('🗑️ OpenRouter API Key रीसेट की गई');
     setTimeout(() => setOpenrouterKeySaveMessage(null), 3500);
   };
@@ -484,31 +818,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setOpenrouterPingResult({ status: 'loading', message: 'OpenRouter पिंग जांच जारी...' });
     try {
       const customKey = openrouterKeyInput.trim() || settings.openrouterApiKey || '';
-      const res = await fetch('/api/ping/openrouter', {
+      const res = await authenticatedFetch('/api/ping/openrouter', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...buildCustomKeyHeaders(),
         },
-        body: JSON.stringify({ apiKey: customKey }),
+        body: JSON.stringify({ apiKey: customKey || undefined }),
         signal: AbortSignal.timeout(18000),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.status === 'ok') {
         setOpenrouterPingResult({
-          status: 'success',
+          status: 'valid',
           message: `सक्रिय (${data.latencyMs}ms) — ${data.reply || 'OK'}`,
           latency: data.latencyMs,
+          errorCategory: 'OK',
         });
       } else {
-        setOpenrouterPingResult({
-          status: 'error',
-          message: data.error || 'OpenRouter से संपर्क विफल',
-          latency: data.latencyMs,
-        });
+        setOpenrouterPingResult(mapFailureToPingResult(res.status, data));
       }
     } catch (err: any) {
-      setOpenrouterPingResult({ status: 'error', message: err.message || 'कनेक्शन त्रुटि' });
+      setOpenrouterPingResult(mapFailureToPingResult(undefined, null, err));
     }
   };
 
@@ -516,27 +847,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handlePingGemini = async () => {
     setGeminiPingResult({ status: 'loading', message: 'Gemini कनेक्टिविटी जांची जा रही है...' });
     try {
-      const res = await fetch('/api/ping/gemini', {
+      const customKey = apiKeyInput.trim() || settings.geminiApiKey || '';
+      const res = await authenticatedFetch('/api/ping/gemini', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...buildCustomKeyHeaders() },
-        body: JSON.stringify({ apiKey: settings.geminiApiKey || undefined }),
+        body: JSON.stringify({ apiKey: customKey || undefined }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.status === 'ok') {
         setGeminiPingResult({
-          status: 'success',
+          status: 'valid',
           message: `सक्रिय (${data.latencyMs}ms) — ${data.model}`,
           latency: data.latencyMs,
+          errorCategory: 'OK',
         });
       } else {
-        setGeminiPingResult({
-          status: 'error',
-          message: data.error || 'Gemini से संपर्क विफल',
-          latency: data.latencyMs,
-        });
+        setGeminiPingResult(mapFailureToPingResult(res.status, data));
       }
     } catch (err: any) {
-      setGeminiPingResult({ status: 'error', message: err.message || 'कनेक्शन त्रुटि' });
+      setGeminiPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
     }
@@ -546,56 +875,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handlePingGroq = async () => {
     setGroqPingResult({ status: 'loading', message: 'Groq कनेक्टिविटी जांची जा रही है...' });
     try {
-      const res = await fetch('/api/ping/groq', {
+      const customKey = groqKeyInput.trim() || settings.groqApiKey || '';
+      const res = await authenticatedFetch('/api/ping/groq', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...buildCustomKeyHeaders() },
-        body: JSON.stringify({ apiKey: settings.groqApiKey || undefined }),
+        body: JSON.stringify({ apiKey: customKey || undefined }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.status === 'ok') {
         setGroqPingResult({
-          status: 'success',
+          status: 'valid',
           message: `सक्रिय (${data.latencyMs}ms) — ${data.model}`,
           latency: data.latencyMs,
+          errorCategory: 'OK',
         });
       } else {
-        setGroqPingResult({
-          status: 'error',
-          message: data.message || data.error || 'Groq संपर्क विफल',
-          latency: data.latencyMs,
-        });
+        setGroqPingResult(mapFailureToPingResult(res.status, data));
       }
     } catch (err: any) {
-      setGroqPingResult({ status: 'error', message: err.message || 'कनेक्शन त्रुटि' });
+      setGroqPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
     }
   };
 
-  // Dedicated Real-Time Ping: NVIDIA NIM (Server Env Key Only)
+  // Dedicated Real-Time Ping: NVIDIA NIM (Supports both Saved/Custom Key and Server Env Key)
   const handlePingNvidia = async () => {
     setNvidiaPingResult({ status: 'loading', message: 'NVIDIA NIM कनेक्टिविटी जांची जा रही है...' });
     try {
-      const res = await fetch('/api/ping/nvidia', {
+      const customKey = nvidiaKeyInput.trim() || settings.nvidiaApiKey || '';
+      const res = await authenticatedFetch('/api/ping/nvidia', {
         method: 'POST',
-        headers: buildCustomKeyHeaders(),
+        headers: { 'Content-Type': 'application/json', ...buildCustomKeyHeaders() },
+        body: JSON.stringify({ apiKey: customKey || undefined }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.status === 'ok') {
         setNvidiaPingResult({
-          status: 'success',
+          status: 'valid',
           message: `सक्रिय (${data.latencyMs}ms) — ${data.model}`,
           latency: data.latencyMs,
+          errorCategory: 'OK',
         });
       } else {
-        setNvidiaPingResult({
-          status: 'error',
-          message: data.message || data.error || 'NVIDIA NIM संपर्क विफल',
-          latency: data.latencyMs,
-        });
+        setNvidiaPingResult(mapFailureToPingResult(res.status, data));
       }
     } catch (err: any) {
-      setNvidiaPingResult({ status: 'error', message: err.message || 'कनेक्शन त्रुटि' });
+      setNvidiaPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
     }
@@ -609,10 +935,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         'Content-Type': 'application/json',
         ...buildCustomKeyHeaders(),
       };
-      const safeCfAccount = toSafeIsoHeader(settings.cloudflareAccountId);
-      const safeCfToken = toSafeIsoHeader(settings.cloudflareApiToken);
+      const safeCfAccount = toSafeIsoHeader(cfAccountIdInput.trim() || settings.cloudflareAccountId);
+      const safeCfToken = toSafeIsoHeader(cfApiTokenInput.trim() || settings.cloudflareApiToken);
 
-      const res = await fetch('/api/ping/cloudflare', {
+      const res = await authenticatedFetch('/api/ping/cloudflare', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -620,22 +946,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           apiToken: safeCfToken || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.status === 'ok') {
         setCfPingResult({
-          status: 'success',
+          status: 'valid',
           message: `सक्रिय (${data.latencyMs}ms) — ${data.model}`,
           latency: data.latencyMs,
+          errorCategory: 'OK',
         });
       } else {
-        setCfPingResult({
-          status: 'error',
-          message: data.message || data.error || 'Cloudflare Workers AI संपर्क विफल',
-          latency: data.latencyMs,
-        });
+        setCfPingResult(mapFailureToPingResult(res.status, data));
       }
     } catch (err: any) {
-      setCfPingResult({ status: 'error', message: err.message || 'कनेक्शन त्रुटि' });
+      setCfPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
     }
@@ -645,8 +968,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsTestingModels(true);
     try {
       const headers = buildCustomKeyHeaders();
-      const res = await fetch('/api/diagnose-models', { headers });
-      const data = await res.json();
+      const res = await authenticatedFetch('/api/diagnose-models', { headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const classified = classifyClientApiFailure(res.status, data);
+        setModelDiagnostics({
+          summary: {
+            cascadeSummary: classified.isFirebaseAuthError
+              ? `Firebase Authentication Error: ${classified.message}`
+              : res.status === 403
+              ? '🔒 मॉडल डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए उपलब्ध है।'
+              : classified.message || `HTTP ${res.status}`,
+          },
+          models: [],
+        });
+        return;
+      }
       setModelDiagnostics(data);
     } catch (err: any) {
       setModelDiagnostics({
@@ -665,17 +1002,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         'Content-Type': 'application/json',
         ...buildCustomKeyHeaders(),
       };
-      const res = await fetch('/api/diagnose-generate-image', {
+      const res = await authenticatedFetch('/api/diagnose-generate-image', {
         method: 'POST',
         headers,
         body: JSON.stringify({ prompt: 'A magnificent royal Bengal tiger' }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const classified = classifyClientApiFailure(res.status, data);
+        setImageDiagnostics({
+          status: 'error',
+          failureClassification: classified.isFirebaseAuthError
+            ? 'FIREBASE_AUTH_ERROR'
+            : res.status === 403
+            ? 'ADMIN_AUTH_REQUIRED'
+            : classified.category,
+          conclusion: classified.isFirebaseAuthError
+            ? `Firebase Authentication Error: ${classified.message}`
+            : res.status === 403
+            ? '🔒 इमेज पाइपलाइन डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए उपलब्ध है।'
+            : classified.message || `HTTP ${res.status}`,
+          layerAudit: [],
+        });
+        return;
+      }
       setImageDiagnostics(data);
     } catch (err: any) {
       setImageDiagnostics({
         status: 'error',
-        failureClassification: 'NETWORK_ERROR',
+        failureClassification: 'NETWORK_CONNECTION_ERROR',
         conclusion: `जांच में त्रुटि: ${err.message}`,
         layerAudit: [],
       });
@@ -683,6 +1038,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setIsTestingImage(false);
     }
   };
+
+  const geminiBadge = getProviderBadgeMeta(
+    Boolean(hasConfiguredCustomGeminiKey || internalKeyStatus?.geminiConfigured),
+    hasConfiguredCustomGeminiKey ? 'Custom Key' : internalKeyStatus?.geminiSource,
+    geminiPingResult,
+    false
+  );
+  const groqBadge = getProviderBadgeMeta(
+    Boolean(hasConfiguredCustomGroqKey || internalKeyStatus?.groqConfigured),
+    hasConfiguredCustomGroqKey ? 'Custom Key' : internalKeyStatus?.groqSource,
+    groqPingResult,
+    true
+  );
+  const nvidiaBadge = getProviderBadgeMeta(
+    Boolean(hasConfiguredCustomNvidiaKey || internalKeyStatus?.nvidiaConfigured),
+    hasConfiguredCustomNvidiaKey ? 'Custom Key' : internalKeyStatus?.nvidiaSource,
+    nvidiaPingResult,
+    true
+  );
+  const cfBadge = getProviderBadgeMeta(
+    Boolean(hasConfiguredCustomCloudflare || internalKeyStatus?.cloudflareConfigured),
+    hasConfiguredCustomCloudflare ? 'Custom Key' : internalKeyStatus?.cloudflareSource,
+    cfPingResult,
+    true
+  );
+  const openrouterBadge = getProviderBadgeMeta(
+    Boolean(hasConfiguredCustomOpenrouterKey || internalKeyStatus?.openrouterConfigured),
+    hasConfiguredCustomOpenrouterKey ? 'Custom Key' : internalKeyStatus?.openrouterSource,
+    openrouterPingResult,
+    true
+  );
   // Active user-selectable models (whisper-large-v3 is intentionally excluded from this list)
 
   if (showLanguagePage) {
@@ -1661,7 +2047,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
-                  onClick={refreshHealthManager}
+                  onClick={() => void refreshHealthManager(true)}
                   disabled={isLoadingHealth}
                   className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#08090C] border border-[#262935] hover:border-slate-500 text-[11px] text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >

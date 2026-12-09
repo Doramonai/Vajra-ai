@@ -1,5 +1,5 @@
 import { initializeApp, getApps } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 if (!getApps().length) {
@@ -9,3 +9,272 @@ if (!getApps().length) {
 }
 
 export const adminAuth = getAuth();
+
+export interface VerifiedFirebaseToken {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  claims: Record<string, any>;
+}
+
+type TokenVerifierFn = (
+  token: string,
+  options?: { checkRevoked?: boolean }
+) => Promise<VerifiedFirebaseToken>;
+
+let testTokenVerifier: TokenVerifierFn | null = null;
+let warnedRevocationIamFallback = false;
+
+const isTestEnvironment = (): boolean =>
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.argv.some((arg) => /\.test\.[cm]?[jt]sx?$/.test(arg));
+
+/**
+ * Registers an isolated Firebase ID-token verifier exclusively inside automated test runs.
+ * Refuses registration in production / normal server runtime.
+ */
+export function setFirebaseTokenVerifierForTests(verifier: TokenVerifierFn | null): void {
+  if (!isTestEnvironment()) {
+    throw new Error('Test Firebase verifier override is forbidden outside test execution.');
+  }
+  testTokenVerifier = verifier;
+}
+
+function mapDecodedToken(decoded: DecodedIdToken): VerifiedFirebaseToken {
+  if (!decoded || typeof decoded.uid !== 'string' || !decoded.uid.trim()) {
+    throw new Error('Token missing valid uid claim');
+  }
+  return {
+    uid: decoded.uid.trim(),
+    email: typeof decoded.email === 'string' && decoded.email.trim() ? decoded.email.trim() : null,
+    emailVerified: Boolean(decoded.email_verified),
+    claims: decoded as Record<string, any>,
+  };
+}
+
+export type FirebaseAuthErrorCode =
+  | 'FIREBASE_TOKEN_MISSING'
+  | 'FIREBASE_TOKEN_EXPIRED'
+  | 'FIREBASE_TOKEN_REVOKED'
+  | 'FIREBASE_TOKEN_DISABLED'
+  | 'FIREBASE_TOKEN_INVALID';
+
+export class FirebaseTokenVerificationError extends Error {
+  public readonly code: FirebaseAuthErrorCode;
+  public readonly tokenRefreshable: boolean;
+  public readonly requiresReauth: boolean;
+  public readonly originalCode?: string;
+
+  constructor(
+    message: string,
+    code: FirebaseAuthErrorCode,
+    options: {
+      tokenRefreshable?: boolean;
+      requiresReauth?: boolean;
+      originalCode?: string;
+    } = {}
+  ) {
+    super(message);
+    this.name = 'FirebaseTokenVerificationError';
+    this.code = code;
+    this.tokenRefreshable = options.tokenRefreshable ?? false;
+    this.requiresReauth = options.requiresReauth ?? false;
+    this.originalCode = options.originalCode;
+  }
+}
+
+export function classifyFirebaseTokenError(err: unknown): {
+  code: FirebaseAuthErrorCode;
+  tokenRefreshable: boolean;
+  requiresReauth: boolean;
+  message: string;
+} {
+  const rawCode = String((err as any)?.code || '');
+  const msg = String((err as any)?.message || err || '');
+
+  if (
+    rawCode === 'auth/id-token-expired' ||
+    msg.toLowerCase().includes('token has expired') ||
+    msg.toLowerCase().includes('token is expired')
+  ) {
+    return {
+      code: 'FIREBASE_TOKEN_EXPIRED',
+      tokenRefreshable: true,
+      requiresReauth: false,
+      message: 'Firebase ID token has expired. A session token refresh is required.',
+    };
+  }
+
+  if (
+    rawCode === 'auth/id-token-revoked' ||
+    msg.toLowerCase().includes('token has been revoked') ||
+    msg.toLowerCase().includes('token is revoked')
+  ) {
+    return {
+      code: 'FIREBASE_TOKEN_REVOKED',
+      tokenRefreshable: false,
+      requiresReauth: true,
+      message: 'Firebase ID token has been revoked. Please sign in again.',
+    };
+  }
+
+  if (
+    rawCode === 'auth/user-disabled' ||
+    msg.toLowerCase().includes('user has been disabled')
+  ) {
+    return {
+      code: 'FIREBASE_TOKEN_DISABLED',
+      tokenRefreshable: false,
+      requiresReauth: true,
+      message: 'User account has been disabled.',
+    };
+  }
+
+  return {
+    code: 'FIREBASE_TOKEN_INVALID',
+    tokenRefreshable: false,
+    requiresReauth: false,
+    message: 'Invalid, malformed, or unverified authentication token.',
+  };
+}
+
+let revocationLookupUnavailable = false;
+
+function isRevocationLookupInfraError(code: string, msg: string): boolean {
+  return (
+    code === 'auth/insufficient-permission' ||
+    code === 'auth/internal-error' ||
+    code === 'app/invalid-credential' ||
+    code === 'auth/invalid-credential' ||
+    code === 'auth/project-not-found' ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('insufficient-permission') ||
+    msg.includes('Metadata server') ||
+    msg.includes('Could not refresh access token') ||
+    msg.includes('Identity Toolkit') ||
+    msg.includes('identitytoolkit')
+  );
+}
+
+let testAdminVerifyIdToken:
+  | ((token: string, checkRevoked?: boolean) => Promise<DecodedIdToken>)
+  | null = null;
+
+/**
+ * Registers a mock `adminAuth.verifyIdToken` implementation exclusively inside automated tests.
+ */
+export function setFirebaseAdminVerifyForTests(
+  fn: ((token: string, checkRevoked?: boolean) => Promise<DecodedIdToken>) | null
+): void {
+  if (!isTestEnvironment()) {
+    throw new Error('Test Firebase admin verify override is forbidden outside test execution.');
+  }
+  testAdminVerifyIdToken = fn;
+  revocationLookupUnavailable = false;
+  warnedRevocationIamFallback = false;
+}
+
+/**
+ * Verifies a Firebase ID token via Firebase Admin SDK.
+ * Rejects invalid, expired, malformed, and revoked tokens.
+ */
+export async function verifyFirebaseIdToken(
+  rawToken: string,
+  options: { checkRevoked?: boolean } = {}
+): Promise<VerifiedFirebaseToken> {
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!token || token.length < 20 || token.length > 16384) {
+    throw new FirebaseTokenVerificationError(
+      'Malformed or missing authentication token',
+      'FIREBASE_TOKEN_INVALID'
+    );
+  }
+
+  if (testTokenVerifier && isTestEnvironment()) {
+    return await testTokenVerifier(token, options);
+  }
+
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+  const strictRevocation = process.env.STRICT_REVOCATION_CHECK;
+  const rawFallbackEnv = process.env.ALLOW_REVOCATION_FALLBACK;
+
+  if (isProd && rawFallbackEnv !== undefined && rawFallbackEnv !== '' && rawFallbackEnv !== 'true' && rawFallbackEnv !== 'false') {
+    throw new FirebaseTokenVerificationError(
+      'Invalid ALLOW_REVOCATION_FALLBACK configuration in production/Cloud Run. Must be strictly "true" or "false".',
+      'FIREBASE_TOKEN_INVALID'
+    );
+  }
+
+  const allowFallbackExplicit = rawFallbackEnv === 'true';
+  const forbidFallbackExplicit = rawFallbackEnv === 'false';
+
+  // In production / Cloud Run environments, never fall back to verifyIdToken(token, false) if revocation check fails
+  // unless ALLOW_REVOCATION_FALLBACK === 'true' is explicitly set.
+  // In non-production local dev, allow the fallback unless explicitly disabled.
+  const canFallbackOnRevocationInfraError =
+    strictRevocation !== 'true' &&
+    !forbidFallbackExplicit &&
+    (allowFallbackExplicit || !isProd);
+
+  const checkRevoked =
+    (!revocationLookupUnavailable || !canFallbackOnRevocationInfraError) &&
+    (options.checkRevoked ?? (process.env.CHECK_REVOKED_TOKENS !== 'false'));
+
+  const invokeVerifyIdToken = async (revokedFlag: boolean): Promise<DecodedIdToken> => {
+    if (testAdminVerifyIdToken && isTestEnvironment()) {
+      return await testAdminVerifyIdToken(token, revokedFlag);
+    }
+    return await adminAuth.verifyIdToken(token, revokedFlag);
+  };
+
+  try {
+    const decoded = await invokeVerifyIdToken(checkRevoked);
+    return mapDecodedToken(decoded);
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+
+    // Always fail closed for revoked, disabled, expired, invalid, or malformed tokens
+    if (
+      code === 'auth/id-token-revoked' ||
+      code === 'auth/user-disabled' ||
+      code === 'auth/id-token-expired' ||
+      code === 'auth/invalid-id-token' ||
+      code === 'auth/argument-error'
+    ) {
+      throw err;
+    }
+
+    const isInfraLookupError =
+      checkRevoked &&
+      canFallbackOnRevocationInfraError &&
+      isRevocationLookupInfraError(code, msg);
+
+    if (isInfraLookupError) {
+      revocationLookupUnavailable = true;
+      if (!warnedRevocationIamFallback) {
+        warnedRevocationIamFallback = true;
+        console.warn(
+          '[Firebase Auth] Revocation lookup unavailable in current container environment; falling back to cryptographic public-key JWT verification.'
+        );
+      }
+      const decoded = await invokeVerifyIdToken(false);
+      return mapDecodedToken(decoded);
+    }
+
+    if (
+      (isProd || Boolean(process.env.K_SERVICE)) &&
+      checkRevoked &&
+      !canFallbackOnRevocationInfraError &&
+      isRevocationLookupInfraError(code, msg) &&
+      !warnedRevocationIamFallback
+    ) {
+      warnedRevocationIamFallback = true;
+      console.warn(
+        '[Firebase Auth] Production / Cloud Run revocation check failed closed due to Identity Toolkit IAM/metadata lookup error. Grant roles/firebaseauth.viewer to the Cloud Run service account or explicitly set ALLOW_REVOCATION_FALLBACK=true.'
+      );
+    }
+
+    throw err;
+  }
+}

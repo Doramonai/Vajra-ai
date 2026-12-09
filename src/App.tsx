@@ -253,41 +253,69 @@ function AppContent() {
     };
   }, []);
 
-  // Persistence check redirection: redirect unauthenticated users to clean login screen without delaying initial load
+  // Persistence check redirection: route unauthenticated users to login and exit login once authenticated
   useEffect(() => {
-    if (persistenceChecked) {
-      if (!user && !isAuthenticated) {
-        setCurrentScreen('login');
-      } else if (pendingLiveModeLaunch) {
-        setCurrentScreen('chat');
-      }
+    if (!persistenceChecked) return;
+    if (!user && !isAuthenticated) {
+      setCurrentScreen('login');
+    } else if (user && isAuthenticated && (currentScreen === 'login' || pendingLiveModeLaunch)) {
+      setCurrentScreen('chat');
     }
-  }, [persistenceChecked, user, isAuthenticated, pendingLiveModeLaunch]);
+  }, [persistenceChecked, user, isAuthenticated, pendingLiveModeLaunch, currentScreen]);
+
+  const sessionStorageScope = user && user.provider !== 'guest' ? user.id : 'guest';
+  const scopedSessionsKey = `tatva_ai_sessions_${sessionStorageScope}`;
+  const scopedCurrentSessionKey = `tatva_ai_current_session_id_${sessionStorageScope}`;
 
   useEffect(() => {
+    let cancelled = false;
+    setLoaded(false);
+    setStreamingReply(null);
+
     async function loadData() {
       try {
-        let savedSessions = await storage.getItem<ChatSession[]>('tatva_ai_sessions');
-        let savedId = await storage.getItem<string>('tatva_ai_current_session_id');
+        let savedSessions = await storage.getItem<ChatSession[]>(scopedSessionsKey);
+        let savedId = await storage.getItem<string>(scopedCurrentSessionKey);
 
-        if (!savedSessions) {
-           // Migration logic
-           const legacySessions = localStorage.getItem('tatva_ai_sessions');
-           if (legacySessions) {
-             savedSessions = JSON.parse(legacySessions);
-             await storage.setItem('tatva_ai_sessions', savedSessions);
-             localStorage.removeItem('tatva_ai_sessions');
-           }
+        // One-time safe migration from legacy single-key storage strictly bound to its first authenticated owner
+        if (!savedSessions && sessionStorageScope !== 'guest') {
+          const legacyOwner = localStorage.getItem('tatva_ai_sessions_owner');
+          if (!legacyOwner || legacyOwner === sessionStorageScope) {
+            const legacyIndexedDb = await storage.getItem<ChatSession[]>('tatva_ai_sessions');
+            const legacyIdDb = await storage.getItem<string>('tatva_ai_current_session_id');
+            if (Array.isArray(legacyIndexedDb) && legacyIndexedDb.length > 0) {
+              savedSessions = legacyIndexedDb;
+              savedId = legacyIdDb;
+              await storage.setItem(scopedSessionsKey, savedSessions);
+              if (savedId) await storage.setItem(scopedCurrentSessionKey, savedId);
+              try {
+                localStorage.setItem('tatva_ai_sessions_owner', sessionStorageScope);
+              } catch {
+                // ignore
+              }
+            } else {
+              const legacySessions = localStorage.getItem('tatva_ai_sessions');
+              if (legacySessions) {
+                savedSessions = JSON.parse(legacySessions);
+                await storage.setItem(scopedSessionsKey, savedSessions);
+                localStorage.removeItem('tatva_ai_sessions');
+                const legacyId = localStorage.getItem('tatva_ai_current_session_id');
+                if (legacyId) {
+                  savedId = legacyId;
+                  await storage.setItem(scopedCurrentSessionKey, savedId);
+                  localStorage.removeItem('tatva_ai_current_session_id');
+                }
+                try {
+                  localStorage.setItem('tatva_ai_sessions_owner', sessionStorageScope);
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
         }
-        
-        if (!savedId) {
-           const legacyId = localStorage.getItem('tatva_ai_current_session_id');
-           if (legacyId) {
-             savedId = legacyId;
-             await storage.setItem('tatva_ai_current_session_id', savedId);
-             localStorage.removeItem('tatva_ai_current_session_id');
-           }
-        }
+
+        if (cancelled) return;
 
         if (Array.isArray(savedSessions) && savedSessions.length > 0) {
           setSessions(savedSessions);
@@ -303,13 +331,14 @@ function AppContent() {
       } catch (e) {
         console.error('Failed to load sessions from IndexedDB', e);
       } finally {
-        setLoaded(true);
+        if (!cancelled) setLoaded(true);
       }
     }
     loadData();
-  }, []);
-
-
+    return () => {
+      cancelled = true;
+    };
+  }, [scopedSessionsKey, scopedCurrentSessionKey, sessionStorageScope]);
 
   const currentSession =
     sessions.find((s) => s.id === currentSessionId) || sessions[0] || DEFAULT_INITIAL_SESSION;
@@ -324,15 +353,17 @@ function AppContent() {
     }
   }, [settings]);
 
-  // Debounced IndexedDB persistence for sessions & current session ID
+  // Debounced IndexedDB persistence strictly scoped per Firebase user UID
   useEffect(() => {
     if (!loaded) return; // Wait for initial load to avoid overwriting empty state
+    const targetSessionsKey = scopedSessionsKey;
+    const targetCurrentKey = scopedCurrentSessionKey;
     const timer = setTimeout(() => {
-      storage.setItem('tatva_ai_sessions', sessions);
-      storage.setItem('tatva_ai_current_session_id', currentSessionId);
+      storage.setItem(targetSessionsKey, sessions);
+      storage.setItem(targetCurrentKey, currentSessionId);
     }, 350);
     return () => clearTimeout(timer);
-  }, [sessions, currentSessionId, loaded]);
+  }, [sessions, currentSessionId, loaded, scopedSessionsKey, scopedCurrentSessionKey]);
 
   // Dynamically synchronize the active brand title & welcome greeting if the user changes appName
   useEffect(() => {
@@ -753,36 +784,49 @@ function AppContent() {
 
       const toSafeHeaderValue = (val: string | undefined | null): string => toSafeIsoHeader(val);
 
-      // Run Firebase auth headers, RAG worker lookup, and image compression concurrently
-      const [fbHeaders, memoryContext, compressedAttachment] = await Promise.all([
+      // Resolve Firebase auth headers & image compression concurrently, then run authenticated RAG lookup if signed in
+      const [fbHeaders, compressedAttachment] = await Promise.all([
         getFirebaseAuthHeaders(),
-        ragWorkerRef.current
-          ? new Promise<string>((resolve) => {
-              const worker = ragWorkerRef.current!;
-              const handleMessage = (e: MessageEvent) => {
-                if (e.data?.type === 'RAG_MEMORY_RESULT') {
-                  clearTimeout(timeout);
-                  worker.removeEventListener('message', handleMessage);
-                  resolve(String(e.data.memoryAnchorString || '').slice(0, 3000));
-                }
-              };
-              const timeout = setTimeout(() => {
-                worker.removeEventListener('message', handleMessage);
-                resolve('');
-              }, 1800);
-              worker.addEventListener('message', handleMessage);
-              worker.postMessage({
-                type: 'FETCH_RAG_MEMORY',
-                payload: { userId: user?.id || 'anonymous', prompt: text },
-              });
-            })
-          : Promise.resolve(''),
         attachment?.mimeType.startsWith('image/') && attachment.data.startsWith('data:image/')
           ? compressImageDataUrl(attachment.data)
               .then((c) => ({ ...attachment, data: c.dataUrl, mimeType: c.mimeType }))
               .catch(() => attachment)
           : Promise.resolve(attachment),
       ]);
+
+      const canQueryRagWorker =
+        Boolean(ragWorkerRef.current) &&
+        Boolean(fbHeaders['Authorization']) &&
+        Boolean(user?.id) &&
+        user?.provider !== 'guest' &&
+        !String(user?.id).startsWith('guest-');
+
+      const memoryContext = canQueryRagWorker
+        ? await new Promise<string>((resolve) => {
+            const worker = ragWorkerRef.current!;
+            const handleMessage = (e: MessageEvent) => {
+              if (e.data?.type === 'RAG_MEMORY_RESULT') {
+                clearTimeout(timeout);
+                worker.removeEventListener('message', handleMessage);
+                resolve(String(e.data.memoryAnchorString || '').slice(0, 3000));
+              }
+            };
+            const timeout = setTimeout(() => {
+              worker.removeEventListener('message', handleMessage);
+              resolve('');
+            }, 1800);
+            worker.addEventListener('message', handleMessage);
+            worker.postMessage({
+              type: 'FETCH_RAG_MEMORY',
+              payload: {
+                userId: user!.id,
+                prompt: text,
+                sessionId: targetSessionId,
+                authHeaders: fbHeaders,
+              },
+            });
+          })
+        : '';
 
       const rawHeaders: Record<string, string> = {
         'Content-Type': 'application/json',

@@ -13,14 +13,19 @@ self.onmessage = async (event: MessageEvent) => {
   const { type, payload } = event.data || {};
 
   if (type === 'FETCH_RAG_MEMORY') {
-    const { userId, prompt } = payload || {};
-    
+    const { prompt, sessionId, authHeaders } = payload || {};
+
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(authHeaders && typeof authHeaders === 'object' ? authHeaders : {}),
+      };
+
       // Perform asynchronous non-blocking fetch to backend Chroma Vector DB RAG endpoint
       const response = await fetch('/api/rag/memory', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, prompt }),
+        headers,
+        body: JSON.stringify({ prompt, ...(sessionId ? { sessionId } : {}) }),
       });
 
       if (!response.ok) {

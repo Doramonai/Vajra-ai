@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Lock,
   Mail,
@@ -11,10 +11,12 @@ import {
   AlertCircle,
   CheckCircle2,
   Github,
-  Sparkles,
-  ArrowRight,
   ShieldCheck,
   ChevronRight,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import { useAppAuth } from '../context/AuthContext';
 import { RobotAvatar } from './RobotAvatar';
@@ -34,21 +36,38 @@ export const LoginView: React.FC<LoginViewProps> = ({
 }) => {
   const {
     signInWithGoogle,
+    signInWithGoogleRedirect,
     signInWithGithub,
     signInWithEmail,
     signUpWithEmail,
     resetPassword,
     continueAsGuest,
+    firebaseAuthIssue,
+    clearAuthIssue,
   } = useAppAuth();
 
   const brand = resolveActiveBrandIdentity(appName);
   const [mode, setMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [showRedirectHelper, setShowRedirectHelper] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (firebaseAuthIssue?.message) {
+      setErrorMessage(firebaseAuthIssue.message);
+      if (
+        firebaseAuthIssue.code?.includes('popup') ||
+        firebaseAuthIssue.code?.includes('cancelled')
+      ) {
+        setShowRedirectHelper(true);
+      }
+    }
+  }, [firebaseAuthIssue]);
 
   const accentStyles = {
     violet: {
@@ -92,12 +111,30 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const handleGoogleAuth = async () => {
     setIsSubmitting(true);
     setErrorMessage(null);
+    setSuccessMessage(null);
+    clearAuthIssue();
     try {
       await signInWithGoogle();
       onSuccess();
     } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code.includes('popup') || code.includes('cancelled')) {
+        setShowRedirectHelper(true);
+      }
       setErrorMessage(err.message || 'Google प्रमाणीकरण विफल रहा');
     } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleGoogleRedirectAuth = async () => {
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    clearAuthIssue();
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Google Redirect प्रमाणीकरण विफल रहा');
       setIsSubmitting(false);
     }
   };
@@ -105,10 +142,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const handleGithubAuth = async () => {
     setIsSubmitting(true);
     setErrorMessage(null);
+    setSuccessMessage(null);
+    clearAuthIssue();
     try {
       await signInWithGithub();
       onSuccess();
     } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code.includes('popup')) setShowRedirectHelper(true);
       setErrorMessage(err.message || 'GitHub प्रमाणीकरण विफल रहा');
     } finally {
       setIsSubmitting(false);
@@ -122,6 +163,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setIsSubmitting(true);
     setErrorMessage(null);
     setSuccessMessage(null);
+    clearAuthIssue();
 
     try {
       if (mode === 'signin') {
@@ -151,7 +193,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     try {
       await resetPassword(email.trim());
-      setSuccessMessage('पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है।');
+      setSuccessMessage('पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है। कृपया अपना इनबॉक्स व स्पैम फ़ोल्डर जांचें।');
     } catch (err: any) {
       setErrorMessage(err.message || 'पासवर्ड रीसेट लिंक भेजने में विफल');
     } finally {
@@ -184,7 +226,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </span>
           </h1>
           <p className="text-xs text-slate-400 max-w-xs">
-            अपनी चैट, Workspace टूल्स, और Chroma Vector मेमोरी सुरक्षित रखने के लिए साइन इन करें
+            किसी भी Gmail, GitHub या ईमेल खाते से साइन इन करें — आपकी चैट, सेटिंग्स और Vector मेमोरी पूरी तरह अलग और सुरक्षित रहती हैं
           </p>
         </div>
 
@@ -196,6 +238,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               onClick={() => {
                 setMode('signin');
                 setErrorMessage(null);
+                setSuccessMessage(null);
               }}
               className={`flex-1 py-2 rounded-xl transition-all cursor-pointer ${
                 mode === 'signin'
@@ -210,6 +253,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               onClick={() => {
                 setMode('signup');
                 setErrorMessage(null);
+                setSuccessMessage(null);
               }}
               className={`flex-1 py-2 rounded-xl transition-all cursor-pointer ${
                 mode === 'signup'
@@ -224,9 +268,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         {/* Error / Success Alerts */}
         {errorMessage && (
-          <div className="p-3 rounded-2xl bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2 animate-fadeIn">
-            <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
-            <span className="leading-relaxed">{errorMessage}</span>
+          <div className="p-3 rounded-2xl bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200 flex flex-col gap-2 animate-fadeIn">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{errorMessage}</span>
+            </div>
+            {showRedirectHelper && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleGoogleRedirectAuth}
+                className="w-full py-2 px-3 rounded-xl bg-rose-900/50 hover:bg-rose-800/60 border border-rose-400/30 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>पॉपअप के बिना Google Redirect से साइन इन करें</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -246,7 +303,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               onClick={handleGoogleAuth}
               className="w-full py-2.5 px-4 rounded-2xl bg-[#151821] hover:bg-[#1a1f2c] border border-[#262935] hover:border-slate-600 text-xs font-semibold text-white flex items-center justify-center gap-2.5 transition-all shadow-md active:scale-98 disabled:opacity-50 cursor-pointer"
             >
-              <svg className="w-4 h-4" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24">
                 <path
                   fill="#4285F4"
                   d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -264,7 +321,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                 />
               </svg>
-              <span>Google खाते से जारी रखें (Sign in with Google)</span>
+              <span>किसी भी Google / Gmail खाते से साइन इन करें</span>
             </button>
 
             <button
@@ -276,6 +333,20 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <Github className="w-4 h-4 text-slate-200" />
               <span>GitHub से साइन इन करें</span>
             </button>
+
+            {!showRedirectHelper && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={handleGoogleRedirectAuth}
+                  className="text-[11px] text-slate-400 hover:text-cyan-300 transition-colors flex items-center gap-1 cursor-pointer py-0.5"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>पॉपअप नहीं खुल रहा? Redirect से Google लॉगिन करें</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -314,7 +385,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <input
                 type="email"
                 required
-                placeholder="you@example.com"
+                autoComplete="email"
+                placeholder="you@gmail.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className={`w-full pl-10 pr-3 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.inputFocus} text-xs text-white placeholder-slate-500 outline-none transition-colors`}
@@ -343,14 +415,26 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <div className="relative">
                 <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   required
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                   placeholder="••••••••"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className={`w-full pl-10 pr-3 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.inputFocus} text-xs text-white placeholder-slate-500 outline-none transition-colors`}
+                  className={`w-full pl-10 pr-10 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.inputFocus} text-xs text-white placeholder-slate-500 outline-none transition-colors`}
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
+              {mode === 'signup' && password.length > 0 && password.length < 6 && (
+                <p className="text-[10px] text-amber-400 mt-1">कम से कम 6 अक्षर आवश्यक हैं।</p>
+              )}
             </div>
           )}
 
@@ -397,7 +481,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </button>
           <span className="text-[10px] text-slate-500 flex items-center gap-1 font-mono">
             <ShieldCheck className="w-3 h-3 text-emerald-400" />
-            Zero-Trust Firebase Authentication Active
+            Zero-Trust Multi-User Firebase Auth Active
           </span>
         </div>
       </div>
