@@ -28,13 +28,22 @@ import {
   type WorkspaceOAuthSession,
 } from '../lib/googleDocs';
 
+import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from '../lib/brandIdentity';
+
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   themeAccent: ThemeAccent;
+  appName?: string;
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, themeAccent }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({
+  isOpen,
+  onClose,
+  themeAccent,
+  appName = DEFAULT_APP_BRAND_NAME,
+}) => {
+  const brand = resolveActiveBrandIdentity(appName);
   const {
     user,
     signInWithGoogle,
@@ -294,7 +303,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, themeAcce
             </div>
             <div>
               <h3 className="font-bold text-sm text-white flex items-center gap-1.5">
-                <span>{isSignedInAccount ? 'खाता सुरक्षा व प्रोफ़ाइल' : 'Firebase प्रमाणीकरण'}</span>
+                <span>{isSignedInAccount ? `${brand.fullName} — खाता सुरक्षा` : `${brand.fullName} प्रमाणीकरण`}</span>
                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/30 text-emerald-300 font-mono">
                   {isSignedInAccount ? user!.provider.toUpperCase() : 'Firebase Active'}
                 </span>
@@ -302,7 +311,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, themeAcce
               <p className="text-[10px] text-slate-400">
                 {isSignedInAccount
                   ? 'मल्टी-यूज़र आइसोलेशन व लाइव सेशन सुरक्षा'
-                  : 'Zero-Trust प्रमाणीकरण व उपयोगकर्ता सत्र अलगाव'}
+                  : `${brand.fullName} • Zero-Trust प्रमाणीकरण व सत्र सुरक्षा`}
               </p>
             </div>
           </div>

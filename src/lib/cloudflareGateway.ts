@@ -18,22 +18,37 @@ export function isValidCloudflareAccountId(accountId: string): boolean {
   return /^[a-zA-Z0-9_-]{8,64}$/.test((accountId || '').trim());
 }
 
+function cleanCloudflareCredPart(val?: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'undefined' ||
+    lower === 'null' ||
+    lower === 'none' ||
+    trimmed.startsWith('[REDACTED')
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
 export function resolveCloudflareCredentials(
   customAccountId?: string,
   customApiToken?: string
 ): CloudflareCredentials {
-  const cleanCustomAcct = typeof customAccountId === 'string' && customAccountId !== 'undefined'
-    ? customAccountId.trim()
-    : '';
-  const cleanCustomTok = typeof customApiToken === 'string' && customApiToken !== 'undefined'
-    ? customApiToken.trim()
-    : '';
-  const envAcct = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
-  const envTok = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
+  const cleanCustomAcct = cleanCloudflareCredPart(customAccountId);
+  const cleanCustomTok = cleanCloudflareCredPart(customApiToken);
+  const envAcct = cleanCloudflareCredPart(process.env.CLOUDFLARE_ACCOUNT_ID || '');
+  const envTok = cleanCloudflareCredPart(process.env.CLOUDFLARE_API_TOKEN || '');
 
   const accountId = cleanCustomAcct || envAcct;
   const apiToken = cleanCustomTok || envTok;
-  const isCustom = Boolean(cleanCustomAcct && cleanCustomTok);
+  const isCustom = Boolean(
+    (cleanCustomAcct && accountId === cleanCustomAcct) ||
+    (cleanCustomTok && apiToken === cleanCustomTok)
+  );
   const isEnv = Boolean(!isCustom && envAcct && envTok);
 
   if (!isValidCloudflareAccountId(accountId) || apiToken.length < 10) {
@@ -43,7 +58,7 @@ export function resolveCloudflareCredentials(
   return {
     accountId,
     apiToken,
-    source: isCustom ? 'custom' : isEnv ? 'env' : 'custom',
+    source: isCustom ? 'custom' : isEnv ? 'env' : 'none',
   };
 }
 
@@ -215,9 +230,10 @@ export const CLOUDFLARE_VISION_MODELS = [
   '@cf/meta/llama-4-scout-17b-16e-instruct',
   '@cf/moondream/moondream3.1-9B-A2B',
   '@cf/mistralai/mistral-small-3.1-24b-instruct',
-  '@cf/swiss-ai/apertus-v1.5-8b',
   '@cf/qwen/qwen3.8-27b',
 ] as const;
+
+export const CLOUDFLARE_AUTO_VISION_MODELS = [...CLOUDFLARE_VISION_MODELS];
 
 export const CLOUDFLARE_EMBEDDING_MODELS = [
   '@cf/google/embeddinggemma-2',
@@ -545,26 +561,64 @@ export async function editCloudflareImage(
   };
 }
 
+export function stripThinkTags(text: string): string {
+  return String(text || '')
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .replace(/<\/think>/gi, '')
+    .trim();
+}
+
 export function extractCloudflareTextFromJson(data: any): string {
   const result = data?.result ?? data;
   if (typeof result?.answer === 'string' && result.answer.trim()) {
-    return result.answer.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    const cleaned = stripThinkTags(result.answer);
+    if (cleaned) return cleaned;
   }
   if (typeof result?.response === 'string') {
-    return result.response.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    const cleaned = stripThinkTags(result.response);
+    if (cleaned) return cleaned;
   }
-  const choiceContent = result?.choices?.[0]?.message?.content;
+  const msg = result?.choices?.[0]?.message;
+  const choiceContent = msg?.content;
+  let visible = '';
   if (typeof choiceContent === 'string') {
-    return choiceContent.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    visible = stripThinkTags(choiceContent);
+  } else if (Array.isArray(choiceContent)) {
+    visible = stripThinkTags(
+      choiceContent
+        .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
+        .join('')
+    );
   }
-  if (Array.isArray(choiceContent)) {
-    return choiceContent
-      .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
-      .join('')
-      .replace(/<think>[\s\S]*?<\/think>/g, '')
-      .trim();
-  }
+  if (visible) return visible;
+
   return '';
+}
+
+export function inspectCloudflareJsonOutput(data: any): {
+  text: string;
+  reasoning: string;
+  reasoningOnly: boolean;
+} {
+  const text = extractCloudflareTextFromJson(data);
+  const result = data?.result ?? data;
+  const msg = result?.choices?.[0]?.message;
+  const rawReasoning =
+    typeof msg?.reasoning_content === 'string'
+      ? msg.reasoning_content
+      : typeof msg?.reasoning === 'string'
+      ? msg.reasoning
+      : typeof result?.reasoning_content === 'string'
+      ? result.reasoning_content
+      : typeof result?.response === 'string' && !text
+      ? result.response
+      : '';
+  const reasoning = String(rawReasoning || '').trim();
+  return {
+    text,
+    reasoning,
+    reasoningOnly: !text && Boolean(reasoning),
+  };
 }
 
 function buildCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
@@ -595,6 +649,7 @@ export async function callCloudflareChatModel(
     tools?: any[];
     toolChoice?: any;
     extraParams?: Record<string, any>;
+    disableThinking?: boolean;
     signal?: AbortSignal;
   } = {}
 ): Promise<Response> {
@@ -629,8 +684,8 @@ export async function callCloudflareChatModel(
       },
       body: JSON.stringify(
         imageData
-          ? { task: 'query', image: imageData, question: questionText }
-          : { prompt: questionText, max_tokens: options.maxTokens ?? 1024 }
+          ? { task: 'query', image: imageData, question: questionText, reasoning: false }
+          : { prompt: questionText, max_tokens: options.maxTokens ?? 1024, reasoning: false }
       ),
       signal: buildCombinedSignal(timeoutMs, options.signal),
     });
@@ -653,6 +708,12 @@ export async function callCloudflareChatModel(
     fullPayload.tools = options.tools;
     fullPayload.tool_choice = options.toolChoice ?? 'auto';
   }
+  if (options.disableThinking) {
+    fullPayload.reasoning_effort = 'none';
+    if (/qwen/i.test(modelId)) {
+      fullPayload.chat_template_kwargs = { enable_thinking: false };
+    }
+  }
   if (options.extraParams && typeof options.extraParams === 'object') {
     const { reasoning_effort: _re, thinkingConfig: _tc, thinking: _th, ...safeExtra } = options.extraParams;
     Object.assign(fullPayload, safeExtra);
@@ -668,10 +729,20 @@ export async function callCloudflareChatModel(
     signal: buildCombinedSignal(timeoutMs, options.signal),
   });
 
-  // Auto-accept Cloudflare Model Agreement once on HTTP 403 (e.g., Llama 3.2 11B Vision)
-  if (res.status === 403 && !options.signal?.aborted) {
+  // Auto-accept Cloudflare Model Agreement once on HTTP 403/400 (e.g., Llama 3.2 11B Vision / code 5016)
+  if ((res.status === 403 || res.status === 400) && !options.signal?.aborted) {
     const errClone = await res.clone().text().catch(() => '');
-    if (/model agreement|prompt\s*['"]?agree['"]?/i.test(errClone)) {
+    if (/5016|model agreement|prompt\s*['"]?agree['"]?|license|agree/i.test(errClone)) {
+      const directAgreeUrl = buildCloudflareAiUrl(creds.accountId, modelId);
+      await fetch(directAgreeUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ prompt: 'agree' }),
+        signal: buildCombinedSignal(10000, options.signal),
+      }).catch(() => {});
       await fetch(url, {
         method: 'POST',
         headers: {
@@ -686,16 +757,17 @@ export async function callCloudflareChatModel(
         }),
         signal: buildCombinedSignal(10000, options.signal),
       }).catch(() => {});
-      if (options.signal?.aborted) return res;
-      res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${creds.apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(fullPayload),
-        signal: buildCombinedSignal(timeoutMs, options.signal),
-      });
+      if (!options.signal?.aborted) {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(fullPayload),
+          signal: buildCombinedSignal(timeoutMs, options.signal),
+        });
+      }
     }
   }
 
@@ -704,6 +776,7 @@ export async function callCloudflareChatModel(
     fullPayload.tools ||
     fullPayload.tool_choice ||
     fullPayload.reasoning_effort !== undefined ||
+    fullPayload.chat_template_kwargs !== undefined ||
     fullPayload.thinking !== undefined ||
     fullPayload.temperature !== undefined
   );

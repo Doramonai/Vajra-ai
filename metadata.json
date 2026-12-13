@@ -1,6 +1,6 @@
 {
   "name": "Tattva AI • Mitra AI • Vajra AI",
-  "description": "Multi-identity personal AI assistant (Tattva AI, Mitra AI, Vajra AI) powered by multi-provider AI routing (Groq, NVIDIA NIM, Google Gemini, Cloudflare Workers AI, OpenRouter, Sarvam), live web grounding, image editing, YouTube Lab, and interactive 3D/Chart studios.",
+  "description": "Multi-identity personal AI assistant (Tattva AI, Mitra AI, Vajra AI) powered by 5-provider AI routing (Groq, NVIDIA NIM, Google Gemini, Cloudflare Workers AI, OpenRouter), live web grounding, image editing, YouTube Lab, and interactive 3D/Chart studios.",
   "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

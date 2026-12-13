@@ -222,6 +222,19 @@ export interface ChatProcessStep {
   latencyMs?: number;
 }
 
+export interface CrossVerifyConsensus {
+  agreementPercent: number | null;
+  status: string;
+  consensusStatus?: string;
+  providers: Array<{
+    provider: string;
+    model: string;
+    summary: string;
+  }>;
+  keyDifferences?: string;
+  latencyMs?: number;
+}
+
 export interface MobileChatMessage {
   id: string;
   role: 'user' | 'model';
@@ -246,6 +259,7 @@ export interface MobileChatMessage {
   thinkingLevel?: string;
   processSteps?: ChatProcessStep[];
   thoughtSummary?: string;
+  crossVerify?: CrossVerifyConsensus;
 }
 
 export interface AppSettings {
@@ -253,6 +267,7 @@ export interface AppSettings {
   groqApiKey?: string;
   nvidiaApiKey?: string;
   openrouterApiKey?: string;
+  sarvamApiKey?: string;
   cloudflareAccountId?: string;
   cloudflareApiToken?: string;
   themeAccent: ThemeAccent;

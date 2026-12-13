@@ -181,7 +181,6 @@ test('Cloudflare Workers AI model cascades enforce verified active free-tier all
     '@cf/meta/llama-4-scout-17b-16e-instruct',
     '@cf/moondream/moondream3.1-9B-A2B',
     '@cf/mistralai/mistral-small-3.1-24b-instruct',
-    '@cf/swiss-ai/apertus-v1.5-8b',
     '@cf/qwen/qwen3.8-27b',
   ]);
 
@@ -377,7 +376,6 @@ test('AVAILABLE_MODELS and SPECIALIZED_SYSTEM_MODELS expose Cloudflare + Groq Qw
     '@cf/aisingapore/gemma-sea-lion-v4-27b-it',
     '@cf/meta/llama-4-scout-17b-16e-instruct',
     '@cf/mistralai/mistral-small-3.1-24b-instruct',
-    '@cf/swiss-ai/apertus-v1.5-8b',
     '@cf/meta/llama-3.2-11b-vision-instruct',
     '@cf/moondream/moondream3.1-9B-A2B',
   ]) {
@@ -575,16 +573,18 @@ test('OpenRouter :free models are registered and sk-or-v1 secrets are redacted b
     'nvidia/nemotron-3.5-super-vl:free',
     'google/gemma-4-31b-it:free',
     'google/gemma-4-26b-a4b-it:free',
-    'inclusionai/ling-3.2-flash:free',
-    'baidu/ernie-5.5-flash-preview:free',
+    'scaledown/toolcall:free',
+    'meta/muse-ember-1.1:free',
     'nvidia/nemotron-3.5-lightning:free',
-    'recursive/flint-v1.0:free',
+    'recursive/flint-v1.1:free',
     'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
     'nvidia/nemotron-3-ultra-550b-a55b:free',
   ]) {
     assert.equal(selectableIds.has(orId), true, `Missing OpenRouter free model ${orId}`);
   }
   assert.equal(selectableIds.has('qwen/qwen3.8-27b:free'), false);
+  assert.equal(selectableIds.has('~recursive/flint-latest:free'), false);
+  assert.equal(selectableIds.has('@cf/swiss-ai/apertus-v1.5-8b'), false);
 
   const fakeOrKey = 'sk-or-v1-abc123def456ghi789jkl012mno345pqr678';
   apiHealthManager.recordFailure('openrouter', 'openrouter/free', `Auth failed for ${fakeOrKey}`, 401);

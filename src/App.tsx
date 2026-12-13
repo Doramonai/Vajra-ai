@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import { safeStorageSet } from './lib/safeStorage.ts';
 import { LandingView } from './components/LandingView';
 import { ChatView } from './components/ChatView';
 import { SidebarDrawer } from './components/SidebarDrawer';
@@ -346,12 +347,27 @@ function AppContent() {
 
   // Save settings on update
   useEffect(() => {
-    try {
-      localStorage.setItem('tatva_ai_settings', JSON.stringify(settings));
-    } catch {
-      // ignore
-    }
+    safeStorageSet('tatva_ai_settings', settings);
   }, [settings]);
+
+  // Warn user before leaving if an AI stream or autonomous build is actively running
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const activeStreamRef = (window as any).__tattvaActiveStreamAbortRef;
+      const isBuildingOrStreaming = Boolean(
+        activeStreamRef && activeStreamRef.current !== null
+      );
+      if (isBuildingOrStreaming) {
+        e.preventDefault();
+        e.returnValue = 'An AI response or build is currently in progress. Are you sure you want to leave?';
+        return e.returnValue;
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, []);
 
   // Debounced IndexedDB persistence strictly scoped per Firebase user UID
   useEffect(() => {
@@ -487,6 +503,19 @@ function AppContent() {
     setMessages([buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)]);
   };
 
+  const handleImportVaultSessions = (restoredSessions: ChatSession[], writingStyleCard?: string) => {
+    if (!Array.isArray(restoredSessions) || restoredSessions.length === 0) return;
+    setSessions((prev) => {
+      const existingIds = new Set(restoredSessions.map((s) => s.id));
+      const merged = [...restoredSessions, ...prev.filter((s) => !existingIds.has(s.id))];
+      return merged.slice(0, 60);
+    });
+    setCurrentSessionId(restoredSessions[0].id);
+    if (typeof writingStyleCard === 'string') {
+      handleUpdateSettings({ writingStyleCard });
+    }
+  };
+
   const [lastImageDebug, setLastImageDebug] = useState<ImageDebugInfo | null>(null);
 
   const handleUpdateSettings = (newSettings: Partial<AppSettings>) => {
@@ -513,7 +542,7 @@ function AppContent() {
   const handleSendMessage = async (
     text: string,
     attachment?: { data: string; mimeType: string; name: string },
-    options?: { councilMode?: boolean }
+    options?: { councilMode?: boolean; crossVerify?: boolean }
   ) => {
     if (!text && !attachment) return;
     if (isSendingRef.current) return;
@@ -613,11 +642,13 @@ function AppContent() {
     const safeOr = toSafeIsoHeader(settings.openrouterApiKey);
     const safeCfAcct = toSafeIsoHeader(settings.cloudflareAccountId);
     const safeCfTok = toSafeIsoHeader(settings.cloudflareApiToken);
+    const safeSarv = toSafeIsoHeader(settings.sarvamApiKey);
     if (safeGem) classifyHeaders['x-gemini-api-key'] = safeGem;
     if (safeGrq) classifyHeaders['x-groq-api-key'] = safeGrq;
     if (safeOr) classifyHeaders['x-openrouter-api-key'] = safeOr;
     if (safeCfAcct) classifyHeaders['x-cloudflare-account-id'] = safeCfAcct;
     if (safeCfTok) classifyHeaders['x-cloudflare-api-token'] = safeCfTok;
+    if (safeSarv) classifyHeaders['x-sarvam-api-key'] = safeSarv;
 
     const decision = text.trim().length > 0
       ? await routeAutoHybridCascadeAsync(text, hasImage, hasDoc, settings.primaryModel, classifyHeaders, Boolean(recentChatImageUrl))
@@ -837,6 +868,7 @@ function AppContent() {
         'x-openrouter-api-key': toSafeHeaderValue(settings.openrouterApiKey),
         'x-cloudflare-account-id': toSafeHeaderValue(settings.cloudflareAccountId),
         'x-cloudflare-api-token': toSafeHeaderValue(settings.cloudflareApiToken),
+        'x-sarvam-api-key': toSafeHeaderValue(settings.sarvamApiKey),
         ...getAuthHeaders(),
         ...fbHeaders,
       };
@@ -874,6 +906,24 @@ function AppContent() {
         councilMode: options?.councilMode === true,
       };
       const requestBody = JSON.stringify(bodyObj);
+      const crossVerifyPromise =
+        options?.crossVerify === true && !hasImage && text.trim().length > 0
+          ? fetch('/api/chat/cross-verify', {
+              method: 'POST',
+              headers: {
+                ...requestHeaders,
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({ prompt: text.trim() }),
+              signal: abortController.signal,
+            })
+              .then(async (cvRes) => {
+                if (!cvRes.ok) return undefined;
+                const cvJson = await cvRes.json().catch(() => null);
+                return cvJson?.consensus || undefined;
+              })
+              .catch(() => undefined)
+          : Promise.resolve(undefined);
 
       // Bounded retry loop with Exponential Backoff + Jitter for 429 & 5xx
       while (attempt <= MAX_RETRIES) {
@@ -1019,6 +1069,7 @@ function AppContent() {
         while (true) {
           const { done, value } = await reader.read();
           if (done) {
+            streamBuffer += decoder.decode();
             if (streamBuffer.trim()) {
               streamBuffer += '\n';
             } else {
@@ -1028,14 +1079,14 @@ function AppContent() {
             streamBuffer += decoder.decode(value, { stream: true });
           }
 
-          const lines = streamBuffer.split('\n');
-          streamBuffer = lines.pop() || '';
+          const lines = streamBuffer.split(/\r?\n/);
+          streamBuffer = done ? '' : (lines.pop() || '');
 
           for (const line of lines) {
             const trimmedLine = line.trim();
-            if (!trimmedLine || !trimmedLine.startsWith('data: ')) continue;
-            const dataStr = trimmedLine.slice(6).trim();
-            if (dataStr === '[DONE]') continue;
+            if (!trimmedLine || !trimmedLine.startsWith('data:')) continue;
+            const dataStr = trimmedLine.slice(5).trim();
+            if (!dataStr || dataStr === '[DONE]') continue;
 
             try {
               const parsed = JSON.parse(dataStr);
@@ -1273,6 +1324,21 @@ function AppContent() {
         true,
         targetSessionId
       );
+
+      if (options?.crossVerify === true) {
+        void crossVerifyPromise.then((consensusData) => {
+          if (!consensusData) return;
+          setMessages(
+            (prev) =>
+              prev.map((m) =>
+                m.id === aiMessageId ? { ...m, crossVerify: consensusData } : m
+              ),
+            undefined,
+            true,
+            targetSessionId
+          );
+        });
+      }
 
       // Persist outputs cleanly into Library (code/widget/slides, generated image, or substantive Q&A)
       if (detectedImageUrl) {
@@ -1756,7 +1822,14 @@ function AppContent() {
           onOpenAuthModal={() => setShowAuthModal(true)}
           onStopStreaming={handleStopStreaming}
           primaryModel={settings.primaryModel}
+          thinkingLevel={settings.thinkingLevel}
           onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
+          onSelectEngineTier={(tier) =>
+            handleUpdateSettings({
+              primaryModel: tier.primaryModel,
+              thinkingLevel: tier.thinkingLevel,
+            })
+          }
           personaMode={settings.personaMode || 'mitra'}
           onChangePersona={(mode) => handleUpdateSettings({ personaMode: mode })}
           sessionId={currentSessionId}
@@ -1827,6 +1900,8 @@ function AppContent() {
             onUpdateSettings={handleUpdateSettings}
             onBack={() => setCurrentScreen('chat')}
             onClearHistory={handleClearHistory}
+            sessions={sessions}
+            onImportVaultSessions={handleImportVaultSessions}
           />
         )}
 
@@ -1992,8 +2067,19 @@ function AppContent() {
         onOpenGeoWeather={() => setShowGeoWeather(true)}
         onOpenYouTubeLab={() => setShowYouTubeLab(true)}
         onOpenBriefing={() => setShowMorningBriefing(true)}
+        onOpenMitraLive={() => {
+          if (currentScreen !== 'chat') setCurrentScreen('chat');
+          window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
+        }}
         primaryModel={settings.primaryModel}
+        thinkingLevel={settings.thinkingLevel}
         onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
+        onSelectEngineTier={(tier) =>
+          handleUpdateSettings({
+            primaryModel: tier.primaryModel,
+            thinkingLevel: tier.thinkingLevel,
+          })
+        }
         searchGrounding={settings.searchGrounding}
         onToggleSearchGrounding={() => handleUpdateSettings({ searchGrounding: !settings.searchGrounding })}
         autoSpeak={settings.autoSpeak}
@@ -2070,6 +2156,7 @@ function AppContent() {
         isOpen={showAuthModal}
         onClose={() => setShowAuthModal(false)}
         themeAccent={settings.themeAccent}
+        appName={settings.appName}
       />
     </div>
   );

@@ -178,7 +178,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#151821] border border-[#262935] text-xs text-slate-300 shadow-inner mt-4 mb-3">
           <Sparkles className={`w-3.5 h-3.5 ${accentClasses.text}`} />
           <span className="font-medium text-[11px] sm:text-xs">
-            Text, vision और files के लिए personal AI (8 ➔ 6 ➔ 5 ➔ 1 Cascade)
+            6-Tier Smart AI Engine • हिंदी-फर्स्ट • Auto Failover
           </span>
         </div>
 
@@ -400,22 +400,37 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
         {/* Trust Badges matching screenshots */}
         <div className="mt-6 flex flex-col items-center gap-4">
-          <div className="flex items-center justify-center gap-4 text-xs">
+          <div className="flex items-center justify-center gap-3 sm:gap-4 text-xs flex-wrap">
             <div className="flex items-center gap-1.5 text-slate-300">
               <Cpu className="w-4 h-4 text-cyan-400" />
-              <span>Google Gemini 8 ➔ 6 ➔ 5 ➔ 1</span>
+              <span>6-Engine AI Cascade • Sarvam AI • Gemini</span>
             </div>
             <span className="text-slate-600">•</span>
             <div className="flex items-center gap-1.5 text-slate-300">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Your chats stay private</span>
+              <span>Privacy-First • OWASP Hardened • Made for India</span>
             </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={onOpenPrivacy}
+              className="text-[11px] text-slate-400 hover:text-white transition-colors underline underline-offset-2"
+            >
+              गोपनीयता नीति (Privacy Policy)
+            </button>
+            <span className="text-slate-600">•</span>
+            <button
+              onClick={onOpenSettings}
+              className="text-[11px] text-slate-400 hover:text-white transition-colors underline underline-offset-2"
+            >
+              सेटिंग्स (Settings)
+            </button>
           </div>
         </div>
 
         {/* Footer */}
         <footer className="mt-6 text-center text-[10px] text-slate-500">
-          Multi-Provider AI Cascade (Groq • NVIDIA • Gemini • Cloudflare • OpenRouter) <br />
+          6-Engine AI Cascade • Groq • NVIDIA • Gemini • Cloudflare • OpenRouter • Sarvam AI <br />
           {brand.fullName} ({brand.englishName}) • A thoughtful personal AI companion for everyday work
         </footer>
       </main>

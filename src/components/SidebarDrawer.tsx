@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { RobotAvatar } from './RobotAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeAccent, AppScreen, ChatSession, MITRA_VOICE_PROFILES } from '../types';
-import { AVAILABLE_MODELS } from '../lib/models';
+import { CONSUMER_ENGINE_TIERS, resolveConsumerEngineTier } from '../lib/consumerEngineTiers';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { useDebounce } from '../hooks/useDebounce';
 import { motion, AnimatePresence } from 'motion/react';
@@ -42,7 +42,25 @@ import {
   FolderOpen,
   Youtube,
   Sun,
+  Eye,
+  Sparkles,
+  Layers,
+  Wand2,
+  Filter,
+  CheckCircle2,
+  ExternalLink,
 } from 'lucide-react';
+import {
+  AVAILABLE_MODELS,
+  SPECIALIZED_SYSTEM_MODELS,
+  SelectableModelItem,
+  InternalSpecializedModelItem,
+} from '../lib/models';
+import {
+  resolveSelectableModelStatus,
+  ModelSelectorStatusContext,
+  ResolvedModelSelectorStatus,
+} from '../lib/modelSelectorStatus';
 
 interface SidebarDrawerProps {
   isOpen: boolean;
@@ -64,8 +82,12 @@ interface SidebarDrawerProps {
   onOpenGeoWeather?: () => void;
   onOpenYouTubeLab?: () => void;
   onOpenBriefing?: () => void;
+  onOpenMitraLive?: () => void;
+  providerStatusContext?: ModelSelectorStatusContext;
   primaryModel?: string;
+  thinkingLevel?: string;
   onModelChange?: (model: string) => void;
+  onSelectEngineTier?: (tier: { primaryModel: string; thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' }) => void;
   searchGrounding?: boolean;
   onToggleSearchGrounding?: () => void;
   autoSpeak?: boolean;
@@ -96,8 +118,12 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenGeoWeather,
   onOpenYouTubeLab,
   onOpenBriefing,
+  onOpenMitraLive,
+  providerStatusContext,
   primaryModel = 'auto',
+  thinkingLevel = 'MEDIUM',
   onModelChange,
+  onSelectEngineTier,
   searchGrounding = false,
   onToggleSearchGrounding,
   autoSpeak = false,
@@ -112,6 +138,12 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebounce(searchQuery, 180);
+
+  // Model Selector Controls & Filtering
+  const [modelSearch, setModelSearch] = useState('');
+  const [modelCategoryTab, setModelCategoryTab] = useState<'all' | 'chat' | 'reasoning' | 'coding' | 'system'>('all');
+  const [modelProviderTab, setModelProviderTab] = useState<'all' | 'hybrid' | 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter' | 'sarvam'>('all');
+  const [modelViewMode, setModelViewMode] = useState<'all_catalog' | 'featured_tiers'>('all_catalog');
 
   // Section Expansion Toggles
   const [quickSettingsOpen, setQuickSettingsOpen] = useState(true);
@@ -146,6 +178,70 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
       return new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime();
     });
   }, [sessions, debouncedSearchQuery]);
+
+  // Context for honest availability badges in Sidebar
+  const effectiveSelectorStatusContext = useMemo<ModelSelectorStatusContext>(() => {
+    if (providerStatusContext) return providerStatusContext;
+    let customKeys: Record<string, string> = {};
+    try {
+      const raw = typeof window !== 'undefined' ? localStorage.getItem('tatva_ai_settings') : null;
+      if (raw) customKeys = JSON.parse(raw);
+    } catch {}
+
+    const hasKey = (k: string) => Boolean(customKeys[k] && String(customKeys[k]).trim().length > 0);
+    return {
+      providers: {
+        gemini: { configured: hasKey('geminiApiKey') || true, pingStatus: 'idle' },
+        groq: { configured: hasKey('groqApiKey') || true, pingStatus: 'idle' },
+        nvidia: { configured: hasKey('nvidiaApiKey'), pingStatus: 'idle' },
+        cloudflare: { configured: hasKey('cloudflareApiToken'), pingStatus: 'idle' },
+        openrouter: { configured: hasKey('openrouterApiKey'), pingStatus: 'idle' },
+        sarvam: { configured: hasKey('sarvamApiKey'), pingStatus: 'idle' },
+      },
+    };
+  }, [providerStatusContext]);
+
+  // Filtered Selectable Models (Chat, Reasoning, Coding)
+  const filteredChatModels = useMemo(() => {
+    return AVAILABLE_MODELS.filter((m) => {
+      if (modelCategoryTab === 'chat' && m.category !== 'chat') return false;
+      if (modelCategoryTab === 'reasoning' && m.category !== 'reasoning') return false;
+      if (modelCategoryTab === 'coding' && m.category !== 'coding') return false;
+      if (modelCategoryTab === 'system') return false;
+
+      if (modelProviderTab !== 'all' && m.tier !== modelProviderTab) return false;
+
+      if (modelSearch.trim()) {
+        const q = modelSearch.trim().toLowerCase();
+        const matchName = m.name.toLowerCase().includes(q);
+        const matchId = m.id.toLowerCase().includes(q);
+        const matchDesc = m.desc.toLowerCase().includes(q);
+        const matchTier = m.tier.toLowerCase().includes(q);
+        const matchCap = m.capabilities.some((c) => c.toLowerCase().includes(q));
+        if (!matchName && !matchId && !matchDesc && !matchTier && !matchCap) return false;
+      }
+      return true;
+    });
+  }, [modelCategoryTab, modelProviderTab, modelSearch]);
+
+  // Filtered Specialized System Models (Imagination, Image, Voice/Live, Safety, OCR, STT, Embeddings)
+  const filteredSystemModels = useMemo(() => {
+    if (modelCategoryTab !== 'all' && modelCategoryTab !== 'system') {
+      return [];
+    }
+    return SPECIALIZED_SYSTEM_MODELS.filter((m) => {
+      if (modelSearch.trim()) {
+        const q = modelSearch.trim().toLowerCase();
+        const matchName = m.name.toLowerCase().includes(q);
+        const matchId = m.id.toLowerCase().includes(q);
+        const matchDesc = m.desc.toLowerCase().includes(q);
+        const matchProv = m.provider.toLowerCase().includes(q);
+        const matchCat = m.category.toLowerCase().includes(q);
+        if (!matchName && !matchId && !matchDesc && !matchProv && !matchCat) return false;
+      }
+      return true;
+    });
+  }, [modelCategoryTab, modelSearch]);
 
   if (!isOpen) return null;
 
@@ -472,40 +568,336 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
 
             {quickSettingsOpen && (
               <div className="space-y-2 px-2 py-2 rounded-2xl bg-[#0d0f14] border border-[#222634] text-xs">
-                {onModelChange && (
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-semibold text-slate-400 flex items-center gap-1.5">
-                      <Cpu className="w-3 h-3 text-cyan-400" />
-                      AI मॉडल (Model)
-                    </label>
-                    <select
-                      aria-label="Select AI Model"
-                      value={primaryModel || 'auto'}
-                      onChange={(e) => onModelChange(e.target.value)}
-                      className="w-full bg-[#131620] border border-[#262935] focus:border-cyan-500/70 rounded-xl px-2.5 py-2 text-[11px] font-mono text-slate-100 focus:outline-none cursor-pointer"
-                    >
-                      <optgroup label="💬 Chat & Multimodal">
-                        {AVAILABLE_MODELS.filter((m) => m.category === 'chat').map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="🧠 Reasoning">
-                        {AVAILABLE_MODELS.filter((m) => m.category === 'reasoning').map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="💻 Coding">
-                        {AVAILABLE_MODELS.filter((m) => m.category === 'coding').map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
+                {(onSelectEngineTier || onModelChange) && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-semibold text-slate-300 flex items-center gap-1.5">
+                        <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>AI मॉडल व इंजन सेलेक्टर (All Models)</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onNavigate('settings');
+                          onClose();
+                        }}
+                        className="text-[9px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                      >
+                        कुंजी सेटिंग्स
+                      </button>
+                    </div>
+
+                    {/* View Mode Toggle: All Catalog vs Featured Tiers */}
+                    <div className="flex items-center gap-1 bg-[#131620] p-0.5 rounded-xl border border-[#222634]">
+                      <button
+                        type="button"
+                        onClick={() => setModelViewMode('all_catalog')}
+                        className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                          modelViewMode === 'all_catalog'
+                            ? 'bg-cyan-600 text-white shadow-sm'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        सारे मॉडल्स ({AVAILABLE_MODELS.length + SPECIALIZED_SYSTEM_MODELS.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setModelViewMode('featured_tiers')}
+                        className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                          modelViewMode === 'featured_tiers'
+                            ? 'bg-cyan-600 text-white shadow-sm'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        मुख्य टीयर्स ({CONSUMER_ENGINE_TIERS.length})
+                      </button>
+                    </div>
+
+                    {modelViewMode === 'featured_tiers' ? (
+                      <div className="space-y-1">
+                        <div className="grid grid-cols-1 gap-1">
+                          {CONSUMER_ENGINE_TIERS.map((tier) => {
+                            const activeTierId = resolveConsumerEngineTier(primaryModel, thinkingLevel);
+                            const isSelected = activeTierId === tier.id;
+                            return (
+                              <button
+                                key={tier.id}
+                                type="button"
+                                onClick={() => {
+                                  if (onSelectEngineTier) {
+                                    onSelectEngineTier({
+                                      primaryModel: tier.primaryModel,
+                                      thinkingLevel: tier.thinkingLevel,
+                                    });
+                                  } else if (onModelChange) {
+                                    onModelChange(tier.primaryModel);
+                                  }
+                                }}
+                                className={`w-full px-2.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-cyan-950/60 border-cyan-500/50 text-cyan-100'
+                                    : 'bg-[#131620] border-[#262935] text-slate-300 hover:border-slate-500'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-bold truncate">{tier.label}</div>
+                                  <div className="text-[9px] text-slate-400 truncate">{tier.subtitle}</div>
+                                </div>
+                                {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setModelViewMode('all_catalog')}
+                          className="w-full py-1.5 text-center text-[10px] text-cyan-400 hover:text-cyan-300 font-medium cursor-pointer"
+                        >
+                          + सारे 67+ मॉडल्स ब्राउज़ करें (Groq, NVIDIA, Gemini, Cloudflare, OpenRouter, Sarvam)
+                        </button>
+                      </div>
+                    ) : (
+                      /* Full Models Catalog Browser with Search & Category Filters */
+                      <div className="space-y-2">
+                        {/* Search Input for Models */}
+                        <div className="relative flex items-center bg-[#131620] border border-[#262935] focus-within:border-cyan-500/60 rounded-xl px-2 py-1 transition-colors">
+                          <Search className="w-3 h-3 text-slate-500 mr-1.5 flex-shrink-0" />
+                          <input
+                            type="text"
+                            placeholder="मॉडल खोजें (Search 67+ models)..."
+                            value={modelSearch}
+                            onChange={(e) => setModelSearch(e.target.value)}
+                            className="w-full bg-transparent text-[11px] text-white placeholder-slate-500 outline-none"
+                          />
+                          {modelSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setModelSearch('')}
+                              className="p-0.5 text-slate-500 hover:text-white cursor-pointer"
+                              title="Clear model search"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Category Filter Tabs */}
+                        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 custom-scrollbar text-[10px]">
+                          {(
+                            [
+                              { id: 'all', label: 'सभी (All)' },
+                              { id: 'chat', label: 'चैट (Chat)' },
+                              { id: 'reasoning', label: 'तर्क (Reasoning)' },
+                              { id: 'coding', label: 'कोडिंग (Code)' },
+                              { id: 'system', label: 'इमेजिनेशन (Image/System)' },
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setModelCategoryTab(tab.id)}
+                              className={`px-2 py-1 rounded-lg shrink-0 font-medium transition-colors cursor-pointer ${
+                                modelCategoryTab === tab.id
+                                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold'
+                                  : 'text-slate-400 hover:text-slate-200 bg-[#131620] border border-[#222634]'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Provider Filter Tabs (when not strictly viewing system models) */}
+                        {modelCategoryTab !== 'system' && (
+                          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 custom-scrollbar text-[9px] font-mono">
+                            {(
+                              [
+                                { id: 'all', label: 'All Providers' },
+                                { id: 'hybrid', label: '⚡ Auto' },
+                                { id: 'groq', label: 'Groq' },
+                                { id: 'nvidia', label: 'NVIDIA' },
+                                { id: 'gemini', label: 'Gemini' },
+                                { id: 'cloudflare', label: 'Cloudflare' },
+                                { id: 'openrouter', label: 'OpenRouter' },
+                                { id: 'sarvam', label: 'Sarvam' },
+                              ] as const
+                            ).map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => setModelProviderTab(p.id)}
+                                className={`px-1.5 py-0.5 rounded shrink-0 transition-colors cursor-pointer ${
+                                  modelProviderTab === p.id
+                                    ? 'bg-violet-500/25 text-violet-300 border border-violet-500/40 font-bold'
+                                    : 'text-slate-500 hover:text-slate-300 bg-[#0e1017]'
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Models Scrollable List */}
+                        <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5 custom-scrollbar">
+                          {/* 1. Selectable Models (Chat, Reasoning, Coding) */}
+                          {filteredChatModels.map((m) => {
+                            const isSelected =
+                              m.id === 'auto'
+                                ? (!primaryModel || primaryModel === 'auto')
+                                : primaryModel === m.id;
+                            const status = resolveSelectableModelStatus(m, effectiveSelectorStatusContext);
+
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  if (onSelectEngineTier) {
+                                    onSelectEngineTier({
+                                      primaryModel: m.id,
+                                      thinkingLevel: m.category === 'reasoning' ? 'HIGH' : 'MEDIUM',
+                                    });
+                                  } else if (onModelChange) {
+                                    onModelChange(m.id);
+                                  }
+                                }}
+                                className={`w-full p-2 rounded-xl border text-left transition-all flex flex-col gap-1 cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-cyan-950/70 border-cyan-500/60 text-cyan-100 shadow-sm'
+                                    : 'bg-[#131620] border-[#262935] text-slate-300 hover:border-slate-500 hover:bg-[#181b26]'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-[11px] font-bold leading-tight truncate">
+                                        {m.name}
+                                      </span>
+                                      {m.supportsVision && (
+                                        <span className="text-[9px] px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-500/30 font-mono">
+                                          Vision 👁️
+                                        </span>
+                                      )}
+                                      {m.modelOrigin === 'sarvam-native' && (
+                                        <span className="text-[9px] px-1 py-0.2 rounded bg-orange-950 text-orange-300 border border-orange-500/30 font-mono">
+                                          Indic Native
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[9px] text-slate-400 line-clamp-1 mt-0.5">
+                                      {m.desc}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                                    {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-between text-[9px] pt-0.5 border-t border-[#1e222f]">
+                                  <div className="flex items-center gap-1 font-mono uppercase text-slate-500">
+                                    <span className="px-1 py-0.2 rounded bg-[#0b0d13] text-slate-400">
+                                      {m.tier}
+                                    </span>
+                                    <span>•</span>
+                                    <span>{m.category}</span>
+                                  </div>
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded border text-[8px] font-mono ${status.badgeClassName}`}
+                                  >
+                                    {status.badgeLabel}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+
+                          {filteredChatModels.length === 0 && modelCategoryTab !== 'system' && (
+                            <div className="text-center py-4 text-slate-500 text-[11px] italic">
+                              "{modelSearch}" से कोई चैट मॉडल नहीं मिला
+                            </div>
+                          )}
+
+                          {/* 2. Specialized Imagination, Vision, Audio & System Pipelines */}
+                          {(modelCategoryTab === 'all' || modelCategoryTab === 'system') && (
+                            <div className="pt-2 space-y-1.5 border-t border-[#262935]">
+                              <div className="flex items-center justify-between px-1 text-[10px] font-bold text-amber-300 uppercase tracking-wider">
+                                <span className="flex items-center gap-1.5">
+                                  <Sparkles className="w-3 h-3 text-amber-400" />
+                                  <span>इमेजिनेशन व सिस्टम पाइपलाइन्स ({filteredSystemModels.length})</span>
+                                </span>
+                                <span className="text-[8px] font-mono text-slate-400 lowercase">auto-dispatched</span>
+                              </div>
+                              <p className="px-1 text-[9px] text-slate-400 leading-tight">
+                                ये मॉडल इमेज जनरेशन, लाइव वॉयस, OCR, STT व वेक्टर RAG पर संबंधित टास्क के समय अपने-आप सक्रिय होते हैं।
+                              </p>
+
+                              {filteredSystemModels.map((sm) => {
+                                const isImageModel = sm.category === 'image';
+                                const isLiveVoiceModel = sm.category === 'voice-live';
+
+                                return (
+                                  <div
+                                    key={sm.id}
+                                    className="p-2 rounded-xl bg-[#0f121a] border border-[#242738] flex flex-col gap-1 text-slate-300"
+                                  >
+                                    <div className="flex items-start justify-between gap-1.5">
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-[11px] font-bold text-slate-200 truncate">
+                                          {sm.name}
+                                        </div>
+                                        <div className="text-[9px] text-slate-400 line-clamp-1 mt-0.5">
+                                          {sm.desc}
+                                        </div>
+                                      </div>
+                                      <span className="text-[8px] font-mono px-1 py-0.2 rounded bg-amber-950/70 text-amber-300 border border-amber-500/30 uppercase shrink-0">
+                                        {sm.category}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between pt-1 border-t border-[#1b1e2b] text-[9px]">
+                                      <span className="text-slate-500 font-mono truncate">{sm.provider}</span>
+                                      {isImageModel ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            onNewChat();
+                                            onClose();
+                                          }}
+                                          className="text-[9px] text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer"
+                                          title="चैट में इमेज प्रॉम्प्ट भेजें"
+                                        >
+                                          <Wand2 className="w-2.5 h-2.5" />
+                                          <span>इमेज बनाएँ</span>
+                                        </button>
+                                      ) : isLiveVoiceModel ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (onOpenMitraLive) onOpenMitraLive();
+                                            onClose();
+                                          }}
+                                          className="text-[9px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                                          title="Mitra Live Voice कॉल खोलें"
+                                        >
+                                          <Volume2 className="w-2.5 h-2.5" />
+                                          <span>लाइव वॉयस</span>
+                                        </button>
+                                      ) : (
+                                        <span className="text-[8px] text-emerald-400 flex items-center gap-0.5 font-mono">
+                                          <CheckCircle2 className="w-2.5 h-2.5" />
+                                          <span>Active Pipeline</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 

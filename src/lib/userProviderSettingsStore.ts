@@ -10,12 +10,16 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getAdminDb } from './firebase-admin.ts';
+import { getSupabaseAdmin, type SupabaseClient } from './supabaseAdmin.ts';
+
 
 export interface UserProviderCredentialsInput {
   geminiApiKey?: string | null;
   groqApiKey?: string | null;
   nvidiaApiKey?: string | null;
   openrouterApiKey?: string | null;
+  sarvamApiKey?: string | null;
   cloudflareAccountId?: string | null;
   cloudflareApiToken?: string | null;
 }
@@ -25,17 +29,24 @@ export interface StoredProviderCredentials {
   groqApiKey?: string;
   nvidiaApiKey?: string;
   openrouterApiKey?: string;
+  sarvamApiKey?: string;
   cloudflareAccountId?: string;
   cloudflareApiToken?: string;
   updatedAt?: string;
 }
 
-interface EncryptedRecordEnvelope {
+export interface EncryptedRecordEnvelope {
   alg: 'aes-256-gcm';
   iv: string;
   tag: string;
   ciphertext: string;
   updatedAt: string;
+}
+
+export interface ProviderSettingsRepository {
+  get(uid: string): Promise<EncryptedRecordEnvelope | null>;
+  set(uid: string, record: EncryptedRecordEnvelope): Promise<void>;
+  delete(uid: string): Promise<void>;
 }
 
 interface PersistedSettingsFile {
@@ -56,6 +67,7 @@ const CREDENTIAL_FIELDS = [
   'groqApiKey',
   'nvidiaApiKey',
   'openrouterApiKey',
+  'sarvamApiKey',
   'cloudflareAccountId',
   'cloudflareApiToken',
 ] as const;
@@ -117,6 +129,38 @@ function normalizeUid(rawUid: unknown): string {
     return '';
   }
   return trimmed;
+}
+
+export function isPlaceholderOrEmptyCredential(val: unknown): boolean {
+  if (typeof val !== 'string') return true;
+  const cleaned = val.trim();
+  if (!cleaned) return true;
+  const lower = cleaned.toLowerCase();
+  return (
+    lower === 'undefined' ||
+    lower === 'null' ||
+    lower === 'none' ||
+    cleaned.startsWith('[REDACTED')
+  );
+}
+
+export function isProductionServerEnv(): boolean {
+  if (String(process.env.FORCE_FIRESTORE_SETTINGS || '').trim().toLowerCase() === 'true') {
+    return true;
+  }
+  if (process.env.NODE_ENV === 'test') {
+    return false;
+  }
+  const kService = String(process.env.K_SERVICE || '').trim();
+  const isProdCloudRun =
+    Boolean(kService) &&
+    !kService.startsWith('ais-dev-') &&
+    process.env.NODE_ENV !== 'development';
+  return (
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.VERCEL) ||
+    isProdCloudRun
+  );
 }
 
 function getSettingsFilePath(): string {
@@ -373,9 +417,392 @@ export function maskSecretHint(secret?: string | null): string | null {
   return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
 }
 
+export class FirestoreProviderSettingsRepository implements ProviderSettingsRepository {
+  private readonly getDb: () => any;
+
+  constructor(getDb: () => any = getAdminDb) {
+    this.getDb = getDb;
+  }
+
+  private getDocRef(uid: string) {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    const db = this.getDb();
+    if (!db) {
+      throw new Error('Firestore admin database is not initialized');
+    }
+    return db.collection('userProviderSettings').doc(safeUid);
+  }
+
+  async get(uid: string): Promise<EncryptedRecordEnvelope | null> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    const docRef = this.getDocRef(safeUid);
+    const snapshot = await docRef.get();
+    if (!snapshot.exists) {
+      return null;
+    }
+    const data = snapshot.data();
+    return (data?.encryptedRecord as EncryptedRecordEnvelope) ?? null;
+  }
+
+  async set(uid: string, record: EncryptedRecordEnvelope): Promise<void> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    const db = this.getDb();
+    if (!db) {
+      throw new Error('Firestore admin database is not initialized');
+    }
+    const docRef = db.collection('userProviderSettings').doc(safeUid);
+    const payload = {
+      encryptedRecord: record,
+      updatedAt: new Date().toISOString(),
+    };
+    if (typeof db.runTransaction === 'function') {
+      await db.runTransaction(async (tx: any) => {
+        tx.set(docRef, payload, { merge: true });
+      });
+      return;
+    }
+    await docRef.set(payload, { merge: true });
+  }
+
+  async delete(uid: string): Promise<void> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    const docRef = this.getDocRef(safeUid);
+    await docRef.delete();
+  }
+}
+
+export class SupabaseProviderSettingsRepository implements ProviderSettingsRepository {
+  private readonly getClient: () => SupabaseClient | null;
+
+  constructor(getClient: () => SupabaseClient | null = getSupabaseAdmin) {
+    this.getClient = getClient;
+  }
+
+  async get(uid: string): Promise<EncryptedRecordEnvelope | null> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    const client = this.getClient();
+    if (!client) {
+      throw new Error('Supabase admin client is not initialized');
+    }
+    const { data, error } = await client
+      .from('user_provider_settings')
+      .select('encrypted_record, updated_at')
+      .eq('uid', safeUid)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(`Failed to load provider settings from Supabase: ${error.message}`);
+    }
+    if (!data || !data.encrypted_record) {
+      return null;
+    }
+    let record = data.encrypted_record;
+    if (typeof record === 'string') {
+      try {
+        record = JSON.parse(record);
+      } catch {
+        // preserve as-is
+      }
+    }
+    return record as EncryptedRecordEnvelope;
+  }
+
+  async set(uid: string, record: EncryptedRecordEnvelope): Promise<void> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    const client = this.getClient();
+    if (!client) {
+      throw new Error('Supabase admin client is not initialized');
+    }
+    const updatedAt = new Date().toISOString();
+    const { error } = await client
+      .from('user_provider_settings')
+      .upsert(
+        {
+          uid: safeUid,
+          encrypted_record: record,
+          updated_at: updatedAt,
+        },
+        { onConflict: 'uid' }
+      );
+
+    if (error) {
+      throw new Error(`Failed to save provider settings to Supabase: ${error.message}`);
+    }
+  }
+
+  async delete(uid: string): Promise<void> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    const client = this.getClient();
+    if (!client) {
+      throw new Error('Supabase admin client is not initialized');
+    }
+    const { error } = await client
+      .from('user_provider_settings')
+      .delete()
+      .eq('uid', safeUid);
+
+    if (error) {
+      throw new Error(`Failed to delete provider settings from Supabase: ${error.message}`);
+    }
+  }
+}
+
+let fileWriteQueue: Promise<unknown> = Promise.resolve();
+
+function withFileWriteLock<T>(fn: () => T | Promise<T>): Promise<T> {
+  const next = fileWriteQueue.then(fn, fn);
+  fileWriteQueue = next.catch(() => undefined);
+  return next;
+}
+
+export class FileProviderSettingsRepository implements ProviderSettingsRepository {
+  private readonly filePathGetter: () => string;
+
+  constructor(filePathGetter: () => string = getSettingsFilePath) {
+    this.filePathGetter = filePathGetter;
+  }
+
+  async get(uid: string): Promise<EncryptedRecordEnvelope | null> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) return null;
+    if (isProductionServerEnv() && !process.env.USER_PROVIDER_SETTINGS_PATH?.trim()) {
+      throw new Error(
+        'Firestore database is required for user provider settings in production. Local file fallback is disabled.'
+      );
+    }
+    const filePath = this.filePathGetter();
+    const store = readSettingsFile(filePath);
+    return Object.prototype.hasOwnProperty.call(store.records, safeUid)
+      ? store.records[safeUid]
+      : null;
+  }
+
+  async set(uid: string, record: EncryptedRecordEnvelope): Promise<void> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) throw new Error('Authenticated user ID required');
+    if (isProductionServerEnv() && !process.env.USER_PROVIDER_SETTINGS_PATH?.trim()) {
+      throw new Error(
+        'Firestore database is required for user provider settings in production. Local file fallback is disabled.'
+      );
+    }
+    await withFileWriteLock(() => {
+      const filePath = this.filePathGetter();
+      const store = readSettingsFile(filePath);
+      store.records[safeUid] = record;
+      writeSettingsFileAtomic(filePath, store);
+    });
+  }
+
+  async delete(uid: string): Promise<void> {
+    const safeUid = normalizeUid(uid);
+    if (!safeUid) return;
+    if (isProductionServerEnv() && !process.env.USER_PROVIDER_SETTINGS_PATH?.trim()) {
+      throw new Error(
+        'Firestore database is required for user provider settings in production. Local file fallback is disabled.'
+      );
+    }
+    await withFileWriteLock(() => {
+      const filePath = this.filePathGetter();
+      const store = readSettingsFile(filePath);
+      if (Object.prototype.hasOwnProperty.call(store.records, safeUid)) {
+        delete store.records[safeUid];
+        writeSettingsFileAtomic(filePath, store);
+      }
+    });
+  }
+}
+
+let configuredRepository: ProviderSettingsRepository | null = null;
+const inMemoryCache = new Map<string, { envelope: EncryptedRecordEnvelope; creds: StoredProviderCredentials }>();
+const uidWriteQueues = new Map<string, Promise<unknown>>();
+
+function withUidWriteLock<T>(uid: string, fn: () => Promise<T>): Promise<T> {
+  const previous = uidWriteQueues.get(uid) || Promise.resolve();
+  const next = previous.then(fn, fn);
+  const cleanup = next.then(
+    () => {
+      if (uidWriteQueues.get(uid) === cleanup) {
+        uidWriteQueues.delete(uid);
+      }
+    },
+    () => {
+      if (uidWriteQueues.get(uid) === cleanup) {
+        uidWriteQueues.delete(uid);
+      }
+    }
+  );
+  uidWriteQueues.set(uid, cleanup);
+  return next;
+}
+
+export function setProviderSettingsRepository(repo: ProviderSettingsRepository | null): void {
+  configuredRepository = repo;
+  inMemoryCache.clear();
+}
+
+export function getProviderSettingsRepository(): ProviderSettingsRepository {
+  if (configuredRepository) {
+    return configuredRepository;
+  }
+  const isProd = isProductionServerEnv();
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    return new SupabaseProviderSettingsRepository(() => supabase);
+  }
+
+  const db = getAdminDb();
+  if (db) {
+    return new FirestoreProviderSettingsRepository(() => db);
+  }
+
+  if (isProd) {
+    throw new Error(
+      'Firestore database is required for user provider settings in production. Silent local file fallback is disabled.'
+    );
+  }
+
+
+  return new FileProviderSettingsRepository(getSettingsFilePath);
+}
+
+
+export async function getProviderSettingsRecord(uid: string): Promise<EncryptedRecordEnvelope | null> {
+  const safeUid = normalizeUid(uid);
+  if (!safeUid) {
+    throw new Error('Authenticated user ID required');
+  }
+  const repo = getProviderSettingsRepository();
+  return await repo.get(safeUid);
+}
+
+export async function saveProviderSettingsRecord(
+  uid: string,
+  encryptedRecord: EncryptedRecordEnvelope
+): Promise<void> {
+  const safeUid = normalizeUid(uid);
+  if (!safeUid) {
+    throw new Error('Authenticated user ID required');
+  }
+  const repo = getProviderSettingsRepository();
+  await repo.set(safeUid, encryptedRecord);
+  try {
+    const decrypted = decryptPayload(safeUid, encryptedRecord);
+    inMemoryCache.set(safeUid, { envelope: encryptedRecord, creds: decrypted });
+  } catch {
+    inMemoryCache.delete(safeUid);
+  }
+}
+
+export async function deleteProviderSettingsRecord(uid: string): Promise<void> {
+  const safeUid = normalizeUid(uid);
+  if (!safeUid) {
+    throw new Error('Authenticated user ID required');
+  }
+  await withUidWriteLock(safeUid, async () => {
+    const repo = getProviderSettingsRepository();
+    await repo.delete(safeUid);
+    inMemoryCache.delete(safeUid);
+  });
+}
+
+export async function getUserProviderCredentialsAsync(rawUid: string): Promise<StoredProviderCredentials> {
+  const uid = normalizeUid(rawUid);
+  if (!uid) return {};
+
+  const envelope = await getProviderSettingsRecord(uid);
+  if (!envelope) {
+    inMemoryCache.delete(uid);
+    return {};
+  }
+
+  try {
+    const creds = decryptPayload(uid, envelope);
+    inMemoryCache.set(uid, { envelope, creds });
+    return creds;
+  } catch (err: any) {
+    if (err instanceof ProviderSettingsConfigError) {
+      throw err;
+    }
+    console.warn(
+      `[ProviderSettingsStore] Unable to decrypt credentials for user "${uid}": ${err?.message || err}`
+    );
+    inMemoryCache.delete(uid);
+    return {};
+  }
+}
+
+
+export async function saveUserProviderCredentialsAsync(
+  rawUid: string,
+  patch: UserProviderCredentialsInput
+): Promise<StoredProviderCredentials> {
+  const uid = normalizeUid(rawUid);
+  if (!uid) {
+    throw new Error('Authenticated user UID is required to save provider credentials.');
+  }
+
+  resolveEncryptionKey();
+
+  return await withUidWriteLock(uid, async () => {
+    let existing: StoredProviderCredentials = {};
+    try {
+      existing = await getUserProviderCredentialsAsync(uid);
+    } catch {
+      existing = {};
+    }
+
+    const next: StoredProviderCredentials = {};
+    for (const field of CREDENTIAL_FIELDS) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, field) && patch[field] !== undefined) {
+        const val = patch[field];
+        if (val === null) {
+          continue;
+        }
+        if (typeof val === 'string') {
+          const trimmed = val.trim();
+          if (trimmed.length > 512) {
+            throw new Error(`Credential field ${field} exceeds maximum allowed length.`);
+          }
+          if (trimmed.length > 0 && !isPlaceholderOrEmptyCredential(trimmed)) {
+            next[field] = trimmed;
+          }
+        }
+      } else if (
+        typeof existing[field] === 'string' &&
+        !isPlaceholderOrEmptyCredential(existing[field])
+      ) {
+        next[field] = existing[field]!.trim();
+      }
+    }
+
+    next.updatedAt = new Date().toISOString();
+    const encrypted = encryptPayload(uid, next);
+    await saveProviderSettingsRecord(uid, encrypted);
+
+    return next;
+  });
+}
+
 export function getUserProviderCredentials(rawUid: string): StoredProviderCredentials {
   const uid = normalizeUid(rawUid);
   if (!uid) return {};
+
+  const cached = inMemoryCache.get(uid);
+  if (cached) {
+    return cached.creds;
+  }
+
+  if (isProductionServerEnv() && !process.env.USER_PROVIDER_SETTINGS_PATH?.trim()) {
+    return {};
+  }
 
   const filePath = getSettingsFilePath();
   const store = readSettingsFile(filePath);
@@ -388,7 +815,9 @@ export function getUserProviderCredentials(rawUid: string): StoredProviderCreden
   }
 
   try {
-    return decryptPayload(uid, envelope);
+    const creds = decryptPayload(uid, envelope);
+    inMemoryCache.set(uid, { envelope, creds });
+    return creds;
   } catch (err: any) {
     if (err instanceof ProviderSettingsConfigError) {
       throw err;
@@ -407,6 +836,15 @@ export function getUserProviderCredentialStatus(rawUid: string): {
 } {
   const uid = normalizeUid(rawUid);
   if (!uid) return { hasStoredRecord: false, decrypted: false };
+
+  const cached = inMemoryCache.get(uid);
+  if (cached) {
+    return { hasStoredRecord: true, decrypted: true };
+  }
+
+  if (isProductionServerEnv() && !process.env.USER_PROVIDER_SETTINGS_PATH?.trim()) {
+    return { hasStoredRecord: false, decrypted: false };
+  }
 
   const filePath = getSettingsFilePath();
   const store = readSettingsFile(filePath);
@@ -442,11 +880,25 @@ export function saveUserProviderCredentials(
   // Validate encryption config upfront before reading/modifying store
   resolveEncryptionKey();
 
+  if (
+    isProductionServerEnv() &&
+    !process.env.USER_PROVIDER_SETTINGS_PATH?.trim() &&
+    !configuredRepository &&
+    !getSupabaseAdmin()
+  ) {
+    throw new Error(
+      'Firestore database is required for user provider settings in production. Silent local file fallback is disabled.'
+    );
+
+  }
+
   const filePath = getSettingsFilePath();
   const store = readSettingsFile(filePath);
 
   let existing: StoredProviderCredentials = {};
-  if (Object.prototype.hasOwnProperty.call(store.records, uid)) {
+  if (inMemoryCache.has(uid)) {
+    existing = inMemoryCache.get(uid)!.creds;
+  } else if (Object.prototype.hasOwnProperty.call(store.records, uid)) {
     try {
       existing = decryptPayload(uid, store.records[uid]);
     } catch (err) {
@@ -476,18 +928,131 @@ export function saveUserProviderCredentials(
         if (trimmed.length > 512) {
           throw new Error(`Credential field ${field} exceeds maximum allowed length.`);
         }
-        if (trimmed.length > 0) {
+        if (trimmed.length > 0 && !isPlaceholderOrEmptyCredential(trimmed)) {
           next[field] = trimmed;
         }
       }
-    } else if (typeof existing[field] === 'string' && existing[field]!.trim().length > 0) {
+    } else if (
+      typeof existing[field] === 'string' &&
+      !isPlaceholderOrEmptyCredential(existing[field])
+    ) {
       next[field] = existing[field]!.trim();
     }
   }
 
   next.updatedAt = new Date().toISOString();
-  store.records[uid] = encryptPayload(uid, next);
+  const encrypted = encryptPayload(uid, next);
+  store.records[uid] = encrypted;
   writeSettingsFileAtomic(filePath, store);
+  inMemoryCache.set(uid, { envelope: encrypted, creds: next });
+
+  // If a durable async repository (Supabase/Firestore) is configured, sync in the background
+  try {
+    const repo =
+      configuredRepository ||
+      (getSupabaseAdmin() ? new SupabaseProviderSettingsRepository() : null);
+    if (repo && !(repo instanceof FileProviderSettingsRepository)) {
+      void repo.set(uid, encrypted).catch((err) => {
+        console.warn(`[ProviderSettingsStore] Background sync to repository failed for ${uid}:`, err?.message || err);
+      });
+    }
+  } catch {
+    // ignore
+  }
 
   return next;
+}
+
+export function deriveKeyFromRawSecret(rawSecret: string): Buffer {
+  if (isWeakOrPlaceholderSecret(rawSecret)) {
+    throw new ProviderSettingsConfigError(
+      'Secret must be a non-placeholder secret of at least 16 characters.'
+    );
+  }
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(rawSecret, 'utf8'),
+      Buffer.from('omniagent-provider-settings-salt-v1', 'utf8'),
+      Buffer.from('aes-256-gcm-user-credentials', 'utf8'),
+      32
+    )
+  );
+}
+
+export function rotateUserProviderEncryptionKey(options: {
+  oldSecret: string;
+  newSecret: string;
+}): {
+  success: boolean;
+  recordsRotated: number;
+  backupPath: string;
+} {
+  const { oldSecret, newSecret } = options;
+  if (!oldSecret || !newSecret) {
+    throw new Error('Both oldSecret and newSecret are required for key rotation.');
+  }
+  if (isWeakOrPlaceholderSecret(newSecret)) {
+    throw new Error('newSecret must be a strong secret of at least 16 characters.');
+  }
+
+  const oldKey = deriveKeyFromRawSecret(oldSecret);
+  const newKey = deriveKeyFromRawSecret(newSecret);
+
+  const filePath = getSettingsFilePath();
+  const store = readSettingsFile(filePath);
+
+  const backupPath = `${filePath}.pre-rotate.${Date.now()}.bak`;
+  if (fs.existsSync(filePath)) {
+    fs.copyFileSync(filePath, backupPath);
+  }
+
+  let count = 0;
+  const newRecords: Record<string, EncryptedRecordEnvelope> = {};
+
+  for (const [uid, envelope] of Object.entries(store.records)) {
+    try {
+      const iv = Buffer.from(envelope.iv, 'base64');
+      const tag = Buffer.from(envelope.tag, 'base64');
+      const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+
+      const decipher = crypto.createDecipheriv('aes-256-gcm', oldKey, iv);
+      decipher.setAAD(Buffer.from(`uid:${uid}`, 'utf8'));
+      decipher.setAuthTag(tag);
+
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+      const parsed = JSON.parse(decrypted);
+
+      const newIv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', newKey, newIv);
+      cipher.setAAD(Buffer.from(`uid:${uid}`, 'utf8'));
+
+      const newCiphertext = Buffer.concat([cipher.update(JSON.stringify(parsed), 'utf8'), cipher.final()]);
+      const newTag = cipher.getAuthTag();
+
+      newRecords[uid] = {
+        alg: 'aes-256-gcm',
+        iv: newIv.toString('base64'),
+        tag: newTag.toString('base64'),
+        ciphertext: newCiphertext.toString('base64'),
+        updatedAt: envelope.updatedAt || new Date().toISOString(),
+      };
+      count++;
+    } catch (err: any) {
+      console.warn(`[ProviderSettingsStore] Failed to re-encrypt UID ${uid} during key rotation:`, err?.message || err);
+      newRecords[uid] = envelope;
+    }
+  }
+
+  const updatedStore: PersistedSettingsFile = {
+    schemaVersion: 1,
+    records: newRecords,
+  };
+  writeSettingsFileAtomic(filePath, updatedStore);
+
+  return {
+    success: true,
+    recordsRotated: count,
+    backupPath,
+  };
 }

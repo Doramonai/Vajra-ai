@@ -10,7 +10,11 @@ import {
   isAllowedCorsOrigin,
   isAllowedCorsOriginForRequest,
 } from '../src/lib/securityShield.ts';
-import { app, parseTrustProxySetting, configureExpressTrustProxy } from '../server.ts';
+import { redactLogPayload } from '../src/lib/logger.ts';
+import { getArcjetStatus } from '../src/lib/arcjetGuard.ts';
+import { computeLexicalConsensusMetrics } from '../src/lib/autonomousAgentEngine.ts';
+import { encryptVaultPayload, decryptVaultPayload } from '../src/utils/encryptedVault.ts';
+import { app, parseTrustProxySetting, configureExpressTrustProxy, resetRateLimitsForTests } from '../server.ts';
 
 describe('Security Shield Hardening Unit & Middleware Suite', () => {
   it('1. assertSafePublicUrl fails closed on DNS errors, empty records, and timeouts unless allowDnsFailureForOfflineTest is true', async () => {
@@ -264,6 +268,163 @@ describe('Security Shield Hardening Unit & Middleware Suite', () => {
       });
       // Body parser must allow >10MB (under 60MB) so auth/validation runs instead of 413
       assert.notEqual(chatRouteRes.status, 413);
+    });
+  });
+
+  describe('8. Enterprise Rate Limiter (rate-limiter-flexible), /healthz, /readyz & Redacted Logging', () => {
+    let httpServer: http.Server;
+    let baseUrl = '';
+
+    before(async () => {
+      httpServer = http.createServer(app);
+      await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+      const addr = httpServer.address() as AddressInfo;
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+    });
+
+    after(async () => {
+      if (httpServer) {
+        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      }
+    });
+
+    it('enforces expensiveAiRateLimiter burst blocking with Retry-After and X-RateLimit-Remaining headers', async () => {
+      const prevGuestMax = process.env.GUEST_AI_RATE_LIMIT_MAX;
+      process.env.GUEST_AI_RATE_LIMIT_MAX = '3';
+      resetRateLimitsForTests();
+      try {
+        for (let i = 1; i <= 3; i++) {
+          const res = await fetch(`${baseUrl}/api/generate-image`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          assert.notEqual(res.status, 429, `Request ${i} should not be throttled`);
+          assert.ok(res.headers.get('x-ratelimit-remaining') !== null, 'Must expose X-RateLimit-Remaining header');
+        }
+
+        const blocked = await fetch(`${baseUrl}/api/generate-image`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(blocked.status, 429);
+        assert.equal(blocked.headers.get('x-ratelimit-remaining'), '0');
+        assert.ok(Number(blocked.headers.get('retry-after')) >= 1, '429 must include Retry-After seconds');
+      } finally {
+        if (prevGuestMax === undefined) delete process.env.GUEST_AI_RATE_LIMIT_MAX;
+        else process.env.GUEST_AI_RATE_LIMIT_MAX = prevGuestMax;
+        resetRateLimitsForTests();
+      }
+    });
+
+    it('serves fast /healthz liveness and /readyz readiness probes without leaking secrets', async () => {
+      const liveness = await fetch(`${baseUrl}/healthz`);
+      assert.equal(liveness.status, 200);
+      const liveJson: any = await liveness.json();
+      assert.equal(liveJson.ok, true);
+      assert.equal(liveJson.status, 'alive');
+
+      const readiness = await fetch(`${baseUrl}/readyz`);
+      assert.ok(readiness.status === 200 || readiness.status === 503);
+      const readyText = await readiness.text();
+      const readyJson = JSON.parse(readyText);
+      assert.equal(typeof readyJson.ready, 'boolean');
+      assert.ok(readyJson.rateLimiter && (readyJson.rateLimiter.backend === 'memory' || readyJson.rateLimiter.backend === 'redis'));
+      assert.ok(Array.isArray(readyJson.circuitBreakers));
+      assert.ok(!/AIza[0-9A-Za-z\-_]{15,}|gsk_[0-9A-Za-z\-_]{10,}|nvapi-[0-9A-Za-z\-_]{10,}/.test(readyText));
+    });
+
+    it('blocks redirect-hop SSRF to localhost / loopback and redacts secret keys in structured logs', async () => {
+      await assert.rejects(
+        () =>
+          safeFetchPublicUrl(
+            'https://public-host.example.com/start',
+            {},
+            {
+              dnsLookupFn: async () => [{ address: '93.184.216.34' }],
+              fetchImpl: async () =>
+                new Response(null, {
+                  status: 302,
+                  headers: { Location: 'http://127.0.0.1:3000/api/health/manager' },
+                }),
+            }
+          ),
+        /private|loopback|disallowed|Blocked/i
+      );
+
+      const redacted: any = redactLogPayload({
+        headers: {
+          authorization: 'Bearer secret-jwt-token-123456',
+          'x-gemini-api-key': 'AIzaSyFakeSecretValueForTesting123456',
+        },
+        apiKey: 'gsk_fakeSecretGroqToken999999999',
+        msg: 'Failed upstream Bearer another-token-abcdef123456 with key gsk_inlineSecretValue9876543210',
+      });
+      assert.equal(redacted.apiKey, '[REDACTED]');
+      assert.equal(redacted.headers.authorization, '[REDACTED]');
+      assert.ok(!JSON.stringify(redacted).includes('AIzaSyFakeSecretValueForTesting123456'));
+      assert.ok(!JSON.stringify(redacted).includes('gsk_fakeSecretGroqToken999999999'));
+      assert.ok(!JSON.stringify(redacted).includes('gsk_inlineSecretValue9876543210'));
+    });
+
+    it('gracefully skips Arcjet when ARCJET_KEY is unset and handles /api/chat/cross-verify safely', async () => {
+      const prevArcjet = process.env.ARCJET_KEY;
+      delete process.env.ARCJET_KEY;
+      try {
+        assert.equal(getArcjetStatus().enabled, false);
+        const badCross = await fetch(`${baseUrl}/api/chat/cross-verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: 'test prompt' }),
+        });
+        assert.equal(badCross.status, 401);
+
+        const metrics = computeLexicalConsensusMetrics([
+          'भारत की राजधानी नई दिल्ली है और यह यमुना नदी के किनारे स्थित है।',
+          'नई दिल्ली भारत की राजधानी है जो यमुना नदी के तट पर बसी है।',
+        ]);
+        assert.ok(typeof metrics.averageAgreementScore === 'number' && metrics.averageAgreementScore > 0.3);
+      } finally {
+        if (prevArcjet !== undefined) process.env.ARCJET_KEY = prevArcjet;
+        resetRateLimitsForTests();
+      }
+    });
+
+    it('encrypts and decrypts zero-knowledge .tattva.enc vault payloads with PBKDF2 + AES-GCM', async () => {
+      const samplePayload = {
+        version: 1 as const,
+        appName: 'तत्व AI',
+        exportedAt: '2026-12-10T00:00:00.000Z',
+        writingStyleCard: 'साफ़ और संक्षिप्त हिंदी',
+        sessions: [
+          {
+            id: 's-1',
+            title: 'टेस्ट सत्र',
+            createdAt: '2026-12-10T00:00:00.000Z',
+            updatedAt: '2026-12-10T00:00:00.000Z',
+            messages: [
+              { id: 'm-1', role: 'user' as const, content: 'नमस्ते', timestamp: '10:00' },
+              { id: 'm-2', role: 'model' as const, content: 'नमस्ते दोस्त!', timestamp: '10:01' },
+            ],
+          },
+        ],
+      };
+
+      const encrypted = await encryptVaultPayload(samplePayload, 'StrongPass#2026');
+      assert.equal(encrypted.format, 'tattva-vault-v1');
+      assert.equal(encrypted.cipher, 'AES-256-GCM');
+      assert.ok(!encrypted.ciphertext.includes('नमस्ते'));
+
+      const decrypted = await decryptVaultPayload(JSON.stringify(encrypted), 'StrongPass#2026');
+      assert.equal(decrypted.sessions.length, 1);
+      assert.equal(decrypted.sessions[0].messages[1].content, 'नमस्ते दोस्त!');
+      assert.equal(decrypted.writingStyleCard, 'साफ़ और संक्षिप्त हिंदी');
+
+      await assert.rejects(
+        () => decryptVaultPayload(encrypted, 'WrongPass999'),
+        /गलत पासवर्ड|क्षतिग्रस्त/
+      );
     });
   });
 });

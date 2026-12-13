@@ -19,7 +19,6 @@ export const NVIDIA_CHAT_MODELS = [
   'minimaxai/minimax-m3.1-flash',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'nvidia/nemotron-3.5-bolt-e4b',
-  'meta/muse-glimmer-30b',
   'stepfun-ai/step-5-preview',
   'mistralai/mistral-large-4-1t-a52b',
   'moonshotai/kimi-k3.1-pro',
@@ -31,6 +30,7 @@ export const NVIDIA_VISION_MODELS = [
   'nvidia/nemotron-3.5-bolt-e4b',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'stepfun-ai/step-5-preview',
+  'mistralai/mistral-large-4-1t-a52b',
   'moonshotai/kimi-k3.1-pro',
 ] as const;
 
@@ -198,21 +198,31 @@ export const NVIDIA_RERANK_MODELS = [
   },
 ] as const;
 
+function isEmptyOrPlaceholderNvidiaKey(val: unknown): boolean {
+  if (typeof val !== 'string') return true;
+  const cleaned = val.trim();
+  if (!cleaned) return true;
+  const lower = cleaned.toLowerCase();
+  return (
+    lower === 'undefined' ||
+    lower === 'null' ||
+    cleaned.startsWith('[REDACTED') ||
+    cleaned.includes('your_nvidia_api_key')
+  );
+}
+
 export function resolveNvidiaApiKey(customKey?: unknown): string {
-  if (customKey !== undefined) {
-    if (typeof customKey === 'string') {
-      const cleaned = customKey.trim();
-      if (cleaned && cleaned.length > 5 && cleaned !== 'undefined' && cleaned !== 'null' && !cleaned.includes('your_nvidia_api_key')) {
-        return cleaned;
-      }
+  if (typeof customKey === 'string' && !isEmptyOrPlaceholderNvidiaKey(customKey)) {
+    const cleaned = customKey.trim();
+    if (cleaned.length > 5) {
+      return cleaned;
     }
-    return '';
   }
   const key = (process.env.NVIDIA_API_KEY || '').trim();
-  if (!key || key === 'undefined' || key === 'null' || key.includes('your_nvidia_api_key')) {
-    return '';
+  if (!isEmptyOrPlaceholderNvidiaKey(key) && key.length > 5) {
+    return key;
   }
-  return key;
+  return '';
 }
 
 // Minimal protobuf wire-format encoder helpers for zero-dependency Riva gRPC calls
@@ -624,7 +634,7 @@ export async function enhanceImagePromptWithNvidia(
       const j: any = await res.json();
       const msgObj = j?.choices?.[0]?.message || {};
       const contentText = String(msgObj.content || '')
-        .replace(/<think>[\s\S]*?<\/think>/g, '')
+        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
         .replace(/^["']|["']$/g, '')
         .trim();
       if (contentText && contentText.length >= 3 && !/^[A-Za-z]+\(\d+\)/.test(contentText)) {

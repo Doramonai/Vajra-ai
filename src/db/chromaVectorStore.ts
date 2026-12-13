@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveContainedPath } from '../lib/securityShield.ts';
+import { getSupabaseAdmin, type SupabaseClient } from '../lib/supabaseAdmin.ts';
 
 const ALLOWED_STORE_ROOTS = [process.cwd(), '/tmp', os.tmpdir()];
 
@@ -153,11 +154,137 @@ function isDisallowedUserKey(uid?: unknown): boolean {
     !trimmed ||
     trimmed === 'anonymous' ||
     trimmed === 'anonymous-device' ||
+    trimmed === 'anon' ||
     trimmed === 'guest' ||
     trimmed.startsWith('guest-') ||
-    trimmed === 'dev_user'
+    trimmed === 'dev_user' ||
+    trimmed === 'default_user' ||
+    trimmed === '__proto__' ||
+    trimmed === 'constructor' ||
+    trimmed === 'prototype'
   );
 }
+
+export function extractDocumentUid(meta: unknown): string {
+  if (!meta || typeof meta !== 'object') return '';
+  const m = meta as Record<string, any>;
+  const raw = typeof m.userId === 'string' ? m.userId : typeof m.uid === 'string' ? m.uid : '';
+  const trimmed = raw.trim();
+  if (isDisallowedUserKey(trimmed)) return '';
+  return trimmed;
+}
+
+export async function persistDocToSupabase(
+  collectionName: string,
+  doc: ChromaVectorDocument<any>,
+  uid: string
+): Promise<void> {
+  const client = getSupabaseAdmin();
+  if (!client) return;
+  const safeUid = uid.trim();
+  if (!safeUid || isDisallowedUserKey(safeUid)) return;
+
+  const row = {
+    id: doc.id,
+    uid: safeUid,
+    collection_name: collectionName,
+    text: doc.text,
+    embedding: doc.embedding,
+    metadata: doc.metadata || {},
+    created_at: doc.createdAt || new Date().toISOString(),
+    updated_at: doc.updatedAt || new Date().toISOString(),
+  };
+
+  const { error } = await client.from('vector_memories').upsert(row, { onConflict: 'id' });
+  if (error) {
+    console.warn(`[ChromaDB Supabase] Failed to upsert vector memory "${doc.id}":`, error.message);
+  }
+}
+
+export async function deleteDocFromSupabase(
+  collectionName: string,
+  id: string,
+  uid: string
+): Promise<void> {
+  const client = getSupabaseAdmin();
+  if (!client) return;
+  const safeUid = uid.trim();
+  if (!safeUid || isDisallowedUserKey(safeUid)) return;
+
+  const { error } = await client
+    .from('vector_memories')
+    .delete()
+    .eq('id', id)
+    .eq('uid', safeUid);
+
+  if (error) {
+    console.warn(`[ChromaDB Supabase] Failed to delete vector memory "${id}":`, error.message);
+  }
+}
+
+export async function deleteUserDocsFromSupabase(
+  collectionName: string,
+  uid: string
+): Promise<void> {
+  const client = getSupabaseAdmin();
+  if (!client) return;
+  const safeUid = uid.trim();
+  if (!safeUid || isDisallowedUserKey(safeUid)) return;
+
+  let query = client.from('vector_memories').delete().eq('uid', safeUid);
+  if (collectionName) {
+    query = query.eq('collection_name', collectionName);
+  }
+  const { error } = await query;
+  if (error) {
+    console.warn(`[ChromaDB Supabase] Failed to delete vector memories for user "${safeUid}":`, error.message);
+  }
+}
+
+function mapSupabaseRowToDocument<M>(row: any, col: ChromaCollection<M>): ChromaVectorDocument<M> | null {
+  if (!row || typeof row !== 'object' || !row.id) return null;
+  const text = typeof row.text === 'string' ? row.text : String(row.document?.text || '');
+  let embedding: number[] = [];
+  if (Array.isArray(row.embedding)) {
+    embedding = row.embedding;
+  } else if (typeof row.embedding === 'string') {
+    try {
+      const parsed = JSON.parse(row.embedding);
+      if (Array.isArray(parsed)) embedding = parsed;
+    } catch {
+      embedding = [];
+    }
+  }
+
+  const prov = classifyEmbedderModel(
+    row.metadata?.embeddingModel || col.embedderModel,
+    embedding.length || col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS
+  );
+  const meta: any = {
+    ...(row.metadata && typeof row.metadata === 'object' ? row.metadata : {}),
+    userId: row.uid,
+    uid: row.uid,
+  };
+
+  return {
+    id: String(row.id),
+    text,
+    embedding:
+      embedding.length > 0
+        ? embedding
+        : generateEmbedding(text, col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS),
+    embeddingModel: row.metadata?.embeddingModel || prov.embeddingModel,
+    embeddingVersion: row.metadata?.embeddingVersion || prov.embeddingVersion,
+    embeddingKind: row.metadata?.embeddingKind || prov.embeddingKind,
+    embeddingDimensions:
+      embedding.length > 0 ? embedding.length : col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS,
+    dimensionMismatch: false,
+    metadata: meta as M,
+    createdAt: row.created_at || row.createdAt || new Date().toISOString(),
+    updatedAt: row.updated_at || row.updatedAt || new Date().toISOString(),
+  };
+}
+
 
 export function tokenizeText(text: string): string[] {
   if (!text || typeof text !== 'string') return [];
@@ -664,8 +791,33 @@ export class ChromaCollection<M = Record<string, any>> {
     this.documents.set(item.id, doc);
     this.indexDocument(doc);
     this.onMutate?.();
+
+    const uid = extractDocumentUid(doc.metadata);
+    if (uid && !isDisallowedUserKey(uid)) {
+      void persistDocToSupabase(this.name, doc, uid).catch((err) => {
+        console.warn(`[ChromaDB Supabase] Background persist failed for doc ${doc.id}:`, err?.message || err);
+      });
+    }
+
     return doc;
   }
+
+  public async upsertAsync(item: {
+    id: string;
+    text: string;
+    metadata?: M;
+    embedding?: number[];
+    embeddingModel?: string;
+    embeddingVersion?: string;
+  }): Promise<ChromaVectorDocument<M>> {
+    const doc = this.upsert(item);
+    const uid = extractDocumentUid(doc.metadata);
+    if (uid && !isDisallowedUserKey(uid)) {
+      await persistDocToSupabase(this.name, doc, uid);
+    }
+    return doc;
+  }
+
 
   public update(
     id: string,
@@ -744,6 +896,38 @@ export class ChromaCollection<M = Record<string, any>> {
     }
     return out;
   }
+
+  public async getByUserAsync(userId: string): Promise<ChromaVectorDocument<M>[]> {
+    if (isDisallowedUserKey(userId)) return [];
+    const safeUid = userId.trim();
+    const client = getSupabaseAdmin();
+    if (client) {
+      try {
+        let q = client.from('vector_memories').select('*').eq('uid', safeUid);
+        if (this.name) {
+          q = q.eq('collection_name', this.name);
+        }
+        const { data, error } = await q;
+        if (error) {
+          console.warn(`[ChromaDB Supabase] Failed to get vector_memories for user "${safeUid}":`, error.message);
+        } else if (Array.isArray(data)) {
+          for (const row of data) {
+            const doc = mapSupabaseRowToDocument<M>(row, this);
+            if (doc) {
+              const existing = this.documents.get(doc.id);
+              if (existing) this.deindexDocument(existing);
+              this.documents.set(doc.id, doc);
+              this.indexDocument(doc);
+            }
+          }
+        }
+      } catch (err: any) {
+        console.warn(`[ChromaDB Supabase] Error reading Supabase for user "${safeUid}", falling back to local:`, err?.message || err);
+      }
+    }
+    return this.getByUser(safeUid);
+  }
+
 
   public getByUserSession(userId: string, sessionId: string): ChromaVectorDocument<M>[] {
     if (isDisallowedUserKey(userId)) return [];
@@ -924,6 +1108,49 @@ export class ChromaCollection<M = Record<string, any>> {
       .slice(offset, offset + nResults);
   }
 
+  public async queryAsync(options: {
+    queryText?: string;
+    queryEmbedding?: number[];
+    nResults?: number;
+    offset?: number;
+    userId?: string;
+    sessionId?: string;
+    where?: (doc: ChromaVectorDocument<M>) => boolean;
+  }): Promise<ChromaQueryResult<M>[]> {
+    if (options.userId !== undefined && isDisallowedUserKey(options.userId)) {
+      return [];
+    }
+    if (options.userId) {
+      const safeUid = options.userId.trim();
+      const client = getSupabaseAdmin();
+      if (client) {
+        try {
+          let q = client.from('vector_memories').select('*').eq('uid', safeUid);
+          if (this.name) {
+            q = q.eq('collection_name', this.name);
+          }
+          const { data, error } = await q;
+          if (error) {
+            console.warn(`[ChromaDB Supabase] Failed to query vector_memories for user "${safeUid}":`, error.message);
+          } else if (Array.isArray(data)) {
+            for (const row of data) {
+              const doc = mapSupabaseRowToDocument<M>(row, this);
+              if (doc) {
+                const existing = this.documents.get(doc.id);
+                if (existing) this.deindexDocument(existing);
+                this.documents.set(doc.id, doc);
+                this.indexDocument(doc);
+              }
+            }
+          }
+        } catch (err: any) {
+          console.warn(`[ChromaDB Supabase] Error querying Supabase for user "${safeUid}", falling back to local:`, err?.message || err);
+        }
+      }
+    }
+    return this.query(options);
+  }
+
   public get(id: string): ChromaVectorDocument<M> | undefined {
     return this.documents.get(id);
   }
@@ -939,6 +1166,20 @@ export class ChromaCollection<M = Record<string, any>> {
     const existed = this.documents.delete(id);
     if (existed) {
       this.onMutate?.();
+      const uid = extractDocumentUid(existing.metadata);
+      if (uid && !isDisallowedUserKey(uid)) {
+        void deleteDocFromSupabase(this.name, id, uid).catch(() => {});
+      }
+    }
+    return existed;
+  }
+
+  public async deleteAsync(id: string, userId?: string): Promise<boolean> {
+    const existing = this.documents.get(id);
+    const uid = userId || (existing ? extractDocumentUid(existing.metadata) : '');
+    const existed = this.delete(id);
+    if (uid && !isDisallowedUserKey(uid)) {
+      await deleteDocFromSupabase(this.name, id, uid);
     }
     return existed;
   }
@@ -960,7 +1201,8 @@ export class ChromaCollection<M = Record<string, any>> {
 
   public deleteByUser(userId: string, predicate?: (doc: ChromaVectorDocument<M>) => boolean): number {
     if (isDisallowedUserKey(userId)) return 0;
-    const ids = this.userIndex.get(userId.trim());
+    const safeUid = userId.trim();
+    const ids = this.userIndex.get(safeUid);
     if (!ids || ids.size === 0) return 0;
     let deletedCount = 0;
     for (const id of Array.from(ids)) {
@@ -975,8 +1217,22 @@ export class ChromaCollection<M = Record<string, any>> {
     if (deletedCount > 0) {
       this.onMutate?.();
     }
+    if (!predicate) {
+      void deleteUserDocsFromSupabase(this.name, safeUid).catch(() => {});
+    }
     return deletedCount;
   }
+
+  public async deleteByUserAsync(userId: string, predicate?: (doc: ChromaVectorDocument<M>) => boolean): Promise<number> {
+    if (isDisallowedUserKey(userId)) return 0;
+    const safeUid = userId.trim();
+    const count = this.deleteByUser(safeUid, predicate);
+    if (!predicate) {
+      await deleteUserDocsFromSupabase(this.name, safeUid);
+    }
+    return count;
+  }
+
 
   public count(): number {
     return this.documents.size;
@@ -1094,6 +1350,10 @@ export class ChromaClient {
   private totalWrites = 0;
   private dimensionMismatchesFixed = 0;
   private lastWriteError: string | null = null;
+  private externalHttpVerified = false;
+  private externalHttpUrl: string | null = null;
+  private externalHttpLastCheckedAt: string | null = null;
+  private externalHttpError: string | null = null;
 
   constructor(customStorePath?: string) {
     if (customStorePath) {
@@ -1193,8 +1453,55 @@ export class ChromaClient {
     return this.activePath;
   }
 
+  public setExternalHttpReachable(verified: boolean, url?: string | null, err?: string | null): void {
+    const targetUrl = (url ?? process.env.CHROMA_SERVER_URL ?? '').trim();
+    this.externalHttpUrl = targetUrl || null;
+    this.externalHttpVerified = Boolean(verified && targetUrl);
+    this.externalHttpLastCheckedAt = new Date().toISOString();
+    this.externalHttpError = err ? String(err).slice(0, 200) : null;
+  }
+
+  public async probeExternalChromaHealth(timeoutMs: number = 3000): Promise<boolean> {
+    const rawUrl = (process.env.CHROMA_SERVER_URL || '').trim().replace(/\/+$/, '');
+    if (!rawUrl) {
+      this.externalHttpUrl = null;
+      this.externalHttpVerified = false;
+      this.externalHttpError = null;
+      return false;
+    }
+    this.externalHttpUrl = rawUrl;
+    for (const ep of ['/api/v2/heartbeat', '/api/v1/heartbeat']) {
+      try {
+        const res = await fetch(`${rawUrl}${ep}`, {
+          method: 'GET',
+          signal: AbortSignal.timeout(Math.max(500, timeoutMs)),
+        });
+        if (res.ok) {
+          this.externalHttpVerified = true;
+          this.externalHttpLastCheckedAt = new Date().toISOString();
+          this.externalHttpError = null;
+          return true;
+        }
+      } catch (err: any) {
+        this.externalHttpError = err?.message || 'External Chroma server unreachable';
+      }
+    }
+    this.externalHttpVerified = false;
+    this.externalHttpLastCheckedAt = new Date().toISOString();
+    if (!this.externalHttpError) {
+      this.externalHttpError = 'Heartbeat check returned non-OK status';
+    }
+    return false;
+  }
+
   public getPersistenceTelemetry() {
     const externalChromaUrl = (process.env.CHROMA_SERVER_URL || '').trim();
+    const externalHttpConfigured = Boolean(externalChromaUrl);
+    const externalHttpVerified = Boolean(
+      externalChromaUrl &&
+        this.externalHttpVerified &&
+        this.externalHttpUrl === externalChromaUrl
+    );
     const isUsingCustomPersistPath = Boolean(process.env.CHROMA_PERSIST_PATH);
     let dimensionMismatchesActive = 0;
     const collectionDimensions: Record<
@@ -1220,13 +1527,45 @@ export class ChromaClient {
         mismatches,
       };
     });
+    const isLocalFilePresent = fs.existsSync(this.activePath);
+    const supabaseAdmin = getSupabaseAdmin();
+    const supabaseConfigured = Boolean(supabaseAdmin);
     return {
       schemaVersion: CHROMA_SCHEMA_VERSION,
       vectorDimensions: CHROMA_VECTOR_DIMENSIONS,
       collectionDimensions,
-      deploymentMode: externalChromaUrl ? 'http_client_configured' : 'embedded_persistent_client',
+      deploymentMode: externalHttpVerified
+        ? 'http_client_verified_with_embedded_crud'
+        : externalHttpConfigured
+        ? 'http_client_configured_unverified'
+        : 'embedded_persistent_client',
+      externalHttpConfigured,
+      externalChromaUrlConfigured: externalHttpConfigured,
+      externalHttpVerified,
+      remoteConnectionVerified: externalHttpVerified,
+      externalHttpReachable: externalHttpVerified,
+      externalHttpLastCheckedAt: this.externalHttpLastCheckedAt,
+      externalHttpError: this.externalHttpError,
+      externalChromaWarning: externalHttpConfigured
+        ? externalHttpVerified
+          ? 'CHROMA_SERVER_URL heartbeat is reachable, but active vector CRUD/queries execute against the local embedded JSON store (.chroma-vector-store.json), not a remote Chroma HTTP collection client.'
+          : `CHROMA_SERVER_URL is configured (${externalChromaUrl}) but unreachable/unverified; vectors are persisting and querying in local embedded JSON store (.chroma-vector-store.json).`
+        : null,
+      storageEngineKind: supabaseConfigured
+        ? 'supabase_postgres_vector_memories'
+        : 'embedded_json_persistent_store',
+      supabaseConfigured,
+      supabaseVectorMemoriesEnabled: supabaseConfigured,
       storagePath: this.activePath,
-      persistenceVerified: fs.existsSync(this.activePath),
+      localFilePersistenceVerified: isLocalFilePresent,
+      persistenceVerified: Boolean(externalHttpVerified || (isUsingCustomPersistPath && isLocalFilePresent) || supabaseConfigured),
+      persistenceType: externalHttpVerified
+        ? 'remote_chroma_http'
+        : supabaseConfigured
+        ? 'remote_supabase_postgres'
+        : isUsingCustomPersistPath
+        ? 'mounted_persistent_volume'
+        : 'local_workspace_file',
       lastPersistedAt: this.lastPersistedAt,
       totalWrites: this.totalWrites,
       dimensionMismatchesFixed: this.dimensionMismatchesFixed,
@@ -1670,6 +2009,73 @@ export class ChromaClient {
       }
     }
   }
+
+  public async persistVectorMemoryAsync<M = Record<string, any>>(
+    doc: ChromaVectorDocument<M>,
+    collectionName = 'memories'
+  ): Promise<boolean> {
+    const uid = extractDocumentUid(doc.metadata);
+    if (!uid || isDisallowedUserKey(uid)) {
+      throw new Error('Valid authenticated Firebase UID required to persist vector memory');
+    }
+    const col = this.getOrCreateCollection<M>(collectionName);
+    await col.upsertAsync({
+      id: doc.id,
+      text: doc.text,
+      metadata: doc.metadata,
+      embedding: doc.embedding,
+      embeddingModel: doc.embeddingModel,
+      embeddingVersion: doc.embeddingVersion,
+    });
+    return true;
+  }
+
+  public async queryVectorMemoriesAsync<M = Record<string, any>>(options: {
+    uid: string;
+    queryText?: string;
+    queryEmbedding?: number[];
+    nResults?: number;
+    offset?: number;
+    collectionName?: string;
+    sessionId?: string;
+    where?: (doc: ChromaVectorDocument<M>) => boolean;
+  }): Promise<ChromaQueryResult<M>[]> {
+    const { uid, collectionName = 'memories', ...rest } = options;
+    if (isDisallowedUserKey(uid)) return [];
+    const col = this.getOrCreateCollection<M>(collectionName);
+    return await col.queryAsync({
+      userId: uid,
+      ...rest,
+    });
+  }
+
+  public async getVectorMemoriesByUserAsync<M = Record<string, any>>(
+    uid: string,
+    collectionName = 'memories'
+  ): Promise<ChromaVectorDocument<M>[]> {
+    if (isDisallowedUserKey(uid)) return [];
+    const col = this.getOrCreateCollection<M>(collectionName);
+    return await col.getByUserAsync(uid);
+  }
+
+  public async deleteVectorMemoryAsync(
+    uid: string,
+    id: string,
+    collectionName = 'memories'
+  ): Promise<boolean> {
+    if (isDisallowedUserKey(uid)) return false;
+    const col = this.getOrCreateCollection(collectionName);
+    return await col.deleteAsync(id, uid);
+  }
+
+  public async deleteVectorMemoriesByUserAsync(
+    uid: string,
+    collectionName = 'memories'
+  ): Promise<number> {
+    if (isDisallowedUserKey(uid)) return 0;
+    const col = this.getOrCreateCollection(collectionName);
+    return await col.deleteByUserAsync(uid);
+  }
 }
 
 declare global {
@@ -1684,3 +2090,45 @@ export function getChromaClient(): ChromaClient {
 }
 
 export const chromaDb = getChromaClient();
+
+export async function persistVectorMemory<M = Record<string, any>>(
+  doc: ChromaVectorDocument<M>,
+  collectionName = 'memories'
+): Promise<boolean> {
+  return await chromaDb.persistVectorMemoryAsync(doc, collectionName);
+}
+
+export async function queryVectorMemories<M = Record<string, any>>(options: {
+  uid: string;
+  queryText?: string;
+  queryEmbedding?: number[];
+  nResults?: number;
+  offset?: number;
+  collectionName?: string;
+  sessionId?: string;
+  where?: (doc: ChromaVectorDocument<M>) => boolean;
+}): Promise<ChromaQueryResult<M>[]> {
+  return await chromaDb.queryVectorMemoriesAsync(options);
+}
+
+export async function getVectorMemoriesByUser<M = Record<string, any>>(
+  uid: string,
+  collectionName = 'memories'
+): Promise<ChromaVectorDocument<M>[]> {
+  return await chromaDb.getVectorMemoriesByUserAsync(uid, collectionName);
+}
+
+export async function deleteVectorMemory(
+  uid: string,
+  id: string,
+  collectionName = 'memories'
+): Promise<boolean> {
+  return await chromaDb.deleteVectorMemoryAsync(uid, id, collectionName);
+}
+
+export async function deleteVectorMemoriesByUser(
+  uid: string,
+  collectionName = 'memories'
+): Promise<number> {
+  return await chromaDb.deleteVectorMemoriesByUserAsync(uid, collectionName);
+}

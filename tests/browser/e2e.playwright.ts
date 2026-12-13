@@ -74,6 +74,27 @@ async function attachErrorCollectors(page: Page) {
   return { pageErrors, consoleErrors, server5xx };
 }
 
+function resolveChromiumExecutable(): string | undefined {
+  const envPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim();
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  try {
+    const defaultPath = chromium.executablePath();
+    if (defaultPath && fs.existsSync(defaultPath)) return defaultPath;
+  } catch {
+    // fallback search
+  }
+  const containerCandidates = [
+    '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ];
+  for (const candidate of containerCandidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 async function run() {
   fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omniagent-e2e-'));
@@ -89,6 +110,7 @@ async function run() {
     console.log(`[E2E] Starting OmniAgent Express+Vite server on ${baseUrl} with isolated temp storage...`);
     serverProc = spawn('npx', ['tsx', 'server.ts'], {
       cwd: ROOT_DIR,
+      detached: true,
       env: {
         ...process.env,
         PORT: String(port),
@@ -108,8 +130,10 @@ async function run() {
     await waitForServerReady(baseUrl);
     console.log('[E2E] Server health ready. Launching real headless Chromium...');
 
+    const executablePath = resolveChromiumExecutable();
     browser = await chromium.launch({
       headless: true,
+      ...(executablePath ? { executablePath } : {}),
       args: [
         '--no-sandbox',
         '--disable-dev-shm-usage',
@@ -232,9 +256,9 @@ async function run() {
         '<body><div id="status">WEBGL_INIT</div><canvas id="gl" width="480" height="320"></canvas>',
         '<script>',
         'const c=document.getElementById("gl");',
-        'const gl=c.getContext("webgl")||c.getContext("experimental-webgl")||c.getContext("2d");',
+        'const gl=c.getContext("webgl2")||c.getContext("webgl")||c.getContext("experimental-webgl");',
         'if(gl&&typeof gl.clearColor==="function"){gl.clearColor(0.05,0.2,0.35,1);gl.clear(gl.COLOR_BUFFER_BIT);document.getElementById("status").textContent="WEBGL_READY";}',
-        'else if(gl){gl.fillStyle="#06b6d4";gl.fillRect(20,20,200,120);document.getElementById("status").textContent="CANVAS2D_READY";}',
+        'else{document.getElementById("status").textContent="WEBGL_UNAVAILABLE";}',
         'c.addEventListener("webglcontextlost",(ev)=>{ev.preventDefault();document.getElementById("status").textContent="CTX_LOST_HANDLED";});',
         '</script></body></html>',
       ].join('');
@@ -280,8 +304,8 @@ async function run() {
     await frame.locator('#gl').waitFor({ state: 'visible', timeout: 15_000 });
     const statusText = await frame.locator('#status').innerText();
     assert.ok(
-      statusText === 'WEBGL_READY' || statusText === 'CANVAS2D_READY',
-      `Expected WebGL or Canvas2D initialization inside sandboxed iframe, got: ${statusText}`
+      statusText === 'WEBGL_READY' || statusText === 'WEBGL_UNAVAILABLE',
+      `Expected explicit WebGL status inside sandboxed iframe (no Canvas2D false-positive), got: ${statusText}`
     );
 
     const canvasBox = await frame.locator('#gl').boundingBox();
@@ -299,36 +323,136 @@ async function run() {
       'InChatArtifactWidget must reject forged postMessage events not originating from its iframe'
     );
 
-    // Verify webglcontextlost handler works cleanly inside iframe without uncaught errors
-    await frame.locator('#gl').evaluate((canvasEl) => {
-      const ev = new Event('webglcontextlost', { cancelable: true });
-      canvasEl.dispatchEvent(ev);
-    });
-    const statusAfterLoss = await frame.locator('#status').innerText();
-    assert.equal(statusAfterLoss, 'CTX_LOST_HANDLED', 'webglcontextlost event should be handled cleanly');
+    if (statusText === 'WEBGL_READY') {
+      // Verify webglcontextlost handler works cleanly inside iframe without uncaught errors
+      await frame.locator('#gl').evaluate((canvasEl) => {
+        const ev = new Event('webglcontextlost', { cancelable: true });
+        canvasEl.dispatchEvent(ev);
+      });
+      const statusAfterLoss = await frame.locator('#status').innerText();
+      assert.equal(statusAfterLoss, 'CTX_LOST_HANDLED', 'webglcontextlost event should be handled cleanly');
+    } else {
+      console.warn('[E2E] WebGL unavailable inside sandboxed iframe — skipping webglcontextlost test (no Canvas2D pass-through).');
+    }
 
     await wPage.screenshot({ path: path.join(ARTIFACT_DIR, '06-artifact-webgl.png'), fullPage: false });
 
-    // Test standalone Three.js r170 runtime preparation + __tattvaCleanup3d() lifecycle inside Chromium
+    // Real Three.js r170 ES module WebGLRenderer + Scene + render verification inside Chromium
     const threeDoc = prepareRunnableHtmlDocument(
-      `<!DOCTYPE html><html><head></head><body><canvas id="c" width="320" height="240"></canvas><script>if (false && window.THREE) { new window.THREE.WebGLRenderer(); } window.__hasImportMap = !!document.querySelector('script[type="importmap"]');</script></body></html>`,
-      { title: 'Three Lifecycle Harness', includeBlankWatchdog: false }
+      `<!DOCTYPE html>
+<html>
+<head></head>
+<body style="margin:0;background:#090d16;">
+  <canvas id="c" width="320" height="240"></canvas>
+  <script type="module">
+    import * as THREE from 'three';
+    window.__threeCheckResult = {
+      ok: false,
+      error: null,
+      version: THREE?.REVISION || null,
+      hasScene: false,
+      hasRenderer: false,
+      rendered: false,
+      nonEmptyPixel: false,
+      webglUnavailable: false
+    };
+    try {
+      const canvas = document.getElementById('c');
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (!gl) {
+        window.__threeCheckResult.webglUnavailable = true;
+      } else {
+        const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: false, preserveDrawingBuffer: true });
+        renderer.setSize(320, 240, false);
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x09111f);
+        const camera = new THREE.PerspectiveCamera(60, 320 / 240, 0.1, 100);
+        camera.position.set(0, 0, 3);
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(1.6, 1.6, 1.6),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+        );
+        scene.add(mesh);
+        renderer.render(scene, camera);
+
+        const activeGl = renderer.getContext();
+        const centerPixel = new Uint8Array(4);
+        activeGl.readPixels(160, 120, 1, 1, activeGl.RGBA, activeGl.UNSIGNED_BYTE, centerPixel);
+        const bgPixel = new Uint8Array(4);
+        activeGl.readPixels(4, 4, 1, 1, activeGl.RGBA, activeGl.UNSIGNED_BYTE, bgPixel);
+
+        window.__threeCheckResult = {
+          ok: true,
+          error: null,
+          version: THREE.REVISION,
+          hasScene: scene instanceof THREE.Scene && scene.children.length === 1,
+          hasRenderer: renderer instanceof THREE.WebGLRenderer && Boolean(activeGl),
+          rendered: renderer.info.render.calls >= 1 && renderer.info.render.triangles >= 1,
+          centerPixel: Array.from(centerPixel),
+          bgPixel: Array.from(bgPixel),
+          nonEmptyPixel:
+            centerPixel[3] > 0 &&
+            (centerPixel[0] !== bgPixel[0] || centerPixel[1] !== bgPixel[1] || centerPixel[2] !== bgPixel[2]),
+          webglUnavailable: false
+        };
+      }
+    } catch (err) {
+      window.__threeCheckResult.error = err && (err.stack || err.message || String(err));
+    } finally {
+      window.__threeCheckDone = true;
+    }
+  </script>
+</body>
+</html>`,
+      { title: 'Real Three.js WebGL Verification Harness', includeBlankWatchdog: false }
     );
     const harnessPage = await widgetCtx.newPage();
+    const harnessLogs = await attachErrorCollectors(harnessPage);
     await harnessPage.setContent(threeDoc, { waitUntil: 'domcontentloaded' });
+    await harnessPage.waitForFunction(() => Boolean((window as any).__threeCheckDone), null, { timeout: 25_000 });
     const threeCheck = await harnessPage.evaluate(() => {
       const hasImportMap = Boolean(document.querySelector('script[type="importmap"]'));
       const hasCleanupFn = typeof (window as any).__tattvaCleanup3d === 'function';
+      const result = (window as any).__threeCheckResult;
       if (hasCleanupFn) (window as any).__tattvaCleanup3d();
-      return { hasImportMap, hasCleanupFn };
+      return { hasImportMap, hasCleanupFn, result };
     });
     assert.equal(threeCheck.hasImportMap, true, 'Prepared 3D document must inject Three.js importmap');
     assert.equal(threeCheck.hasCleanupFn, true, 'Prepared 3D document must expose __tattvaCleanup3d cleanup hook');
+    assert.equal(harnessLogs.pageErrors.length, 0, `Unexpected Three.js pageErrors: ${harnessLogs.pageErrors.join(' | ')}`);
+
+    if (threeCheck.result?.webglUnavailable) {
+      console.warn('[E2E] THREE_JS_VERIFICATION: SKIPPED (environment-limited: WebGL unavailable in Chromium).');
+    } else {
+      assert.equal(
+        threeCheck.result?.error,
+        null,
+        `Real Three.js harness errored: ${threeCheck.result?.error}`
+      );
+      assert.equal(threeCheck.result?.ok, true, 'Real Three.js WebGL scene failed to initialize');
+      assert.ok(
+        Number(threeCheck.result?.version) >= 170,
+        `Expected real Three.js r170+, got revision: ${threeCheck.result?.version}`
+      );
+      assert.equal(threeCheck.result?.hasRenderer, true, 'Real THREE.WebGLRenderer must initialize');
+      assert.equal(threeCheck.result?.hasScene, true, 'Real THREE.Scene with geometry mesh must be constructed');
+      assert.equal(threeCheck.result?.rendered, true, 'Real Three.js renderer.render() must issue WebGL draw calls');
+      assert.equal(
+        threeCheck.result?.nonEmptyPixel,
+        true,
+        `Rendered Three.js canvas center pixel must differ from background (${JSON.stringify(threeCheck.result)})`
+      );
+      console.log(
+        `[E2E] Real Three.js r${threeCheck.result.version} WebGLRenderer + Scene rendered verified (center=${JSON.stringify(
+          threeCheck.result.centerPixel
+        )}, bg=${JSON.stringify(threeCheck.result.bgPixel)}).`
+      );
+    }
     await harnessPage.close();
 
     assert.equal(wLogs.pageErrors.length, 0, `Unexpected widget/WebGL pageErrors: ${wLogs.pageErrors.join(' | ')}`);
     await widgetCtx.close();
-    console.log('[E2E] Artifact, WebGL context-loss, 3D lifecycle, and postMessage origin checks passed.');
+    console.log('[E2E] Artifact, WebGL context-loss, real Three.js rendering, and postMessage origin checks completed.');
 
     // -----------------------------------------------------------------------
     // 3. Mobile (390x844): Responsive Viewport & Overflow Checks + Chat Abort Check
@@ -375,16 +499,32 @@ async function run() {
     if (browser) {
       await browser.close().catch(() => {});
     }
-    if (serverProc && !serverProc.killed) {
-      serverProc.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 500));
-      if (!serverProc.killed) serverProc.kill('SIGKILL');
+    if (serverProc && serverProc.pid) {
+      try {
+        process.kill(-serverProc.pid, 'SIGTERM');
+      } catch {
+        try {
+          serverProc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
+      await new Promise((r) => setTimeout(r, 400));
+      try {
+        process.kill(-serverProc.pid, 'SIGKILL');
+      } catch {
+        // already exited
+      }
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
-run().catch((err) => {
-  console.error('[E2E] FAILED:', err);
-  process.exit(1);
-});
+run()
+  .then(() => {
+    process.exit(0);
+  })
+  .catch((err) => {
+    console.error('[E2E] FAILED:', err);
+    process.exit(1);
+  });

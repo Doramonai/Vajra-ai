@@ -165,9 +165,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'meta/muse-glimmer-30b',
-      provider: 'nvidia',
-      friendly_name: 'Muse Glimmer 30B (NVIDIA)',
+      model: 'meta/muse-ember-1.1:free',
+      provider: 'openrouter',
+      friendly_name: 'Muse Ember 1.1 (OpenRouter Free)',
       timeout: 50000,
       max_retries: 2,
     },
@@ -297,9 +297,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'baidu/ernie-5.5-flash-preview:free',
+      model: 'meta/muse-ember-1.1:free',
       provider: 'openrouter',
-      friendly_name: 'Ernie 5.5 Flash (OpenRouter Free)',
+      friendly_name: 'Muse Ember 1.1 (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -317,9 +317,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'recursive/flint-v1.0:free',
+      model: 'recursive/flint-v1.1:free',
       provider: 'openrouter',
-      friendly_name: 'Flint v1.0 (OpenRouter Free)',
+      friendly_name: 'Flint v1.1 (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -337,9 +337,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'particle-ai/particle-1:free',
+      model: '~recursive/flint-latest:free',
       provider: 'openrouter',
-      friendly_name: 'Particle 1 (OpenRouter Free)',
+      friendly_name: 'Flint Latest (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -367,9 +367,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'inclusionai/ling-3.2-flash:free',
+      model: 'scaledown/toolcall:free',
       provider: 'openrouter',
-      friendly_name: 'Ling 3.2 Flash (OpenRouter Free)',
+      friendly_name: 'ScaleDown ToolCall (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -734,9 +734,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'recursive/flint-v1.0:free',
+      model: 'recursive/flint-v1.1:free',
       provider: 'openrouter',
-      friendly_name: 'Flint v1.0 (OpenRouter Free)',
+      friendly_name: 'Flint v1.1 (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -1402,7 +1402,12 @@ export class LiteLLMSmartRouter {
       id.includes('parakeet') ||
       id.includes('canary');
 
-    const groupModels = Array.from(new Set(rawGroupModels)).filter((id) => !isBackgroundOnly(id));
+    const isGatedAutoExcluded = (id: string) =>
+      id === '@cf/swiss-ai/apertus-v1.5-8b' && requestedPrimary !== '@cf/swiss-ai/apertus-v1.5-8b';
+
+    const groupModels = Array.from(new Set(rawGroupModels)).filter(
+      (id) => !isBackgroundOnly(id) && !isGatedAutoExcluded(id)
+    );
 
     const now = Date.now();
 
@@ -1589,17 +1594,21 @@ export class LiteLLMSmartRouter {
     const errMsg = String(error?.message || error || '');
     tel.lastError = errMsg.slice(0, 200);
 
-    const isQuotaExhausted =
+    const isDailyExhausted =
+      /PerDay|RPD|limit:\s*0|GenerateRequestsPerDayPerProjectPerModel|per\s*day|\bdaily\b/i.test(errMsg);
+    const isRateLimit =
       statusCode === 429 ||
       errMsg.includes('429') ||
-      errMsg.includes('RESOURCE_EXHAUSTED') ||
-      errMsg.includes('per day') ||
-      errMsg.includes('daily');
+      errMsg.includes('RESOURCE_EXHAUSTED');
 
-    if (isQuotaExhausted) {
-      // 24-hour cooldown for free-tier daily quotas
+    if (isDailyExhausted) {
+      // 24-hour cooldown ONLY when error explicitly confirms daily quota exhaustion
       tel.circuitState = 'OPEN';
       tel.cooldownUntil = Date.now() + this.quotaCooldownMs;
+    } else if (isRateLimit) {
+      // Short 50s cooldown for per-minute RPM bursts
+      tel.circuitState = 'OPEN';
+      tel.cooldownUntil = Date.now() + 50_000;
     } else if (tel.consecutiveFailures >= tel.failureThreshold || statusCode === 503) {
       // 5-minute cooldown for server spikes
       tel.circuitState = 'OPEN';

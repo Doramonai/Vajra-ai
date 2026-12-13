@@ -21,6 +21,9 @@ import {
 } from './liveTools.ts';
 import { queryRagMemoryRecords } from '../db/store.ts';
 import { resolveNvidiaApiKey } from './nvidiaGateway.ts';
+import { stripThinkTags } from './cloudflareGateway.ts';
+import { isPlaceholderOrEmptyCredential } from './userProviderSettingsStore.ts';
+import { validateModelText } from './modelResponseValidator.ts';
 
 export type AgentRole = 'planner' | 'researcher' | 'executor' | 'verifier' | 'synthesizer';
 
@@ -118,6 +121,17 @@ export interface AutonomousAgentRunResult {
     toolsInvoked: string[];
     replanCount: number;
     sensitiveActionsDetected: Array<{ tool: string; description: string; approved: boolean }>;
+    toolAuditEvents?: Array<{
+      subtaskId: string;
+      toolName: string;
+      permissionLevel: 'read_only' | 'data_modification' | 'sensitive' | 'admin' | 'reasoning';
+      schemaValid: boolean;
+      attempts: number;
+      timeoutMs: number;
+      durationMs: number;
+      evaluation: AgentExecutionStep['evaluation'];
+      errorCode?: string;
+    }>;
     completedCount: number;
     failedCount: number;
     skippedCount: number;
@@ -350,10 +364,40 @@ export const AGENT_TOOLS: Record<string, ToolDefinition> = {
 // MODEL CLIENTS & LLM CALL HELPERS
 // ============================================================================
 
+function resolveAgentKey(customKey: unknown, envVarName: string, minLength = 6): string {
+  if (typeof customKey === 'string' && !isPlaceholderOrEmptyCredential(customKey)) {
+    const cleaned = customKey.trim();
+    if (cleaned.length >= minLength) {
+      return cleaned;
+    }
+  }
+  const envVal = (process.env[envVarName] || '').trim();
+  if (envVal && !isPlaceholderOrEmptyCredential(envVal) && envVal.length >= minLength) {
+    return envVal;
+  }
+  return '';
+}
+
 function createGeminiClient(customKey?: string): GoogleGenAI | null {
-  const key = customKey || process.env.GEMINI_API_KEY || '';
-  if (!key || key.trim().length < 5) return null;
-  return new GoogleGenAI({ apiKey: key.trim() });
+  const key = resolveAgentKey(customKey, 'GEMINI_API_KEY', 6);
+  if (!key) return null;
+  return new GoogleGenAI({ apiKey: key });
+}
+
+function buildAgentSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
+  const timeoutSig = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSig;
+  if (typeof (AbortSignal as any).any === 'function') {
+    return (AbortSignal as any).any([externalSignal, timeoutSig]);
+  }
+  const ac = new AbortController();
+  if (externalSignal.aborted) {
+    ac.abort(externalSignal.reason);
+    return ac.signal;
+  }
+  externalSignal.addEventListener('abort', () => ac.abort(externalSignal.reason), { once: true });
+  timeoutSig.addEventListener('abort', () => ac.abort(timeoutSig.reason), { once: true });
+  return ac.signal;
 }
 
 async function callModelForText(
@@ -362,16 +406,24 @@ async function callModelForText(
   options: AutonomousAgentRunOptions
 ): Promise<{ text: string; model: string; provider: string; durationMs: number }> {
   const t0 = Date.now();
-  const groqKey = options.scopedKeys?.customGroqKey || process.env.GROQ_API_KEY || '';
-  const nvidiaKey = options.scopedKeys?.customNvidiaKey || resolveNvidiaApiKey();
-  const geminiKey = options.scopedKeys?.customGeminiKey || process.env.GEMINI_API_KEY || '';
+  if (options.signal?.aborted) {
+    return {
+      text: 'Execution cancelled prior to model call.',
+      model: 'aborted',
+      provider: 'local',
+      durationMs: Date.now() - t0,
+    };
+  }
+  const groqKey = resolveAgentKey(options.scopedKeys?.customGroqKey, 'GROQ_API_KEY', 6);
+  const nvidiaKey = resolveNvidiaApiKey(options.scopedKeys?.customNvidiaKey);
+  const geminiKey = resolveAgentKey(options.scopedKeys?.customGeminiKey, 'GEMINI_API_KEY', 6);
 
-  if (groqKey && groqKey.trim().length > 5) {
+  if (groqKey && !options.signal?.aborted) {
     try {
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${groqKey.trim()}`,
+          Authorization: `Bearer ${groqKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -382,16 +434,18 @@ async function callModelForText(
           ],
           temperature: 0.3,
           max_tokens: 3000,
+          reasoning_effort: 'low',
         }),
-        signal: AbortSignal.timeout(20000),
+        signal: buildAgentSignal(20000, options.signal),
       });
       if (res.ok) {
         const data: any = await res.json();
         const content = data?.choices?.[0]?.message?.content;
-        if (content && typeof content === 'string' && content.trim()) {
-          const cleaned = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        const cleaned = typeof content === 'string' ? stripThinkTags(content) : '';
+        const checked = validateModelText(cleaned);
+        if (checked.valid) {
           return {
-            text: cleaned,
+            text: checked.normalized,
             model: 'openai/gpt-oss-120b',
             provider: 'groq',
             durationMs: Date.now() - t0,
@@ -399,11 +453,11 @@ async function callModelForText(
         }
       }
     } catch {
-      // cascade next
+      // cascade next unless aborted
     }
   }
 
-  if (geminiKey && geminiKey.trim().length > 5) {
+  if (geminiKey && !options.signal?.aborted) {
     try {
       const ai = createGeminiClient(geminiKey);
       if (ai) {
@@ -412,11 +466,13 @@ async function callModelForText(
           contents: userPrompt,
           config: {
             systemInstruction: systemPrompt,
+            maxOutputTokens: 8192,
           },
         });
-        if (resp.text && resp.text.trim()) {
+        const checked = validateModelText(stripThinkTags(resp.text || ''));
+        if (checked.valid) {
           return {
-            text: resp.text.trim(),
+            text: checked.normalized,
             model: 'gemini-3.5-flash-lite',
             provider: 'gemini',
             durationMs: Date.now() - t0,
@@ -428,12 +484,12 @@ async function callModelForText(
     }
   }
 
-  if (nvidiaKey && nvidiaKey.trim().length > 5) {
+  if (nvidiaKey && !options.signal?.aborted) {
     try {
       const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${nvidiaKey.trim()}`,
+          Authorization: `Bearer ${nvidiaKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -445,14 +501,16 @@ async function callModelForText(
           temperature: 0.3,
           max_tokens: 2500,
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: buildAgentSignal(25000, options.signal),
       });
       if (res.ok) {
         const data: any = await res.json();
         const content = data?.choices?.[0]?.message?.content;
-        if (content && typeof content === 'string' && content.trim()) {
+        const cleaned = typeof content === 'string' ? stripThinkTags(content) : '';
+        const checked = validateModelText(cleaned);
+        if (checked.valid) {
           return {
-            text: content.trim(),
+            text: checked.normalized,
             model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
             provider: 'nvidia',
             durationMs: Date.now() - t0,
@@ -610,9 +668,9 @@ async function planTaskWithLlm(
     return null;
   }
 
-  const groqKey = options.scopedKeys?.customGroqKey || process.env.GROQ_API_KEY || '';
-  const nvidiaKey = options.scopedKeys?.customNvidiaKey || resolveNvidiaApiKey();
-  const geminiKey = options.scopedKeys?.customGeminiKey || process.env.GEMINI_API_KEY || '';
+  const groqKey = resolveAgentKey(options.scopedKeys?.customGroqKey, 'GROQ_API_KEY', 6);
+  const nvidiaKey = resolveNvidiaApiKey(options.scopedKeys?.customNvidiaKey);
+  const geminiKey = resolveAgentKey(options.scopedKeys?.customGeminiKey, 'GEMINI_API_KEY', 6);
   if (!groqKey && !nvidiaKey && !geminiKey) return null;
 
   const toolNames = Object.keys(AGENT_TOOLS).filter((t) => t !== 'sensitive_system_action');
@@ -994,7 +1052,13 @@ export async function executeAgentSubtask(
     priorObservations: Map<string, any>;
     options: AutonomousAgentRunOptions;
   }
-): Promise<{ output: any; evaluation: AgentExecutionStep['evaluation']; observation: string; durationMs: number }> {
+): Promise<{
+  output: any;
+  evaluation: AgentExecutionStep['evaluation'];
+  observation: string;
+  durationMs: number;
+  auditEvent?: NonNullable<AutonomousAgentRunResult['auditLog']['toolAuditEvents']>[number];
+}> {
   const t0 = Date.now();
   const toolName = subtask.requiredTool;
 
@@ -1024,12 +1088,26 @@ export async function executeAgentSubtask(
   }
 
   const def = AGENT_TOOLS[toolName];
-  if (def.permissionLevel === 'admin' && !context.options.userApprovalGranted) {
+  if (
+    (def.permissionLevel === 'admin' || def.permissionLevel === 'sensitive') &&
+    !context.options.userApprovalGranted
+  ) {
     return {
-      output: { error: `Permission denied for admin-level tool "${toolName}"` },
+      output: { error: `Permission denied for ${def.permissionLevel}-level tool "${toolName}"` },
       evaluation: 'blocked',
-      observation: `Tool ${toolName} blocked: admin authorization required.`,
+      observation: `Tool ${toolName} blocked: explicit user/admin authorization required (${def.permissionLevel}).`,
       durationMs: Date.now() - t0,
+      auditEvent: {
+        subtaskId: subtask.id,
+        toolName,
+        permissionLevel: def.permissionLevel,
+        schemaValid: false,
+        attempts: 0,
+        timeoutMs: def.timeoutMs ?? 12000,
+        durationMs: Date.now() - t0,
+        evaluation: 'blocked' as const,
+        errorCode: 'PERMISSION_DENIED',
+      },
     };
   }
   if (def.permissionLevel === 'data_modification' && !context.userId) {
@@ -1038,6 +1116,17 @@ export async function executeAgentSubtask(
       evaluation: 'blocked',
       observation: `Tool ${toolName} blocked: verified userId required.`,
       durationMs: Date.now() - t0,
+      auditEvent: {
+        subtaskId: subtask.id,
+        toolName,
+        permissionLevel: def.permissionLevel,
+        schemaValid: false,
+        attempts: 0,
+        timeoutMs: def.timeoutMs ?? 12000,
+        durationMs: Date.now() - t0,
+        evaluation: 'blocked' as const,
+        errorCode: 'AUTH_REQUIRED',
+      },
     };
   }
   const rawInput = { ...(subtask.toolInput || {}) };
@@ -1077,6 +1166,17 @@ export async function executeAgentSubtask(
       evaluation: 'failure',
       observation: `Argument validation failed for ${toolName}: ${validation.error.message}`,
       durationMs: Date.now() - t0,
+      auditEvent: {
+        subtaskId: subtask.id,
+        toolName,
+        permissionLevel: def.permissionLevel,
+        schemaValid: false,
+        attempts: 0,
+        timeoutMs: def.timeoutMs ?? 12000,
+        durationMs: Date.now() - t0,
+        evaluation: 'failure' as const,
+        errorCode: 'INVALID_TOOL_ARGUMENTS',
+      },
     };
   }
 
@@ -1092,6 +1192,17 @@ export async function executeAgentSubtask(
         evaluation: 'cancelled',
         observation: `Subtask ${subtask.id} cancelled during tool retry.`,
         durationMs: Date.now() - t0,
+        auditEvent: {
+          subtaskId: subtask.id,
+          toolName,
+          permissionLevel: def.permissionLevel,
+          schemaValid: true,
+          attempts,
+          timeoutMs,
+          durationMs: Date.now() - t0,
+          evaluation: 'cancelled' as const,
+          errorCode: 'ABORTED',
+        },
       };
     }
     attempts++;
@@ -1113,13 +1224,25 @@ export async function executeAgentSubtask(
           res.status !== 'pending_user_confirmation'
       );
       if (isSuccess || attempts >= maxAttempts) {
+        const evalStatus = isSuccess ? ('success' as const) : ('failure' as const);
         return {
           output: res,
-          evaluation: isSuccess ? 'success' : 'failure',
+          evaluation: evalStatus,
           observation: isSuccess
             ? `Successfully executed ${toolName}: ${JSON.stringify(res).slice(0, 240)}`
             : `Tool ${toolName} reported issue: ${res?.error || res?.message || res?.status || 'Empty result'}`,
           durationMs: Date.now() - t0,
+          auditEvent: {
+            subtaskId: subtask.id,
+            toolName,
+            permissionLevel: def.permissionLevel,
+            schemaValid: true,
+            attempts,
+            timeoutMs,
+            durationMs: Date.now() - t0,
+            evaluation: evalStatus,
+            errorCode: isSuccess ? undefined : String(res?.status || 'TOOL_REPORTED_ERROR'),
+          },
         };
       }
     } catch (err: any) {
@@ -1133,6 +1256,17 @@ export async function executeAgentSubtask(
     evaluation: 'failure',
     observation: `Execution error in ${toolName}: ${lastErr?.message || 'Tool failed'}`,
     durationMs: Date.now() - t0,
+    auditEvent: {
+      subtaskId: subtask.id,
+      toolName,
+      permissionLevel: def.permissionLevel,
+      schemaValid: true,
+      attempts,
+      timeoutMs,
+      durationMs: Date.now() - t0,
+      evaluation: 'failure' as const,
+      errorCode: 'EXECUTION_EXCEPTION',
+    },
   };
 }
 
@@ -1311,7 +1445,7 @@ Observations: ${observedData}`;
     }
   }
 
-  if (groqKey) {
+  if (groqKey && !options.signal?.aborted) {
     const t0 = Date.now();
     try {
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -1324,14 +1458,15 @@ Observations: ${observedData}`;
             { role: 'user', content: prompt },
           ],
           max_tokens: 400,
+          reasoning_effort: 'low',
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: buildAgentSignal(15000, options.signal),
       });
       if (res.ok) {
         const data: any = await res.json();
         const content = data?.choices?.[0]?.message?.content;
-        if (content && String(content).trim()) {
-          const text = String(content).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        const text = typeof content === 'string' ? stripThinkTags(content) : '';
+        if (text) {
           records.push({
             model: 'openai/gpt-oss-120b',
             provider: 'groq',
@@ -1376,7 +1511,7 @@ Observations: ${observedData}`;
     }
   }
 
-  if (nvidiaKey) {
+  if (nvidiaKey && !options.signal?.aborted) {
     const t0 = Date.now();
     try {
       const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
@@ -1388,15 +1523,15 @@ Observations: ${observedData}`;
             { role: 'system', content: systemPrompt },
             { role: 'user', content: prompt },
           ],
-          max_tokens: 400,
+          max_tokens: 512,
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: buildAgentSignal(15000, options.signal),
       });
       if (res.ok) {
         const data: any = await res.json();
         const content = data?.choices?.[0]?.message?.content;
-        if (content && String(content).trim()) {
-          const text = String(content).trim();
+        const text = typeof content === 'string' ? stripThinkTags(content) : '';
+        if (text) {
           records.push({
             model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
             provider: 'nvidia',
@@ -1541,6 +1676,7 @@ export async function runAutonomousAgent(
   const steps: AgentExecutionStep[] = [];
   const priorObservations = new Map<string, any>();
   const toolsInvoked: string[] = [];
+  const toolAuditEvents: NonNullable<AutonomousAgentRunResult['auditLog']['toolAuditEvents']> = [];
   const sensitiveActionsDetected: Array<{ tool: string; description: string; approved: boolean }> = [];
   let replanCount = 0;
   let recovered = false;
@@ -1671,12 +1807,15 @@ export async function runAutonomousAgent(
       toolsInvoked.push(candidate.requiredTool);
     }
 
-    const result = await executeAgentSubtask(candidate, {
+    const result: any = await executeAgentSubtask(candidate, {
       userId: options.userId,
       signal: options.signal,
       priorObservations,
       options,
     });
+    if (result?.auditEvent) {
+      toolAuditEvents.push(result.auditEvent);
+    }
 
     steps.push({
       stepNumber: steps.length + 1,
@@ -1838,6 +1977,7 @@ Synthesize a comprehensive, authoritative answer strictly based on real executio
       toolsInvoked,
       replanCount,
       sensitiveActionsDetected,
+      toolAuditEvents,
       completedCount,
       failedCount,
       skippedCount,

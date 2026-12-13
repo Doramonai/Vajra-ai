@@ -7,6 +7,7 @@ import {
 import { UI_STRINGS } from '../data/translations';
 import { VoiceReader } from './VoiceReader';
 import { triggerBlobDownload } from '../utils/fileDownload';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 import {
   Brain,
   Cpu,
@@ -139,11 +140,28 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     }, 900);
 
     try {
+      const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...fbHeaders,
+      };
+      try {
+        const raw = localStorage.getItem('tatva_ai_settings');
+        if (raw) {
+          const s = JSON.parse(raw);
+          if (s?.geminiApiKey) headers['x-gemini-api-key'] = s.geminiApiKey.trim();
+          if (s?.groqApiKey) headers['x-groq-api-key'] = s.groqApiKey.trim();
+          if (s?.nvidiaApiKey) headers['x-nvidia-api-key'] = s.nvidiaApiKey.trim();
+          if (s?.openrouterApiKey) headers['x-openrouter-api-key'] = s.openrouterApiKey.trim();
+          if (s?.sarvamApiKey) headers['x-sarvam-api-key'] = s.sarvamApiKey.trim();
+          if (s?.cloudflareAccountId) headers['x-cloudflare-account-id'] = s.cloudflareAccountId.trim();
+          if (s?.cloudflareApiToken) headers['x-cloudflare-api-token'] = s.cloudflareApiToken.trim();
+        }
+      } catch {}
+
       const response = await fetch('/api/foundational-model/decompose', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({
           instruction: textToRun,
           language,
@@ -236,9 +254,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     );
 
     try {
+      const fbHeaders = await getFirebaseAuthHeaders();
       const trimmedCtx = typeof errorCtx === 'string' ? errorCtx.trim() : '';
       if (!trimmedCtx) {
-        const scanRes = await fetch('/api/diagnostics/scan');
+        const scanRes = await fetch('/api/diagnostics/scan', { headers: fbHeaders });
         if (scanRes.status === 401 || scanRes.status === 403) {
           setHealingLog(
             language === 'hi'
@@ -260,7 +279,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
 
       const res = await fetch('/api/self-healing/auto-fix', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...fbHeaders,
+        },
         body: JSON.stringify({
           errorContext: trimmedCtx,
           component: 'DAG Reasoner Core',

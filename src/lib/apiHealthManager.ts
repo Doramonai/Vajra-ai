@@ -8,7 +8,9 @@
  * and active fallback routing metadata — strictly keeping all secrets redacted.
  */
 
-export type ProviderId = 'gemini' | 'groq' | 'nvidia' | 'cloudflare' | 'openrouter' | 'tavily' | 'open_meteo';
+import { providerCircuitBreaker } from './circuitBreaker.ts';
+
+export type ProviderId = 'gemini' | 'groq' | 'nvidia' | 'cloudflare' | 'openrouter' | 'sarvam' | 'tavily' | 'open_meteo';
 
 export type ErrorClassification =
   | 'OK'
@@ -152,6 +154,7 @@ function sanitizeErrorMessage(raw: string): string {
     .replace(/tvly-[0-9A-Za-z\-_]{16,}/g, '[REDACTED_TAVILY_KEY]')
     .replace(/cfut_[0-9A-Za-z\-_]{16,}/g, '[REDACTED_CF_TOKEN]')
     .replace(/sk-or-v1-[0-9A-Za-z\-_]{16,}/g, '[REDACTED_OPENROUTER_KEY]')
+    .replace(/sk_[0-9A-Za-z\-_]{16,}/g, '[REDACTED_SARVAM_KEY]')
     .replace(/Bearer\s+[0-9A-Za-z\-_.]{12,}/gi, 'Bearer [REDACTED_TOKEN]')
     .slice(0, 260);
 }
@@ -262,7 +265,24 @@ class CentralApiHealthManager {
 
     this.providers.set('openrouter', {
       provider: 'openrouter',
-      displayName: 'OpenRouter Free Cascade (Auto / Gemma 4 / Nemotron / Ernie / Ling)',
+      displayName: 'OpenRouter Free Cascade (Auto / Gemma 4 / Nemotron / Muse / Flint)',
+      connectivity: 'connected',
+      authStatus: 'missing_key',
+      quotaStatus: 'ok',
+      rollingLatencyMs: 0,
+      totalRequests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      lastSuccessAt: null,
+      lastSuccessModel: null,
+      lastErrorAt: null,
+      lastErrorMessage: null,
+      lastErrorClass: 'OK',
+    });
+
+    this.providers.set('sarvam', {
+      provider: 'sarvam',
+      displayName: 'Sarvam AI (Sarvam-105B / Saaras v4 STT / Bulbul v3 TTS)',
       connectivity: 'connected',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
@@ -322,6 +342,8 @@ class CentralApiHealthManager {
     cloudflareCustomConfigured?: boolean;
     openrouterEnvConfigured?: boolean;
     openrouterCustomConfigured?: boolean;
+    sarvamEnvConfigured?: boolean;
+    sarvamCustomConfigured?: boolean;
     tavilyConfigured: boolean;
   }) {
     const gem = this.providers.get('gemini')!;
@@ -388,6 +410,21 @@ class CentralApiHealthManager {
       }
     }
 
+    const sarvam = this.providers.get('sarvam');
+    if (sarvam) {
+      if (config.sarvamCustomConfigured) {
+        sarvam.authStatus = 'authenticated_custom';
+      } else if (config.sarvamEnvConfigured) {
+        sarvam.authStatus = 'authenticated_env';
+      } else {
+        sarvam.authStatus = 'missing_key';
+        sarvam.connectivity = 'unconfigured';
+      }
+      if (sarvam.authStatus !== 'missing_key' && sarvam.connectivity === 'unconfigured') {
+        sarvam.connectivity = 'connected';
+      }
+    }
+
     const tavily = this.providers.get('tavily')!;
     tavily.authStatus = config.tavilyConfigured ? 'authenticated_env' : 'missing_key';
     if (!config.tavilyConfigured) {
@@ -397,14 +434,107 @@ class CentralApiHealthManager {
     }
   }
 
+  private modelStats: Map<
+    string,
+    {
+      provider: ProviderId;
+      modelId: string;
+      lastTestAt?: string;
+      lastSuccessAt?: string;
+      lastErrorAt?: string;
+      lastErrorCode?: string;
+      lastLatencyMs?: number;
+      lastErrorClass?: ErrorClassification;
+      consecutiveFailures: number;
+    }
+  > = new Map();
+
+  private upsertModelKey(provider: ProviderId, model: string): string {
+    return `${provider}::${model}`;
+  }
+
+  public getModelHealthRecord(provider: string, modelId: string) {
+    const rec = this.modelStats.get(`${provider}::${modelId}`);
+    const pSlot = this.providers.get(provider as ProviderId);
+    const credConfigured =
+      provider === 'hybrid'
+        ? Array.from(this.providers.values()).some((p) => p.authStatus !== 'missing_key')
+        : pSlot
+        ? pSlot.authStatus !== 'missing_key'
+        : false;
+    if (!rec) {
+      return {
+        status: (credConfigured ? 'READY' : 'NOT_TESTED') as
+          | 'NOT_TESTED'
+          | 'READY'
+          | 'PASS'
+          | 'DEGRADED'
+          | 'FAILED'
+          | 'QUOTA_EXCEEDED',
+      };
+    }
+    if (rec.lastErrorClass === 'QUOTA_EXHAUSTED_429') {
+      return {
+        status: 'QUOTA_EXCEEDED' as const,
+        lastTestAt: rec.lastTestAt,
+        lastSuccessAt: rec.lastSuccessAt,
+        lastErrorCode: rec.lastErrorCode,
+        lastLatencyMs: rec.lastLatencyMs,
+      };
+    }
+    if (rec.consecutiveFailures >= 2 || (!rec.lastSuccessAt && rec.lastErrorAt)) {
+      return {
+        status: 'FAILED' as const,
+        lastTestAt: rec.lastTestAt,
+        lastSuccessAt: rec.lastSuccessAt,
+        lastErrorCode: rec.lastErrorCode,
+        lastLatencyMs: rec.lastLatencyMs,
+      };
+    }
+    if (rec.lastSuccessAt && rec.consecutiveFailures === 1) {
+      return {
+        status: 'DEGRADED' as const,
+        lastTestAt: rec.lastTestAt,
+        lastSuccessAt: rec.lastSuccessAt,
+        lastErrorCode: rec.lastErrorCode,
+        lastLatencyMs: rec.lastLatencyMs,
+      };
+    }
+    if (rec.lastSuccessAt) {
+      return {
+        status: 'PASS' as const,
+        lastTestAt: rec.lastTestAt,
+        lastSuccessAt: rec.lastSuccessAt,
+        lastErrorCode: rec.lastErrorCode,
+        lastLatencyMs: rec.lastLatencyMs,
+      };
+    }
+    return {
+      status: (credConfigured ? 'READY' : 'NOT_TESTED') as 'READY' | 'NOT_TESTED',
+      lastTestAt: rec.lastTestAt,
+    };
+  }
+
   public recordSuccess(provider: ProviderId, model: string, latencyMs: number) {
+    providerCircuitBreaker.recordSuccess(provider);
+    const nowIso = new Date().toISOString();
+    const mKey = this.upsertModelKey(provider, model);
+    this.modelStats.set(mKey, {
+      provider,
+      modelId: model,
+      lastTestAt: nowIso,
+      lastSuccessAt: nowIso,
+      lastLatencyMs: Math.round(latencyMs),
+      lastErrorClass: 'OK',
+      consecutiveFailures: 0,
+    });
     const p = this.providers.get(provider);
     if (!p) return;
     p.totalRequests += 1;
     p.successfulRequests += 1;
     p.connectivity = 'connected';
     p.quotaStatus = 'ok';
-    p.lastSuccessAt = new Date().toISOString();
+    p.lastSuccessAt = nowIso;
     p.lastSuccessModel = model;
     p.rollingLatencyMs = p.rollingLatencyMs === 0
       ? Math.round(latencyMs)
@@ -413,14 +543,29 @@ class CentralApiHealthManager {
   }
 
   public recordFailure(provider: ProviderId, model: string, error: unknown, statusCode?: number) {
-    const p = this.providers.get(provider);
-    if (!p) return;
     const errClass = classifyApiError(error, statusCode);
     const cleanMsg = sanitizeErrorMessage(String((error as any)?.message || error || 'Unknown provider error'));
+    const nowIso = new Date().toISOString();
+    const mKey = this.upsertModelKey(provider, model);
+    const prev = this.modelStats.get(mKey);
+    this.modelStats.set(mKey, {
+      provider,
+      modelId: model,
+      lastTestAt: nowIso,
+      lastSuccessAt: prev?.lastSuccessAt,
+      lastErrorAt: nowIso,
+      lastErrorCode: String(statusCode || errClass),
+      lastErrorClass: errClass,
+      lastLatencyMs: prev?.lastLatencyMs,
+      consecutiveFailures: (prev?.consecutiveFailures || 0) + 1,
+    });
+    providerCircuitBreaker.recordFailure(provider, statusCode, cleanMsg);
+    const p = this.providers.get(provider);
+    if (!p) return;
 
     p.totalRequests += 1;
     p.failedRequests += 1;
-    p.lastErrorAt = new Date().toISOString();
+    p.lastErrorAt = nowIso;
     p.lastErrorMessage = `[${model}] ${cleanMsg}`;
     p.lastErrorClass = errClass;
 
@@ -453,6 +598,7 @@ class CentralApiHealthManager {
   }
 
   public resetProvider(provider: ProviderId) {
+    providerCircuitBreaker.reset(provider);
     const p = this.providers.get(provider);
     if (!p) return;
     p.connectivity = 'connected';
@@ -476,6 +622,7 @@ class CentralApiHealthManager {
   }
 
   public resetTransientErrors() {
+    providerCircuitBreaker.reset();
     for (const p of this.providers.values()) {
       if (p.authStatus !== 'missing_key' && p.authStatus !== 'invalid_key') {
         p.connectivity = 'connected';
@@ -491,6 +638,7 @@ class CentralApiHealthManager {
       status: anyDegraded ? 'degraded' : 'healthy',
       timestamp: new Date().toISOString(),
       providers: providerList,
+      circuitBreakers: providerCircuitBreaker.getAllSnapshots(),
       recentFallbacks: this.fallbackHistory.slice(0, 10),
       lastFallback: this.fallbackHistory[0] || null,
     };

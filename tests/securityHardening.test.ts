@@ -13,6 +13,7 @@ import {
   resolveContainedPath,
   timingSafeCompare,
   isAllowedCorsOrigin,
+  isAllowedCorsOriginForRequest,
   sanitizeErrorMessage,
 } from '../src/lib/securityShield.ts';
 
@@ -189,6 +190,29 @@ test('CORS Allowlist: Allows AI Studio, Google, and localhost origins while reje
   assert.equal(isAllowedCorsOrigin('https://phishing-google.com.attacker.com'), false);
   assert.equal(isAllowedCorsOrigin('null'), false);
   assert.equal(isAllowedCorsOrigin(null), true); // Non-browser / same-origin direct request
+});
+
+test('CORS Request Host & WebSocket Upgrade Shield: Supports same-origin preview/forwarded hosts and blocks foreign browser origins', () => {
+  assert.equal(
+    isAllowedCorsOriginForRequest('https://preview-user2.custom-host.example', {
+      'x-forwarded-host': 'preview-user2.custom-host.example:443',
+      host: '127.0.0.1:3000',
+    }),
+    true
+  );
+  assert.equal(
+    isAllowedCorsOriginForRequest('https://internal-preview.example.dev', {
+      host: 'internal-preview.example.dev',
+    }),
+    true
+  );
+  assert.equal(
+    isAllowedCorsOriginForRequest('https://evil-attacker-site.com', {
+      'x-forwarded-host': 'preview-user2.custom-host.example',
+      host: '127.0.0.1:3000',
+    }),
+    false
+  );
 });
 
 // 9. Error Sanitization

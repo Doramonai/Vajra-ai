@@ -131,7 +131,8 @@ function readLocalDeviceSnapshot(): DeviceSnapshot {
             (parsed.geminiApiKey ||
               parsed.groqApiKey ||
               parsed.openrouterApiKey ||
-              parsed.cloudflareApiToken)
+              parsed.cloudflareApiToken ||
+              parsed.sarvamApiKey)
           ) {
             hasCustomKeys = true;
           }
@@ -213,22 +214,23 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
   const charterPlainText = useMemo(
     () =>
       [
-        `${brand.fullName} (${brand.englishName}) — 2026 एंटरप्राइज बैंकिंग-ग्रेड गोपनीयता नीति और सुरक्षा चार्टर`,
-        `अंतिम अद्यतन: दिसंबर 2026 | Zero-Knowledge आर्किटेक्चर | Quantum-Resistant TLS 1.3 एन्क्रिप्शन`,
+        `${brand.fullName} (${brand.englishName}) — 2026 आधुनिक गोपनीयता नीति और सुरक्षा चार्टर`,
+        `अंतिम अद्यतन: दिसंबर 2026 | TLS 1.3 / HTTPS | Helmet CSP & Clickjacking Protection | Strict Same-Origin CORS | DNS Fail-Closed SSRF Guard`,
         ``,
-        `हमारा मूल सिद्धांत: आपकी बातचीत, आपकी फ़ोटो और आपके विचार केवल आपके हैं। ${brand.fullName} को दुनिया की सबसे ताकतवर "Zero-Retention & Banking-Grade Security" के साथ सुसज्जित किया गया है।`,
+        `हमारा मूल सिद्धांत: आपकी बातचीत, आपकी फ़ोटो और आपके विचार केवल आपके हैं। ${brand.fullName} को मजबूत "Zero-Retention & Strict Data Isolation" सुरक्षा के साथ सुसज्जित किया गया है।`,
         ``,
-        `1. एंटरप्राइज बैंकिंग-ग्रेड डेटा सुरक्षा (Enterprise Banking-Grade Security):`,
-        `- सभी इनबाउंड और आउटबाउंड संचार TLS 1.3 एन्क्रिप्शन और सख्त HSTS/CSP सुरक्षा शील्ड के तहत सुरक्षित हैं ताकि कोई भी स्निपेट या कोड एग्जीक्यूट न हो सके।`,
+        `1. परिवहन और API सुरक्षा (Transport & API Security):`,
+        `- सभी इनबाउंड और आउटबाउंड संचार TLS 1.3 / HTTPS, Strict Same-Origin CORS, Helmet CSP & Clickjacking Protection, DNS Fail-Closed SSRF Guard, Honeypot Probe Blocker, और Streaming Secret DLP Redaction के साथ सुरक्षित हैं।`,
+        `- खाता और डेटा आइसोलेशन: Firebase Strict Token Verification और सख्त per-user memory isolation (isStrictUserOwner).`,
         `- अपलोड की गई फ़ोटो, PDF और दस्तावेज़ केवल RAM में क्षणिक (ephemeral) रूप से प्रोसेस होते हैं और डेटाबेस में बिना एन्क्रिप्शन के कभी स्टोर नहीं होते।`,
         `- कस्टम API कुंजियाँ केवल क्लाइंट मेमोरी में सुरक्षित रहती हैं और सर्वर लॉग्स में कभी नहीं आतीं।`,
         ``,
-        `2. ज़ीरो-नॉलेज प्रोसेसिंग और AI रूटर पारदर्शिता (Zero-Knowledge AI Routing):`,
-        `- LiteLLM स्मार्ट रूटर केवल स्वास्थ्य और विलंबता के आधार पर सुरक्षित रूप से मॉडल का चयन करता है।`,
+        `2. पारदर्शी AI रूटर और 6-इंजन आर्किटेक्चर (6-Tier Smart AI Routing):`,
+        `- Gemini, Groq, NVIDIA NIM, Cloudflare, OpenRouter और Sarvam AI (हिंदी/Indic) के साथ स्मार्ट रूटिंग।`,
         `- उपयोगकर्ता का वास्तविक प्रॉम्प्ट किसी भी बाहरी विज्ञापन ब्रोकर या थर्ड-पार्टी को नहीं बेचा जाता।`,
         ``,
-        `3. यूज़र का पूर्ण और अपरिवर्तनीय नियंत्रण (Complete Immutable User Control):`,
-        `- आप जब चाहें एक क्लिक से अपनी संपूर्ण चैट और स्थानीय मेमोरी मिटा सकते हैं।`,
+        `3. यूज़र का पूर्ण नियंत्रण और DPDP अनुपालन (1-Click Deletion & DPDP Compliance):`,
+        `- आप जब चाहें एक क्लिक से अपनी संपूर्ण चैट और स्थानीय मेमोरी मिटा सकते हैं (DPDP compliant 1-click erasure).`,
         `- सभी डेटा आपके निजी खाते और डिवाइस तक सीमित रहता है।`,
       ].join('\n'),
     [brand.fullName, brand.englishName]
@@ -414,7 +416,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
               <span className={`font-semibold ${accent.text}`}>पारदर्शी और आधुनिक गोपनीयता चार्टर</span>
               <span aria-hidden="true">·</span>
-              <span>अद्यतन: नवंबर 2026</span>
+              <span>अद्यतन: दिसंबर 2026</span>
               <span aria-hidden="true">·</span>
               <span>Zero-Sale गारंटी</span>
               <span aria-hidden="true">·</span>

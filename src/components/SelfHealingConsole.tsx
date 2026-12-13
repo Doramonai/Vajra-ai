@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { LatencyChart } from './LatencyChart';
-import { toSafeIsoHeader } from '../lib/firebase';
+import { getFirebaseAuthHeaders, toSafeIsoHeader } from '../lib/firebase';
 import { downloadFromApi } from '../utils/fileDownload';
 
 interface SelfHealingConsoleProps {
@@ -62,7 +62,8 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         : 'mitra-chroma-vector-store.bak.json';
 
     setDbDownloadKind(kind);
-    const res = await downloadFromApi(endpoint, fallbackName);
+    const fbHeaders = await getFirebaseAuthHeaders();
+    const res = await downloadFromApi(endpoint, fallbackName, fbHeaders);
     setDbDownloadKind(null);
     if (res.ok) {
       const kb = res.sizeBytes ? ` (${(res.sizeBytes / 1024).toFixed(1)} KB)` : '';
@@ -112,7 +113,8 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     if (!silent) setIsLoading(true);
     try {
       const t0 = Date.now();
-      const customHeaders = getCustomKeyHeaders();
+      const fbHeaders = await getFirebaseAuthHeaders();
+      const customHeaders = { ...fbHeaders, ...getCustomKeyHeaders() };
       const [statusRes, mgrRes, scanRes] = await Promise.all([
         fetch('/api/self-healing/status', { headers: customHeaders }),
         fetch('/api/health/manager', { headers: customHeaders }).catch(() => null),
@@ -155,7 +157,8 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     setIsFixing(true);
     try {
       const explicitErr = (errText || customErrorInput.trim() || '').trim();
-      const customHeaders = getCustomKeyHeaders();
+      const fbHeaders = await getFirebaseAuthHeaders();
+      const customHeaders = { ...fbHeaders, ...getCustomKeyHeaders() };
 
       // Run a live file & env scan first so we never trigger simulated alerts
       const scanRes = await fetch('/api/diagnostics/scan', { headers: customHeaders });
@@ -228,10 +231,12 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     setRecoveryActions([]);
 
     try {
+      const fbHeaders = await getFirebaseAuthHeaders();
       const res = await fetch('/api/self-healing/execute-app-heal', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...fbHeaders,
           ...getCustomKeyHeaders(),
         },
       });
@@ -434,6 +439,12 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
                 }`}
               >
                 {dbDownloadNotice.text}
+              </div>
+            )}
+            {chromaInfo?.externalChromaWarning && (
+              <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+                <span>{chromaInfo.externalChromaWarning}</span>
               </div>
             )}
             {[

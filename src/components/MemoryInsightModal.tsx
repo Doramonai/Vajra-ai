@@ -55,6 +55,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [externalChromaWarning, setExternalChromaWarning] = useState<string | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -149,6 +150,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
       if (data.ok) {
         setSummary(data.summary || '');
         setResults(Array.isArray(data.items) ? data.items : []);
+        setExternalChromaWarning(typeof data.externalChromaWarning === 'string' && data.externalChromaWarning ? data.externalChromaWarning : null);
       } else {
         setSearchError(data.error || 'Chroma Vector DB search failed');
       }
@@ -178,7 +180,8 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
         : 'mitra-chroma-vector-store.bak.json';
 
     setIsDownloading(true);
-    const out = await downloadFromApi(endpoint, fallbackName);
+    const fbHeaders = await getFirebaseAuthHeaders();
+    const out = await downloadFromApi(endpoint, fallbackName, fbHeaders);
     setIsDownloading(false);
     setDownloadMsg(out.ok ? `✅ ${out.filename} डाउनलोड पूर्ण` : `⚠️ ${out.error || 'डाउनलोड विफल'}`);
     if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
@@ -232,9 +235,18 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
             </button>
           </div>
         </div>
-        {(downloadMsg || searchError) && (
-          <div className={`px-4 py-2 text-[11px] font-medium border-b border-[#262935] ${searchError ? 'bg-rose-950/60 text-rose-300' : 'bg-emerald-950/60 text-emerald-300'}`}>
-            {searchError || downloadMsg}
+        {(downloadMsg || searchError || externalChromaWarning) && (
+          <div className="divide-y divide-[#262935]">
+            {(downloadMsg || searchError) && (
+              <div className={`px-4 py-2 text-[11px] font-medium ${searchError ? 'bg-rose-950/60 text-rose-300' : 'bg-emerald-950/60 text-emerald-300'}`}>
+                {searchError || downloadMsg}
+              </div>
+            )}
+            {externalChromaWarning && (
+              <div className="px-4 py-2 text-[11px] font-medium bg-amber-950/50 text-amber-200 border-b border-amber-500/30">
+                {externalChromaWarning}
+              </div>
+            )}
           </div>
         )}
 

@@ -58,6 +58,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
   const [copiedFragId, setCopiedFragId] = useState<string | null>(null);
   const [isDownloadingDb, setIsDownloadingDb] = useState(false);
   const [dbDownloadMsg, setDbDownloadMsg] = useState<string | null>(null);
+  const [externalChromaWarning, setExternalChromaWarning] = useState<string | null>(null);
 
   const accentColors = {
     violet: 'text-violet-400 border-violet-500/30 bg-violet-950/20',
@@ -74,7 +75,8 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
 
   const handleDownloadChromaBackup = async () => {
     setIsDownloadingDb(true);
-    const result = await downloadFromApi('/api/chroma/backup', `mitra-chroma-backup-${Date.now()}.json`);
+    const fbHeaders = await getFirebaseAuthHeaders();
+    const result = await downloadFromApi('/api/chroma/backup', `mitra-chroma-backup-${Date.now()}.json`, fbHeaders);
     setIsDownloadingDb(false);
     setDbDownloadMsg(result.ok ? `✅ ${result.filename} डाउनलोड हो गया` : `⚠️ ${result.error || 'डाउनलोड विफल'}`);
     setTimeout(() => setDbDownloadMsg(null), 4500);
@@ -125,6 +127,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
       ];
 
       setFragments(liveFragments);
+      setExternalChromaWarning(typeof data.externalChromaWarning === 'string' && data.externalChromaWarning ? data.externalChromaWarning : null);
       setSummary(
         data.summary ||
           `Chroma Vector DB semantic RAG active (${items.length} recalled vector anchors + ${messages.length} local conversation turns).`
@@ -189,6 +192,11 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
             </header>
 
             <main className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
+              {externalChromaWarning && (
+                <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] leading-relaxed">
+                  {externalChromaWarning}
+                </div>
+              )}
               {/* Summary Section */}
               <section className="space-y-2">
                 <div className="flex items-center gap-2 text-[10px] font-bold text-slate-500 uppercase tracking-widest px-1">

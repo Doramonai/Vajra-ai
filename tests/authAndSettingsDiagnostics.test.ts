@@ -18,6 +18,7 @@ import {
   saveUserProviderCredentials,
   validateProviderSettingsEncryptionConfig,
   maskSecretHint,
+  setProviderSettingsRepository,
 } from '../src/lib/userProviderSettingsStore.ts';
 import {
   classifyProviderErrorCategory,
@@ -324,16 +325,24 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
   // --------------------------------------------------------------------------
   it('reports unconfigured optional providers with status not_configured without marking them as invalid', async () => {
     resetRateLimitsForTests();
-    const res = await reqApi('/api/ping/openrouter', {
-      method: 'POST',
-      body: { apiKey: '' },
-      headers: { 'x-openrouter-api-key': '' },
-    });
-    assert.equal(res.status, 400);
-    assert.equal(res.json?.status, 'not_configured');
-    assert.equal(res.json?.optional, true);
-    assert.equal(res.json?.errorCategory, 'MISSING_PROVIDER_API_KEY');
-    assert.ok(!res.json?.error.includes('invalid'));
+    const origEnvKey = process.env.OPENROUTER_API_KEY;
+    try {
+      delete process.env.OPENROUTER_API_KEY;
+      const res = await reqApi('/api/ping/openrouter', {
+        method: 'POST',
+        body: { apiKey: '' },
+        headers: { 'x-openrouter-api-key': '' },
+      });
+      assert.equal(res.status, 400);
+      assert.equal(res.json?.status, 'not_configured');
+      assert.equal(res.json?.optional, true);
+      assert.equal(res.json?.errorCategory, 'MISSING_PROVIDER_API_KEY');
+      assert.ok(!res.json?.error.includes('invalid'));
+    } finally {
+      if (origEnvKey !== undefined) {
+        process.env.OPENROUTER_API_KEY = origEnvKey;
+      }
+    }
   });
 
   it('rejects ping requests carrying bad bearer tokens with clean FIREBASE_AUTH_ERROR', async () => {
@@ -376,6 +385,7 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
       const corruptPath = process.env.USER_PROVIDER_SETTINGS_PATH!;
       fs.writeFileSync(corruptPath, '{bad-json', 'utf8');
       process.env.NODE_ENV = 'test';
+      setProviderSettingsRepository(null);
       const recovered = getUserProviderCredentials('uid-user-12345');
       assert.deepEqual(recovered, {});
 

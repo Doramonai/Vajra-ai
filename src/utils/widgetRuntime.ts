@@ -950,6 +950,33 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
   if (window.__widgetShimmed) return;
   window.__widgetShimmed = true;
 
+  // Safe localStorage/sessionStorage fallback for sandboxed srcdoc/about:blank iframes
+  (function() {
+    var makeMemoryStorage = function() {
+      var store = Object.create(null);
+      return {
+        getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, String(k)) ? store[String(k)] : null; },
+        setItem: function(k, v) { store[String(k)] = String(v); },
+        removeItem: function(k) { delete store[String(k)]; },
+        clear: function() { store = Object.create(null); },
+        key: function(i) { var keys = Object.keys(store); return i >= 0 && i < keys.length ? keys[i] : null; },
+        get length() { return Object.keys(store).length; }
+      };
+    };
+    ['localStorage', 'sessionStorage'].forEach(function(prop) {
+      try {
+        var s = window[prop];
+        var testKey = '__tattva_probe_' + prop;
+        s.setItem(testKey, '1');
+        s.removeItem(testKey);
+      } catch (e) {
+        try {
+          Object.defineProperty(window, prop, { value: makeMemoryStorage(), configurable: true });
+        } catch (defErr) {}
+      }
+    });
+  })();
+
   // DOMContentLoaded & window.onload safeguard for srcDoc iframes
   var origDocAdd = document.addEventListener;
   document.addEventListener = function(type, listener, options) {

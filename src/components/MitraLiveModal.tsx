@@ -477,6 +477,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           ...authHeaders,
         },
         body: JSON.stringify({
+          appName: brand.fullName,
           sessionId: callSessionIdRef.current,
           durationSec: elapsedSecRef.current,
           modelUsed: activeModelRef.current,
@@ -492,7 +493,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     } finally {
       setIsSavingMemory(false);
     }
-  }, []);
+  }, [brand.fullName]);
 
   const stopHybridSpeechAndAudio = useCallback(() => {
     if (speechRecRef.current) {

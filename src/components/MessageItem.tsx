@@ -197,8 +197,10 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
       // Check for code blocks in section
       if (sec.startsWith('```') && sec.endsWith('```')) {
-        const rawCode = sec.replace(/^```[a-z]*\n/, '').replace(/\n```$/, '');
-        return <CodeSandbox key={idx} code={rawCode} language={language} />;
+        const langMatch = sec.match(/^```([a-zA-Z0-9_-]*)\n/);
+        const codeLang = (langMatch?.[1] || '').toLowerCase();
+        const rawCode = sec.replace(/^```[a-zA-Z0-9_-]*\n/, '').replace(/\n```$/, '');
+        return <CodeSandbox key={idx} code={rawCode} language={language} codeLanguage={codeLang} />;
       }
 
       // Regular paragraph

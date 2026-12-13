@@ -1,14 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { AVAILABLE_MODELS, SPECIALIZED_SYSTEM_MODELS } from '../lib/models';
-import { AppSettings, ThemeAccent, PersonaMode, MITRA_VOICE_PROFILES } from '../types';
+import {
+  resolveSelectableModelStatus,
+  summarizeSelectorStatuses,
+  type ModelSelectorStatusContext,
+} from '../lib/modelSelectorStatus';
+import { AppSettings, ThemeAccent, PersonaMode, MITRA_VOICE_PROFILES, ChatSession } from '../types';
 import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
 import { getPreferredVoice, setPreferredVoice, stopSpeech } from '../utils/voiceEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageSettingsPage } from './LanguageSettingsPage';
 import { getLanguageDisplayLabel } from '../data/languages';
-import { toSafeIsoHeader, authenticatedFetch, classifyClientApiFailure } from '../lib/firebase';
+import { toSafeIsoHeader, authenticatedFetch, classifyClientApiFailure, getFirebaseAuthHeaders } from '../lib/firebase';
 import { useAppAuth } from '../context/AuthContext';
-import { downloadFromApi } from '../utils/fileDownload';
+import { downloadFromApi, triggerBlobDownload } from '../utils/fileDownload';
+import { encryptVaultPayload, decryptVaultPayload } from '../utils/encryptedVault';
 import { BRAND_IDENTITIES, resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import {
   ArrowLeft,
@@ -35,6 +41,8 @@ import {
   ChevronRight,
   AlertTriangle,
   LogIn,
+  Lock,
+  Upload,
 } from 'lucide-react';
 import { BatteryStatusWidget } from './AndroidAutomationBridge';
 import { PhoneNotificationDeviceControl } from './PhoneNotificationDeviceControl';
@@ -45,6 +53,8 @@ interface SettingsViewProps {
   onUpdateSettings: (newSettings: Partial<AppSettings>) => void;
   onBack: () => void;
   onClearHistory: () => void;
+  sessions?: ChatSession[];
+  onImportVaultSessions?: (sessions: ChatSession[], writingStyleCard?: string) => void;
 }
 
 type ProviderPingStatus =
@@ -180,6 +190,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateSettings,
   onBack,
   onClearHistory,
+  sessions = [],
+  onImportVaultSessions,
 }) => {
   const { user, firebaseAuthIssue, refreshAuthSession, clearAuthIssue, signOut } = useAppAuth();
   const isFirebaseSignedIn = Boolean(user && user.provider !== 'guest');
@@ -210,11 +222,83 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showCfToken, setShowCfToken] = useState(false);
   const [cfSaveMessage, setCfSaveMessage] = useState<string | null>(null);
 
+  const [sarvamKeyInput, setSarvamKeyInput] = useState('');
+  const [showSarvamKey, setShowSarvamKey] = useState(false);
+  const [sarvamKeySaveMessage, setSarvamKeySaveMessage] = useState<string | null>(null);
+  const [sarvamPingResult, setSarvamPingResult] = useState<ProviderPingResult>(INITIAL_PING_STATE);
+  const hasConfiguredCustomSarvamKey = !!(settings.sarvamApiKey && settings.sarvamApiKey.trim().length > 0);
+  const showSarvamKeyTimerRef = useRef<any>(null);
+
   // Phone Notification & Device Controller Modal State
   const [showPhoneControls, setShowPhoneControls] = useState(false);
   const [showGestureGuide, setShowGestureGuide] = useState(false);
   const [showLanguagePage, setShowLanguagePage] = useState(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [vaultPassword, setVaultPassword] = useState('');
+  const [vaultStatus, setVaultStatus] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [isVaultBusy, setIsVaultBusy] = useState(false);
+  const vaultFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleExportEncryptedVault = async () => {
+    setVaultStatus(null);
+    if (vaultPassword.length < 6) {
+      setVaultStatus({ text: 'कम से कम 6 अक्षरों का वॉल्ट पासवर्ड दर्ज करें।', isError: true });
+      return;
+    }
+    setIsVaultBusy(true);
+    try {
+      const envelope = await encryptVaultPayload(
+        {
+          version: 1,
+          appName: resolveActiveBrandIdentity(settings.appName).fullName,
+          exportedAt: new Date().toISOString(),
+          sessions,
+          writingStyleCard: settings.writingStyleCard,
+        },
+        vaultPassword
+      );
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
+      const filename = `tattva-vault-${new Date().toISOString().slice(0, 10)}.tattva.enc`;
+      triggerBlobDownload(blob, filename);
+      setVaultStatus({
+        text: `सुरक्षित एन्क्रिप्टेड वॉल्ट (${sessions.length} सत्र) डाउनलोड हो गया: ${filename}`,
+      });
+    } catch (err: any) {
+      setVaultStatus({ text: err?.message || 'वॉल्ट एन्क्रिप्शन विफल रहा।', isError: true });
+    } finally {
+      setIsVaultBusy(false);
+    }
+  };
+
+  const handleRestoreEncryptedVaultFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setVaultStatus(null);
+    if (file.size > 25 * 1024 * 1024) {
+      setVaultStatus({ text: 'वॉल्ट फ़ाइल अत्यधिक बड़ी है (अधिकतम 25 MB अनुमत है)।', isError: true });
+      return;
+    }
+    if (!vaultPassword) {
+      setVaultStatus({ text: 'वॉल्ट फ़ाइल डिक्रिप्ट करने के लिए पहले पासवर्ड दर्ज करें।', isError: true });
+      return;
+    }
+    setIsVaultBusy(true);
+    try {
+      const rawText = await file.text();
+      const restored = await decryptVaultPayload(rawText, vaultPassword);
+      if (onImportVaultSessions) {
+        onImportVaultSessions(restored.sessions, restored.writingStyleCard);
+      }
+      setVaultStatus({
+        text: `वॉल्ट सफलतापूर्वक अनलॉक हुआ! ${restored.sessions.length} चैट सत्र बहाल किए गए।`,
+      });
+    } catch (err: any) {
+      setVaultStatus({ text: err?.message || 'वॉल्ट अनलॉक नहीं हो सका।', isError: true });
+    } finally {
+      setIsVaultBusy(false);
+    }
+  };
 
   // Backend key status detection
   const [internalKeyStatus, setInternalKeyStatus] = useState<{
@@ -235,6 +319,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     openrouterConfigured?: boolean;
     openrouterSource?: string;
     openrouterHint?: string | null;
+    sarvamConfigured?: boolean;
+    sarvamSource?: string;
+    sarvamHint?: string | null;
   } | null>(null);
 
   // Dedicated Ping / Health Check States
@@ -252,7 +339,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Central API Health Manager & ChromaDB Persistence Diagnostics
   const [healthManagerData, setHealthManagerData] = useState<any>(null);
   const [isLoadingHealth, setIsLoadingHealth] = useState(false);
-  const [modelTierFilter, setModelTierFilter] = useState<'all' | 'hybrid' | 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter'>('all');
+  const [modelTierFilter, setModelTierFilter] = useState<'all' | 'hybrid' | 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter' | 'sarvam'>('all');
   const [specializedCatFilter, setSpecializedCatFilter] = useState<
     'all' | 'image' | 'voice-live' | 'background-security' | 'speech-processing' | 'embedding'
   >('all');
@@ -277,7 +364,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         : 'mitra-chroma-vector-store.bak.json';
 
     setChromaDownloadStatus({ kind, message: 'डाउनलोड हो रहा है...' });
-    const result = await downloadFromApi(endpoint, fallbackName);
+    const fbHeaders = await getFirebaseAuthHeaders();
+    const result = await downloadFromApi(endpoint, fallbackName, fbHeaders);
     if (result.ok) {
       const kb = result.sizeBytes ? `${(result.sizeBytes / 1024).toFixed(1)} KB` : '';
       setChromaDownloadStatus({
@@ -337,6 +425,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (showNvidiaKeyTimerRef.current) clearTimeout(showNvidiaKeyTimerRef.current);
       if (showCfTokenTimerRef.current) clearTimeout(showCfTokenTimerRef.current);
       if (showOpenrouterKeyTimerRef.current) clearTimeout(showOpenrouterKeyTimerRef.current);
+      if (showSarvamKeyTimerRef.current) clearTimeout(showSarvamKeyTimerRef.current);
       if (chromaTimerRef.current) clearTimeout(chromaTimerRef.current);
     };
   }, []);
@@ -417,12 +506,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const safeOpenRouter = toSafeIsoHeader(settings.openrouterApiKey);
     const safeCfAccount = toSafeIsoHeader(settings.cloudflareAccountId);
     const safeCfToken = toSafeIsoHeader(settings.cloudflareApiToken);
+    const safeSarvam = toSafeIsoHeader(settings.sarvamApiKey);
     if (safeGemini) headers['x-gemini-api-key'] = safeGemini;
     if (safeGroq) headers['x-groq-api-key'] = safeGroq;
     if (safeNvidia) headers['x-nvidia-api-key'] = safeNvidia;
     if (safeOpenRouter) headers['x-openrouter-api-key'] = safeOpenRouter;
     if (safeCfAccount) headers['x-cloudflare-account-id'] = safeCfAccount;
     if (safeCfToken) headers['x-cloudflare-api-token'] = safeCfToken;
+    if (safeSarvam) headers['x-sarvam-api-key'] = safeSarvam;
     return headers;
   };
 
@@ -456,6 +547,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       openrouterConfigured: Boolean(p.openrouter?.configured),
       openrouterSource: formatSource(p.openrouter?.source) || (hasConfiguredCustomOpenrouterKey ? 'Custom Key' : 'Not Configured'),
       openrouterHint: p.openrouter?.maskedHint || null,
+      sarvamConfigured: Boolean(p.sarvam?.configured),
+      sarvamSource: formatSource(p.sarvam?.source) || (hasConfiguredCustomSarvamKey ? 'Custom Key' : 'Not Configured'),
+      sarvamHint: p.sarvam?.maskedHint || null,
     });
   };
 
@@ -494,6 +588,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         cloudflareConfigured: hasConfiguredCustomCloudflare,
         cloudflareAccountConfigured: Boolean(settings.cloudflareAccountId?.trim()),
         cloudflareSource: hasConfiguredCustomCloudflare ? 'Custom Key' : '',
+        sarvamConfigured: hasConfiguredCustomSarvamKey,
+        sarvamSource: hasConfiguredCustomSarvamKey ? 'Custom Key' : '',
       });
       return;
     }
@@ -525,6 +621,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       cloudflareConfigured: hasConfiguredCustomCloudflare,
       cloudflareAccountConfigured: Boolean(settings.cloudflareAccountId?.trim()),
       cloudflareSource: hasConfiguredCustomCloudflare ? 'Custom Key' : '',
+      sarvamConfigured: hasConfiguredCustomSarvamKey,
+      sarvamSource: hasConfiguredCustomSarvamKey ? 'Custom Key' : '',
     });
   };
 
@@ -585,6 +683,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     settings.openrouterApiKey,
     settings.cloudflareAccountId,
     settings.cloudflareApiToken,
+    settings.sarvamApiKey,
   ]);
 
   // Auto-hide Gemini Key after 2.5s on peek
@@ -843,6 +942,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleSaveSarvamKey = async () => {
+    const trimmed = sarvamKeyInput.trim();
+    if (trimmed) {
+      onUpdateSettings({ sarvamApiKey: trimmed });
+      setSarvamPingResult(INITIAL_PING_STATE);
+      const sync = await persistProviderKeysToServer({ sarvamApiKey: trimmed });
+      setSarvamKeySaveMessage(
+        sync.error
+          ? `⚠️ ${sync.error}`
+          : sync.persistedOnServer
+          ? '✅ Sarvam AI API Key खाते में सहेजी गई!'
+          : '✅ Sarvam AI API Key सहेजी गई!'
+      );
+    } else {
+      onUpdateSettings({ sarvamApiKey: '' });
+      setSarvamPingResult(INITIAL_PING_STATE);
+      await persistProviderKeysToServer({ sarvamApiKey: null });
+      setSarvamKeySaveMessage('🗑️ Sarvam AI API Key हटाई गई');
+    }
+    setSarvamKeyInput('');
+    setShowSarvamKey(false);
+    setTimeout(() => setSarvamKeySaveMessage(null), 3500);
+  };
+
+  const handleRemoveSarvamKey = async () => {
+    onUpdateSettings({ sarvamApiKey: '' });
+    setSarvamKeyInput('');
+    setShowSarvamKey(false);
+    setSarvamPingResult(INITIAL_PING_STATE);
+    await persistProviderKeysToServer({ sarvamApiKey: null });
+    setSarvamKeySaveMessage('🗑️ Sarvam AI API Key रीसेट की गई');
+    setTimeout(() => setSarvamKeySaveMessage(null), 3500);
+  };
+
+  const toggleShowSarvamKey = () => {
+    setShowSarvamKey((prev) => !prev);
+    if (showSarvamKeyTimerRef.current) clearTimeout(showSarvamKeyTimerRef.current);
+    if (!showSarvamKey) {
+      showSarvamKeyTimerRef.current = setTimeout(() => setShowSarvamKey(false), 15000);
+    }
+  };
+
+  const handlePingSarvam = async () => {
+    setSarvamPingResult({ status: 'loading', message: 'Sarvam AI पिंग जांच जारी...' });
+    try {
+      const customKey = sarvamKeyInput.trim() || settings.sarvamApiKey || '';
+      const res = await authenticatedFetch('/api/ping/sarvam', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...buildCustomKeyHeaders(),
+        },
+        body: JSON.stringify({ apiKey: customKey || undefined }),
+        signal: AbortSignal.timeout(18000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === 'ok') {
+        setSarvamPingResult({
+          status: 'valid',
+          message: `सक्रिय (${data.latencyMs}ms) — ${data.reply || 'OK'}`,
+          latency: data.latencyMs,
+          errorCategory: 'OK',
+        });
+      } else {
+        setSarvamPingResult(mapFailureToPingResult(res.status, data));
+      }
+    } catch (err: any) {
+      setSarvamPingResult(mapFailureToPingResult(undefined, null, err));
+    }
+  };
+
   // Dedicated Real-Time Ping: Gemini
   const handlePingGemini = async () => {
     setGeminiPingResult({ status: 'loading', message: 'Gemini कनेक्टिविटी जांची जा रही है...' });
@@ -1069,7 +1239,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     openrouterPingResult,
     true
   );
-  // Active user-selectable models (whisper-large-v3 is intentionally excluded from this list)
+  const sarvamBadge = getProviderBadgeMeta(
+    Boolean(hasConfiguredCustomSarvamKey || internalKeyStatus?.sarvamConfigured),
+    hasConfiguredCustomSarvamKey ? 'Custom Key' : internalKeyStatus?.sarvamSource,
+    sarvamPingResult,
+    true
+  );
+
+  const selectorStatusContext: ModelSelectorStatusContext = {
+    providers: {
+      gemini: {
+        configured: Boolean(hasConfiguredCustomGeminiKey || internalKeyStatus?.geminiConfigured),
+        pingStatus: geminiPingResult.status,
+        latencyMs: geminiPingResult.latency,
+      },
+      groq: {
+        configured: Boolean(hasConfiguredCustomGroqKey || internalKeyStatus?.groqConfigured),
+        pingStatus: groqPingResult.status,
+        latencyMs: groqPingResult.latency,
+      },
+      nvidia: {
+        configured: Boolean(hasConfiguredCustomNvidiaKey || internalKeyStatus?.nvidiaConfigured),
+        pingStatus: nvidiaPingResult.status,
+        latencyMs: nvidiaPingResult.latency,
+      },
+      cloudflare: {
+        configured: Boolean(hasConfiguredCustomCloudflare || internalKeyStatus?.cloudflareConfigured),
+        pingStatus: cfPingResult.status,
+        latencyMs: cfPingResult.latency,
+      },
+      openrouter: {
+        configured: Boolean(hasConfiguredCustomOpenrouterKey || internalKeyStatus?.openrouterConfigured),
+        pingStatus: openrouterPingResult.status,
+        latencyMs: openrouterPingResult.latency,
+      },
+      sarvam: {
+        configured: Boolean(hasConfiguredCustomSarvamKey || internalKeyStatus?.sarvamConfigured),
+        pingStatus: sarvamPingResult.status,
+        latencyMs: sarvamPingResult.latency,
+      },
+    },
+    diagnosticModels: Array.isArray(modelDiagnostics?.models) ? modelDiagnostics.models : undefined,
+    healthManagerProviders: healthManagerData?.healthManager?.providers,
+  };
+  const selectorSummary = summarizeSelectorStatuses(AVAILABLE_MODELS, selectorStatusContext);
+  // All selectable models stay listed (unavailable/unconfigured items remain visible with explicit status)
 
   if (showLanguagePage) {
     return (
@@ -1169,17 +1383,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Google Gemini API Key</span>
             </div>
             <span
-              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                hasConfiguredCustomGeminiKey || internalKeyStatus?.geminiConfigured
-                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-950/60 text-amber-300 border-amber-500/30'
-              }`}
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${geminiBadge.className}`}
             >
-              {hasConfiguredCustomGeminiKey
-                ? 'Active · Custom Key'
-                : internalKeyStatus?.geminiConfigured
-                ? 'Active · Server Env Key'
-                : 'Unconfigured · Enter Key'}
+              {geminiBadge.label}
             </span>
           </div>
 
@@ -1202,7 +1408,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }`}
               >
                 <span>🔒</span>
-                <span>{hasConfiguredCustomGeminiKey ? 'कस्टम Gemini Key सक्रिय' : 'आंतरिक क्लाउड Key सक्रिय'}</span>
+                <span>
+                  {hasConfiguredCustomGeminiKey
+                    ? 'कस्टम Gemini Key कॉन्फ़िगर है'
+                    : internalKeyStatus?.geminiConfigured
+                    ? 'सर्वर Environment Key कॉन्फ़िगर है'
+                    : 'Gemini API Key दर्ज करें'}
+                </span>
               </span>
               <div className="font-mono text-xs text-slate-500 tracking-widest select-none">
                 ••••••••••••••••••••••••••••••••
@@ -1318,17 +1530,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Groq API Key (Reasoning & Voice)</span>
             </div>
             <span
-              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                hasConfiguredCustomGroqKey || internalKeyStatus?.groqConfigured
-                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-950/60 text-amber-300 border-amber-500/30'
-              }`}
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${groqBadge.className}`}
             >
-              {hasConfiguredCustomGroqKey
-                ? 'Active · Custom Key'
-                : internalKeyStatus?.groqConfigured
-                ? 'Active · Server Key'
-                : 'Unconfigured · Enter Key'}
+              {groqBadge.label}
             </span>
           </div>
 
@@ -1341,7 +1545,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="space-y-0.5">
               <span className="text-[10px] font-bold text-orange-400 flex items-center gap-1">
                 <span>⚡</span>
-                <span>{hasConfiguredCustomGroqKey ? 'कस्टम Groq Key सक्रिय' : internalKeyStatus?.groqConfigured ? 'आंतरिक Groq Key सक्रिय' : 'कुंजी दर्ज करें या Gemini Cascade उपयोग करें'}</span>
+                <span>
+                  {hasConfiguredCustomGroqKey
+                    ? 'कस्टम Groq Key कॉन्फ़िगर है'
+                    : internalKeyStatus?.groqConfigured
+                    ? 'सर्वर Environment Key कॉन्फ़िगर है'
+                    : 'कुंजी दर्ज करें या अन्य प्रोवाइडर का उपयोग करें'}
+                </span>
               </span>
               <div className="font-mono text-xs text-slate-500 tracking-widest select-none">
                 ••••••••••••••••••••••••••••••••
@@ -1431,15 +1641,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>NVIDIA NIM & Riva Core (Chat, Vision, Flux & Voice)</span>
             </div>
             <span
-              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                internalKeyStatus?.nvidiaConfigured
-                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-950/60 text-amber-300 border-amber-500/30'
-              }`}
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${nvidiaBadge.className}`}
             >
-              {internalKeyStatus?.nvidiaConfigured
-                ? 'Active · Server Env'
-                : 'Server Key Missing'}
+              {nvidiaBadge.label}
             </span>
           </div>
 
@@ -1472,17 +1676,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Cloudflare Workers AI (Flux.2, Gemma 4 & Llama 4)</span>
             </div>
             <span
-              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                hasConfiguredCustomCloudflare || internalKeyStatus?.cloudflareConfigured
-                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-950/60 text-amber-300 border-amber-500/30'
-              }`}
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${cfBadge.className}`}
             >
-              {hasConfiguredCustomCloudflare
-                ? 'Active · Custom Key'
-                : internalKeyStatus?.cloudflareConfigured
-                ? 'Active · Server Env'
-                : 'Unconfigured · Enter Credentials'}
+              {cfBadge.label}
             </span>
           </div>
 
@@ -1497,9 +1693,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>☁️</span>
                 <span>
                   {hasConfiguredCustomCloudflare
-                    ? `कस्टम Account सक्रिय (${settings.cloudflareAccountId?.slice(0, 6)}••••)`
+                    ? `कस्टम Account कॉन्फ़िगर है (${settings.cloudflareAccountId?.slice(0, 6)}••••)`
                     : internalKeyStatus?.cloudflareConfigured
-                    ? 'सर्वर Environment क्रेडेंशियल सक्रिय'
+                    ? 'सर्वर Environment क्रेडेंशियल कॉन्फ़िगर हैं'
                     : 'Account ID और API Token दर्ज करें'}
                 </span>
               </span>
@@ -1613,29 +1809,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>OpenRouter API (5th Tier Free Fallback)</span>
             </div>
             <span
-              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                hasConfiguredCustomOpenrouterKey || internalKeyStatus?.openrouterConfigured
-                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-950/60 text-amber-300 border-amber-500/30'
-              }`}
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${openrouterBadge.className}`}
             >
-              {hasConfiguredCustomOpenrouterKey
-                ? 'Active · Custom Key'
-                : internalKeyStatus?.openrouterConfigured
-                ? 'Active · Server Env'
-                : 'Unconfigured · Optional Key'}
+              {openrouterBadge.label}
             </span>
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            OpenRouter free-tier models (<strong className="text-violet-300">openrouter/free, Gemma 4, Nemotron 3.5 Super VL, Ling 3.2, Ernie 5.5</strong>) provide an ultimate 5th-tier fallback for chat, coding, and vision.
+            OpenRouter free-tier models (<strong className="text-violet-300">openrouter/free, Gemma 4, Nemotron 3.5 Super VL, Flint v1.1, Muse Ember 1.1</strong>) provide an ultimate 5th-tier fallback for chat, coding, and vision.
           </p>
 
           <div className="p-2.5 rounded-xl bg-[#08090C] border border-[#262935] flex items-center justify-between text-xs">
             <div className="space-y-0.5">
               <span className="text-[10px] font-bold text-violet-400 flex items-center gap-1">
                 <span>🌐</span>
-                <span>{hasConfiguredCustomOpenrouterKey ? 'कस्टम OpenRouter Key सक्रिय' : internalKeyStatus?.openrouterConfigured ? 'आंतरिक OpenRouter Key सक्रिय' : 'वैकल्पिक OpenRouter API Key दर्ज करें'}</span>
+                <span>
+                  {hasConfiguredCustomOpenrouterKey
+                    ? 'कस्टम OpenRouter Key कॉन्फ़िगर है'
+                    : internalKeyStatus?.openrouterConfigured
+                    ? 'सर्वर Environment Key कॉन्फ़िगर है'
+                    : 'वैकल्पिक OpenRouter API Key दर्ज करें'}
+                </span>
               </span>
               <div className="font-mono text-xs text-slate-500 tracking-widest select-none">
                 ••••••••••••••••••••••••••••••••
@@ -1713,6 +1907,117 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* ============================================================== */}
+        {/* Section 2E: Sarvam AI (6th Pillar - Indic LLM, STT & Bulbul)   */}
+        {/* ============================================================== */}
+        <div className="p-4 rounded-2xl bg-[#111318] border border-emerald-500/30 space-y-4 shadow-lg shadow-emerald-950/20">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
+              <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Sarvam AI (6th Pillar — Indic LLMs, Saaras STT & Bulbul TTS)</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-emerald-300">
+                Tier 6 Pillar
+              </span>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-medium">
+                12+ Indic Languages
+              </span>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Sarvam AI (<strong className="text-emerald-300">sarvam-105b, sarvam-105b-conversations, Saaras v4 STT, Bulbul v3 TTS</strong>)
+            भारतीय भाषाओं (हिंदी, हिंग्लिश, तमिल, तेलुगु, बंगाली आदि) में उच्च-सटीक प्राकृतिक संवाद और आवाज़ संश्लेषण प्रदान करता है।
+          </p>
+
+          <div className="flex items-center justify-between p-3 rounded-xl bg-[#08090C] border border-[#262935] text-xs gap-2">
+            <span className="text-slate-300">Sarvam AI कॉन्फ़िगरेशन स्थिति:</span>
+            <span
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border whitespace-nowrap ${sarvamBadge.className}`}
+            >
+              {sarvamBadge.label}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="sarvam-key-input" className="font-semibold text-slate-300">
+                कस्टम Sarvam API Key (वैकल्पिक):
+              </label>
+              {(hasConfiguredCustomSarvamKey || settings.sarvamApiKey) && (
+                <button
+                  type="button"
+                  onClick={handleRemoveSarvamKey}
+                  className="text-rose-400 hover:text-rose-300 text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>हटाएं (Reset)</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <input
+                  id="sarvam-key-input"
+                  type={showSarvamKey ? 'text' : 'password'}
+                  value={sarvamKeyInput}
+                  onChange={(e) => setSarvamKeyInput(e.target.value)}
+                  placeholder={
+                    settings.sarvamApiKey
+                      ? `सक्रिय: ${settings.sarvamApiKey.slice(0, 6)}•••••••• (बदलने के लिए लिखें)`
+                      : internalKeyStatus?.sarvamHint
+                      ? `सर्वर पर सक्रिय: ${internalKeyStatus.sarvamHint}`
+                      : 'sk_... Sarvam Subscription Key दर्ज करें'
+                  }
+                  className="w-full bg-[#08090C] border border-[#262935] focus:border-emerald-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition-colors font-mono pr-9"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  onClick={toggleShowSarvamKey}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                  title={showSarvamKey ? 'Hide key' : 'Show key'}
+                >
+                  {showSarvamKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveSarvamKey}
+                className="px-3 py-2 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-all flex items-center gap-1 active:scale-95 flex-shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+            </div>
+            {sarvamKeySaveMessage && (
+              <p className="text-[11px] text-emerald-300 font-medium animate-fadeIn">
+                {sarvamKeySaveMessage}
+              </p>
+            )}
+          </div>
+
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={handlePingSarvam}
+              disabled={sarvamPingResult.status === 'loading'}
+              className="w-full py-2 px-3 min-h-[42px] rounded-xl bg-[#08090C] border border-emerald-500/40 hover:bg-emerald-950/30 text-xs text-emerald-300 font-semibold flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            >
+              <Activity className={`w-3.5 h-3.5 text-emerald-400 ${sarvamPingResult.status === 'loading' ? 'animate-spin' : ''}`} />
+              <span>
+                {sarvamPingResult.status === 'loading'
+                  ? 'Sarvam AI पिंग जांच जारी...'
+                  : sarvamPingResult.message || '⚡ Test Sarvam AI (Real-Time Ping)'}
+              </span>
+            </button>
+          </div>
+        </div>
+
         {/* Section 3: Model List (मॉडल लिस्ट)                           */}
         {/* ============================================================== */}
         <div className="p-4 rounded-2xl bg-[#111318] border border-[#262935] space-y-4 shadow-lg">
@@ -1722,19 +2027,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>मॉडल लिस्ट (Model List)</span>
             </div>
             <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-              {AVAILABLE_MODELS.length} Active · {SPECIALIZED_SYSTEM_MODELS.length} Background
+              {selectorSummary.listed} Listed · {selectorSummary.verified} Verified · {selectorSummary.configured} Configured · {selectorSummary.unavailable} Unavailable · {SPECIALIZED_SYSTEM_MODELS.length} Background
             </span>
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            अपनी प्राथमिकता के अनुसार प्राथमिक मॉडल चुनें, या ऑटो-कास्केड चुनें जो लोड व आवश्यकता के अनुसार स्वचालित रूटिंग करता है।
+            अपनी प्राथमिकता के अनुसार प्राथमिक मॉडल चुनें, या ऑटो-कास्केड चुनें। नीचे प्रत्येक मॉडल की वास्तविक स्थिति (Listed / Credentials Configured / Health Verified / Temporarily Unavailable) दिखाई गई है।
           </p>
 
           {/* Compact Routing Cascade Summary Strip */}
           <div className="rounded-xl bg-[#08090C] border border-[#262935] divide-y divide-[#1b1f2a] text-[11px]">
             <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-slate-400 font-medium">Chat, Coding & Docs</span>
-              <span className="font-mono text-slate-200">Groq → NVIDIA → Gemini → Cloudflare → OpenRouter</span>
+              <span className="font-mono text-slate-200">Groq → NVIDIA → Gemini → Cloudflare → OpenRouter → Sarvam</span>
+            </div>
+            <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-slate-400 font-medium">Indian Regional Priority</span>
+              <span className="font-mono text-emerald-300">Sarvam (105B / Saaras / Bulbul) → Groq → NVIDIA → Gemini</span>
             </div>
             <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-slate-400 font-medium">Vision (Image Analysis)</span>
@@ -1808,6 +2117,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   { id: 'gemini', label: 'Gemini', count: AVAILABLE_MODELS.filter((m) => m.tier === 'gemini').length },
                   { id: 'cloudflare', label: 'Cloudflare', count: AVAILABLE_MODELS.filter((m) => m.tier === 'cloudflare').length },
                   { id: 'openrouter', label: 'OpenRouter', count: AVAILABLE_MODELS.filter((m) => m.tier === 'openrouter').length },
+                  { id: 'sarvam', label: 'Sarvam AI', count: AVAILABLE_MODELS.filter((m) => m.tier === 'sarvam').length },
                 ] as const
               ).map((tab) => {
                 const isActiveTab = modelTierFilter === tab.id;
@@ -1883,6 +2193,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'text-emerald-300';
                       const tierLabel =
                         m.tier === 'hybrid' ? 'AUTO' : m.tier.toUpperCase();
+                      const modelStatus = resolveSelectableModelStatus(m, selectorStatusContext);
+                      const originLabel =
+                        m.modelOrigin === 'sarvam-native'
+                          ? 'Sarvam Native'
+                          : m.modelOrigin === 'hosted-open-weight'
+                          ? 'Hosted Open-Weight'
+                          : null;
 
                       return (
                         <button
@@ -1891,18 +2208,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           onClick={() => onUpdateSettings({ primaryModel: m.id })}
                           className={`w-full min-h-[48px] px-3 py-2.5 text-left transition-colors flex items-center justify-between gap-3 cursor-pointer ${
                             isSelected ? selectedRowBg : 'hover:bg-[#131620]'
-                          }`}
+                          } ${modelStatus.temporarilyUnavailable && !isSelected ? 'opacity-85' : ''}`}
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 min-w-0">
                               <span
                                 className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                                  isSelected ? selectedDotStyle : 'bg-slate-600'
+                                  isSelected
+                                    ? selectedDotStyle
+                                    : modelStatus.healthVerified
+                                    ? 'bg-emerald-400'
+                                    : modelStatus.credentialsConfigured
+                                    ? 'bg-sky-400'
+                                    : 'bg-slate-600'
                                 }`}
                               />
                               <span className="text-xs font-semibold text-slate-100 font-mono truncate">
                                 {m.name}
                               </span>
+                              {originLabel && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 shrink-0">
+                                  {originLabel}
+                                </span>
+                              )}
                               {isSelected && (
                                 <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                               )}
@@ -1911,11 +2239,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               {m.desc}
                             </p>
                           </div>
-                          <span
-                            className={`text-[10px] font-mono font-semibold uppercase whitespace-nowrap shrink-0 ${tierTextClass}`}
-                          >
-                            {tierLabel}
-                          </span>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span
+                              className={`text-[10px] font-medium px-1.5 py-0.5 rounded border whitespace-nowrap ${modelStatus.badgeClassName}`}
+                              title={modelStatus.subLabel}
+                            >
+                              {modelStatus.badgeLabel}
+                            </span>
+                            <span
+                              className={`text-[10px] font-mono font-semibold uppercase whitespace-nowrap ${tierTextClass}`}
+                            >
+                              {tierLabel}
+                            </span>
+                          </div>
                         </button>
                       );
                     })}
@@ -2509,6 +2845,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="pt-1">
             <PWAInstallButton variant="sidebar" />
           </div>
+        </div>
+
+        {/* ============================================================== */}
+        {/* Section 7b: Zero-Knowledge Encrypted Vault (.tattva.enc)       */}
+        {/* ============================================================== */}
+        <div className="p-4 rounded-2xl bg-[#111318] border border-emerald-500/25 space-y-3 shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
+              <Lock className="w-4 h-4 text-emerald-400" />
+              <span>Zero-Knowledge एन्क्रिप्टेड वॉल्ट (.tattva.enc)</span>
+            </div>
+            <span className="text-[10px] font-mono text-emerald-300">AES-256-GCM • Client-Only</span>
+          </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            आपके चैट सत्र और लेखन शैली पूरी तरह आपके डिवाइस पर पासवर्ड से एन्क्रिप्ट (PBKDF2 + AES-GCM) होते हैं — सर्वर पर कोई अनएन्क्रिप्टेड कॉपी नहीं भेजी जाती।
+          </p>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={vaultPassword}
+              onChange={(e) => setVaultPassword(e.target.value)}
+              placeholder="वॉल्ट पासवर्ड (कम से कम 6 अक्षर)"
+              aria-label="Vault Password"
+              className="flex-1 bg-[#08090C] border border-[#262935] focus:border-emerald-500/60 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={isVaultBusy || vaultPassword.length < 6}
+              onClick={handleExportEncryptedVault}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>एक्सपोर्ट (.tattva.enc)</span>
+            </button>
+            <button
+              type="button"
+              disabled={isVaultBusy || !vaultPassword}
+              onClick={() => vaultFileInputRef.current?.click()}
+              className="px-3.5 py-2 rounded-xl bg-[#161a24] hover:bg-[#1e2330] border border-[#2d3345] disabled:opacity-45 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-cyan-400" />
+              <span>रीस्टोर करें</span>
+            </button>
+            <input
+              ref={vaultFileInputRef}
+              type="file"
+              accept=".enc,.tattva.enc,.json"
+              onChange={handleRestoreEncryptedVaultFile}
+              className="hidden"
+            />
+          </div>
+
+          {vaultStatus && (
+            <div
+              className={`p-2.5 rounded-xl text-[11px] border ${
+                vaultStatus.isError
+                  ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                  : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              }`}
+            >
+              {vaultStatus.text}
+            </div>
+          )}
         </div>
 
         {/* ============================================================== */}

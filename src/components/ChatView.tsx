@@ -1,13 +1,20 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, Suspense, lazy } from 'react';
+import { safeStorageSet } from '../lib/safeStorage.ts';
 import { RobotAvatar } from './RobotAvatar';
 import { FormattedMessage } from './FormattedMessage';
 import { InChatArtifactWidget, TATTVA_QUIZ_FEEDBACK_EVENT, QuizFeedbackEventDetail } from './InChatArtifactWidget';
 import { detectInChatArtifacts } from '../utils/artifactDetector';
 import { AVAILABLE_MODELS } from '../lib/models';
+import {
+  CONSUMER_ENGINE_TIERS,
+  resolveConsumerEngineTier,
+  getConsumerEngineDisplayLabel,
+} from '../lib/consumerEngineTiers';
 import { UserProfileMenu } from './UserProfileMenu';
 import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, MITRA_VOICE_PROFILES, InChatArtifact } from '../types';
 import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 import {
   speakTextSequence,
   stopSpeech,
@@ -61,6 +68,9 @@ import {
   XCircle,
   GraduationCap,
   AlertTriangle,
+  ShieldCheck,
+  Share2,
+  Lightbulb,
 } from 'lucide-react';
 import { ProcessStepsIndicator } from './ProcessStepsIndicator';
 import { AndroidIntent, executeAndroidBridgeIntent, normalizeAlarmTimeTo24H } from '../lib/androidBridge';
@@ -102,6 +112,7 @@ interface ChatMessageBubbleItemProps {
   onSetInputText: (text: string) => void;
   onRetryMessage?: (messageId: string) => void;
   onOpenInDevLab?: (artifact: InChatArtifact) => void;
+  onSendQuickPrompt?: (prompt: string) => void;
 }
 
 const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo(({
@@ -125,6 +136,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
   onSetInputText,
   onRetryMessage,
   onOpenInDevLab,
+  onSendQuickPrompt,
 }) => {
   const isUser = msg.role === 'user';
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -460,6 +472,94 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             </div>
           )}
 
+          {/* 2-Model Parallel Cross-Verify Consensus Panel ("सत्य चेक") */}
+          {!msg.isStreaming && msg.crossVerify && (
+            <div className="mt-3 p-3 rounded-xl bg-[#0b0f17] border border-emerald-500/30 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-bold text-emerald-300">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>सत्य चेक (2-Model Cross-Verify)</span>
+                </span>
+                <span className="text-[11px] font-mono font-bold tabular-nums text-emerald-200">
+                  {msg.crossVerify.agreementPercent !== null
+                    ? `${msg.crossVerify.agreementPercent}% सहमति · `
+                    : ''}
+                  {msg.crossVerify.status}
+                </span>
+              </div>
+              {msg.crossVerify.keyDifferences && (
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  {msg.crossVerify.keyDifferences}
+                </p>
+              )}
+              {msg.crossVerify.providers && msg.crossVerify.providers.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-white/5">
+                  {msg.crossVerify.providers.map((p, idx) => (
+                    <div key={`${p.provider}-${idx}`} className="text-[11px] text-slate-300 space-y-0.5">
+                      <div className="font-semibold text-cyan-300">{p.provider}</div>
+                      <p className="text-slate-400 line-clamp-3 leading-relaxed">{p.summary}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 1-Tap Quick-Action Chips Below Completed AI Replies */}
+          {!msg.isStreaming && !msg.id.startsWith('welcome-') && msg.content.trim().length > 20 && (
+            <div className="mt-3 pt-2 border-t border-white/5 flex flex-wrap items-center gap-1.5">
+              {(() => {
+                const cleanPlain = msg.content
+                  .replace(/```[\s\S]*?```/g, '')
+                  .replace(/[*_`#>]/g, '')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .slice(0, 320);
+                const brandName = resolveActiveBrandIdentity(appName).shortName;
+                const waText = `${cleanPlain}${cleanPlain.length >= 320 ? '...' : ''}\n\n— ${brandName}`;
+                const waHref = `https://api.whatsapp.com/send?text=${encodeURIComponent(waText)}`;
+                return (
+                  <a
+                    href={waHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => onCopy(msg.id, waText)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141923] hover:bg-[#1a2230] border border-[#262d3d] text-[11px] font-medium text-emerald-300 whitespace-nowrap shrink-0 transition-colors"
+                    title="छोटा सारांश WhatsApp पर भेजें व कॉपी करें"
+                  >
+                    <Share2 className="w-3 h-3 shrink-0" />
+                    <span>WhatsApp पर छोटा भेजें</span>
+                  </a>
+                );
+              })()}
+              {onSendQuickPrompt && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSendQuickPrompt(
+                      `ऊपर दिए गए उत्तर को याद रखने के लिए एक बहुत आसान देसी ट्रिक / शॉर्टकट (Mnemonic) और 3 मुख्य बिंदु बनाओ:\n\n${msg.content.slice(0, 700)}`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141923] hover:bg-[#1a2230] border border-[#262d3d] text-[11px] font-medium text-amber-300 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  title="इस उत्तर को याद रखने की आसान ट्रिक बनाएं"
+                >
+                  <Lightbulb className="w-3 h-3 shrink-0" />
+                  <span>आसान ट्रिक बनाओ</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isDownloadingPdf}
+                onClick={() => onExportPdf(msg.id, msg.content)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141923] hover:bg-[#1a2230] border border-[#262d3d] text-[11px] font-medium text-cyan-300 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+                title="PDF दस्तावेज़ डाउनलोड करें"
+              >
+                <FileDown className="w-3 h-3 shrink-0" />
+                <span>PDF डाउनलोड</span>
+              </button>
+            </div>
+          )}
+
           {/* AI Response Footer Actions */}
           <div className="mt-3 pt-2 border-t border-[#222634] flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
             <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
@@ -624,7 +724,7 @@ interface ChatViewProps {
   onSendMessage: (
     text: string,
     attachment?: { data: string; mimeType: string; name: string },
-    options?: { councilMode?: boolean }
+    options?: { councilMode?: boolean; crossVerify?: boolean }
   ) => void;
   onGenerateImage: (prompt: string, sourceImageDataUrl?: string, aspectRatio?: string) => void;
   isLoading: boolean;
@@ -640,7 +740,9 @@ interface ChatViewProps {
   onOpenAuthModal?: () => void;
   onStopStreaming?: () => void;
   primaryModel?: string;
+  thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
   onModelChange: (model: string) => void;
+  onSelectEngineTier?: (tier: { primaryModel: string; thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' }) => void;
   personaMode?: PersonaMode;
   onChangePersona?: (persona: PersonaMode) => void;
   sessionId?: string;
@@ -680,7 +782,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenAuthModal,
   onStopStreaming,
   primaryModel,
+  thinkingLevel = 'MEDIUM',
   onModelChange,
+  onSelectEngineTier,
   personaMode = 'mitra',
   onChangePersona,
   sessionId,
@@ -702,6 +806,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const brand = resolveActiveBrandIdentity(appName);
   const [inputText, setInputText] = useState('');
   const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const [isCrossVerifyEnabled, setIsCrossVerifyEnabled] = useState(false);
+  const activeEngineTierId = resolveConsumerEngineTier(primaryModel, thinkingLevel);
+  const activeEngineLabel = getConsumerEngineDisplayLabel(primaryModel, thinkingLevel);
 
   // Desi Audio Notes Modal State
   const [isAudioNotesOpen, setIsAudioNotesOpen] = useState<boolean>(false);
@@ -898,6 +1005,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onVoiceChange?.(normalized);
   };
 
+  const reactionsMapRef = useRef(reactionsMap);
+  useEffect(() => {
+    reactionsMapRef.current = reactionsMap;
+  }, [reactionsMap]);
+
   const toggleReaction = useCallback(
     (
       msgId: string,
@@ -906,42 +1018,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
       prevUserPrompt?: string,
       modelName?: string
     ) => {
-      let nextEmoji = '';
+      const currentMap = reactionsMapRef.current;
+      const isUnset = currentMap[msgId] === emojiChoice;
+      const nextEmoji = isUnset ? '' : emojiChoice;
+
       setReactionsMap((prev) => {
-        const isUnset = prev[msgId] === emojiChoice;
-        nextEmoji = isUnset ? '' : emojiChoice;
         const updated = { ...prev, [msgId]: nextEmoji };
         if (!nextEmoji) {
           delete updated[msgId];
         }
         try {
-          localStorage.setItem(reactionStorageKey, JSON.stringify(updated));
-        } catch {
-          // ignore storage quota limits
-        }
-
-        // Silent background RAG adaptive learning (requires authenticated Firebase user)
-        if (userId && userId !== 'anonymous' && !userId.startsWith('guest-')) {
-          fetch('/api/memory/reaction', {
-            method: 'POST',
-            keepalive: true,
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              sessionId: sessionId || 'session-default',
-              messageId: msgId,
-              emoji: emojiChoice,
-              action: isUnset ? 'remove' : 'set',
-              aiResponseExcerpt: (aiContent || '').slice(0, 900),
-              userPromptExcerpt: (prevUserPrompt || '').slice(0, 500),
-              modelName: modelName || undefined,
-            }),
-          }).catch(() => {});
-        }
-
+          safeStorageSet(reactionStorageKey, updated);
+        } catch {}
         return updated;
       });
+
+      // Silent background RAG adaptive learning (requires authenticated Firebase user)
+      if (userId && userId !== 'anonymous' && !userId.startsWith('guest-')) {
+        void (async () => {
+          try {
+            const authHeaders = await getFirebaseAuthHeaders();
+            if (!authHeaders['Authorization']) return;
+            await fetch('/api/memory/reaction', {
+              method: 'POST',
+              keepalive: true,
+              headers: {
+                'Content-Type': 'application/json',
+                ...authHeaders,
+              },
+              body: JSON.stringify({
+                sessionId: sessionId || 'session-default',
+                messageId: msgId,
+                emoji: emojiChoice,
+                action: isUnset ? 'remove' : 'set',
+                aiResponseExcerpt: (aiContent || '').slice(0, 900),
+                userPromptExcerpt: (prevUserPrompt || '').slice(0, 500),
+                modelName: modelName || undefined,
+              }),
+            });
+          } catch {
+            // ignore silent background sync errors
+          }
+        })();
+      }
     },
     [reactionStorageKey, sessionId, userId]
   );
@@ -1215,9 +1334,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const toggleHandsFreeMode = () => {
     setHandsFreeMode((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem('tattva_hands_free_voice', String(next));
-      } catch {}
+      safeStorageSet('tattva_hands_free_voice', String(next));
       return next;
     });
   };
@@ -1225,11 +1342,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleChangeSttMode = (nextMode: 'auto' | 'hi-IN' | 'en-IN') => {
     setSttMode(nextMode);
     sttModeRef.current = nextMode;
-    try {
-      localStorage.setItem('tattva_stt_mode', nextMode);
-    } catch {
-      // ignore
-    }
+    safeStorageSet('tattva_stt_mode', nextMode);
     const targetLang: 'hi-IN' | 'en-IN' = nextMode === 'en-IN' ? 'en-IN' : 'hi-IN';
     setDetectedVoiceLang(targetLang);
     if (isListening && recognitionControllerRef.current) {
@@ -1407,11 +1520,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleExportPdf = useCallback(async (id: string, content: string) => {
     try {
       setDownloadingPdfId(id);
+      const activeBrand = resolveActiveBrandIdentity(appNameRef.current);
       const res = await fetch('/api/export/pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: `${resolveActiveBrandIdentity(appNameRef.current).fullName} - आधिकारिक दस्तावेज़`,
+          appName: activeBrand.fullName,
+          title: `${activeBrand.fullName} - आधिकारिक दस्तावेज़`,
           content: content,
         }),
       });
@@ -1465,8 +1580,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      setAttachmentError('फ़ाइल पढ़ने में समस्या आई। कृपया पुनः प्रयास करें।');
+      setTimeout(() => setAttachmentError(null), 5000);
+    };
     reader.onload = async (event) => {
       const result = event.target?.result as string;
+      if (!result || typeof result !== 'string') {
+        setAttachmentError('फ़ाइल खाली या अमान्य है।');
+        setTimeout(() => setAttachmentError(null), 5000);
+        return;
+      }
       const resolvedMime =
         file.type ||
         (lowerName.endsWith('.pdf')
@@ -1482,20 +1606,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
           : lowerName.endsWith('.txt')
           ? 'text/plain'
           : 'application/octet-stream');
-      if (resolvedMime.startsWith('image/') && typeof result === 'string') {
-        const compressed = await compressImageDataUrl(result);
-        setAttachedFile({
-          data: compressed.dataUrl,
-          mimeType: compressed.mimeType,
-          name: file.name,
-          previewUrl: compressed.dataUrl,
-        });
+      if (resolvedMime.startsWith('image/')) {
+        try {
+          const compressed = await compressImageDataUrl(result);
+          setAttachedFile({
+            data: compressed.dataUrl,
+            mimeType: compressed.mimeType,
+            name: file.name,
+            previewUrl: compressed.dataUrl,
+          });
+        } catch {
+          setAttachmentError('इमेज प्रोसेस करने में त्रुटि हुई। कृपया दूसरी इमेज चुनें।');
+          setTimeout(() => setAttachmentError(null), 5000);
+        }
       } else {
         setAttachedFile({
           data: result,
           mimeType: resolvedMime,
           name: file.name,
-          previewUrl: resolvedMime.startsWith('image/') ? result : undefined,
+          previewUrl: undefined,
         });
       }
     };
@@ -1530,6 +1659,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleSend = () => {
+    if (isLoading) return;
     if (isListening) {
       if (recognitionControllerRef.current) {
         recognitionControllerRef.current.stop();
@@ -1708,7 +1838,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             mimeType: attachedFile.mimeType,
             name: attachedFile.name,
           }
-        : undefined
+        : undefined,
+      { crossVerify: isCrossVerifyEnabled }
     );
 
     setInputText('');
@@ -1800,9 +1931,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {brand.fullName}
               </h1>
               <div className="flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                 <span className="text-[10px] text-slate-400 font-medium truncate">
-                  ऑनलाइन • {brand.fullName}
+                  ऑनलाइन · {brand.fullName} · {activeEngineLabel}
                 </span>
               </div>
             </div>
@@ -1986,6 +2116,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onSetInputText={handleSetInputText}
             onRetryMessage={onRetryMessage}
             onOpenInDevLab={onOpenInDevLab}
+            onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
           />
         ))}
 
@@ -2013,6 +2144,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onSetInputText={handleSetInputText}
             onRetryMessage={onRetryMessage}
             onOpenInDevLab={onOpenInDevLab}
+            onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
           />
         )}
 
@@ -2026,7 +2158,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <RobotAvatar size="xs" accent={themeAccent} pulse />
             <div className={`p-3 rounded-2xl bg-[#111318] border border-[#262935] ${accentStyles.aiBorder} shadow-lg text-xs text-slate-400 flex items-center gap-2`}>
               <Sparkles className={`w-3.5 h-3.5 ${accentStyles.text} animate-spin`} />
-              <span>{appName} सोच रहा है...</span>
+              <span>{brand.fullName} सोच रहा है...</span>
             </div>
           </div>
         )}
@@ -2239,8 +2371,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Voice Language Mode Strip (Selectable BEFORE & DURING Mic Input) */}
-          <div className="flex items-center justify-between gap-2 px-1">
+          {/* Voice Language Mode Strip + Engine Tier & 1-Click Cross-Verify Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <Languages className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <span className="hidden sm:inline">माइक लिखने की भाषा:</span>
@@ -2266,11 +2398,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ))}
               </div>
             </div>
-            {sttMode === 'en-IN' && (
-              <span className="text-[10px] text-cyan-300/90 truncate">
-                बोलें हिन्दी/English → लिखेगा English में
-              </span>
-            )}
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = CONSUMER_ENGINE_TIERS.findIndex((t) => t.id === activeEngineTierId);
+                  const nextTier = CONSUMER_ENGINE_TIERS[(idx + 1) % CONSUMER_ENGINE_TIERS.length];
+                  if (onSelectEngineTier) {
+                    onSelectEngineTier({
+                      primaryModel: nextTier.primaryModel,
+                      thinkingLevel: nextTier.thinkingLevel,
+                    });
+                  } else {
+                    onModelChange(nextTier.primaryModel);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-xl bg-[#111318] border border-[#262935] hover:border-slate-500 text-[10px] font-semibold text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                title="इंजन मोड बदलें (Auto Smart / Flash Engine / Deep Think Pro)"
+              >
+                <Cpu className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span>{activeEngineLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={isCrossVerifyEnabled}
+                onClick={() => setIsCrossVerifyEnabled((prev) => !prev)}
+                className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  isCrossVerifyEnabled
+                    ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
+                    : 'bg-[#111318] border-[#262935] text-slate-400 hover:text-slate-200'
+                }`}
+                title="सत्य चेक: 2 अलग AI मॉडल्स से एक साथ उत्तर सत्यापित करें"
+              >
+                <ShieldCheck className={`w-3 h-3 shrink-0 ${isCrossVerifyEnabled ? 'text-emerald-400' : 'text-slate-400'}`} />
+                <span>सत्य चेक</span>
+              </button>
+            </div>
           </div>
 
           {/* Offline Draft Protection Banner */}
@@ -2385,7 +2550,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="file"
             ref={fileInputRef}
             onChange={handleFileChange}
-            accept="image/*,.pdf,.docx,.txt,.csv,.tsv,.md,.json"
+            accept="image/*,audio/*,.pdf,.docx,.txt,.csv,.tsv,.md,.json"
             className="hidden"
           />
 

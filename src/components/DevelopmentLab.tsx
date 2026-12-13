@@ -43,6 +43,7 @@ import {
   FolderOpen,
   PanelLeftClose,
   PanelLeftOpen,
+  Package,
 } from 'lucide-react';
 import { AVAILABLE_MODELS } from '../lib/models';
 import {
@@ -57,7 +58,10 @@ import {
 import { buildAndroidApkBundleEntries, buildZipBlob } from '../utils/projectPackager';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { buildReactStandaloneHtml, prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
+import { buildSandpackConfigFromFiles, ExecutionRuntimeMode } from '../utils/sandpackAdapter';
+import { SandpackRunner, SandpackConsoleEntry } from './SandpackRunner';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from '../lib/libraryStore';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 
 interface DevelopmentLabProps {
   appName: string;
@@ -365,6 +369,20 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
 
   const [project, setProject] = useState<DevLabProject | null>(initialProject);
   const [activeFilePath, setActiveFilePath] = useState<string>(initialProject?.files[0]?.path || '');
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [showSandpackConsole, setShowSandpackConsole] = useState(false);
+
+  const sandpackConfig = useMemo(() => {
+    if (!project) {
+      return buildSandpackConfigFromFiles([], { target: buildTarget });
+    }
+    return buildSandpackConfigFromFiles(project.files || [], { target: project.target || buildTarget });
+  }, [project, buildTarget]);
+
+  const [executionMode, setExecutionMode] = useState<ExecutionRuntimeMode>(
+    sandpackConfig.recommendedMode
+  );
+
   const gutterRef = useRef<HTMLDivElement>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const buildAbortRef = useRef<AbortController | null>(null);
@@ -382,19 +400,36 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     };
   }, []);
 
-  // Listen for iframe console bridge messages strictly from our active preview iframe
+  // Listen for iframe console bridge & runtime error messages strictly from our active preview iframe
   useEffect(() => {
     const handleMessage = (e: MessageEvent) => {
       const targetWin = previewIframeRef.current?.contentWindow;
       if (!targetWin || e.source !== targetWin) return;
       if (e.data && e.data.type === 'DEVLAB_CONSOLE') {
+        const lvl = e.data.level || 'log';
+        const txt = String(e.data.text || '');
         const newLog: DevLabConsoleLog = {
           id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-          level: e.data.level || 'log',
-          text: e.data.text || '',
+          level: lvl,
+          text: txt,
           time: e.data.time || new Date().toLocaleTimeString(),
         };
         setConsoleLogs((prev) => [...prev.slice(-120), newLog]);
+        if (lvl === 'error' && txt.trim()) {
+          setRuntimeError(txt);
+        }
+      } else if (e.data && e.data.type === 'WIDGET_RUNTIME_ERROR') {
+        const msg = typeof e.data.error === 'string' ? e.data.error : JSON.stringify(e.data.error || 'Runtime error');
+        setRuntimeError(msg);
+        setConsoleLogs((prev) => [
+          ...prev.slice(-120),
+          {
+            id: `err-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+            level: 'error',
+            text: msg,
+            time: new Date().toLocaleTimeString(),
+          },
+        ]);
       }
     };
     window.addEventListener('message', handleMessage);
@@ -406,6 +441,11 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       setProject(initialProject);
       setActiveFilePath(initialProject.files[0]?.path || '');
       setBuildTarget(initialProject.target);
+      setRuntimeError(null);
+      const nextCfg = buildSandpackConfigFromFiles(initialProject.files || [], {
+        target: initialProject.target,
+      });
+      setExecutionMode(nextCfg.recommendedMode);
       setStageView(initialProject.slides && initialProject.slides.length > 0 ? 'slides' : 'preview');
     }
   }, [initialProject]);
@@ -489,7 +529,8 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const handleBuildProject = async (
     overridePrompt?: string,
     overrideTarget?: DevLabBuildTarget,
-    action: 'build' | 'refine' | 'fix' = 'build'
+    action: 'build' | 'refine' | 'fix' = 'build',
+    explicitErrorLogs?: string
   ) => {
     const finalPrompt = (overridePrompt ?? promptInput).trim();
     const targetToUse = overrideTarget ?? buildTarget;
@@ -502,9 +543,26 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     buildAbortRef.current = controller;
     const timer = setTimeout(() => controller.abort(), 95000);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...fbHeaders,
+      };
       if (customGeminiKey?.trim()) headers['x-gemini-api-key'] = customGeminiKey.trim();
       if (customGroqKey?.trim()) headers['x-groq-api-key'] = customGroqKey.trim();
+      try {
+        const raw = localStorage.getItem('tatva_ai_settings');
+        if (raw) {
+          const s = JSON.parse(raw);
+          if (!headers['x-gemini-api-key'] && s?.geminiApiKey) headers['x-gemini-api-key'] = s.geminiApiKey.trim();
+          if (!headers['x-groq-api-key'] && s?.groqApiKey) headers['x-groq-api-key'] = s.groqApiKey.trim();
+          if (s?.nvidiaApiKey) headers['x-nvidia-api-key'] = s.nvidiaApiKey.trim();
+          if (s?.openrouterApiKey) headers['x-openrouter-api-key'] = s.openrouterApiKey.trim();
+          if (s?.sarvamApiKey) headers['x-sarvam-api-key'] = s.sarvamApiKey.trim();
+          if (s?.cloudflareAccountId) headers['x-cloudflare-account-id'] = s.cloudflareAccountId.trim();
+          if (s?.cloudflareApiToken) headers['x-cloudflare-api-token'] = s.cloudflareApiToken.trim();
+        }
+      } catch {}
 
       const diagLogs = consoleLogs
         .filter((l) => l.level === 'error' || l.level === 'warn')
@@ -512,8 +570,9 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
         .map((l) => `[${l.time}] (${l.level}) ${l.text}`)
         .join('\n');
 
+      const combinedErrs = [explicitErrorLogs || runtimeError, diagLogs].filter(Boolean).join('\n');
       const fixLogsPayload = action === 'fix'
-        ? (diagLogs || 'Manual debug/audit requested: check for blank canvas/screen, broken DOM IDs, missing ES module importmap, or runtime JS syntax errors.')
+        ? (combinedErrs || 'Manual debug/audit requested: check for blank canvas/screen, broken DOM IDs, missing ES module importmap, or runtime JS syntax errors.')
         : undefined;
 
       const res = await fetch('/api/devlab/build', {
@@ -548,6 +607,9 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       setActiveFilePath(built.files?.[0]?.path || 'index.html');
       setActiveSlideIdx(0);
       setConsoleLogs([]);
+      setRuntimeError(null);
+      const nextCfg = buildSandpackConfigFromFiles(built.files || [], { target: built.target || targetToUse });
+      setExecutionMode(nextCfg.recommendedMode);
       setPreviewKey((k) => k + 1);
       setStageView(built.slides && built.slides.length > 0 && targetToUse === 'slides' ? 'slides' : 'preview');
       if (targetToUse === 'mobile_apk') setPreviewMode('mobile');
@@ -1398,7 +1460,40 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {project && stageView === 'preview' && sandpackConfig.canRunInSandpack && (
+                <div className="flex items-center bg-[#08090C] border border-[#262935] rounded-lg p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExecutionMode('html5');
+                      setRuntimeError(null);
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                      executionMode === 'html5' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                    title="Fast Standalone HTML5 / Canvas / Three.js Sandbox"
+                  >
+                    <Globe className="w-3 h-3" />
+                    <span>HTML5</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExecutionMode('sandpack');
+                      setRuntimeError(null);
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                      executionMode === 'sandpack' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                    title={`Sandpack Live In-Browser Bundler (${sandpackConfig.template})`}
+                  >
+                    <Package className="w-3 h-3" />
+                    <span>Sandpack ({sandpackConfig.template})</span>
+                  </button>
+                </div>
+              )}
+
               <div className="flex items-center bg-[#08090C] border border-[#262935] rounded-lg p-0.5">
                 <button
                   type="button"
@@ -1434,7 +1529,10 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
 
               <button
                 type="button"
-                onClick={() => setPreviewKey((k) => k + 1)}
+                onClick={() => {
+                  setRuntimeError(null);
+                  setPreviewKey((k) => k + 1);
+                }}
                 className="p-1.5 rounded-lg bg-[#08090C] border border-[#262935] text-slate-300 hover:text-white cursor-pointer"
                 title="Refresh Live Preview"
               >
@@ -1451,6 +1549,35 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
               </button>
             </div>
           </div>
+
+          {/* 1-Click Runtime Error Auto-Fix Banner (HTML5 postMessage + SandpackConsole) */}
+          {runtimeError && project && (
+            <div className="mx-3 mt-2.5 p-2.5 rounded-xl bg-gradient-to-r from-rose-950/90 via-red-950/80 to-slate-900 border border-rose-500/50 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200 shadow-lg">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <span className="font-bold text-rose-300">रनटाइम एरर (Runtime Error): </span>
+                  <span className="font-mono text-[11px] break-all">{runtimeError}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isBuilding}
+                onClick={() =>
+                  handleBuildProject(
+                    'Inspect runtime error stack and repair the project so it runs with zero console/runtime errors.',
+                    buildTarget,
+                    'fix',
+                    runtimeError
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0 shadow-md"
+              >
+                <Wrench className={`w-3.5 h-3.5 ${isBuilding ? 'animate-spin' : ''}`} />
+                <span>{isBuilding ? 'ठीक हो रहा है...' : '🔧 Auto-Fix Error'}</span>
+              </button>
+            </div>
+          )}
 
           <div
             className={`flex-1 bg-[#08090C] flex items-center justify-center p-3 overflow-auto ${
@@ -1476,7 +1603,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 <h2 className="text-base font-bold text-white">Replit & Google AI Studio स्टाइल डेवलपमेंट लैब्स तैयार है</h2>
                 <p className="text-xs text-slate-400 leading-relaxed">
                   ऊपर समर्थित कोडिंग मॉडल्स (Laguna XS, GPT-OSS 120B/20B, Hydrogen, Kimi, Nemotron) में से चुनें, अपना विचार लिखें और <b>Build App</b> दबाएं।
-                  यहाँ मल्टी-फ़ाइल ट्री एक्सप्लोरर, लाइन-नंबर्ड एडिटर, इन-ब्राउज़र टर्मिनल, 3D ड्रैग और पिंच-ज़ूम, Mobile/Tablet/Desktop प्रीव्यू, Android APK `.zip` बंडल और सीधे लाइब्रेरी व चैट में भेजने की पूरी सुविधा उपलब्ध है।
+                  यहाँ Sandpack Live React/TS/NPM बंडलर, तेज़ HTML5/Canvas/3D प्रीव्यू, मल्टी-फ़ाइल एडिटर, इन-ब्राउज़र टर्मिनल, Android APK `.zip` बंडल और 1-क्लिक Auto-Fix Error सुविधा उपलब्ध है।
                 </p>
               </div>
             ) : stageView === 'slides' && project.slides && project.slides.length > 0 ? (
@@ -1515,6 +1642,36 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   </button>
                 </div>
               </div>
+            ) : executionMode === 'sandpack' && sandpackConfig.canRunInSandpack ? (
+              <div
+                className={
+                  previewMode === 'mobile'
+                    ? 'w-[360px] max-w-full rounded-[30px] border-[5px] border-[#1f2433] bg-black shadow-2xl overflow-hidden p-1'
+                    : previewMode === 'tablet'
+                    ? 'w-[768px] max-w-full rounded-[22px] border-[4px] border-[#1f2433] bg-black shadow-2xl overflow-hidden p-1'
+                    : 'w-full'
+                }
+              >
+                <SandpackRunner
+                  config={sandpackConfig}
+                  height={isFullscreen ? 'calc(100vh - 150px)' : previewMode === 'mobile' ? 560 : 520}
+                  showConsole={showSandpackConsole}
+                  onToggleConsole={() => setShowSandpackConsole((s) => !s)}
+                  onRuntimeError={setRuntimeError}
+                  onConsoleLogs={(spLogs: SandpackConsoleEntry[]) => {
+                    setConsoleLogs(spLogs);
+                  }}
+                  onAutoFixError={(errTxt) =>
+                    handleBuildProject(
+                      'Inspect runtime error stack and repair the project so it runs with zero console/runtime errors.',
+                      buildTarget,
+                      'fix',
+                      errTxt
+                    )
+                  }
+                  isFixing={isBuilding}
+                />
+              </div>
             ) : previewMode === 'mobile' ? (
               <div className="w-[340px] max-w-full h-[640px] max-h-[82vh] rounded-[34px] border-[6px] border-[#1f2433] bg-black shadow-2xl overflow-hidden flex flex-col">
                 <div className="h-5 bg-[#0e1118] border-b border-[#1f2433] flex items-center justify-center">
@@ -1525,7 +1682,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   key={`mobile-${previewKey}`}
                   title={project.projectTitle}
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-forms"
+                  sandbox="allow-scripts allow-forms allow-pointer-lock"
                   className="flex-1 w-full bg-[#0c0e14] border-0"
                 />
               </div>
@@ -1539,7 +1696,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   key={`tablet-${previewKey}`}
                   title={project.projectTitle}
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-forms"
+                  sandbox="allow-scripts allow-forms allow-pointer-lock"
                   className="flex-1 w-full bg-[#0c0e14] border-0"
                 />
               </div>
@@ -1549,7 +1706,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 key={`desktop-${previewKey}`}
                 title={project.projectTitle}
                 srcDoc={livePreviewHtml}
-                sandbox="allow-scripts allow-forms"
+                sandbox="allow-scripts allow-forms allow-pointer-lock"
                 className={`w-full rounded-xl border border-[#262935] bg-[#0c0e14] ${
                   isFullscreen ? 'h-[calc(100vh-32px)]' : 'h-[580px]'
                 }`}

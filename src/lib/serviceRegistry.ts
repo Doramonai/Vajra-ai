@@ -155,16 +155,31 @@ function setupGlobalErrorListener() {
   const originalFetch = window.fetch.bind(window);
   const patchedFetch: typeof window.fetch = async (...args) => {
     const response = await originalFetch(...args);
-    if (response.status === 400) {
+    if (response.status === 400 || response.status === 401) {
       const clone = response.clone();
       try {
         const data = await clone.json();
-        if (data.error && (data.error.includes('token') || data.error.includes('auth'))) {
+        const errLower = typeof data?.error === 'string' ? data.error.toLowerCase() : '';
+        if (
+          errLower.includes('expired') ||
+          errLower.includes('token') ||
+          errLower.includes('unauthorized') ||
+          errLower.includes('id token')
+        ) {
           const { auth } = await import('./firebase');
-          if (auth.currentUser) {
+          if (auth?.currentUser) {
             try {
-              await auth.currentUser.getIdToken(true);
-              return await originalFetch(...args);
+              const freshToken = await auth.currentUser.getIdToken(true);
+              if (freshToken) {
+                const [input, init] = args;
+                const nextInit = { ...(init || {}) };
+                const headers = new Headers(nextInit.headers);
+                if (headers.has('authorization') || headers.has('Authorization')) {
+                  headers.set('Authorization', `Bearer ${freshToken}`);
+                  nextInit.headers = headers;
+                  return await originalFetch(input, nextInit);
+                }
+              }
             } catch (refreshErr) {
               console.error('[ServiceRegistry] Silent refresh failed:', refreshErr);
             }

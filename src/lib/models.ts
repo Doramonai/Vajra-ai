@@ -11,10 +11,12 @@ export type ModelCategory =
 export interface SelectableModelItem {
   id: string;
   name: string;
-  tier: 'hybrid' | 'gemini' | 'groq' | 'nvidia' | 'cloudflare' | 'openrouter';
+  tier: 'hybrid' | 'gemini' | 'groq' | 'nvidia' | 'cloudflare' | 'openrouter' | 'sarvam';
   category: 'chat' | 'reasoning' | 'coding';
   capabilities: string[];
   supportsVision?: boolean;
+  gated?: boolean;
+  modelOrigin?: 'sarvam-native' | 'hosted-open-weight';
   desc: string;
 }
 
@@ -69,6 +71,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'reasoning',
     capabilities: ['chat', 'reasoning', 'vision', 'image', 'pdf'],
+    supportsVision: true,
     desc: 'NVIDIA 120B Multimodal VLM — Fast Vision, Document & Complex Reasoning',
   },
   {
@@ -101,6 +104,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'chat',
     capabilities: ['chat', 'vision', 'image', 'fast'],
+    supportsVision: true,
     desc: 'NVIDIA MiniMax M3.1 Flash — Rapid Multimodal Chat & Vision Analysis',
   },
   {
@@ -109,6 +113,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'reasoning',
     capabilities: ['reasoning', 'vision', 'image', 'video'],
+    supportsVision: true,
     desc: 'NVIDIA 30B Omni Multimodal Reasoning & Frame/Video Analysis Engine',
   },
   {
@@ -117,15 +122,17 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'chat',
     capabilities: ['chat', 'vision', 'image', 'fast'],
+    supportsVision: true,
     desc: 'NVIDIA Nemotron Bolt E4B — Ultra-Light Fast Vision & Chat Backup',
   },
   {
     id: 'meta/muse-glimmer-30b',
-    name: 'Muse Glimmer 30B (NVIDIA Vision)',
-    tier: 'nvidia',
+    name: 'Muse Glimmer 30B (OpenRouter Vision)',
+    tier: 'openrouter',
     category: 'chat',
     capabilities: ['chat', 'vision', 'image', 'multilingual'],
-    desc: 'NVIDIA Meta Muse Glimmer 30B — Expressive Chat & Visual Inspection',
+    supportsVision: true,
+    desc: 'OpenRouter Routed Muse Glimmer / Ember 30B — Expressive Chat & Visual Inspection (NVIDIA NIM Free Deprecated)',
   },
   {
     id: 'stepfun-ai/step-5-preview',
@@ -133,6 +140,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'reasoning',
     capabilities: ['reasoning', 'vision', 'image', 'pdf'],
+    supportsVision: true,
     desc: 'NVIDIA Step 5 Preview — Multimodal Visual Logic & Math Reasoning',
   },
   {
@@ -141,6 +149,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'chat',
     capabilities: ['chat', 'multilingual', 'vision', 'image', 'coding'],
+    supportsVision: true,
     desc: 'NVIDIA 1T MoE — Fluent Hindi/English Conversation, Coding & Vision',
   },
   {
@@ -149,15 +158,17 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'coding',
     capabilities: ['coding', 'reasoning', 'vision', 'image', 'pdf'],
+    supportsVision: true,
     desc: 'NVIDIA Kimi K3.1 Pro — Elite Full-Stack Coding, Reasoning & Vision',
   },
-  // 3. Multimodal & Heavy Files Tier (Google Gemini Free-Tier Stack — 9 Live Active Models)
+  // 3. Multimodal & Heavy Files Tier (Google Gemini Free-Tier Stack — Live Active Models)
   {
     id: 'gemini-4-hydrogen',
     name: 'Gemini 4 Hydrogen',
     tier: 'gemini',
     category: 'reasoning',
     capabilities: ['reasoning', 'thinking', 'multimodal', 'coding', 'rag'],
+    supportsVision: true,
     desc: 'Google Gemini 4 Hydrogen — Deep Thinking (LOW–XHIGH) & Heavy Multimodal',
   },
   {
@@ -166,6 +177,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'gemini',
     category: 'chat',
     capabilities: ['chat', 'multimodal', 'pdf', 'video'],
+    supportsVision: true,
     desc: 'Google Gemini 3.8 Flash — High-Speed Flagship Multimodal & Files Engine',
   },
   {
@@ -174,6 +186,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'gemini',
     category: 'chat',
     capabilities: ['chat', 'multimodal', 'pdf', 'video'],
+    supportsVision: true,
     desc: 'Google Gemini 3.6 Flash — Multimodal Engine (Auto-cascades on high demand)',
   },
   {
@@ -182,6 +195,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'gemini',
     category: 'chat',
     capabilities: ['chat', 'multimodal', 'fast'],
+    supportsVision: true,
     desc: 'Google Gemini 3.5 Flash-Lite — Fast Lightweight Multimodal Engine',
   },
   {
@@ -190,6 +204,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'gemini',
     category: 'coding',
     capabilities: ['coding', 'multimodal', 'low-latency'],
+    supportsVision: true,
     desc: 'Google Gemini 3.1 Flash-Lite — Ultra-Low Latency Code & Multimodal Engine',
   },
   {
@@ -198,6 +213,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'gemini',
     category: 'chat',
     capabilities: ['chat', 'multimodal', 'preview'],
+    supportsVision: true,
     desc: 'Google Gemini 3 Flash Preview — Preview Multimodal & Reasoning Engine',
   },
   {
@@ -206,6 +222,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'gemini',
     category: 'chat',
     capabilities: ['chat', 'multimodal', 'production'],
+    supportsVision: true,
     desc: 'Google Gemini Flash Latest — Rolling Production Multimodal Engine',
   },
   {
@@ -214,6 +231,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'gemini',
     category: 'chat',
     capabilities: ['chat', 'multimodal', 'lite'],
+    supportsVision: true,
     desc: 'Google Gemini Flash-Lite Latest — Rolling Lightweight Production Engine',
   },
   // 4. Cloudflare Workers AI Tier (Chat, Reasoning, Coding & Vision — 10k Neurons/Day Free Tier)
@@ -317,15 +335,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     supportsVision: true,
     desc: 'Cloudflare Mistral Small 3.1 24B — Fast Multilingual Chat & Vision Backup',
   },
-  {
-    id: '@cf/swiss-ai/apertus-v1.5-8b',
-    name: 'Swiss-AI Apertus v1.5 8B (Cloudflare)',
-    tier: 'cloudflare',
-    category: 'chat',
-    capabilities: ['chat', 'vision', 'image', 'multilingual'],
-    supportsVision: true,
-    desc: 'Cloudflare Swiss-AI Apertus 8B — Multilingual Vision & Reasoning Backup',
-  },
+
   {
     id: '@cf/meta/llama-3.2-11b-vision-instruct',
     name: 'Llama 3.2 11B Vision (Cloudflare)',
@@ -355,12 +365,12 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'OpenRouter Free NVIDIA Nemotron 3.5 Super VL 120B Multimodal Vision Engine',
   },
   {
-    id: 'baidu/ernie-5.5-flash-preview:free',
-    name: 'Ernie 5.5 Flash Preview (OpenRouter Free)',
+    id: 'meta/muse-ember-1.1:free',
+    name: 'Muse Ember 1.1 (OpenRouter Free)',
     tier: 'openrouter',
     category: 'chat',
     capabilities: ['chat', 'reasoning', 'fast'],
-    desc: 'OpenRouter Free Baidu Ernie 5.5 Flash Conversational Engine',
+    desc: 'OpenRouter Free Meta Muse Ember 1.1 Conversational Engine',
   },
   {
     id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
@@ -371,12 +381,12 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'OpenRouter Free NVIDIA 550B MoE Deep Reasoning & Coding Engine',
   },
   {
-    id: 'recursive/flint-v1.0:free',
-    name: 'Flint v1.0 (OpenRouter Free)',
+    id: 'recursive/flint-v1.1:free',
+    name: 'Flint v1.1 (OpenRouter Free)',
     tier: 'openrouter',
     category: 'coding',
     capabilities: ['coding', 'reasoning', 'debug'],
-    desc: 'OpenRouter Free Recursive Flint v1.0 Code & Reasoning Engine',
+    desc: 'OpenRouter Free Recursive Flint v1.1 Code & Reasoning Engine',
   },
   {
     id: 'nvidia/nemotron-3.5-lightning:free',
@@ -395,14 +405,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     supportsVision: true,
     desc: 'OpenRouter Free NVIDIA Omni 30B Vision Reasoning Engine',
   },
-  {
-    id: 'particle-ai/particle-1:free',
-    name: 'Particle 1 (OpenRouter Free)',
-    tier: 'openrouter',
-    category: 'chat',
-    capabilities: ['chat', 'reasoning', 'fast'],
-    desc: 'OpenRouter Free Particle-1 General Conversation Engine',
-  },
+
   {
     id: 'google/gemma-4-31b-it:free',
     name: 'Gemma 4 31B IT (OpenRouter Free)',
@@ -422,12 +425,12 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'OpenRouter Free Google Gemma 4 26B MoE Vision Engine',
   },
   {
-    id: 'inclusionai/ling-3.2-flash:free',
-    name: 'Ling 3.2 Flash (OpenRouter Free)',
+    id: 'scaledown/toolcall:free',
+    name: 'ScaleDown ToolCall (OpenRouter Free)',
     tier: 'openrouter',
     category: 'chat',
     capabilities: ['chat', 'fast', 'multilingual'],
-    desc: 'OpenRouter Free InclusionAI Ling 3.2 Flash Fast Chat Engine',
+    desc: 'OpenRouter Free ScaleDown ToolCall Fast Chat Engine',
   },
   {
     id: 'liquid/lfm-3-1.7b:free',
@@ -444,6 +447,35 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     category: 'chat',
     capabilities: ['chat', 'reasoning', 'coding', 'fast'],
     desc: 'OpenRouter Free Universal Model Auto-Router',
+  },
+  // 6. Sarvam AI Tier (6th Full-Stack Pillar — Sarvam Native Indic LLMs & Hosted Open-Weight)
+  {
+    id: 'sarvam-105b',
+    name: 'Sarvam 105B (Sarvam Native)',
+    tier: 'sarvam',
+    category: 'reasoning',
+    capabilities: ['chat', 'reasoning', 'multilingual', 'indic', 'coding'],
+    modelOrigin: 'sarvam-native',
+    desc: 'Sarvam AI Native 105B Sovereign Indian & Multilingual Text Chat/Reasoning Engine',
+  },
+  {
+    id: 'sarvam-105b-conversations',
+    name: 'Sarvam 105B Conversations (Sarvam Native)',
+    tier: 'sarvam',
+    category: 'chat',
+    capabilities: ['chat', 'multilingual', 'indic'],
+    modelOrigin: 'sarvam-native',
+    desc: 'Sarvam AI Native Conversational Variant — Natural Hindi, Hinglish & Regional Text Chat',
+  },
+  {
+    id: 'gemma4',
+    name: 'Gemma 4 31B (Hosted on Sarvam)',
+    tier: 'sarvam',
+    category: 'reasoning',
+    capabilities: ['chat', 'reasoning', 'coding', 'vision', 'image', 'multilingual', 'indic'],
+    supportsVision: true,
+    modelOrigin: 'hosted-open-weight',
+    desc: 'Open-Weight Google Gemma 4 31B Hosted on Sarvam Infrastructure — 256K Context, Coding + Reasoning + Base64 Vision',
   },
 ];
 
@@ -624,6 +656,14 @@ export const SPECIALIZED_SYSTEM_MODELS: InternalSpecializedModelItem[] = [
     category: 'voice-live',
     provider: 'Cloudflare Workers AI',
     desc: 'Cloudflare कन्वर्सेशनल न्यूरल टेक्स्ट-टू-स्पीच इंजन',
+    userSelectableInChat: false,
+  },
+  {
+    id: 'bulbul:v3',
+    name: 'Sarvam Bulbul v3 TTS (Anushka / Abhilash)',
+    category: 'voice-live',
+    provider: 'Sarvam AI Voice',
+    desc: 'Sarvam AI प्रीमियम भारतीय हिंदी व अंग्रेज़ी (hi-IN / en-IN) न्यूरल TTS इंजन',
     userSelectableInChat: false,
   },
   // Category 6: Background Security, Safety Guard, OCR, Document Layout & Translate
@@ -828,6 +868,22 @@ export const SPECIALIZED_SYSTEM_MODELS: InternalSpecializedModelItem[] = [
     desc: 'रीयल-टाइम स्ट्रीमिंग वॉइस ट्रांसक्रिप्शन इंजन',
     userSelectableInChat: false,
   },
+  {
+    id: 'saaras:v4',
+    name: 'Sarvam Saaras v4 STT',
+    category: 'speech-processing',
+    provider: 'Sarvam AI Speech',
+    desc: 'Sarvam AI उच्च-सटीकता भारतीय भाषा व हिंग्लिश स्पीच-टू-टेक्स्ट (STT) इंजन',
+    userSelectableInChat: false,
+  },
+  {
+    id: 'saarika:v2.5',
+    name: 'Sarvam Saarika v2.5 STT',
+    category: 'speech-processing',
+    provider: 'Sarvam AI Speech',
+    desc: 'Sarvam AI बहुभाषी भारतीय ऑडियो ट्रांसक्रिप्शन फॉलबैक इंजन',
+    userSelectableInChat: false,
+  },
   // Category 8: Embeddings & Reranking
   {
     id: 'chroma-hybrid-128d-v2',
@@ -948,3 +1004,182 @@ export const BACKGROUND_PIPELINE_MODELS = SPECIALIZED_SYSTEM_MODELS.filter(
 export const BACKGROUND_ONLY_MODEL_IDS = new Set<string>(
   SPECIALIZED_SYSTEM_MODELS.map((m) => m.id)
 );
+
+export const PROVIDER_CHAT_ENDPOINTS: Record<
+  SelectableModelItem['tier'],
+  string
+> = {
+  hybrid: 'cascade',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/models',
+  groq: 'https://api.groq.com/openai/v1/chat/completions',
+  nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
+  cloudflare: 'https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/{modelId}',
+  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  sarvam: 'https://api.sarvam.ai/v2/chat/completions',
+};
+
+export interface ModelProviderCompatibility {
+  supported: boolean;
+  normalizedId: string;
+  provider: SelectableModelItem['tier'] | null;
+  endpoint: string | null;
+  supportsVision: boolean;
+  modelOrigin?: 'sarvam-native' | 'hosted-open-weight';
+  reason?: string;
+}
+
+export function resolveModelProviderCompatibility(modelId?: string | null): ModelProviderCompatibility {
+  const raw = typeof modelId === 'string' ? modelId.trim() : '';
+  if (!raw || raw === 'auto') {
+    return {
+      supported: true,
+      normalizedId: 'auto',
+      provider: 'hybrid',
+      endpoint: PROVIDER_CHAT_ENDPOINTS.hybrid,
+      supportsVision: true,
+    };
+  }
+  if (BACKGROUND_ONLY_MODEL_IDS.has(raw)) {
+    return {
+      supported: false,
+      normalizedId: raw,
+      provider: null,
+      endpoint: null,
+      supportsVision: false,
+      reason: `Model "${raw}" is a background/specialized pipeline model and cannot be selected directly for chat.`,
+    };
+  }
+  const entry = AVAILABLE_MODELS.find((m) => m.id === raw);
+  if (!entry) {
+    return {
+      supported: false,
+      normalizedId: raw,
+      provider: null,
+      endpoint: null,
+      supportsVision: false,
+      reason: `Unsupported or unrecognized chat model "${raw}".`,
+    };
+  }
+  return {
+    supported: true,
+    normalizedId: entry.id,
+    provider: entry.tier,
+    endpoint: PROVIDER_CHAT_ENDPOINTS[entry.tier],
+    supportsVision: Boolean(entry.supportsVision || entry.capabilities.includes('vision')),
+    modelOrigin: entry.modelOrigin,
+  };
+}
+
+export interface ModelHealth {
+  provider: string;
+  modelId: string;
+  uiDisplayName?: string;
+  registered: boolean;
+  credentialsConfigured: boolean;
+  handlerAvailable: boolean;
+  gated?: boolean;
+  lastTestAt?: string;
+  lastSuccessAt?: string;
+  lastErrorCode?: string;
+  lastLatencyMs?: number;
+  status:
+    | 'NOT_TESTED'
+    | 'READY'
+    | 'PASS'
+    | 'DEGRADED'
+    | 'FAILED'
+    | 'QUOTA_EXCEEDED';
+}
+
+export function inferSpecializedProviderTier(providerLabel: string): SelectableModelItem['tier'] | 'local' {
+  const p = String(providerLabel || '').toLowerCase();
+  if (p.includes('groq')) return 'groq';
+  if (p.includes('nvidia')) return 'nvidia';
+  if (p.includes('cloudflare')) return 'cloudflare';
+  if (p.includes('openrouter')) return 'openrouter';
+  if (p.includes('sarvam')) return 'sarvam';
+  if (p.includes('gemini') || p.includes('google')) return 'gemini';
+  return 'local';
+}
+
+export function validateModelRegistry(options: {
+  configuredProviders?: Partial<Record<SelectableModelItem['tier'] | 'hybrid' | 'local', boolean>>;
+  healthLookup?: (provider: string, modelId: string) => Partial<ModelHealth> | undefined;
+} = {}): {
+  valid: boolean;
+  totalRegistered: number;
+  duplicateIds: string[];
+  entries: ModelHealth[];
+} {
+  const seen = new Set<string>();
+  const duplicateIds: string[] = [];
+  const entries: ModelHealth[] = [];
+  const configured = options.configuredProviders || {};
+
+  for (const m of AVAILABLE_MODELS) {
+    if (seen.has(m.id)) {
+      duplicateIds.push(m.id);
+      continue;
+    }
+    seen.add(m.id);
+    const compat = resolveModelProviderCompatibility(m.id);
+    const credOk =
+      m.tier === 'hybrid'
+        ? Boolean(configured.gemini || configured.groq || configured.nvidia || configured.cloudflare || configured.openrouter || configured.sarvam)
+        : Boolean(configured[m.tier]);
+    const live = options.healthLookup?.(m.tier, m.id);
+    let status: ModelHealth['status'] = live?.status || (credOk ? 'READY' : 'NOT_TESTED');
+    if (status === 'PASS' && !live?.lastSuccessAt) {
+      status = credOk ? 'READY' : 'NOT_TESTED';
+    }
+    entries.push({
+      provider: m.tier,
+      modelId: m.id,
+      uiDisplayName: m.name,
+      registered: true,
+      credentialsConfigured: credOk,
+      handlerAvailable: compat.supported,
+      gated: Boolean(m.gated),
+      lastTestAt: live?.lastTestAt,
+      lastSuccessAt: live?.lastSuccessAt,
+      lastErrorCode: live?.lastErrorCode,
+      lastLatencyMs: live?.lastLatencyMs,
+      status,
+    });
+  }
+
+  for (const sm of SPECIALIZED_SYSTEM_MODELS) {
+    const providerTier = inferSpecializedProviderTier(sm.provider);
+    if (seen.has(sm.id)) {
+      continue;
+    }
+    seen.add(sm.id);
+    const credOk = providerTier === 'local' ? true : Boolean(configured[providerTier]);
+    const live = options.healthLookup?.(providerTier, sm.id);
+    let status: ModelHealth['status'] = live?.status || (credOk ? 'READY' : 'NOT_TESTED');
+    if (status === 'PASS' && !live?.lastSuccessAt) {
+      status = credOk ? 'READY' : 'NOT_TESTED';
+    }
+    entries.push({
+      provider: providerTier,
+      modelId: sm.id,
+      uiDisplayName: sm.name,
+      registered: true,
+      credentialsConfigured: credOk,
+      handlerAvailable: true,
+      gated: false,
+      lastTestAt: live?.lastTestAt,
+      lastSuccessAt: live?.lastSuccessAt,
+      lastErrorCode: live?.lastErrorCode,
+      lastLatencyMs: live?.lastLatencyMs,
+      status,
+    });
+  }
+
+  return {
+    valid: duplicateIds.length === 0 && entries.every((e) => e.registered && e.handlerAvailable),
+    totalRegistered: entries.length,
+    duplicateIds,
+    entries,
+  };
+}

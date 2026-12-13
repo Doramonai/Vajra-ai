@@ -11,6 +11,7 @@ import {
   InChatGmailDraft,
   ThemeAccent,
 } from '../types';
+import { getFirebaseAuthHeaders } from '../lib/firebase';
 import {
   Presentation,
   FileText,
@@ -57,11 +58,15 @@ import {
   Timer,
   Search,
   Radio,
+  Package,
+  Globe,
 } from 'lucide-react';
 import { getAccessToken } from '../lib/googleDocs';
 import { sendGmailMessage } from '../lib/googleGmail';
 import { toSafeIsoHeader } from '../lib/firebase';
 import { prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
+import { buildSandpackConfigFromSnippet, ExecutionRuntimeMode } from '../utils/sandpackAdapter';
+import { SandpackRunner } from './SandpackRunner';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
@@ -128,12 +133,17 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   const [iframeKey, setIframeKey] = useState(0);
   const [deviceView, setDeviceView] = useState<'desktop' | 'mobile'>('desktop');
   const [widgetRuntimeError, setWidgetRuntimeError] = useState<string | null>(null);
+  const [fixedRawContent, setFixedRawContent] = useState<string | null>(null);
+  const [isAutoFixing, setIsAutoFixing] = useState(false);
   const inlineIframeRef = useRef<HTMLIFrameElement>(null);
   const modalIframeRef = useRef<HTMLIFrameElement>(null);
 
-  // Clear runtime error when raw code changes
+  const effectiveRawContent = fixedRawContent ?? artifact.rawContent ?? '';
+
+  // Clear runtime error & local fixes when upstream artifact raw code changes
   useEffect(() => {
     setWidgetRuntimeError(null);
+    setFixedRawContent(null);
   }, [artifact.rawContent]);
 
   // Capture runtime errors strictly from this widget's own sandboxed iframes
@@ -176,8 +186,23 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     artifact.type === 'widget' ||
     (artifact.type === 'code' && (artifact.language === 'html' || artifact.language === 'svg'));
 
+  const sandpackConfig = React.useMemo(
+    () => buildSandpackConfigFromSnippet(effectiveRawContent, artifact.language),
+    [effectiveRawContent, artifact.language]
+  );
+
+  const [runtimeMode, setRuntimeMode] = useState<ExecutionRuntimeMode>(
+    sandpackConfig.recommendedMode
+  );
+
+  useEffect(() => {
+    setRuntimeMode(sandpackConfig.recommendedMode);
+  }, [sandpackConfig.recommendedMode]);
+
   const [canvasTab, setCanvasTab] = useState<'preview' | 'code'>(
-    isWidgetType || artifact.language === 'html' || artifact.language === 'svg' ? 'preview' : 'code'
+    isWidgetType || artifact.language === 'html' || artifact.language === 'svg' || sandpackConfig.recommendedMode === 'sandpack'
+      ? 'preview'
+      : 'code'
   );
 
   // In-chat Study Quiz & YouTube inline insights state (must be declared unconditionally at top)
@@ -526,7 +551,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   };
 
   const hasUnclosedWidgetMarkup = React.useMemo(() => {
-    const raw = (artifact.rawContent || '').trim();
+    const raw = (effectiveRawContent || '').trim();
     if (!raw) return true;
     const openScripts = (raw.match(/<script\b[^>]*>/gi) || []).length;
     const closeScripts = (raw.match(/<\/script>/gi) || []).length;
@@ -537,14 +562,14 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       return true;
     }
     return false;
-  }, [artifact.rawContent]);
+  }, [effectiveRawContent]);
 
   const isWaitingForStreamCompletion = Boolean(isStreaming) && isWidgetType && hasUnclosedWidgetMarkup;
 
   // Prepare full runnable single-file HTML for widget execution & download
   const preparedWidgetHtml = React.useMemo(() => {
     if (isWaitingForStreamCompletion) return '';
-    const code = artifact.rawContent || '';
+    const code = effectiveRawContent || '';
     if (!code) return '';
     if (artifact.type === 'widget' || artifact.language === 'html' || artifact.language === 'svg') {
       return prepareRunnableHtmlDocument(code, {
@@ -554,7 +579,61 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       });
     }
     return code;
-  }, [artifact.rawContent, artifact.type, artifact.language, artifact.title, isWaitingForStreamCompletion]);
+  }, [effectiveRawContent, artifact.type, artifact.language, artifact.title, isWaitingForStreamCompletion]);
+
+  const handleDirectAutoFixError = async (errText: string) => {
+    if (isAutoFixing) return;
+    setIsAutoFixing(true);
+    try {
+      const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
+      const res = await fetch('/api/devlab/build', {
+        method: 'POST',
+        headers: { ...buildSettingsHeaders(), ...fbHeaders },
+        body: JSON.stringify({
+          prompt: `Fix this runtime error cleanly while preserving all interactive controls and design of "${artifact.title || 'Widget'}".`,
+          buildTarget: artifact.widgetCategory === 'game' ? 'game_3d' : 'widget',
+          projectName: artifact.title || 'Interactive Widget',
+          action: 'fix',
+          errorLogs: errText,
+          existingFiles: [
+            {
+              path: runtimeMode === 'sandpack' && sandpackConfig.template === 'react-ts' ? 'src/App.tsx' : 'index.html',
+              language: artifact.language || 'html',
+              content: effectiveRawContent,
+            },
+          ],
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data?.project) {
+        const fixedCode =
+          (runtimeMode === 'sandpack'
+            ? data.project.files?.find((f: any) => /\.(?:tsx|jsx|ts|js)$/i.test(f.path))?.content
+            : data.project.previewHtml) ||
+          data.project.previewHtml ||
+          data.project.files?.[0]?.content;
+        if (fixedCode && String(fixedCode).trim()) {
+          setFixedRawContent(String(fixedCode));
+          setWidgetRuntimeError(null);
+          setIframeKey((k) => k + 1);
+          return;
+        }
+      }
+      if (onRefinePrompt) {
+        onRefinePrompt(
+          `इस विजेट ("${artifact.title}") में रनटाइम एरर आया है:\n\`\`\`\n${errText}\n\`\`\`\nकृपया मौजूदा कोड की जाँच करके त्रुटि को 100% ठीक करें और पूरा सिंगल-फाइल \`\`\`widget ब्लॉक दें।`
+        );
+      }
+    } catch {
+      if (onRefinePrompt) {
+        onRefinePrompt(
+          `इस विजेट ("${artifact.title}") में रनटाइम एरर आया है:\n\`\`\`\n${errText}\n\`\`\`\nकृपया मौजूदा कोड की जाँच करके त्रुटि को 100% ठीक करें और पूरा सिंगल-फाइल \`\`\`widget ब्लॉक दें।`
+        );
+      }
+    } finally {
+      setIsAutoFixing(false);
+    }
+  };
 
   // Download Code Script or Runnable HTML Widget
   const handleDownloadCode = () => {
@@ -1712,17 +1791,28 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                             const nextAccuracy = nextAnswered > 0 ? Math.round((nextCorrect / nextAnswered) * 100) : 0;
                             const correctOptText = q.options[q.correctIndex] || '';
 
-                            // Persist missed question to ChromaDB weak topics memory
+                            // Persist missed question to ChromaDB weak topics memory (authenticated users)
                             if (!isRightOption) {
-                              fetch('/api/memory/weak-topic', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({
-                                  topic: quiz.topic || quiz.title,
-                                  question: q.question,
-                                  missedCount: 1,
-                                }),
-                              }).catch(() => {});
+                              void (async () => {
+                                try {
+                                  const fbHeaders = await getFirebaseAuthHeaders();
+                                  if (!fbHeaders['Authorization']) return;
+                                  await fetch('/api/memory/weak-topic', {
+                                    method: 'POST',
+                                    headers: {
+                                      'Content-Type': 'application/json',
+                                      ...fbHeaders,
+                                    },
+                                    body: JSON.stringify({
+                                      topic: quiz.topic || quiz.title,
+                                      question: q.question,
+                                      missedCount: 1,
+                                    }),
+                                  });
+                                } catch {
+                                  // ignore background tracking failure
+                                }
+                              })();
                             }
 
                             window.dispatchEvent(
@@ -2068,26 +2158,63 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             </button>
           </div>
 
+          {/* Sandpack vs HTML5 Mode Switcher (when npm/React detected) */}
+          {sandpackConfig.canRunInSandpack && (
+            <div className="hidden md:flex items-center bg-[#090b10] p-0.5 rounded-xl border border-[#262935]">
+              <button
+                type="button"
+                onClick={() => {
+                  setRuntimeMode('html5');
+                  setWidgetRuntimeError(null);
+                }}
+                className={`px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer ${
+                  runtimeMode === 'html5' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+                title="Fast Standalone HTML5 Sandbox"
+              >
+                <Globe className="w-3 h-3" />
+                <span>HTML5</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRuntimeMode('sandpack');
+                  setWidgetRuntimeError(null);
+                }}
+                className={`px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer ${
+                  runtimeMode === 'sandpack' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+                title={`Sandpack Live Runtime (${sandpackConfig.template})`}
+              >
+                <Package className="w-3 h-3" />
+                <span>Sandpack</span>
+              </button>
+            </div>
+          )}
+
           {/* One-Click AI Auto-Fix Button */}
-          {onRefinePrompt && (
+          {(widgetRuntimeError || onRefinePrompt) && (
             <button
               type="button"
-              onClick={() =>
-                onRefinePrompt(
-                  widgetRuntimeError
-                    ? `इस विजेट ("${artifact.title}") में रनटाइम एरर आया है:\n\`\`\`\n${widgetRuntimeError}\n\`\`\`\nकृपया मौजूदा कोड की जाँच करके त्रुटि को 100% ठीक करें और पूरा सिंगल-फाइल \`\`\`widget ब्लॉक दें।`
-                    : `इस इंटरैक्टिव विजेट ("${artifact.title}") में यदि कोई रेंडरिंग, लेआउट, WebGL/3D या बटन की समस्या हो तो उसे तुरंत ठीक करें और पूरा वर्किंग कोड सिंगल-फाइल \`\`\`widget ब्लॉक में दें।`
-                )
-              }
-              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+              disabled={isAutoFixing}
+              onClick={() => {
+                if (widgetRuntimeError) {
+                  handleDirectAutoFixError(widgetRuntimeError);
+                } else if (onRefinePrompt) {
+                  onRefinePrompt(
+                    `इस इंटरैक्टिव विजेट ("${artifact.title}") में यदि कोई रेंडरिंग, लेआउट, WebGL/3D या बटन की समस्या हो तो उसे तुरंत ठीक करें और पूरा वर्किंग कोड सिंगल-फाइल \`\`\`widget ब्लॉक में दें।`
+                  );
+                }
+              }}
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 ${
                 widgetRuntimeError
                   ? 'bg-rose-950/90 hover:bg-rose-900 border-rose-500/60 text-rose-200 animate-pulse shadow-md shadow-rose-950/50'
                   : 'bg-amber-950/70 hover:bg-amber-900/80 border-amber-500/40 text-amber-200 hover:text-white'
               }`}
               title={widgetRuntimeError ? `त्रुटि ठीक करें: ${widgetRuntimeError}` : 'AI से इस विजेट को तुरंत Auto-Fix करवाएं'}
             >
-              <Wrench className={`w-3.5 h-3.5 ${widgetRuntimeError ? 'text-rose-400' : 'text-amber-400'}`} />
-              <span>{widgetRuntimeError ? '🔧 Auto-Fix Error' : 'AI ठीक करें'}</span>
+              <Wrench className={`w-3.5 h-3.5 ${isAutoFixing ? 'animate-spin' : ''} ${widgetRuntimeError ? 'text-rose-400' : 'text-amber-400'}`} />
+              <span>{isAutoFixing ? 'ठीक हो रहा है...' : widgetRuntimeError ? '🔧 Auto-Fix Error' : 'AI ठीक करें'}</span>
             </button>
           )}
 
@@ -2139,20 +2266,15 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               <RotateCcw className="w-3 h-3" />
               <span>पुनः प्रयास</span>
             </button>
-            {onRefinePrompt && (
-              <button
-                type="button"
-                onClick={() =>
-                  onRefinePrompt(
-                    `इस विजेट ("${artifact.title}") में रनटाइम एरर आया है:\n\`\`\`\n${widgetRuntimeError}\n\`\`\`\nकृपया मौजूदा कोड का गहराई से विश्लेषण करके इस त्रुटि को पूर्णतः ठीक करें और पूरा सिंगल-फाइल \`\`\`widget ब्लॉक दें।`
-                  )
-                }
-                className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-md shadow-rose-600/40 transition-all cursor-pointer active:scale-95"
-              >
-                <Wrench className="w-3 h-3" />
-                <span>🔧 Auto-Fix Error</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={isAutoFixing}
+              onClick={() => handleDirectAutoFixError(widgetRuntimeError)}
+              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-md shadow-rose-600/40 transition-all cursor-pointer active:scale-95"
+            >
+              <Wrench className={`w-3 h-3 ${isAutoFixing ? 'animate-spin' : ''}`} />
+              <span>{isAutoFixing ? 'ठीक हो रहा है...' : '🔧 Auto-Fix Error'}</span>
+            </button>
           </div>
         </div>
       )}
@@ -2192,13 +2314,21 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-cyan-500 via-blue-500 to-violet-500 animate-pulse" />
                   </div>
                 </div>
+              ) : runtimeMode === 'sandpack' && sandpackConfig.canRunInSandpack ? (
+                <SandpackRunner
+                  config={sandpackConfig}
+                  height={isModal ? '76vh' : 460}
+                  onRuntimeError={setWidgetRuntimeError}
+                  onAutoFixError={handleDirectAutoFixError}
+                  isFixing={isAutoFixing}
+                />
               ) : (
                 <iframe
                   ref={isModal ? modalIframeRef : inlineIframeRef}
                   key={iframeKey}
-                  srcDoc={preparedWidgetHtml || artifact.rawContent}
+                  srcDoc={preparedWidgetHtml || effectiveRawContent}
                   title={artifact.title}
-                  sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                  sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"
                   className="w-full h-full border-0 bg-[#0c0e14]"
                   loading="eager"
                 />
@@ -2211,7 +2341,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               isModal ? 'h-[75vh]' : 'max-h-96'
             }`}
           >
-            {preparedWidgetHtml || artifact.rawContent}
+            {preparedWidgetHtml || effectiveRawContent}
           </div>
         )}
       </div>

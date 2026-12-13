@@ -1,14 +1,84 @@
-import { initializeApp, getApps } from 'firebase-admin/app';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-if (!getApps().length) {
-  initializeApp({
-    projectId: firebaseConfig.projectId,
-  });
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+
+const adminApp = !getApps().length
+  ? initializeApp({
+      projectId: firebaseConfig.projectId,
+    })
+  : getApp();
+
+export const adminAuth = getAuth(adminApp);
+
+const customDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+
+let defaultAdminDb: Firestore | null = null;
+try {
+  defaultAdminDb =
+    customDatabaseId && customDatabaseId !== '(default)'
+      ? getFirestore(adminApp, customDatabaseId)
+      : getFirestore(adminApp);
+} catch {
+  defaultAdminDb = null;
 }
 
-export const adminAuth = getAuth();
+let testAdminDb: any = null;
+
+export const adminDb = defaultAdminDb;
+
+export function isFirestoreRuntimeConfigured(): boolean {
+  if (testAdminDb !== null && isTestEnvironment()) {
+    return true;
+  }
+  if (String(process.env.FORCE_FIRESTORE_SETTINGS || '').trim().toLowerCase() === 'true') {
+    return true;
+  }
+  if (process.env.FIRESTORE_EMULATOR_HOST?.trim()) {
+    return true;
+  }
+  if (isTestEnvironment()) {
+    return false;
+  }
+  if (
+    process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
+    process.env.FIREBASE_SERVICE_ACCOUNT?.trim() ||
+    process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim() ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON?.trim()
+  ) {
+    return true;
+  }
+  const kService = String(process.env.K_SERVICE || '').trim();
+  if (kService && !kService.startsWith('ais-dev-')) {
+    return true;
+  }
+  return Boolean(
+    process.env.CLOUD_RUN_JOB?.trim() ||
+      process.env.FUNCTION_TARGET?.trim() ||
+      process.env.GAE_APPLICATION?.trim()
+  );
+}
+
+export function getAdminDb(): any {
+  if (testAdminDb !== null && isTestEnvironment()) {
+    return testAdminDb;
+  }
+  if (!isFirestoreRuntimeConfigured()) {
+    return null;
+  }
+  return defaultAdminDb;
+}
+
+export function setAdminDbForTests(mockDb: any): void {
+  if (!isTestEnvironment()) {
+    throw new Error('Test adminDb override is forbidden outside test execution.');
+  }
+  testAdminDb = mockDb;
+}
 
 export interface VerifiedFirebaseToken {
   uid: string;
