@@ -396,6 +396,7 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
       assert.equal(maskSecretHint('abcdef'), 'a***ef');
       assert.equal(maskSecretHint('AIzaSyD-custom-gemini-key-5544'), 'AIza••••5544');
     } finally {
+      fs.rmSync(process.env.USER_PROVIDER_SETTINGS_PATH!, { force: true });
       if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = prevNodeEnv;
       if (prevSecret === undefined) delete process.env.SETTINGS_ENCRYPTION_SECRET;

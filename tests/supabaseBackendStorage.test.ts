@@ -557,5 +557,50 @@ describe('Supabase Integration: supabaseAdmin, Provider Settings & Vector Memori
         assert.equal(delRes, false);
       }
     });
+
+    it('supports updateAsync and startup hydrateFromSupabase without clobbering newer in-memory docs', async () => {
+      const mock = createMockSupabaseClient();
+      setSupabaseAdminForTests(mock);
+
+      const clientA = new ChromaClient(path.join(tempDir, 'hydrate-seed.json'));
+      const colA = clientA.getOrCreateCollection<{ userId: string; stage?: string }>('memories');
+      await colA.upsertAsync({
+        id: 'hydrate-doc-1',
+        text: 'Initial cloud vector memory',
+        metadata: { userId: 'firebase-uid-hydrate-777', stage: 'v1' },
+      });
+
+      const updated = await colA.updateAsync('hydrate-doc-1', {
+        text: 'Updated cloud vector memory via updateAsync',
+        metadata: { userId: 'firebase-uid-hydrate-777', stage: 'v2' },
+      });
+      assert.ok(updated);
+      assert.equal(mock._vectorMemories.get('hydrate-doc-1')?.text, 'Updated cloud vector memory via updateAsync');
+
+      // Fresh client with an older local copy vs Supabase newer copy, plus a newer local doc that must not be clobbered
+      const clientB = new ChromaClient(path.join(tempDir, 'hydrate-target.json'));
+      const colB = clientB.getOrCreateCollection<{ userId: string; stage?: string }>('memories');
+      colB.upsert({
+        id: 'hydrate-doc-newer-local',
+        text: 'Brand new local doc',
+        metadata: { userId: 'firebase-uid-hydrate-777', stage: 'local-fresh' },
+      });
+      // Seed an older timestamp in Supabase for hydrate-doc-newer-local
+      mock._vectorMemories.set('hydrate-doc-newer-local', {
+        id: 'hydrate-doc-newer-local',
+        uid: 'firebase-uid-hydrate-777',
+        collection_name: 'memories',
+        text: 'Stale cloud copy',
+        embedding: generateEmbedding('Stale cloud copy'),
+        metadata: { userId: 'firebase-uid-hydrate-777', stage: 'stale-cloud' },
+        created_at: new Date(Date.now() - 60_000).toISOString(),
+        updated_at: new Date(Date.now() - 60_000).toISOString(),
+      });
+
+      const hydrated = await clientB.hydrateFromSupabase();
+      assert.ok(hydrated.loaded >= 1);
+      assert.equal(colB.get('hydrate-doc-1')?.text, 'Updated cloud vector memory via updateAsync');
+      assert.equal(colB.get('hydrate-doc-newer-local')?.text, 'Brand new local doc');
+    });
   });
 });

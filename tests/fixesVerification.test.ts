@@ -11,6 +11,7 @@ import {
   resolveOpenRouterApiKey,
   resolveGroqApiKey,
   resolveRequestScopedCredentials,
+  OPENROUTER_VISION_MODELS,
 } from '../server.ts';
 import {
   resolveNvidiaApiKey,
@@ -140,24 +141,27 @@ describe('OmniAgent Fixes Verification Suite', () => {
     }
   });
 
-  it('3. calculateCooldown applies short cooldown on RPM 429 bursts and 24h only on daily RPD exhaustion', () => {
+  it('3. calculateCooldown caps all cooldowns at 20s-45s so providers recover swiftly without 5m/24h lockouts', () => {
     const rpmBurst = calculateCooldown('429 RESOURCE_EXHAUSTED: Rate limit exceeded', 429);
-    assert.ok(rpmBurst >= 45_000 && rpmBurst <= 60_000, `Expected 45s-60s, got ${rpmBurst}`);
+    assert.ok(rpmBurst >= 20_000 && rpmBurst <= 45_000, `Expected 20s-45s, got ${rpmBurst}`);
 
-    const retryHint = calculateCooldown('RESOURCE_EXHAUSTED retryDelay: "53s"', 429);
-    assert.equal(retryHint, 53_000);
+    const retryHint = calculateCooldown('RESOURCE_EXHAUSTED retryDelay: "37s"', 429);
+    assert.equal(retryHint, 37_000);
 
     const retryClampedLow = calculateCooldown('retry in 5s', 429);
-    assert.equal(retryClampedLow, 45_000);
+    assert.equal(retryClampedLow, 20_000);
+
+    const retryClampedHigh = calculateCooldown('retryDelay: "120s"', 429);
+    assert.equal(retryClampedHigh, 45_000);
 
     const transient503 = calculateCooldown('503 Service Unavailable', 503);
-    assert.equal(transient503, 5 * 60 * 1000);
+    assert.equal(transient503, 20_000);
 
     const rpdPerDay = calculateCooldown('Quota exceeded for quota metric GenerateRequestsPerDayPerProjectPerModel', 429);
-    assert.equal(rpdPerDay, 24 * 60 * 60 * 1000);
+    assert.equal(rpdPerDay, 45_000);
 
     const limitZero = calculateCooldown('RESOURCE_EXHAUSTED: limit: 0 for RPD quota', 429);
-    assert.equal(limitZero, 24 * 60 * 60 * 1000);
+    assert.equal(limitZero, 45_000);
   });
 
   it('4. buildGeminiThinkingConfig keeps flash-lite and casual chats lightweight while honoring deep thinking mode', () => {
@@ -229,24 +233,33 @@ describe('OmniAgent Fixes Verification Suite', () => {
     }
   });
 
-  it('6. Catalog & router deprecate NVIDIA muse-glimmer-30b, gate Apertus, and retain active OpenRouter :free slugs', () => {
+  it('6. Catalog & router remove retired slugs, gate Apertus, and retain active OpenRouter :free Chat + Vision slugs', () => {
     assert.equal((NVIDIA_CHAT_MODELS as readonly string[]).includes('meta/muse-glimmer-30b'), false);
-    assert.equal((NVIDIA_VISION_MODELS as readonly string[]).includes('meta/muse-glimmer-30b'), false);
+    assert.equal((NVIDIA_CHAT_MODELS as readonly string[]).includes('mistralai/mistral-large-4-1t-a52b'), false);
+    assert.equal((NVIDIA_CHAT_MODELS as readonly string[]).includes('qwen/qwen4-35b-a3b'), true);
+    assert.equal((NVIDIA_VISION_MODELS as readonly string[]).includes('qwen/qwen4-35b-a3b'), true);
+    assert.equal(AVAILABLE_MODELS.some((m) => m.id === 'meta/muse-glimmer-30b'), false);
+    assert.equal(AVAILABLE_MODELS.some((m) => m.id === 'mistralai/mistral-large-4-1t-a52b'), false);
 
-    const museCatalogEntry = AVAILABLE_MODELS.find((m) => m.id === 'meta/muse-glimmer-30b');
-    assert.ok(museCatalogEntry, 'meta/muse-glimmer-30b alias should exist in catalog');
-    assert.equal(museCatalogEntry.tier, 'openrouter');
+    const gemmaVisionEntry = AVAILABLE_MODELS.find((m) => m.id === 'google/gemma-4-31b-it:free');
+    assert.ok(gemmaVisionEntry, 'google/gemma-4-31b-it:free should exist in catalog');
+    assert.equal(gemmaVisionEntry.tier, 'openrouter');
+    assert.equal(gemmaVisionEntry.supportsVision, true);
+    assert.equal((OPENROUTER_VISION_MODELS as readonly string[]).includes('google/gemma-4-31b-it:free'), true);
 
     const apertusEntry = AVAILABLE_MODELS.find((m) => m.id === '@cf/swiss-ai/apertus-v1.5-8b');
     assert.equal(apertusEntry, undefined);
 
     for (const slug of [
-      'scaledown/toolcall:free',
-      'meta/muse-ember-1.1:free',
+      'z-ai/glm-5.3:free',
+      'nvidia/nemotron-3.5-super-vl:free',
       'recursive/flint-v1.1:free',
+      'google/gemma-4-31b-it:free',
     ]) {
       assert.ok(AVAILABLE_MODELS.some((m) => m.id === slug), `Missing active OpenRouter slug: ${slug}`);
     }
+    assert.equal(AVAILABLE_MODELS.some((m) => m.id === 'meta/muse-ember-1.1:free'), false);
+    assert.equal(AVAILABLE_MODELS.some((m) => m.id === 'scaledown/toolcall:free'), false);
     assert.equal(AVAILABLE_MODELS.some((m) => m.id === '~recursive/flint-latest:free'), false);
   });
 

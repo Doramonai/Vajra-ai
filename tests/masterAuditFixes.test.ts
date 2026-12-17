@@ -559,8 +559,10 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
     it('fails closed when STRICT_DISTRIBUTED_RATE_LIMIT=true and Redis is unconfigured', async () => {
       const prevStrict = process.env.STRICT_DISTRIBUTED_RATE_LIMIT;
       const prevDist = process.env.DISTRIBUTED_DEPLOYMENT;
+      const prevFailClosed = process.env.FAIL_CLOSED_ON_OUTAGE;
       delete process.env.DISTRIBUTED_DEPLOYMENT;
       process.env.STRICT_DISTRIBUTED_RATE_LIMIT = 'true';
+      process.env.FAIL_CLOSED_ON_OUTAGE = 'true';
 
       const mgr = new RateLimiterManager({ redisUrl: '' });
       try {
@@ -575,6 +577,8 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
         else process.env.STRICT_DISTRIBUTED_RATE_LIMIT = prevStrict;
         if (prevDist === undefined) delete process.env.DISTRIBUTED_DEPLOYMENT;
         else process.env.DISTRIBUTED_DEPLOYMENT = prevDist;
+        if (prevFailClosed === undefined) delete process.env.FAIL_CLOSED_ON_OUTAGE;
+        else process.env.FAIL_CLOSED_ON_OUTAGE = prevFailClosed;
       }
     });
 
@@ -703,18 +707,18 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
   // PHASE 9: Cooldown Timing & Gemini Thinking Config
   // =========================================================================
   describe('Phase 9 — Cooldown & Gemini Thinking Config', () => {
-    it('applies 45–60s cooldown for RPM 429 and 24h cooldown only for daily quota exhaustion', () => {
+    it('caps RPM 429 and quota cooldowns at 20s-45s without multi-hour global lockouts', () => {
       const rpmCooldown = calculateCooldown('429 RESOURCE_EXHAUSTED retryDelay: "15s"', 429);
-      assert.ok(rpmCooldown >= 45_000 && rpmCooldown <= 60_000);
+      assert.ok(rpmCooldown >= 20_000 && rpmCooldown <= 45_000);
 
       const default429Cooldown = calculateCooldown('Too Many Requests', 429);
-      assert.ok(default429Cooldown >= 45_000 && default429Cooldown <= 60_000);
+      assert.ok(default429Cooldown >= 20_000 && default429Cooldown <= 45_000);
 
       const rpdCooldown = calculateCooldown(
         'Quota exceeded: GenerateRequestsPerDayPerProjectPerModel limit: 0',
         429
       );
-      assert.equal(rpdCooldown, 24 * 60 * 60 * 1000);
+      assert.equal(rpdCooldown, 45_000);
     });
 
     it('never uses MINIMAL thinking on non-flash-lite models like gemini-4-hydrogen, defaulting casual to LOW', () => {

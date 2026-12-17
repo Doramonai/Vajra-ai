@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { triggerBlobDownload } from '../utils/fileDownload';
+import { authenticatedFetch } from '../lib/firebase';
 
 interface AudioSegment {
   speaker: 'Host' | 'Mitra';
@@ -79,7 +80,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
     setAudioCache({});
 
     try {
-      const res = await fetch('/api/audio-notes', {
+      const res = await authenticatedFetch('/api/audio-notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -178,7 +179,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
 
     // Call /api/tts
     try {
-      const res = await fetch('/api/tts', {
+      const res = await authenticatedFetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

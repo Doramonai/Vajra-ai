@@ -5,6 +5,7 @@
  */
 
 import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
+import { authenticatedFetch } from '../lib/firebase';
 
 export const PREFERRED_VOICE_STORAGE_KEY = 'mitra_live_voice';
 export const VOICE_CHANGED_EVENT = 'mitra:voice_changed';
@@ -293,7 +294,7 @@ async function fetchGeminiTtsAudio(
       headers['x-groq-api-key'] = effectiveGroqKey;
     }
 
-    const res = await fetch('/api/tts', {
+    const res = await authenticatedFetch('/api/tts', {
       method: 'POST',
       headers,
       signal,

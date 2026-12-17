@@ -69,6 +69,7 @@ describe('Autonomous Agent Engine Suite', () => {
   after(async () => {
     setFirebaseTokenVerifierForTests(null);
     if (httpServer) {
+      httpServer.closeAllConnections?.();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });

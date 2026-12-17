@@ -218,6 +218,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           urlStr.startsWith('/transcribe?') ||
           urlStr === '/tts' ||
           urlStr.startsWith('/tts?') ||
+          urlStr === '/tts/stream' ||
+          urlStr.startsWith('/tts/stream?') ||
           urlStr.startsWith('/export/') ||
           (origin.length > 0 &&
             (urlStr.startsWith(`${origin}/api/`) ||
@@ -225,6 +227,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               urlStr.startsWith(`${origin}/chat?`) ||
               urlStr === `${origin}/transcribe` ||
               urlStr === `${origin}/tts` ||
+              urlStr === `${origin}/tts/stream` ||
               urlStr.startsWith(`${origin}/export/`)));
 
         if (isBackendApi) {

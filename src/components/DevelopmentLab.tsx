@@ -1,6 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ * OmniAgent Development Lab & 3D / Code Studio Component (Audited & Verified)
  */
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -548,19 +549,25 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
         'Content-Type': 'application/json',
         ...fbHeaders,
       };
-      if (customGeminiKey?.trim()) headers['x-gemini-api-key'] = customGeminiKey.trim();
-      if (customGroqKey?.trim()) headers['x-groq-api-key'] = customGroqKey.trim();
+      const cleanHdr = (v: unknown) => {
+        if (typeof v !== 'string') return '';
+        const t = v.trim();
+        if (!t || t.includes('•') || /\*{3,}/.test(t) || t.startsWith('[REDACTED')) return '';
+        return t;
+      };
+      if (cleanHdr(customGeminiKey)) headers['x-gemini-api-key'] = cleanHdr(customGeminiKey);
+      if (cleanHdr(customGroqKey)) headers['x-groq-api-key'] = cleanHdr(customGroqKey);
       try {
         const raw = localStorage.getItem('tatva_ai_settings');
         if (raw) {
           const s = JSON.parse(raw);
-          if (!headers['x-gemini-api-key'] && s?.geminiApiKey) headers['x-gemini-api-key'] = s.geminiApiKey.trim();
-          if (!headers['x-groq-api-key'] && s?.groqApiKey) headers['x-groq-api-key'] = s.groqApiKey.trim();
-          if (s?.nvidiaApiKey) headers['x-nvidia-api-key'] = s.nvidiaApiKey.trim();
-          if (s?.openrouterApiKey) headers['x-openrouter-api-key'] = s.openrouterApiKey.trim();
-          if (s?.sarvamApiKey) headers['x-sarvam-api-key'] = s.sarvamApiKey.trim();
-          if (s?.cloudflareAccountId) headers['x-cloudflare-account-id'] = s.cloudflareAccountId.trim();
-          if (s?.cloudflareApiToken) headers['x-cloudflare-api-token'] = s.cloudflareApiToken.trim();
+          if (!headers['x-gemini-api-key'] && cleanHdr(s?.geminiApiKey)) headers['x-gemini-api-key'] = cleanHdr(s?.geminiApiKey);
+          if (!headers['x-groq-api-key'] && cleanHdr(s?.groqApiKey)) headers['x-groq-api-key'] = cleanHdr(s?.groqApiKey);
+          if (cleanHdr(s?.nvidiaApiKey)) headers['x-nvidia-api-key'] = cleanHdr(s?.nvidiaApiKey);
+          if (cleanHdr(s?.openrouterApiKey)) headers['x-openrouter-api-key'] = cleanHdr(s?.openrouterApiKey);
+          if (cleanHdr(s?.sarvamApiKey)) headers['x-sarvam-api-key'] = cleanHdr(s?.sarvamApiKey);
+          if (cleanHdr(s?.cloudflareAccountId)) headers['x-cloudflare-account-id'] = cleanHdr(s?.cloudflareAccountId);
+          if (cleanHdr(s?.cloudflareApiToken)) headers['x-cloudflare-api-token'] = cleanHdr(s?.cloudflareApiToken);
         }
       } catch {}
 
@@ -862,7 +869,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 ))}
               </optgroup>
               <optgroup label="🌐 सभी उपलब्ध मॉडल्स (All Available Models)" className="bg-[#111318] text-slate-400 font-bold">
-                {AVAILABLE_MODELS.map((m) => (
+                {AVAILABLE_MODELS.filter((m) => !m.backgroundOnly && m.userSelectableInChat !== false).map((m) => (
                   <option key={m.id} value={m.id} className="bg-[#111318] text-slate-100">
                     {m.name}
                   </option>

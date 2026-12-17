@@ -27,6 +27,12 @@ import {
   assertSafePublicUrl,
   safeFetchPublicUrl,
 } from './securityShield.ts';
+import {
+  issueToolConfirmationToken,
+  requiresUserConfirmation,
+  validateChatToolArgs,
+  verifyToolConfirmationToken,
+} from './toolSecurity.ts';
 
 export { isPrivateOrDisallowedIp, isSafePublicHttpUrl };
 
@@ -2574,6 +2580,10 @@ export async function executeLiveMarketAndCommodityTool(params: {
 
 let ddgCaptchaCooldownUntil = 0;
 
+export function resetDuckDuckGoCaptchaCooldownForTests(): void {
+  ddgCaptchaCooldownUntil = 0;
+}
+
 /**
  * Fetch real-time live web search & breaking news results:
  * DEFAULT BACKGROUND STACK (Tavily DISABLED by default):
@@ -2591,6 +2601,7 @@ export async function executeDuckDuckGoSearchTool(params: {
   WebSearchResult & {
     freeNewsFeedsActive?: boolean;
     freeRssFallbackActive?: boolean;
+    ddgCaptchaBlocked?: boolean;
     tavilyEnabled?: boolean;
     tavilyExecuted?: boolean;
     isNewsQuery?: boolean;
@@ -2610,6 +2621,7 @@ export async function executeDuckDuckGoSearchTool(params: {
       source: 'duckduckgo',
       error: 'Query is required',
       freeNewsFeedsActive: true,
+      ddgCaptchaBlocked: false,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted: false,
     };
@@ -2967,6 +2979,7 @@ export async function executeDuckDuckGoSearchTool(params: {
       source: sourceLabel,
       freeNewsFeedsActive: true,
       freeRssFallbackActive: ddgCaptchaBlocked,
+      ddgCaptchaBlocked,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted,
       isNewsQuery,
@@ -2981,6 +2994,7 @@ export async function executeDuckDuckGoSearchTool(params: {
       source: 'duckduckgo',
       error: err?.message || 'Web search failed',
       freeNewsFeedsActive: true,
+      ddgCaptchaBlocked: false,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted: false,
       isNewsQuery,
@@ -4198,7 +4212,13 @@ export async function executeSearchYoutubeTool(params: {
 export async function executeChatToolCall(
   toolName: string,
   rawArgs: Record<string, any> | string = {},
-  options: { allowTavily?: boolean; conversationId?: string; userId?: string } = {}
+  options: {
+    allowTavily?: boolean;
+    conversationId?: string;
+    userId?: string;
+    requireConfirmation?: boolean;
+    confirmationToken?: string;
+  } = {}
 ): Promise<Record<string, any>> {
   let args: Record<string, any> = {};
   if (typeof rawArgs === 'string') {
@@ -4233,6 +4253,54 @@ export async function executeChatToolCall(
     }
   } else if (rawArgs && typeof rawArgs === 'object') {
     args = rawArgs;
+  }
+
+  const validation = validateChatToolArgs(toolName, args);
+  if (!validation.valid) {
+    return {
+      status: 'error',
+      riskTier: validation.riskTier,
+      error: validation.error || `Invalid parameters for tool "${toolName}"`,
+    };
+  }
+  args = validation.args;
+
+  if ((options.requireConfirmation || options.confirmationToken !== undefined) && requiresUserConfirmation(validation.riskTier)) {
+    const actorUid = String(options.userId || '').trim() || 'anonymous';
+    if (!options.confirmationToken) {
+      let challengeToken: string | undefined;
+      try {
+        challengeToken = issueToolConfirmationToken({
+          uid: actorUid,
+          toolName,
+          args,
+        });
+      } catch {
+        challengeToken = undefined;
+      }
+      return {
+        status: 'confirmation_required',
+        requiresConfirmation: true,
+        riskTier: validation.riskTier,
+        toolName,
+        confirmationToken: challengeToken,
+        message: `Explicit user confirmation is required before executing ${validation.riskTier} action "${toolName}".`,
+      };
+    }
+    const tokenCheck = verifyToolConfirmationToken(options.confirmationToken, {
+      uid: actorUid,
+      toolName,
+      args,
+    });
+    if (!tokenCheck.valid) {
+      return {
+        status: 'error',
+        requiresConfirmation: true,
+        riskTier: validation.riskTier,
+        toolName,
+        error: tokenCheck.reason || 'Tool confirmation rejected.',
+      };
+    }
   }
 
   try {
@@ -4394,7 +4462,7 @@ export async function executeChatToolCall(
         if (uid && convId) {
           try {
             const { getSessionFiles } = await import('../db/store.ts');
-            const realFiles = getSessionFiles(convId, uid);
+            const realFiles = await getSessionFiles(convId, uid);
             sessionUploadedFiles = realFiles.map((f) => ({
               name: f.fileName,
               size: `${Math.max(1, Math.round((f.fullText?.length || 0) / 1024))} KB`,
@@ -4445,7 +4513,7 @@ export async function executeChatToolCall(
         const convId = options.conversationId || 'default-session';
         const uid = options.userId || 'anonymous';
         const { getSessionFiles, querySessionArtifactChunks } = await import('../db/store.ts');
-        const files = getSessionFiles(convId, uid);
+        const files = await getSessionFiles(convId, uid);
         const chunks = await querySessionArtifactChunks(uid, convId, q || 'document summary', 5);
         return {
           status: 'success',

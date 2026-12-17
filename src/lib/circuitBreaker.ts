@@ -15,6 +15,10 @@ export interface CircuitBreakerOptions {
   failureThreshold?: number;
   failureWindowMs?: number;
   cooldownMs?: number;
+  maxCooldownMs?: number;
+  exponentialBackoff?: boolean;
+  jitterRatio?: number;
+  authCooldownMs?: number;
   timeoutMs?: number;
   halfOpenMaxProbes?: number;
 }
@@ -27,6 +31,7 @@ export interface ProviderCircuitSnapshot {
   openedUntil: number | null;
   remainingCooldownMs: number;
   totalTrippedCount: number;
+  consecutiveTrips: number;
   lastError: string | null;
   halfOpenProbesInFlight?: number;
   halfOpenMaxProbes?: number;
@@ -45,12 +50,16 @@ interface InternalCircuitEntry {
   openedUntil: number;
   halfOpenProbesInFlight: number;
   totalTrippedCount: number;
+  consecutiveTrips: number;
   lastError: string | null;
   opossumBreaker: CircuitBreaker<[() => Promise<any>], any> | null;
 }
 
 export function isCircuitTripWorthyFailure(statusCode?: number, error?: unknown): boolean {
   if (typeof statusCode === 'number') {
+    if (statusCode === 401 || statusCode === 403) {
+      return true;
+    }
     if (statusCode === 429 || statusCode >= 500 || statusCode === 408) {
       return true;
     }
@@ -71,6 +80,10 @@ export function isCircuitTripWorthyFailure(statusCode?: number, error?: unknown)
     msg.includes('econn') ||
     msg.includes('enotfound') ||
     msg.includes('network') ||
+    msg.includes('401') ||
+    msg.includes('403') ||
+    msg.includes('unauthorized') ||
+    msg.includes('invalid api key') ||
     msg.includes('500') ||
     msg.includes('502') ||
     msg.includes('503') ||
@@ -88,16 +101,50 @@ export class ProviderCircuitBreaker {
   private readonly failureThreshold: number;
   private readonly failureWindowMs: number;
   private readonly cooldownMs: number;
+  private readonly maxCooldownMs: number;
+  private readonly exponentialBackoff: boolean;
+  private readonly jitterRatio: number;
+  private readonly authCooldownMs: number;
   private readonly timeoutMs: number;
   private readonly halfOpenMaxProbes: number;
   private readonly circuits = new Map<string, InternalCircuitEntry>();
 
   constructor(options: CircuitBreakerOptions = {}) {
-    this.failureThreshold = Math.max(1, options.failureThreshold ?? 3);
+    this.failureThreshold = Math.max(1, options.failureThreshold ?? 12);
     this.failureWindowMs = Math.max(1000, options.failureWindowMs ?? 30_000);
-    this.cooldownMs = Math.max(100, options.cooldownMs ?? 55_000);
+    this.cooldownMs = Math.max(100, options.cooldownMs ?? 15_000);
+    this.exponentialBackoff = Boolean(options.exponentialBackoff);
+    this.maxCooldownMs = Math.max(this.cooldownMs, options.maxCooldownMs ?? 300_000);
+    this.jitterRatio = Math.max(0, Math.min(0.5, options.jitterRatio ?? 0));
+    this.authCooldownMs = Math.max(this.cooldownMs, options.authCooldownMs ?? 120_000);
     this.timeoutMs = Math.max(100, options.timeoutMs ?? 60_000);
-    this.halfOpenMaxProbes = Math.max(1, options.halfOpenMaxProbes ?? 1);
+    this.halfOpenMaxProbes = Math.max(1, options.halfOpenMaxProbes ?? 3);
+  }
+
+  public static modelKey(provider: string, modelId?: string): string {
+    const p = String(provider || 'unknown').toLowerCase().trim() || 'unknown';
+    const m = String(modelId || '').toLowerCase().trim();
+    return m ? `${p}::${m}` : p;
+  }
+
+  private computeCooldownMs(
+    consecutiveTrips: number,
+    options?: { retryAfterMs?: number; isAuthError?: boolean }
+  ): number {
+    if (options?.isAuthError) {
+      return Math.min(this.maxCooldownMs, Math.max(this.authCooldownMs, options?.retryAfterMs ?? 0));
+    }
+    if (typeof options?.retryAfterMs === 'number' && Number.isFinite(options.retryAfterMs) && options.retryAfterMs > 0) {
+      return Math.min(this.maxCooldownMs, Math.max(this.cooldownMs, Math.round(options.retryAfterMs)));
+    }
+    const exponent = this.exponentialBackoff ? Math.max(0, consecutiveTrips - 1) : 0;
+    const rawBase = Math.min(this.maxCooldownMs, this.cooldownMs * Math.pow(2, exponent));
+    if (this.jitterRatio <= 0) {
+      return Math.round(rawBase);
+    }
+    const delta = rawBase * this.jitterRatio;
+    const jittered = rawBase + (Math.random() * 2 - 1) * delta;
+    return Math.max(this.cooldownMs, Math.min(this.maxCooldownMs, Math.round(jittered)));
   }
 
   private createOpossumBreaker(providerKey: string): CircuitBreaker<[() => Promise<any>], any> {
@@ -106,11 +153,9 @@ export class ProviderCircuitBreaker {
       {
         name: `ai-tier:${providerKey}`,
         timeout: this.timeoutMs,
-        // Keep opossum internal auto-trip above manual threshold; ProviderCircuitBreaker
-        // is the single source of truth for state transitions & HALF_OPEN probe slots.
         errorThresholdPercentage: 100,
         volumeThreshold: Math.max(this.failureThreshold, 1_000_000),
-        resetTimeout: Math.max(this.cooldownMs, 60_000),
+        resetTimeout: Math.max(this.cooldownMs, 15_000),
         rollingCountTimeout: this.failureWindowMs,
         rollingCountBuckets: 5,
         errorFilter: (err: any) => {
@@ -131,6 +176,7 @@ export class ProviderCircuitBreaker {
         openedUntil: 0,
         halfOpenProbesInFlight: 0,
         totalTrippedCount: 0,
+        consecutiveTrips: 0,
         lastError: null,
         opossumBreaker: null,
       };
@@ -159,7 +205,6 @@ export class ProviderCircuitBreaker {
 
     const startedInHalfOpen = entry.state === 'HALF_OPEN';
 
-    // Ensure opossum never rejects an authorized HALF_OPEN probe with a stale EOPENBREAKER
     if (breaker.opened) {
       breaker.close();
     }
@@ -213,9 +258,6 @@ export class ProviderCircuitBreaker {
     return false;
   }
 
-  /**
-   * Pure read-only check — never consumes a HALF_OPEN probe slot.
-   */
   public isOpen(provider: string, now: number = Date.now()): boolean {
     const entry = this.getOrCreate(provider, false);
     const current = this.getState(provider, now);
@@ -234,6 +276,7 @@ export class ProviderCircuitBreaker {
     entry.failureTimestamps = [];
     entry.openedUntil = 0;
     entry.halfOpenProbesInFlight = 0;
+    entry.consecutiveTrips = 0;
     entry.lastError = null;
     if (entry.opossumBreaker && (entry.opossumBreaker.opened || entry.opossumBreaker.halfOpen)) {
       entry.opossumBreaker.close();
@@ -244,7 +287,8 @@ export class ProviderCircuitBreaker {
     provider: string,
     statusCodeOrError?: number | unknown,
     maybeError?: unknown,
-    now: number = Date.now()
+    now: number = Date.now(),
+    extra?: { retryAfterMs?: number; immediateTrip?: boolean }
   ): CircuitState {
     const statusCode = typeof statusCodeOrError === 'number' ? statusCodeOrError : undefined;
     const errObj = typeof statusCodeOrError === 'number' ? maybeError : statusCodeOrError;
@@ -258,14 +302,20 @@ export class ProviderCircuitBreaker {
       return entry.state;
     }
 
+    const isAuthError = statusCode === 401 || statusCode === 403;
     const errMessage = String(
       (errObj as any)?.message || errObj || (statusCode ? `HTTP ${statusCode}` : 'Provider failure')
     ).slice(0, 200);
     entry.lastError = errMessage;
 
-    if (currentState === 'HALF_OPEN') {
+    if (currentState === 'HALF_OPEN' || extra?.immediateTrip || isAuthError) {
       entry.state = 'OPEN';
-      entry.openedUntil = now + this.cooldownMs;
+      entry.consecutiveTrips += 1;
+      const waitMs = this.computeCooldownMs(entry.consecutiveTrips, {
+        retryAfterMs: extra?.retryAfterMs,
+        isAuthError,
+      });
+      entry.openedUntil = now + waitMs;
       entry.halfOpenProbesInFlight = 0;
       entry.failureTimestamps = [now];
       entry.totalTrippedCount += 1;
@@ -281,7 +331,11 @@ export class ProviderCircuitBreaker {
 
     if (entry.failureTimestamps.length >= this.failureThreshold) {
       entry.state = 'OPEN';
-      entry.openedUntil = now + this.cooldownMs;
+      entry.consecutiveTrips += 1;
+      const waitMs = this.computeCooldownMs(entry.consecutiveTrips, {
+        retryAfterMs: extra?.retryAfterMs,
+      });
+      entry.openedUntil = now + waitMs;
       entry.halfOpenProbesInFlight = 0;
       entry.totalTrippedCount += 1;
       if (entry.opossumBreaker && !entry.opossumBreaker.opened) {
@@ -307,6 +361,7 @@ export class ProviderCircuitBreaker {
       openedUntil: state === 'OPEN' ? entry.openedUntil : null,
       remainingCooldownMs: state === 'OPEN' ? Math.max(0, entry.openedUntil - now) : 0,
       totalTrippedCount: entry.totalTrippedCount,
+      consecutiveTrips: entry.consecutiveTrips,
       lastError: entry.lastError,
       halfOpenProbesInFlight: entry.halfOpenProbesInFlight,
       halfOpenMaxProbes: this.halfOpenMaxProbes,
@@ -352,10 +407,15 @@ export class ProviderCircuitBreaker {
 }
 
 export const providerCircuitBreaker = new ProviderCircuitBreaker({
-  failureThreshold: 3,
+  failureThreshold: 12,
   failureWindowMs: 30_000,
-  cooldownMs: 55_000,
+  cooldownMs: 15_000,
+  maxCooldownMs: 300_000,
+  exponentialBackoff: true,
+  jitterRatio: 0.2,
+  authCooldownMs: 120_000,
   timeoutMs: 60_000,
+  halfOpenMaxProbes: 3,
 });
 
 /**

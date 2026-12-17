@@ -248,11 +248,19 @@ export const setInMemoryAccessToken = (token: string | null, user?: User | null)
   }
 };
 
+let lastObservedFirebaseUid: string | null = auth.currentUser?.uid || null;
+
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
   return onAuthStateChanged(auth, async (user: User | null) => {
+    const nextUid = user?.uid || null;
+    if (lastObservedFirebaseUid && nextUid !== lastObservedFirebaseUid) {
+      clearWorkspaceSession(user);
+    }
+    lastObservedFirebaseUid = nextUid;
+
     const validToken = getAccessTokenSync();
     if (user) {
       if (validToken) {
@@ -262,10 +270,13 @@ export const initAuth = (
         if (onAuthFailure) onAuthFailure();
         notifyAuthSubscribers(null, user);
       }
-    } else if (validToken) {
-      // Preserve valid 50-minute sessionStorage Workspace token during auth hydration / guest mode
+    } else if (validToken && !cachedSession?.uid) {
+      // Preserve UID-unbound guest Workspace token during hydration
       notifyAuthSubscribers(validToken, null);
     } else if (!isSigningIn) {
+      if (validToken && cachedSession?.uid) {
+        clearWorkspaceSession(null);
+      }
       if (onAuthFailure) onAuthFailure();
       notifyAuthSubscribers(null, null);
     }
@@ -377,7 +388,7 @@ export async function getGoogleDocContent(token: string, documentId: string): Pr
   bodyText: string;
   documentId: string;
 }> {
-  const url = `https://docs.googleapis.com/v1/documents/${documentId}`;
+  const url = `https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}`;
   const res = await fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -488,7 +499,7 @@ export async function createGoogleDoc(
  * Caller MUST present a confirmation modal before invoking this.
  */
 export async function deleteGoogleDoc(token: string, documentId: string): Promise<void> {
-  const url = `https://www.googleapis.com/drive/v3/files/${documentId}`;
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(documentId)}`;
   const res = await fetch(url, {
     method: 'DELETE',
     headers: {

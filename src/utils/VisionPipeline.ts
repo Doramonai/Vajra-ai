@@ -11,6 +11,8 @@
  * for both Real-Time Screen Sharing and Real-Time Camera Vision.
  */
 
+import { authenticatedFetch } from '../lib/firebase';
+
 export type VisionSourceType = 'none' | 'camera' | 'screen';
 
 export type VisionErrorCode =
@@ -578,7 +580,7 @@ export class VisionFrameTransport {
     const controller = new AbortController();
     this.inFlightAnalysisAbort = controller;
 
-    const doFetch = params.fetchImpl ?? fetch;
+    const doFetch = params.fetchImpl ?? authenticatedFetch;
     const maxRetries = Math.min(2, Math.max(0, params.maxRetries ?? 1));
     let attempt = 0;
     let lastErr: Error | null = null;

@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit --skipLibCheck",
+    "lint": "eslint .",
     "test": "tsx --test tests/*.test.ts",
     "test:e2e": "tsx tests/browser/e2e.playwright.ts",
     "test:e2e:install": "playwright install chromium"

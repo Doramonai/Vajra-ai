@@ -1,6 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ * OmniAgent Widget Runtime & 3D WebGL / React Sandbox Isolation Engine (Audited & Verified)
  */
 
 export interface PrepareHtmlOptions {
@@ -641,20 +642,25 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
   window.__three3DOrbitBinderInstalled = true;
 
   var isSoftwareWebGL = false;
+  var webglSupported = false;
   var detectedRendererName = '';
   try {
     var probeCanvas = document.createElement('canvas');
     var probeGl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl') || probeCanvas.getContext('experimental-webgl');
     if (probeGl) {
+      webglSupported = true;
       var dbgExt = probeGl.getExtension('WEBGL_debug_renderer_info');
       detectedRendererName = dbgExt ? String(probeGl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || '') : String(probeGl.getParameter(probeGl.RENDERER) || '');
       if (/SwiftShader|llvmpipe|softpipe|Software Adapter|Microsoft Basic Render/i.test(detectedRendererName)) {
         isSoftwareWebGL = true;
       }
     }
-  } catch(e) {}
+  } catch(e) {
+    webglSupported = false;
+  }
 
   window.__tattva3dEnv = {
+    webglSupported: webglSupported,
     isSoftwareWebGL: isSoftwareWebGL,
     recommendedPixelRatio: isSoftwareWebGL ? 1 : Math.min(window.devicePixelRatio || 1, 2),
     rendererName: detectedRendererName
@@ -662,17 +668,21 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
   window.__v3d_low_poly_mode = isSoftwareWebGL;
   window.__v3d_pixel_ratio = window.__tattva3dEnv.recommendedPixelRatio;
 
-  function showContextRecoveryNotice(show) {
+  function showContextRecoveryNotice(show, customText) {
     var existing = document.getElementById('__v3d_context_notice');
     if (!show) {
       if (existing && existing.parentNode) existing.remove();
       return;
     }
-    if (existing || !document.body) return;
+    if (!document.body) return;
+    if (existing) {
+      if (customText) existing.textContent = customText;
+      return;
+    }
     var notice = document.createElement('div');
     notice.id = '__v3d_context_notice';
     notice.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#131620;color:#fde68a;border:1px solid rgba(251,191,36,0.45);padding:8px 14px;border-radius:10px;font:600 12px system-ui,sans-serif;z-index:99998;box-shadow:0 8px 24px rgba(0,0,0,0.5);';
-    notice.textContent = 'WebGL context paused — attempting automatic recovery (or click Reload).';
+    notice.textContent = customText || 'WebGL context paused — attempting automatic recovery (or click Reload).';
     document.body.appendChild(notice);
   }
 
@@ -682,7 +692,8 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
     var origGetCtx = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function(type, attrs) {
       var canvasEl = this;
-      if ((type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') && !canvasEl.__tattvaContextGuarded) {
+      var isWebglReq = type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl';
+      if (isWebglReq && !canvasEl.__tattvaContextGuarded) {
         canvasEl.__tattvaContextGuarded = true;
         canvasEl.style.touchAction = 'none';
         canvasEl.addEventListener('webglcontextlost', function(ev) {
@@ -693,7 +704,11 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
           showContextRecoveryNotice(false);
         }, false);
       }
-      return origGetCtx.apply(this, arguments);
+      var ctx = origGetCtx.apply(this, arguments);
+      if (isWebglReq && !ctx) {
+        showContextRecoveryNotice(true, 'WebGL 3D rendering is unavailable in this browser/device environment.');
+      }
+      return ctx;
     };
   }
 

@@ -21,13 +21,18 @@ export function isValidCloudflareAccountId(accountId: string): boolean {
 function cleanCloudflareCredPart(val?: unknown): string {
   if (typeof val !== 'string') return '';
   const trimmed = val.trim();
-  if (!trimmed) return '';
+  if (!trimmed || trimmed.includes('•') || /\*{3,}/.test(trimmed)) return '';
   const lower = trimmed.toLowerCase();
   if (
     lower === 'undefined' ||
     lower === 'null' ||
     lower === 'none' ||
-    trimmed.startsWith('[REDACTED')
+    trimmed.startsWith('[REDACTED') ||
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.includes('your_') ||
+    lower.endsWith('_here') ||
+    /^<[^>]+>$/.test(trimmed)
   ) {
     return '';
   }
@@ -578,15 +583,16 @@ export function extractCloudflareTextFromJson(data: any): string {
     const cleaned = stripThinkTags(result.response);
     if (cleaned) return cleaned;
   }
-  const msg = result?.choices?.[0]?.message;
-  const choiceContent = msg?.content;
+  const msg = result?.choices?.[0]?.message ?? result?.choices?.[0]?.delta;
+  const choiceContent = msg?.content ?? (typeof result?.choices?.[0]?.text === 'string' ? result.choices[0].text : undefined);
   let visible = '';
   if (typeof choiceContent === 'string') {
     visible = stripThinkTags(choiceContent);
   } else if (Array.isArray(choiceContent)) {
     visible = stripThinkTags(
       choiceContent
-        .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
+        .filter((part: any) => !part?.type || !['thinking', 'reasoning'].includes(String(part.type).toLowerCase()))
+        .map((part: any) => (typeof part === 'string' ? part : part?.text || part?.output_text || part?.content || ''))
         .join('')
     );
   }
@@ -681,6 +687,7 @@ export async function callCloudflareChatModel(
       headers: {
         Authorization: `Bearer ${creds.apiToken}`,
         'Content-Type': 'application/json',
+        Accept: 'application/json',
       },
       body: JSON.stringify(
         imageData
@@ -694,6 +701,52 @@ export async function callCloudflareChatModel(
   const url = buildCloudflareOpenAiChatUrl(creds.accountId);
   const maxTokens = options.maxTokens ?? 4096;
   const stream = Boolean(options.stream);
+  const acceptHeader = stream ? 'text/event-stream, application/json' : 'application/json';
+
+  const fetchWithPhaseTimeout = async (targetUrl: string, bodyObj: Record<string, any>, reqTimeoutMs: number): Promise<Response> => {
+    if (!stream) {
+      return fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+          Accept: acceptHeader,
+        },
+        body: JSON.stringify(bodyObj),
+        signal: buildCombinedSignal(reqTimeoutMs, options.signal),
+      });
+    }
+    // For SSE streaming, enforce reqTimeoutMs only until HTTP response headers arrive;
+    // chunk reading enforces its own per-chunk 45s idle timer so long generations never die to wall-clock kills.
+    const connectCtrl = new AbortController();
+    const connectTimer = setTimeout(
+      () => connectCtrl.abort(new Error(`Cloudflare stream connect timeout (${reqTimeoutMs}ms)`)),
+      reqTimeoutMs
+    );
+    const onExtAbort = () => connectCtrl.abort(options.signal?.reason || new Error('Aborted'));
+    if (options.signal) {
+      if (options.signal.aborted) {
+        connectCtrl.abort(options.signal.reason);
+      } else {
+        options.signal.addEventListener('abort', onExtAbort, { once: true });
+      }
+    }
+    try {
+      return await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+          Accept: acceptHeader,
+        },
+        body: JSON.stringify(bodyObj),
+        signal: connectCtrl.signal,
+      });
+    } finally {
+      clearTimeout(connectTimer);
+      options.signal?.removeEventListener('abort', onExtAbort);
+    }
+  };
 
   const fullPayload: Record<string, any> = {
     model: modelId,
@@ -719,15 +772,7 @@ export async function callCloudflareChatModel(
     Object.assign(fullPayload, safeExtra);
   }
 
-  let res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${creds.apiToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(fullPayload),
-    signal: buildCombinedSignal(timeoutMs, options.signal),
-  });
+  let res = await fetchWithPhaseTimeout(url, fullPayload, timeoutMs);
 
   // Auto-accept Cloudflare Model Agreement once on HTTP 403/400 (e.g., Llama 3.2 11B Vision / code 5016)
   if ((res.status === 403 || res.status === 400) && !options.signal?.aborted) {
@@ -758,20 +803,13 @@ export async function callCloudflareChatModel(
         signal: buildCombinedSignal(10000, options.signal),
       }).catch(() => {});
       if (!options.signal?.aborted) {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${creds.apiToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(fullPayload),
-          signal: buildCombinedSignal(timeoutMs, options.signal),
-        });
+        res = await fetchWithPhaseTimeout(url, fullPayload, timeoutMs);
       }
     }
   }
 
   // Auto-retry same model once on HTTP 400/422 with stripped clean payload (no tools / temperature / extra fields)
+  // UNLESS the upstream error specifically complains about max_tokens / context length (let caller step down maxTokens cleanly).
   const hadExtraFields = Boolean(
     fullPayload.tools ||
     fullPayload.tool_choice ||
@@ -781,21 +819,21 @@ export async function callCloudflareChatModel(
     fullPayload.temperature !== undefined
   );
   if ((res.status === 400 || res.status === 422) && hadExtraFields && !options.signal?.aborted) {
-    await res.text().catch(() => '');
-    res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${creds.apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: modelId,
-        messages,
-        max_tokens: maxTokens,
-        stream,
-      }),
-      signal: buildCombinedSignal(timeoutMs, options.signal),
-    });
+    const peekErr = await res.clone().text().catch(() => '');
+    const isTokenLimitError = /max_tokens|max.?completion|token.?limit|exceeds?\s+(?:model|context)?\s*limit/i.test(peekErr);
+    if (!isTokenLimitError) {
+      await res.text().catch(() => '');
+      res = await fetchWithPhaseTimeout(
+        url,
+        {
+          model: modelId,
+          messages,
+          max_tokens: maxTokens,
+          stream,
+        },
+        timeoutMs
+      );
+    }
   }
 
   return res;

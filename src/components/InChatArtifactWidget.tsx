@@ -11,7 +11,7 @@ import {
   InChatGmailDraft,
   ThemeAccent,
 } from '../types';
-import { getFirebaseAuthHeaders } from '../lib/firebase';
+import { authenticatedFetch, getFirebaseAuthHeaders } from '../lib/firebase';
 import {
   Presentation,
   FileText,
@@ -459,7 +459,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   const handlePrintPdf = async () => {
     const safeFilenameBase = artifact.title.replace(/[^a-z0-9\u0900-\u097F_-]/gi, '_').toLowerCase() || 'tattva_document';
     try {
-      const res = await fetch('/api/export/pdf', {
+      const res = await authenticatedFetch('/api/export/pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1108,7 +1108,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       setYtLoading(action);
       try {
         if (action === 'transcript') {
-          const res = await fetch('/api/youtube/transcript', {
+          const res = await authenticatedFetch('/api/youtube/transcript', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url_or_id: watchUrl || safeVideoId }),
@@ -1128,7 +1128,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           });
           setYtActivePanel('transcript');
         } else if (action === 'summary') {
-          const res = await fetch('/api/youtube/analyze', {
+          const res = await authenticatedFetch('/api/youtube/analyze', {
             method: 'POST',
             headers: buildSettingsHeaders(),
             body: JSON.stringify({ url_or_id: watchUrl || safeVideoId, mode: 'summary' }),
@@ -1151,7 +1151,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           setYtSummary(data.summary);
           setYtActivePanel('summary');
         } else {
-          const res = await fetch('/api/youtube/analyze', {
+          const res = await authenticatedFetch('/api/youtube/analyze', {
             method: 'POST',
             headers: buildSettingsHeaders(),
             body: JSON.stringify({

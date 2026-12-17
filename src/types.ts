@@ -235,6 +235,19 @@ export interface CrossVerifyConsensus {
   latencyMs?: number;
 }
 
+export interface ChatAttachmentItem {
+  id?: string;
+  data: string;
+  fileUri?: string;
+  mimeType: string;
+  name: string;
+  size?: number;
+  previewUrl?: string;
+  status?: 'uploading' | 'ready' | 'error';
+  progress?: number;
+  errorMessage?: string;
+}
+
 export interface MobileChatMessage {
   id: string;
   role: 'user' | 'model';
@@ -242,6 +255,13 @@ export interface MobileChatMessage {
   timestamp: string;
   imageUri?: string;
   documentName?: string;
+  attachments?: Array<{
+    name: string;
+    mimeType: string;
+    previewUrl?: string;
+    fileUri?: string;
+    size?: number;
+  }>;
   generatedImageUrl?: string;
   sources?: Array<{ title: string; url: string }>;
   modelName?: string;

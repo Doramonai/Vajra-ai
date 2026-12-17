@@ -2102,40 +2102,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 प्रोवाइडर फ़िल्टर (Provider Filter)
               </span>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                {modelTierFilter === 'all'
-                  ? `${AVAILABLE_MODELS.length} models`
-                  : `${AVAILABLE_MODELS.filter((m) => m.tier === modelTierFilter).length} models`}
+                {(() => {
+                  const selectable = AVAILABLE_MODELS.filter((m) => !m.backgroundOnly && m.userSelectableInChat !== false);
+                  return modelTierFilter === 'all'
+                    ? `${selectable.length} models`
+                    : `${selectable.filter((m) => m.tier === modelTierFilter).length} models`;
+                })()}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: 'All', count: AVAILABLE_MODELS.length },
-                  { id: 'hybrid', label: 'Auto', count: AVAILABLE_MODELS.filter((m) => m.tier === 'hybrid').length },
-                  { id: 'groq', label: 'Groq', count: AVAILABLE_MODELS.filter((m) => m.tier === 'groq').length },
-                  { id: 'nvidia', label: 'NVIDIA', count: AVAILABLE_MODELS.filter((m) => m.tier === 'nvidia').length },
-                  { id: 'gemini', label: 'Gemini', count: AVAILABLE_MODELS.filter((m) => m.tier === 'gemini').length },
-                  { id: 'cloudflare', label: 'Cloudflare', count: AVAILABLE_MODELS.filter((m) => m.tier === 'cloudflare').length },
-                  { id: 'openrouter', label: 'OpenRouter', count: AVAILABLE_MODELS.filter((m) => m.tier === 'openrouter').length },
-                  { id: 'sarvam', label: 'Sarvam AI', count: AVAILABLE_MODELS.filter((m) => m.tier === 'sarvam').length },
-                ] as const
-              ).map((tab) => {
-                const isActiveTab = modelTierFilter === tab.id;
+              {(() => {
+                const selectable = AVAILABLE_MODELS.filter((m) => !m.backgroundOnly && m.userSelectableInChat !== false);
                 return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setModelTierFilter(tab.id)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                      isActiveTab
-                        ? 'bg-slate-100 text-slate-950 border-slate-100 font-semibold'
-                        : 'bg-[#08090C] border-[#262935] text-slate-300 hover:border-slate-500 hover:text-white'
-                    }`}
-                  >
-                    {tab.label} ({tab.count})
-                  </button>
-                );
-              })}
+                  [
+                    { id: 'all', label: 'All', count: selectable.length },
+                    { id: 'hybrid', label: 'Auto', count: selectable.filter((m) => m.tier === 'hybrid').length },
+                    { id: 'groq', label: 'Groq', count: selectable.filter((m) => m.tier === 'groq').length },
+                    { id: 'nvidia', label: 'NVIDIA', count: selectable.filter((m) => m.tier === 'nvidia').length },
+                    { id: 'gemini', label: 'Gemini', count: selectable.filter((m) => m.tier === 'gemini').length },
+                    { id: 'cloudflare', label: 'Cloudflare', count: selectable.filter((m) => m.tier === 'cloudflare').length },
+                    { id: 'openrouter', label: 'OpenRouter', count: selectable.filter((m) => m.tier === 'openrouter').length },
+                    { id: 'sarvam', label: 'Sarvam AI', count: selectable.filter((m) => m.tier === 'sarvam').length },
+                  ] as const
+                ).map((tab) => {
+                  const isActiveTab = modelTierFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setModelTierFilter(tab.id)}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                        isActiveTab
+                          ? 'bg-slate-100 text-slate-950 border-slate-100 font-semibold'
+                          : 'bg-[#08090C] border-[#262935] text-slate-300 hover:border-slate-500 hover:text-white'
+                      }`}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  );
+                });
+              })()}
             </div>
           </div>
 
@@ -2149,7 +2155,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ] as const
             ).map((group) => {
               const items = AVAILABLE_MODELS.filter(
-                (m) => m.category === group.key && (modelTierFilter === 'all' || m.tier === modelTierFilter)
+                (m) => !m.backgroundOnly && m.userSelectableInChat !== false && m.category === group.key && (modelTierFilter === 'all' || m.tier === modelTierFilter)
               );
               if (items.length === 0) return null;
               return (

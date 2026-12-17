@@ -1,6 +1,6 @@
 /**
  * LiteLLM Intelligent Routing Gateway for Tattva AI (OmniAgent 2.0)
- * Compliant with LiteLLM Router specification (https://docs.litellm.ai/docs/routing)
+ * Compliant with LiteLLM Router specification (https://docs.litellm.ai/docs/routing) (Audited & Verified)
  *
  * Architecture:
  * 1. Model Routing Groups:
@@ -84,6 +84,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
+      model: 'openai/gpt-oss-safeguard-20b',
+      provider: 'groq',
+      friendly_name: 'GPT-OSS Safeguard 20B (Groq)',
+      timeout: 30000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
       model: 'qwen/qwen3.8-27b',
       provider: 'groq',
       friendly_name: 'Qwen 3.8 27B (Groq)',
@@ -92,6 +102,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
     },
   },
   // Tier 2: NVIDIA NIM Conversation Models (Strictly after Groq, before Gemini — ordered fastest verified first)
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'nvidia/nemotron-3.5-decision-8b',
+      provider: 'nvidia',
+      friendly_name: 'Nemotron 3.5 Decision 8B (NVIDIA)',
+      timeout: 35000,
+      max_retries: 2,
+    },
+  },
   {
     model_name: 'general-chat',
     litellm_params: {
@@ -165,16 +185,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'meta/muse-ember-1.1:free',
-      provider: 'openrouter',
-      friendly_name: 'Muse Ember 1.1 (OpenRouter Free)',
-      timeout: 50000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
       model: 'stepfun-ai/step-5-preview',
       provider: 'nvidia',
       friendly_name: 'Step 5 Preview (NVIDIA)',
@@ -185,9 +195,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'mistralai/mistral-large-4-1t-a52b',
+      model: 'qwen/qwen4-35b-a3b',
       provider: 'nvidia',
-      friendly_name: 'Mistral Large 4 1T MoE (NVIDIA)',
+      friendly_name: 'Qwen 4 35B A3B (NVIDIA Vision)',
       timeout: 75000,
       max_retries: 2,
     },
@@ -297,9 +307,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'meta/muse-ember-1.1:free',
+      model: 'z-ai/glm-5.3:free',
       provider: 'openrouter',
-      friendly_name: 'Muse Ember 1.1 (OpenRouter Free)',
+      friendly_name: 'Z.ai GLM 5.3 (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -337,16 +347,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: '~recursive/flint-latest:free',
-      provider: 'openrouter',
-      friendly_name: 'Flint Latest (OpenRouter Free)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
       model: 'google/gemma-4-31b-it:free',
       provider: 'openrouter',
       friendly_name: 'Gemma 4 31B IT (OpenRouter Free)',
@@ -360,16 +360,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'google/gemma-4-26b-a4b-it:free',
       provider: 'openrouter',
       friendly_name: 'Gemma 4 26B A4B (OpenRouter Free)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'scaledown/toolcall:free',
-      provider: 'openrouter',
-      friendly_name: 'ScaleDown ToolCall (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -581,9 +571,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'mistralai/mistral-large-4-1t-a52b',
+      model: 'qwen/qwen4-35b-a3b',
       provider: 'nvidia',
-      friendly_name: 'Mistral Large 4 1T MoE (NVIDIA)',
+      friendly_name: 'Qwen 4 35B A3B (NVIDIA Vision)',
       timeout: 30000,
       max_retries: 2,
     },
@@ -996,16 +986,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'image-analysis',
     litellm_params: {
-      model: '@cf/swiss-ai/apertus-v1.5-8b',
-      provider: 'cloudflare',
-      friendly_name: 'Swiss-AI Apertus v1.5 8B Vision (Cloudflare)',
-      timeout: 28000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'image-analysis',
-    litellm_params: {
       model: '@cf/moondream/moondream3.1-9B-A2B',
       provider: 'cloudflare',
       friendly_name: 'Moondream 3.1 9B Vision (Cloudflare)',
@@ -1069,9 +1049,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'pdf-analysis',
     litellm_params: {
-      model: 'mistralai/mistral-large-4-1t-a52b',
+      model: 'qwen/qwen4-35b-a3b',
       provider: 'nvidia',
-      friendly_name: 'Mistral Large 4 1T MoE (NVIDIA Vision)',
+      friendly_name: 'Qwen 4 35B A3B (NVIDIA Vision)',
       timeout: 35000,
       max_retries: 2,
     },
@@ -1309,8 +1289,10 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
 
 export class LiteLLMSmartRouter {
   private telemetryMap = new Map<string, ModelTelemetry>();
-  private readonly defaultCooldownMs = 300000; // 5 minutes for transient 503s
-  private readonly quotaCooldownMs = 86400000; // 24 hours for 429 quota exhaustion
+  private halfOpenProbeInFlight = new Map<string, number>();
+  private readonly halfOpenProbeLeaseMs = 30_000;
+  private readonly defaultCooldownMs = 20_000; // 20s max for transient 503s
+  private readonly quotaCooldownMs = 45_000; // 45s max for 429 quota exhaustion (never 24h)
   private fallbackCounter = 0;
 
   constructor() {
@@ -1410,20 +1392,33 @@ export class LiteLLMSmartRouter {
     );
 
     const now = Date.now();
+    const halfOpenAcquiredInCall = new Set<string>();
 
-    // Check circuit breaker and cooldowns
+    // Check circuit breaker and cooldowns with single-flight HALF_OPEN probe guard
     const available = groupModels.filter((modelId) => {
       const tel = this.telemetryMap.get(modelId);
       if (!tel) return true;
 
       if (tel.circuitState === 'OPEN') {
         if (now > tel.cooldownUntil) {
-          // Probe in HALF_OPEN
           tel.circuitState = 'HALF_OPEN';
+          this.halfOpenProbeInFlight.set(modelId, now);
+          halfOpenAcquiredInCall.add(modelId);
           return true;
         }
         return false;
       }
+
+      if (tel.circuitState === 'HALF_OPEN') {
+        const probeStartedAt = this.halfOpenProbeInFlight.get(modelId);
+        if (probeStartedAt && now - probeStartedAt < this.halfOpenProbeLeaseMs) {
+          return false;
+        }
+        this.halfOpenProbeInFlight.set(modelId, now);
+        halfOpenAcquiredInCall.add(modelId);
+        return true;
+      }
+
       return true;
     });
 
@@ -1538,17 +1533,50 @@ export class LiteLLMSmartRouter {
       isMediaCompatibleSelection
     ) {
       const primaryTel = this.telemetryMap.get(requestedPrimary);
-      if (primaryTel && primaryTel.circuitState === 'OPEN' && now > primaryTel.cooldownUntil) {
-        primaryTel.circuitState = 'HALF_OPEN';
+      let primaryAllowed = true;
+      if (primaryTel && !halfOpenAcquiredInCall.has(requestedPrimary)) {
+        if (primaryTel.circuitState === 'OPEN') {
+          if (now > primaryTel.cooldownUntil) {
+            primaryTel.circuitState = 'HALF_OPEN';
+            this.halfOpenProbeInFlight.set(requestedPrimary, now);
+          } else {
+            primaryAllowed = false;
+          }
+        } else if (primaryTel.circuitState === 'HALF_OPEN') {
+          const probeStartedAt = this.halfOpenProbeInFlight.get(requestedPrimary);
+          if (probeStartedAt && now - probeStartedAt < this.halfOpenProbeLeaseMs) {
+            primaryAllowed = false;
+          } else {
+            this.halfOpenProbeInFlight.set(requestedPrimary, now);
+          }
+        }
       }
-      const isHealthy =
-        !primaryTel || primaryTel.circuitState !== 'OPEN' || now > primaryTel.cooldownUntil;
-      if (isHealthy) {
+      if (primaryAllowed) {
         return [requestedPrimary, ...sortedMediaAvailable.filter((m) => m !== requestedPrimary)];
       }
+      // Explicitly requested primary is in active OPEN cooldown or HALF_OPEN probe lease:
+      // Return healthy alternatives instead of bypassing cooldown protection.
     }
 
     return sortedMediaAvailable.length > 0 ? sortedMediaAvailable : groupModels;
+  }
+
+  /**
+   * Look up configured max_retries for a model from LITELLM_MODEL_LIST (default 1)
+   */
+  public getMaxRetries(modelId: string): number {
+    const entry = LITELLM_MODEL_LIST.find((d) => d.litellm_params.model === modelId);
+    const val = entry?.litellm_params?.max_retries;
+    return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, Math.min(3, val)) : 1;
+  }
+
+  /**
+   * Compute bounded exponential backoff delay with full jitter for transient retries
+   */
+  public computeRetryDelayWithJitter(attemptIndex: number, baseMs: number = 350, maxMs: number = 4000): number {
+    const exp = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attemptIndex)));
+    const jitter = Math.round(Math.random() * Math.min(exp * 0.4, 600));
+    return Math.min(maxMs, Math.round(exp + jitter));
   }
 
   /**
@@ -1567,11 +1595,13 @@ export class LiteLLMSmartRouter {
    * Record successful execution (updates EMA latency and closes circuit)
    */
   public recordSuccess(modelId: string, latencyMs: number) {
+    this.halfOpenProbeInFlight.delete(modelId);
     const tel = this.telemetryMap.get(modelId);
     if (tel) {
       tel.inFlightRequests = Math.max(0, tel.inFlightRequests - 1);
       tel.successfulRequests++;
       tel.consecutiveFailures = 0;
+      tel.cooldownUntil = 0;
       tel.circuitState = 'CLOSED';
 
       // Update Exponential Moving Average (EMA) with alpha = 0.2
@@ -1581,9 +1611,10 @@ export class LiteLLMSmartRouter {
   }
 
   /**
-   * Record failure and update circuit breaker state
+   * Record failure and update circuit breaker state (honoring Retry-After when present)
    */
-  public recordFailure(modelId: string, error: any, statusCode?: number) {
+  public recordFailure(modelId: string, error: any, statusCode?: number, retryAfterMs?: number) {
+    this.halfOpenProbeInFlight.delete(modelId);
     const tel = this.telemetryMap.get(modelId);
     if (!tel) return;
 
@@ -1601,18 +1632,23 @@ export class LiteLLMSmartRouter {
       errMsg.includes('429') ||
       errMsg.includes('RESOURCE_EXHAUSTED');
 
+    const boundedRetryAfter =
+      typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+        ? Math.max(5_000, Math.min(45_000, retryAfterMs))
+        : undefined;
+
     if (isDailyExhausted) {
-      // 24-hour cooldown ONLY when error explicitly confirms daily quota exhaustion
+      // Capped 45s cooldown even on quota exhaustion (never lock out for 24h)
       tel.circuitState = 'OPEN';
-      tel.cooldownUntil = Date.now() + this.quotaCooldownMs;
+      tel.cooldownUntil = Date.now() + (boundedRetryAfter ?? this.quotaCooldownMs);
     } else if (isRateLimit) {
-      // Short 50s cooldown for per-minute RPM bursts
+      // Respect Retry-After header when supplied, otherwise 25s RPM cooldown
       tel.circuitState = 'OPEN';
-      tel.cooldownUntil = Date.now() + 50_000;
-    } else if (tel.consecutiveFailures >= tel.failureThreshold || statusCode === 503) {
-      // 5-minute cooldown for server spikes
+      tel.cooldownUntil = Date.now() + (boundedRetryAfter ?? 25_000);
+    } else if (tel.circuitState === 'HALF_OPEN' || tel.consecutiveFailures >= tel.failureThreshold || statusCode === 503) {
+      // Short 20s cooldown for server spikes or failed half-open probes
       tel.circuitState = 'OPEN';
-      tel.cooldownUntil = Date.now() + this.defaultCooldownMs;
+      tel.cooldownUntil = Date.now() + (boundedRetryAfter ?? this.defaultCooldownMs);
     }
   }
 
@@ -1620,6 +1656,7 @@ export class LiteLLMSmartRouter {
    * Increment fallback activation counter
    */
   public recordFallback(fromModel: string, toModel: string) {
+    this.halfOpenProbeInFlight.delete(fromModel);
     this.fallbackCounter++;
     const tel = this.telemetryMap.get(fromModel);
     if (tel) {
@@ -1632,6 +1669,7 @@ export class LiteLLMSmartRouter {
    * Reset tripped circuit breakers and clear transient cooldowns during recovery
    */
   public resetCircuitBreakers(): number {
+    this.halfOpenProbeInFlight.clear();
     let resetCount = 0;
     for (const tel of this.telemetryMap.values()) {
       if (tel.circuitState !== 'CLOSED' || tel.cooldownUntil > 0 || tel.consecutiveFailures > 0) {

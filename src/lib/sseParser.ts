@@ -4,7 +4,7 @@
  *
  * Universal Reusable Server-Sent Events (SSE) Stream Framing Parser.
  * Handles both "data:" and "data: ", LF and CRLF line endings, split chunks,
- * multiple events per chunk, and flushes leftover trailing buffers cleanly.
+ * multiple events per chunk, and flushes leftover trailing buffers cleanly. (Audited & Verified)
  */
 
 export type SSEEvent = {

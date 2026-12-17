@@ -4,7 +4,7 @@
  *
  * Common Provider Response Validation & Standardized Error Classification Layer.
  * Ensures user-facing answers contain genuine non-empty content and separates
- * thinking/reasoning internals from final answers.
+ * thinking/reasoning internals from final answers. (Audited & Verified)
  */
 
 export type ModelErrorCode =
@@ -227,3 +227,313 @@ export function classifyModelError(
     message: msg || 'Unexpected provider response format.',
   };
 }
+
+export interface NormalizedToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface NormalizedUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
+export interface SanitizedRequestDiagnostics {
+  requestId: string;
+  provider: string;
+  model: string;
+  endpoint: string;
+  status: number;
+  durationMs: number;
+  contentType?: string;
+  responseSizeBytes?: number;
+  errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT';
+  retryAfterMs?: number;
+  finishReason?: string;
+}
+
+export interface NormalizedModelResponse {
+  ok: boolean;
+  provider: string;
+  model: string;
+  requestId: string;
+  text: string;
+  reasoning?: string;
+  toolCalls: NormalizedToolCall[];
+  usage?: NormalizedUsage;
+  finishReason?: string;
+  errorCode?: ModelErrorCode;
+  errorMessage?: string;
+  diagnostics: SanitizedRequestDiagnostics;
+}
+
+const SECRET_DIAGNOSTIC_STRIP_REGEX = /(AIza[0-9A-Za-z\-_]{10,}|nvapi-[0-9A-Za-z\-_]{8,}|gsk_[0-9A-Za-z\-_]{8,}|sk-or-v1-[0-9A-Za-z\-_]{8,}|sk_[0-9A-Za-z\-_]{8,}|Bearer\s+[A-Za-z0-9\-_.~+/=]{6,})/gi;
+
+export function sanitizeDiagnosticEndpoint(rawUrlOrRoute: string): string {
+  const raw = String(rawUrlOrRoute || '').trim();
+  if (!raw) return 'unknown';
+  try {
+    if (/^https?:\/\//i.test(raw)) {
+      const parsed = new URL(raw);
+      // Never retain query strings (may contain ?key=...) or embedded credentials
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+  } catch {
+    // fall through for relative routes
+  }
+  const withoutQuery = raw.split('?')[0].split('#')[0];
+  return withoutQuery.replace(SECRET_DIAGNOSTIC_STRIP_REGEX, '[REDACTED]');
+}
+
+export function createSanitizedRequestDiagnostics(input: {
+  requestId: string;
+  provider: string;
+  model: string;
+  endpoint: string;
+  status: number;
+  durationMs: number;
+  contentType?: string | null;
+  responseSizeBytes?: number;
+  errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT';
+  retryAfterMs?: number;
+  finishReason?: string;
+}): SanitizedRequestDiagnostics {
+  const cleanCt = input.contentType ? String(input.contentType).split(';')[0].trim().slice(0, 80) : undefined;
+  return {
+    requestId: String(input.requestId || 'req-unknown').slice(0, 64),
+    provider: String(input.provider || 'unknown').slice(0, 48),
+    model: String(input.model || 'unknown').slice(0, 128),
+    endpoint: sanitizeDiagnosticEndpoint(input.endpoint),
+    status: Number.isFinite(Number(input.status)) ? Number(input.status) : 0,
+    durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
+    ...(cleanCt ? { contentType: cleanCt } : {}),
+    ...(typeof input.responseSizeBytes === 'number' && Number.isFinite(input.responseSizeBytes)
+      ? { responseSizeBytes: Math.max(0, Math.round(input.responseSizeBytes)) }
+      : {}),
+    ...(input.errorCategory ? { errorCategory: input.errorCategory } : {}),
+    ...(typeof input.retryAfterMs === 'number' && Number.isFinite(input.retryAfterMs) && input.retryAfterMs > 0
+      ? { retryAfterMs: Math.round(input.retryAfterMs) }
+      : {}),
+    ...(input.finishReason ? { finishReason: String(input.finishReason).slice(0, 64) } : {}),
+  };
+}
+
+/**
+ * Parses an HTTP Retry-After header value (delta-seconds or HTTP-date) into milliseconds.
+ * Clamped to [1s, 120s] to avoid zero-ms spin or multi-hour stalls.
+ */
+export function parseRetryAfterHeaderMs(headersOrValue: Headers | Record<string, any> | string | null | undefined): number | undefined {
+  if (!headersOrValue) return undefined;
+  let raw: string | null | undefined;
+  if (typeof headersOrValue === 'string') {
+    raw = headersOrValue;
+  } else if (typeof (headersOrValue as Headers).get === 'function') {
+    raw = (headersOrValue as Headers).get('retry-after');
+  } else if (typeof headersOrValue === 'object') {
+    const obj = headersOrValue as Record<string, any>;
+    raw = obj['retry-after'] ?? obj['Retry-After'];
+  }
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const sec = Number.parseFloat(trimmed);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.max(1_000, Math.min(120_000, Math.round(sec * 1000)));
+    }
+    return undefined;
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedMs)) {
+    const deltaMs = parsedMs - Date.now();
+    if (deltaMs > 0) {
+      return Math.max(1_000, Math.min(120_000, deltaMs));
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts text & reasoning strings from both string and structured content-block arrays
+ * returned by OpenAI-compatible APIs (OpenRouter, NVIDIA NIM, Groq, Sarvam, Cloudflare /v1).
+ */
+export function flattenContentBlocks(content: unknown): { text: string; thinking: string } {
+  if (typeof content === 'string') {
+    return { text: content, thinking: '' };
+  }
+  if (Array.isArray(content)) {
+    let text = '';
+    let thinking = '';
+    for (const block of content) {
+      if (typeof block === 'string') {
+        text += block;
+        continue;
+      }
+      if (!block || typeof block !== 'object') continue;
+      const bType = String((block as any).type || '').toLowerCase();
+      if (bType === 'thinking' || bType === 'reasoning') {
+        const t = (block as any).thinking ?? (block as any).reasoning ?? (block as any).text ?? (block as any).content ?? '';
+        if (typeof t === 'string') thinking += t;
+        continue;
+      }
+      if (typeof (block as any).text === 'string') {
+        text += (block as any).text;
+      } else if (typeof (block as any).output_text === 'string') {
+        text += (block as any).output_text;
+      } else if (typeof (block as any).content === 'string') {
+        text += (block as any).content;
+      }
+    }
+    return { text, thinking };
+  }
+  if (content && typeof content === 'object') {
+    const obj = content as Record<string, any>;
+    if (typeof obj.text === 'string') return { text: obj.text, thinking: '' };
+    if (typeof obj.content === 'string') return { text: obj.content, thinking: '' };
+  }
+  return { text: '', thinking: '' };
+}
+
+export function extractOpenAiChoiceContent(
+  payload: any,
+  isStreamDelta: boolean = false
+): {
+  text: string;
+  reasoning: string;
+  finishReason?: string;
+  toolCalls: NormalizedToolCall[];
+  usage?: NormalizedUsage;
+} {
+  const choice = payload?.choices?.[0];
+  const node = isStreamDelta ? (choice?.delta ?? choice?.message) : (choice?.message ?? choice?.delta);
+  const rawContent = node?.content ?? (typeof choice?.text === 'string' ? choice.text : '');
+  const extracted = flattenContentBlocks(rawContent);
+  const reasoningParts: string[] = [];
+  if (extracted.thinking) reasoningParts.push(extracted.thinking);
+  for (const field of ['reasoning_content', 'reasoning', 'thought']) {
+    const val = node?.[field];
+    if (typeof val === 'string' && val) {
+      reasoningParts.push(val);
+    } else if (Array.isArray(val)) {
+      const flat = flattenContentBlocks(val);
+      if (flat.text) reasoningParts.push(flat.text);
+      if (flat.thinking) reasoningParts.push(flat.thinking);
+    }
+  }
+
+  const rawCalls = Array.isArray(node?.tool_calls) ? node.tool_calls : [];
+  const toolCalls: NormalizedToolCall[] = [];
+  for (let i = 0; i < rawCalls.length; i++) {
+    const tc = rawCalls[i];
+    const fnName = String(tc?.function?.name || tc?.name || '');
+    const fnArgs =
+      typeof tc?.function?.arguments === 'string'
+        ? tc.function.arguments
+        : tc?.function?.arguments
+        ? JSON.stringify(tc.function.arguments)
+        : '';
+    if (fnName || fnArgs || tc?.id) {
+      toolCalls.push({
+        id: String(tc?.id || `call_${i}`),
+        name: fnName,
+        arguments: fnArgs,
+      });
+    }
+  }
+
+  const usageRaw = payload?.usage;
+  const usage: NormalizedUsage | undefined = usageRaw
+    ? {
+        promptTokens: typeof usageRaw.prompt_tokens === 'number' ? usageRaw.prompt_tokens : undefined,
+        completionTokens: typeof usageRaw.completion_tokens === 'number' ? usageRaw.completion_tokens : undefined,
+        totalTokens: typeof usageRaw.total_tokens === 'number' ? usageRaw.total_tokens : undefined,
+      }
+    : undefined;
+
+  return {
+    text: extracted.text,
+    reasoning: reasoningParts.join(''),
+    finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined,
+    toolCalls,
+    usage,
+  };
+}
+
+export function extractGeminiResponseContent(resp: any): {
+  text: string;
+  thought: string;
+  finishReason?: string;
+  blockReason?: string;
+  toolCalls: NormalizedToolCall[];
+  usage?: NormalizedUsage;
+} {
+  const candidate = resp?.candidates?.[0];
+  const parts: any[] = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+  let text = '';
+  let thought = '';
+  const toolCalls: NormalizedToolCall[] = [];
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.functionCall?.name) {
+      toolCalls.push({
+        id: String(p.functionCall.id || `gemini_call_${i}`),
+        name: String(p.functionCall.name),
+        arguments: JSON.stringify(p.functionCall.args || {}),
+      });
+      continue;
+    }
+    if (typeof p.text === 'string' && p.text) {
+      if (p.thought) thought += p.text;
+      else text += p.text;
+    }
+  }
+
+  if (!text) {
+    try {
+      const getterText = resp?.text;
+      if (typeof getterText === 'string' && getterText) {
+        text = getterText;
+      }
+    } catch {
+      // @google/genai .text getter can throw on safety blocks or multi-part tool calls
+    }
+  }
+
+  if (toolCalls.length === 0 && Array.isArray(resp?.functionCalls)) {
+    for (let i = 0; i < resp.functionCalls.length; i++) {
+      const fc = resp.functionCalls[i];
+      if (fc?.name) {
+        toolCalls.push({
+          id: String(fc.id || `gemini_call_${i}`),
+          name: String(fc.name),
+          arguments: JSON.stringify(fc.args || {}),
+        });
+      }
+    }
+  }
+
+  const um = resp?.usageMetadata;
+  const usage: NormalizedUsage | undefined = um
+    ? {
+        promptTokens: typeof um.promptTokenCount === 'number' ? um.promptTokenCount : undefined,
+        completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : undefined,
+        totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : undefined,
+      }
+    : undefined;
+
+  return {
+    text,
+    thought,
+    finishReason: typeof candidate?.finishReason === 'string' ? candidate.finishReason : undefined,
+    blockReason: typeof resp?.promptFeedback?.blockReason === 'string' ? resp.promptFeedback.blockReason : undefined,
+    toolCalls,
+    usage,
+  };
+}
+

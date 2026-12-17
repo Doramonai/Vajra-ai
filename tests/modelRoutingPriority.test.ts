@@ -245,6 +245,7 @@ describe('OmniAgent Model Routing Priority, Compatibility & Selector Status Regr
       else process.env[k] = savedEnv[k];
     }
     if (httpServer) {
+      httpServer.closeAllConnections?.();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });

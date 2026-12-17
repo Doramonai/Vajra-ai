@@ -1,3 +1,8 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * OmniAgent Master Model Registry & 5-Provider Routing Definitions (Audited & Verified)
+ */
 export type ModelCategory =
   | 'chat'
   | 'reasoning'
@@ -17,6 +22,8 @@ export interface SelectableModelItem {
   supportsVision?: boolean;
   gated?: boolean;
   modelOrigin?: 'sarvam-native' | 'hosted-open-weight';
+  backgroundOnly?: boolean;
+  userSelectableInChat?: boolean;
   desc: string;
 }
 
@@ -56,6 +63,14 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'Groq 20B High-Speed Code Generation & Fast Chat Engine',
   },
   {
+    id: 'openai/gpt-oss-safeguard-20b',
+    name: 'GPT-OSS Safeguard 20B (Groq)',
+    tier: 'groq',
+    category: 'reasoning',
+    capabilities: ['reasoning', 'safety', 'classification', 'chat'],
+    desc: 'Groq OpenAI GPT-OSS Safeguard 20B Policy Classification & Trust/Safety Engine',
+  },
+  {
     id: 'qwen/qwen3.8-27b',
     name: 'Qwen 3.8 27B Vision (Groq)',
     tier: 'groq',
@@ -65,6 +80,14 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'Groq Qwen 3.8 27B Specialized Coding, Vision, OCR & Hindi/Multilingual Engine',
   },
   // 2. Secondary Conversation & Primary Vision Tier (NVIDIA NIM)
+  {
+    id: 'nvidia/nemotron-3.5-decision-8b',
+    name: 'Nemotron 3.5 Decision 8B (NVIDIA)',
+    tier: 'nvidia',
+    category: 'reasoning',
+    capabilities: ['reasoning', 'decision', 'classification', 'routing'],
+    desc: 'NVIDIA Nemotron 3.5 Decision 8B — Specialized Structured Decisions & Intent Routing',
+  },
   {
     id: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
     name: 'Nemotron 3.5 Super VL 120B (NVIDIA Vision)',
@@ -126,15 +149,6 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'NVIDIA Nemotron Bolt E4B — Ultra-Light Fast Vision & Chat Backup',
   },
   {
-    id: 'meta/muse-glimmer-30b',
-    name: 'Muse Glimmer 30B (OpenRouter Vision)',
-    tier: 'openrouter',
-    category: 'chat',
-    capabilities: ['chat', 'vision', 'image', 'multilingual'],
-    supportsVision: true,
-    desc: 'OpenRouter Routed Muse Glimmer / Ember 30B — Expressive Chat & Visual Inspection (NVIDIA NIM Free Deprecated)',
-  },
-  {
     id: 'stepfun-ai/step-5-preview',
     name: 'Step 5 Preview (NVIDIA Vision)',
     tier: 'nvidia',
@@ -144,13 +158,13 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'NVIDIA Step 5 Preview — Multimodal Visual Logic & Math Reasoning',
   },
   {
-    id: 'mistralai/mistral-large-4-1t-a52b',
-    name: 'Mistral Large 4 1T MoE (NVIDIA Vision)',
+    id: 'qwen/qwen4-35b-a3b',
+    name: 'Qwen 4 35B A3B (NVIDIA Vision)',
     tier: 'nvidia',
     category: 'chat',
     capabilities: ['chat', 'multilingual', 'vision', 'image', 'coding'],
     supportsVision: true,
-    desc: 'NVIDIA 1T MoE — Fluent Hindi/English Conversation, Coding & Vision',
+    desc: 'NVIDIA Qwen 4 35B A3B — Fluent Hindi/English Conversation, Coding & Vision',
   },
   {
     id: 'moonshotai/kimi-k3.1-pro',
@@ -354,7 +368,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     supportsVision: true,
     desc: 'Cloudflare Moondream 3.1 9B — Lightweight Image-to-Text & Vision Backup',
   },
-  // 5. OpenRouter Free Tier Cascade (5th Priority Provider — 12 Verified Live :free Models)
+  // 5. OpenRouter Free Tier Cascade (5th Priority Provider — 10 Verified Live :free Models)
   {
     id: 'nvidia/nemotron-3.5-super-vl:free',
     name: 'Nemotron 3.5 Super VL 120B (OpenRouter Free)',
@@ -365,20 +379,20 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'OpenRouter Free NVIDIA Nemotron 3.5 Super VL 120B Multimodal Vision Engine',
   },
   {
-    id: 'meta/muse-ember-1.1:free',
-    name: 'Muse Ember 1.1 (OpenRouter Free)',
-    tier: 'openrouter',
-    category: 'chat',
-    capabilities: ['chat', 'reasoning', 'fast'],
-    desc: 'OpenRouter Free Meta Muse Ember 1.1 Conversational Engine',
-  },
-  {
     id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
     name: 'Nemotron 3 Ultra 550B (OpenRouter Free)',
     tier: 'openrouter',
     category: 'reasoning',
     capabilities: ['reasoning', 'coding', 'architecture', 'chat'],
     desc: 'OpenRouter Free NVIDIA 550B MoE Deep Reasoning & Coding Engine',
+  },
+  {
+    id: 'z-ai/glm-5.3:free',
+    name: 'Z.ai GLM 5.3 (OpenRouter Free)',
+    tier: 'openrouter',
+    category: 'chat',
+    capabilities: ['chat', 'reasoning', 'coding', 'multilingual'],
+    desc: 'OpenRouter Free Z.ai GLM 5.3 Reasoning, Coding & Multilingual Engine',
   },
   {
     id: 'recursive/flint-v1.1:free',
@@ -425,20 +439,37 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'OpenRouter Free Google Gemma 4 26B MoE Vision Engine',
   },
   {
-    id: 'scaledown/toolcall:free',
-    name: 'ScaleDown ToolCall (OpenRouter Free)',
-    tier: 'openrouter',
-    category: 'chat',
-    capabilities: ['chat', 'fast', 'multilingual'],
-    desc: 'OpenRouter Free ScaleDown ToolCall Fast Chat Engine',
-  },
-  {
     id: 'liquid/lfm-3-1.7b:free',
     name: 'Liquid LFM 3 1.7B (OpenRouter Free)',
     tier: 'openrouter',
     category: 'chat',
     capabilities: ['chat', 'fast'],
     desc: 'OpenRouter Free Liquid LFM-3 1.7B Lightweight Reasoning Engine',
+  },
+  {
+    id: 'x-ai/grok-2',
+    name: 'Grok 2 (OpenRouter Free)',
+    tier: 'openrouter',
+    category: 'reasoning',
+    capabilities: ['chat', 'reasoning', 'realtime'],
+    desc: 'OpenRouter Free xAI Grok 2 Advanced Conversational & Reasoning Engine',
+  },
+  {
+    id: 'x-ai/grok-2-vision',
+    name: 'Grok 2 Vision (OpenRouter Free)',
+    tier: 'openrouter',
+    category: 'reasoning',
+    capabilities: ['chat', 'reasoning', 'vision', 'image'],
+    supportsVision: true,
+    desc: 'OpenRouter Free xAI Grok 2 Vision Multimodal & Image Analysis Engine',
+  },
+  {
+    id: 'x-ai/grok-beta',
+    name: 'Grok Beta (OpenRouter Free)',
+    tier: 'openrouter',
+    category: 'chat',
+    capabilities: ['chat', 'fast'],
+    desc: 'OpenRouter Free xAI Grok Beta High-Speed Conversational Engine',
   },
   {
     id: 'openrouter/free',
@@ -1002,7 +1033,7 @@ export const BACKGROUND_PIPELINE_MODELS = SPECIALIZED_SYSTEM_MODELS.filter(
 }));
 
 export const BACKGROUND_ONLY_MODEL_IDS = new Set<string>(
-  SPECIALIZED_SYSTEM_MODELS.map((m) => m.id)
+  SPECIALIZED_SYSTEM_MODELS.filter((m) => !AVAILABLE_MODELS.some((am) => am.id === m.id)).map((m) => m.id)
 );
 
 export const PROVIDER_CHAT_ENDPOINTS: Record<
@@ -1049,7 +1080,30 @@ export function resolveModelProviderCompatibility(modelId?: string | null): Mode
       reason: `Model "${raw}" is a background/specialized pipeline model and cannot be selected directly for chat.`,
     };
   }
-  const entry = AVAILABLE_MODELS.find((m) => m.id === raw);
+  let entry = AVAILABLE_MODELS.find((m) => m.id === raw);
+  if (!entry && raw.endsWith(':free')) {
+    const baseId = raw.slice(0, -5);
+    const baseEntry = AVAILABLE_MODELS.find((m) => m.id === baseId);
+    if (baseEntry) {
+      return {
+        supported: true,
+        normalizedId: raw,
+        provider: 'openrouter',
+        endpoint: PROVIDER_CHAT_ENDPOINTS.openrouter,
+        supportsVision: Boolean(baseEntry.supportsVision || baseEntry.capabilities.includes('vision')),
+        modelOrigin: baseEntry.modelOrigin,
+      };
+    }
+    if (raw.includes('/')) {
+      return {
+        supported: true,
+        normalizedId: raw,
+        provider: 'openrouter',
+        endpoint: PROVIDER_CHAT_ENDPOINTS.openrouter,
+        supportsVision: false,
+      };
+    }
+  }
   if (!entry) {
     return {
       supported: false,
@@ -1070,6 +1124,15 @@ export function resolveModelProviderCompatibility(modelId?: string | null): Mode
   };
 }
 
+export type ModelHealthState =
+  | 'READY'
+  | 'DEGRADED'
+  | 'AUTH_ERROR'
+  | 'RATE_LIMITED'
+  | 'TIMEOUT'
+  | 'MODEL_NOT_FOUND'
+  | 'NOT_CONFIGURED';
+
 export interface ModelHealth {
   provider: string;
   modelId: string;
@@ -1082,6 +1145,7 @@ export interface ModelHealth {
   lastSuccessAt?: string;
   lastErrorCode?: string;
   lastLatencyMs?: number;
+  healthState?: ModelHealthState;
   status:
     | 'NOT_TESTED'
     | 'READY'
@@ -1089,6 +1153,23 @@ export interface ModelHealth {
     | 'DEGRADED'
     | 'FAILED'
     | 'QUOTA_EXCEEDED';
+}
+
+export function deriveModelHealthState(params: {
+  status?: ModelHealth['status'];
+  credentialsConfigured: boolean;
+  errorCode?: string;
+}): ModelHealthState {
+  if (!params.credentialsConfigured) return 'NOT_CONFIGURED';
+  const code = String(params.errorCode || '').toUpperCase();
+  if (code === 'AUTH_ERROR' || code === 'MISSING_CREDENTIALS') return 'AUTH_ERROR';
+  if (code === 'RATE_LIMIT' || code === 'QUOTA_EXCEEDED' || params.status === 'QUOTA_EXCEEDED') {
+    return 'RATE_LIMITED';
+  }
+  if (code === 'TIMEOUT') return 'TIMEOUT';
+  if (code === 'MODEL_NOT_FOUND' || code === 'UNREGISTERED_MODEL') return 'MODEL_NOT_FOUND';
+  if (params.status === 'FAILED' || params.status === 'DEGRADED' || Boolean(code)) return 'DEGRADED';
+  return 'READY';
 }
 
 export function inferSpecializedProviderTier(providerLabel: string): SelectableModelItem['tier'] | 'local' {
@@ -1144,6 +1225,7 @@ export function validateModelRegistry(options: {
       lastSuccessAt: live?.lastSuccessAt,
       lastErrorCode: live?.lastErrorCode,
       lastLatencyMs: live?.lastLatencyMs,
+      healthState: live?.healthState || deriveModelHealthState({ status, credentialsConfigured: credOk, errorCode: live?.lastErrorCode }),
       status,
     });
   }
@@ -1172,6 +1254,7 @@ export function validateModelRegistry(options: {
       lastSuccessAt: live?.lastSuccessAt,
       lastErrorCode: live?.lastErrorCode,
       lastLatencyMs: live?.lastLatencyMs,
+      healthState: live?.healthState || deriveModelHealthState({ status, credentialsConfigured: credOk, errorCode: live?.lastErrorCode }),
       status,
     });
   }

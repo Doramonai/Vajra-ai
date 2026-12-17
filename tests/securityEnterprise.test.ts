@@ -323,7 +323,7 @@ describe('Enterprise Security Hardening Suite', () => {
     });
     await updateSessionFileSummary('shared-conv-1', 'report.pdf', 'User B updated summary', 'user-sec-b');
 
-    const userAFiles = getSessionFiles('shared-conv-1', 'user-sec-a');
+    const userAFiles = await getSessionFiles('shared-conv-1', 'user-sec-a');
     assert.equal(userAFiles.length, 1);
     assert.ok(userAFiles[0].summary.includes(uniqueToken), 'User A file summary must remain intact');
 
@@ -358,12 +358,12 @@ describe('Enterprise Security Hardening Suite', () => {
     const ctxB = await getSummarizedContextRecords('user-sec-b', uniqueToken);
     assert.equal(ctxB.dbMessages.length, 0);
     assert.equal(ctxB.memoryRecords.length, 0);
-    const invB = getSessionUploadedInventory('user-sec-b', 'shared-conv-1');
+    const invB = await getSessionUploadedInventory('user-sec-b', 'shared-conv-1');
     assert.ok(
       !invB.some((item) => item.fileName === 'secret-plan.txt' || item.preview.includes(uniqueToken)),
       'User B inventory must NEVER include User A artifacts'
     );
-    const invClean = getSessionUploadedInventory('user-sec-clean', 'shared-conv-1');
+    const invClean = await getSessionUploadedInventory('user-sec-clean', 'shared-conv-1');
     assert.equal(invClean.length, 0);
     const chunksB = await querySessionArtifactChunks('user-sec-b', 'shared-conv-1', uniqueToken, 5);
     assert.ok(
@@ -374,7 +374,7 @@ describe('Enterprise Security Hardening Suite', () => {
     assert.equal(chunksClean.length, 0);
     const ragDirectB = await queryRagMemoryRecords([uniqueToken], 'user-sec-b', 'shared-conv-1');
     assert.equal(ragDirectB.length, 0);
-    assert.ok(!buildSilentAdaptiveRagContext('user-sec-b', uniqueToken).includes(uniqueToken));
+    assert.ok(!(await buildSilentAdaptiveRagContext('user-sec-b', uniqueToken)).includes(uniqueToken));
   });
 
   it('4. Enforces fail-closed anonymous isolation across store.ts and synthetic legacy records', async () => {
@@ -409,15 +409,15 @@ describe('Enterprise Security Hardening Suite', () => {
       assert.equal(ctxInvalid.dbMessages.length, 0);
       assert.equal(ctxInvalid.memoryRecords.length, 0);
       assert.equal((await getMitraLiveRecalledMemories(invalidId || '')).length, 0);
-      assert.equal(getSessionFiles('shared-conv-1', invalidId).length, 0);
-      assert.equal(getSessionUploadedInventory(invalidId, 'shared-conv-1').length, 0);
+      assert.equal((await getSessionFiles('shared-conv-1', invalidId)).length, 0);
+      assert.equal((await getSessionUploadedInventory(invalidId, 'shared-conv-1')).length, 0);
       assert.equal((await querySessionArtifactChunks(invalidId || '', 'shared-conv-1', legacyToken, 5)).length, 0);
       assert.equal((await queryRagMemoryRecords([legacyToken], invalidId, 'shared-conv-1')).length, 0);
       assert.equal((await getWeakTopicsForUser(invalidId)).length, 0);
-      const adaptiveRes = getAdaptiveUserProfile(invalidId);
+      const adaptiveRes = await getAdaptiveUserProfile(invalidId);
       assert.equal(adaptiveRes.profile, null);
       assert.equal(adaptiveRes.recentSignalsCount, 0);
-      assert.ok(!buildSilentAdaptiveRagContext(invalidId, legacyToken).includes(legacyToken));
+      assert.ok(!(await buildSilentAdaptiveRagContext(invalidId, legacyToken)).includes(legacyToken));
     }
 
     // Authenticated User A (who has own records from earlier test) must NEVER see legacy 'anonymous' records

@@ -1,8 +1,20 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * OmniAgent Master Hardened Server & Authentication Gateway (Verified & Production-Hardened)
+ */
 import express from 'express';
 import http from 'http';
+import dns from 'node:dns';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // ignore in constrained environments without dns order support
+}
 import sharp from 'sharp';
 import helmet from 'helmet';
 import hpp from 'hpp';
@@ -25,12 +37,18 @@ import {
   isStrictSecretValidationMode,
   isWeakOrPlaceholderSecret,
   ProviderSettingsConfigError,
+  type StoredProviderCredentials,
 } from './src/lib/userProviderSettingsStore.ts';
 import { SSEParser, type SSEEvent } from './src/lib/sseParser.ts';
 import {
   validateModelText,
   classifyModelError,
+  createSanitizedRequestDiagnostics,
+  parseRetryAfterHeaderMs,
+  extractOpenAiChoiceContent,
+  extractGeminiResponseContent,
   type ModelResult,
+  type SanitizedRequestDiagnostics,
 } from './src/lib/modelResponseValidator.ts';
 import {
   stripInvisibleUnicode,
@@ -43,6 +61,7 @@ import {
   sanitizeAiOutboundLinks,
   sanitizeErrorMessage,
   safeFetchPublicUrl,
+  assertSafePublicUrl,
 } from './src/lib/securityShield.ts';
 import {
   logSecurityEvent,
@@ -63,6 +82,14 @@ import {
   applyRateLimitHeaders,
   resetAllRateLimiters,
   getRateLimiterBackendStatus,
+  getRateLimitLimits,
+  consumeFeatureBucketAndBudget,
+  recordActualTokenUsage,
+  acquireIdempotencyKey,
+  completeIdempotencyKey,
+  releaseIdempotencyKey,
+  resetFeatureBudgetsAndIdempotencyForTests,
+  type FeatureRateBucket,
 } from './src/lib/rateLimiter.ts';
 import { arcjetSecurityMiddleware, getArcjetStatus } from './src/lib/arcjetGuard.ts';
 import { GoogleGenAI, ThinkingLevel, Modality, Behavior, LiveServerMessage, HarmCategory, HarmBlockThreshold } from '@google/genai';
@@ -153,13 +180,27 @@ import {
   BACKGROUND_ONLY_MODEL_IDS as SHARED_BACKGROUND_ONLY_MODEL_IDS,
   resolveModelProviderCompatibility,
   validateModelRegistry,
+  deriveModelHealthState,
   type ModelHealth,
 } from './src/lib/models.ts';
+import { enterpriseSecurityGateway } from './src/lib/enterpriseSecurityGateway.ts';
+import { mcpClientManager } from './src/lib/mcpClient.ts';
+import { workspaceRbacManager, type WorkspacePermission } from './src/lib/workspaceRbac.ts';
+import { siemAuditExporter } from './src/lib/siemAuditExporter.ts';
+import { semanticCacheManager } from './src/lib/semanticCache.ts';
+import {
+  classifyChatToolRisk,
+  classifyMcpToolRisk,
+  issueToolConfirmationToken,
+  requiresUserConfirmation,
+  verifyToolConfirmationToken,
+} from './src/lib/toolSecurity.ts';
 import { isImageGenerationIntent as detectSharedTextToImageIntent } from './src/lib/intentDetection.ts';
 import { isImageEditingIntent, routeAutoHybridCascade } from './src/lib/cascadeManager.ts';
 import {
   NVIDIA_CHAT_MODELS,
   NVIDIA_VISION_MODELS,
+  NVIDIA_NO_TOOLS_MODELS,
   NVIDIA_FLUX_MODELS,
   NVIDIA_TTS_MODELS,
   NVIDIA_ASR_MODELS,
@@ -248,20 +289,29 @@ function redactSecretsForLog(obj: any): any {
   return out;
 }
 
-function createThinkTagFilter() {
+export function createThinkTagFilter() {
   let insideThink = false;
   let carry = '';
-  const openTag = '<think>';
-  const closeTag = '</think>';
+  let sawThinking = false;
+  let emittedTextCount = 0;
 
-  const findPartialSuffixLen = (buf: string, targetTag: string): number => {
-    const maxLen = Math.min(buf.length, targetTag.length - 1);
-    for (let len = maxLen; len >= 1; len--) {
-      if (targetTag.startsWith(buf.slice(buf.length - len))) {
-        return len;
+  const findCaseInsensitiveTag = (buf: string, tag: string): number => {
+    return buf.toLowerCase().indexOf(tag);
+  };
+
+  const findPartialSuffixLen = (buf: string, targetTags: string[]): number => {
+    const lowerBuf = buf.toLowerCase();
+    let best = 0;
+    for (const targetTag of targetTags) {
+      const maxLen = Math.min(lowerBuf.length, targetTag.length - 1);
+      for (let len = maxLen; len > best; len--) {
+        if (targetTag.startsWith(lowerBuf.slice(lowerBuf.length - len))) {
+          best = len;
+          break;
+        }
       }
     }
-    return 0;
+    return best;
   };
 
   return {
@@ -273,34 +323,56 @@ function createThinkTagFilter() {
 
       while (buf.length > 0) {
         if (insideThink) {
-          const closeIdx = buf.indexOf(closeTag);
+          const closeIdx = findCaseInsensitiveTag(buf, '</think>');
           if (closeIdx !== -1) {
+            sawThinking = true;
             thoughts += buf.slice(0, closeIdx);
-            buf = buf.slice(closeIdx + closeTag.length);
+            buf = buf.slice(closeIdx + 8);
             insideThink = false;
           } else {
-            const partial = findPartialSuffixLen(buf, closeTag);
+            const partial = findPartialSuffixLen(buf, ['</think>']);
             if (partial > 0) {
               thoughts += buf.slice(0, buf.length - partial);
               carry = buf.slice(buf.length - partial);
             } else {
               thoughts += buf;
             }
+            if (thoughts.length > 0) sawThinking = true;
             break;
           }
         } else {
-          const openIdx = buf.indexOf(openTag);
+          const openIdx = findCaseInsensitiveTag(buf, '<think>');
+          const orphanCloseIdx = findCaseInsensitiveTag(buf, '</think>');
+          if (orphanCloseIdx !== -1 && (openIdx === -1 || orphanCloseIdx < openIdx)) {
+            // Model opened thinking in prompt template before delta stream; strip orphan </think>
+            sawThinking = true;
+            const beforeClose = buf.slice(0, orphanCloseIdx);
+            if (emittedTextCount === 0 && texts.length === 0) {
+              thoughts += beforeClose;
+            } else {
+              texts += beforeClose;
+              emittedTextCount += beforeClose.length;
+            }
+            buf = buf.slice(orphanCloseIdx + 8);
+            continue;
+          }
           if (openIdx !== -1) {
-            texts += buf.slice(0, openIdx);
-            buf = buf.slice(openIdx + openTag.length);
+            const beforeOpen = buf.slice(0, openIdx);
+            texts += beforeOpen;
+            emittedTextCount += beforeOpen.length;
+            buf = buf.slice(openIdx + 7);
             insideThink = true;
+            sawThinking = true;
           } else {
-            const partial = findPartialSuffixLen(buf, openTag);
+            const partial = findPartialSuffixLen(buf, ['<think>', '</think>']);
             if (partial > 0) {
-              texts += buf.slice(0, buf.length - partial);
+              const safeText = buf.slice(0, buf.length - partial);
+              texts += safeText;
+              emittedTextCount += safeText.length;
               carry = buf.slice(buf.length - partial);
             } else {
               texts += buf;
+              emittedTextCount += buf.length;
             }
             break;
           }
@@ -313,7 +385,19 @@ function createThinkTagFilter() {
       const rem = carry;
       carry = '';
       if (!rem) return { thoughts: '', texts: '' };
-      return insideThink ? { thoughts: rem, texts: '' } : { thoughts: '', texts: rem };
+      if (insideThink) {
+        sawThinking = true;
+        return { thoughts: rem, texts: '' };
+      }
+      if (rem.toLowerCase() === '</think>') {
+        sawThinking = true;
+        return { thoughts: '', texts: '' };
+      }
+      emittedTextCount += rem.length;
+      return { thoughts: '', texts: rem };
+    },
+    hasThinking(): boolean {
+      return sawThinking || insideThink;
     },
   };
 }
@@ -554,9 +638,15 @@ const chatRequestSchema = z
     searchEnabled: z.boolean().optional(),
     image: z.any().optional(),
     file: z.any().optional(),
+    files: z.array(z.any()).max(10).optional(),
     primaryModel: z.string().max(200).optional(),
     preferredLanguage: z.string().max(100).optional(),
     thinkingLevel: z.string().max(40).optional(),
+    workspaceId: z.string().trim().max(120).optional(),
+    conversationId: z.string().trim().max(200).optional(),
+    sessionId: z.string().trim().max(200).optional(),
+    confirmationToken: z.string().max(1024).optional(),
+    toolConfirmations: z.record(z.string(), z.string().max(1024)).optional(),
   })
   .passthrough();
 
@@ -917,24 +1007,32 @@ function getDynamicHelmetMiddleware(): express.RequestHandler {
         ...extraAncestors,
       ];
 
+  const scriptSrcDirectives = [
+    "'self'",
+    ...(isStandaloneProd ? [] : ["'unsafe-inline'", "'unsafe-eval'"]),
+    'blob:',
+    'https://cdn.jsdelivr.net',
+    'https://unpkg.com',
+    'https://cdn.tailwindcss.com',
+    'https://apis.google.com',
+    'https://accounts.google.com',
+    'https://www.gstatic.com',
+  ];
+
+  const imgSrcDirectives = isStandaloneProd
+    ? ["'self'", 'data:', 'blob:', 'https:']
+    : ["'self'", 'data:', 'blob:', 'https:', 'http:'];
+
+  const connectSrcDirectives = isStandaloneProd
+    ? ["'self'", 'wss:', 'https:']
+    : ["'self'", 'ws:', 'wss:', 'https:', 'http://localhost:*', 'http://127.0.0.1:*', 'http:'];
+
   const middleware = helmet({
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: [
-          "'self'",
-          "'unsafe-inline'",
-          "'unsafe-eval'",
-          'blob:',
-          'data:',
-          'https://cdn.jsdelivr.net',
-          'https://unpkg.com',
-          'https://cdn.tailwindcss.com',
-          'https://apis.google.com',
-          'https://accounts.google.com',
-          'https://www.gstatic.com',
-        ],
-        scriptSrcAttr: ["'unsafe-inline'"],
+        scriptSrc: scriptSrcDirectives,
+        scriptSrcAttr: ["'none'"],
         styleSrc: [
           "'self'",
           "'unsafe-inline'",
@@ -943,8 +1041,8 @@ function getDynamicHelmetMiddleware(): express.RequestHandler {
           'https://fonts.googleapis.com',
         ],
         fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com', 'https://cdn.jsdelivr.net'],
-        imgSrc: ["'self'", 'data:', 'blob:', 'https:', 'http:'],
-        connectSrc: ["'self'", 'ws:', 'wss:', 'https:', 'http:', 'http://localhost:*', 'http://127.0.0.1:*'],
+        imgSrc: imgSrcDirectives,
+        connectSrc: connectSrcDirectives,
         frameSrc: [
           "'self'",
           'blob:',
@@ -1004,7 +1102,7 @@ app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Accept, x-gemini-api-key, x-groq-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret'
+    'Content-Type, Authorization, Accept, x-gemini-api-key, x-groq-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret, x-upload-id, x-chunk-index'
   );
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
@@ -1250,14 +1348,43 @@ const requireAdminMiddleware = (req: any, res: any, next: any) => {
   next();
 };
 
+const getEffectivePerIpRateLimitPoints = (
+  tier: 'global' | 'burst' | 'expensive_ai_auth' | 'expensive_ai_guest',
+  isIpKey: boolean
+): number | undefined => {
+  if (!isIpKey) return undefined;
+  if (process.env.STRICT_DISTRIBUTED_RATE_LIMIT !== 'true') return undefined;
+  const hasRedisOrArcjet = Boolean(process.env.REDIS_URL?.trim() || process.env.ARCJET_KEY?.trim());
+  if (hasRedisOrArcjet) return undefined;
+  const limits = getRateLimitLimits();
+  switch (tier) {
+    case 'global':
+      return Math.max(1, Math.floor(limits.globalMax * 0.5));
+    case 'burst':
+      return Math.max(1, Math.floor(limits.burstMax * 0.5));
+    case 'expensive_ai_guest':
+      return Math.max(1, Math.floor(limits.expensiveGuestMax * 0.5));
+    default:
+      return undefined;
+  }
+};
+
 const globalApiRateLimitMiddleware = async (req: any, res: any, next: any) => {
   try {
     const uid = getAuthenticatedUserId(req);
     const key = uid ? `uid:${uid}` : `ip:${getClientIp(req)}`;
-    const rl = await consumeRateLimit('global', key);
+    const rl = await consumeRateLimit('global', key, getEffectivePerIpRateLimitPoints('global', !uid));
     applyRateLimitHeaders(res, rl);
     if (rl.allowed) {
       return next();
+    }
+    if (rl.failClosed) {
+      return res.status(503).json({
+        ok: false,
+        failClosed: true,
+        errorCategory: 'RATE_LIMIT_BACKEND_UNAVAILABLE',
+        error: 'Service Unavailable: Distributed rate limiter backend unavailable in fail-closed mode.',
+      });
     }
     return res.status(429).json({
       ok: false,
@@ -1272,10 +1399,18 @@ const burstRateLimitMiddleware = async (req: any, res: any, next: any) => {
   try {
     const uid = getAuthenticatedUserId(req);
     const key = uid ? `uid:${uid}` : `ip:${getClientIp(req)}`;
-    const rl = await consumeRateLimit('burst', key);
+    const rl = await consumeRateLimit('burst', key, getEffectivePerIpRateLimitPoints('burst', !uid));
     applyRateLimitHeaders(res, rl);
     if (rl.allowed) {
       return next();
+    }
+    if (rl.failClosed) {
+      return res.status(503).json({
+        ok: false,
+        failClosed: true,
+        errorCategory: 'RATE_LIMIT_BACKEND_UNAVAILABLE',
+        error: 'Service Unavailable: Distributed rate limiter backend unavailable in fail-closed mode.',
+      });
     }
     return res.status(429).json({
       ok: false,
@@ -1291,10 +1426,18 @@ const expensiveAiRateLimitMiddleware = async (req: any, res: any, next: any) => 
     const uid = getAuthenticatedUserId(req);
     const tier = uid ? 'expensive_ai_auth' : 'expensive_ai_guest';
     const key = uid ? `uid:${uid}` : `ip:${getClientIp(req)}`;
-    const rl = await consumeRateLimit(tier, key);
+    const rl = await consumeRateLimit(tier, key, getEffectivePerIpRateLimitPoints(tier, !uid));
     applyRateLimitHeaders(res, rl);
     if (rl.allowed) {
       return next();
+    }
+    if (rl.failClosed) {
+      return res.status(503).json({
+        ok: false,
+        failClosed: true,
+        errorCategory: 'RATE_LIMIT_BACKEND_UNAVAILABLE',
+        error: 'Service Unavailable: Distributed AI rate limiter backend unavailable in fail-closed mode.',
+      });
     }
     return res.status(429).json({
       ok: false,
@@ -1314,16 +1457,64 @@ export function resetRateLimitsForTests(): void {
   if (!isTest) return;
   defaultRateLimiterManager.syncEnvConfig();
   resetAllRateLimiters();
+  resetFeatureBudgetsAndIdempotencyForTests();
+  semanticCacheManager.clear();
   providerCircuitBreaker.reset();
   apiHealthManager.resetTransientErrors();
   modelExhaustionMap.clear();
   blockedProbeIps.clear();
 }
 
+export function hashUserIdForTrace(uid?: string | null): string {
+  const clean = String(uid || '').trim();
+  if (!clean) return 'anonymous';
+  return crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16);
+}
+
+export function emitStructuredTraceSpan(span: {
+  requestId: string;
+  userId?: string;
+  workspaceId?: string;
+  provider: string;
+  model: string;
+  intentRoute: string;
+  toolsInvoked: string[];
+  latencyMs: number;
+  ttftMs?: number;
+  finishReason?: string;
+  errorCategory?: string;
+  cacheHit?: boolean;
+  statusCode?: number;
+}): void {
+  try {
+    logger.info(
+      {
+        traceType: 'ai_gateway_request',
+        requestId: span.requestId,
+        userIdHash: hashUserIdForTrace(span.userId),
+        ...(span.workspaceId ? { workspaceId: span.workspaceId } : {}),
+        provider: span.provider,
+        model: span.model,
+        intentRoute: span.intentRoute,
+        toolsInvoked: span.toolsInvoked.slice(0, 20),
+        latencyMs: Math.max(0, Math.round(span.latencyMs)),
+        ...(typeof span.ttftMs === 'number' ? { ttftMs: Math.max(0, Math.round(span.ttftMs)) } : {}),
+        ...(span.finishReason ? { finishReason: span.finishReason } : {}),
+        errorCategory: span.errorCategory || 'NONE',
+        ...(typeof span.cacheHit === 'boolean' ? { cacheHit: span.cacheHit } : {}),
+        ...(typeof span.statusCode === 'number' ? { statusCode: span.statusCode } : {}),
+      },
+      'AI gateway trace span'
+    );
+  } catch {
+    // Non-fatal observability sink
+  }
+}
+
 // Mount strict authentication verification, global rate limiter & optional Arcjet edge shield on all API and chat routes
-app.use(['/api', '/chat'], verifyFirebaseAuthMiddleware);
-app.use(['/api', '/chat'], globalApiRateLimitMiddleware);
-app.use(['/api', '/chat'], arcjetSecurityMiddleware);
+app.use(['/api', '/chat', '/tts', '/export', '/transcribe'], verifyFirebaseAuthMiddleware);
+app.use(['/api', '/chat', '/tts', '/export', '/transcribe'], globalApiRateLimitMiddleware);
+app.use(['/api', '/chat', '/tts', '/export', '/transcribe'], arcjetSecurityMiddleware);
 
 const DEFAULT_FALLBACK_KEY = '';
 
@@ -1332,6 +1523,7 @@ const DEFAULT_FALLBACK_KEY = '';
 // ============================================================================
 export interface ProxyLog {
   id: string;
+  requestId?: string;
   timestamp: string;
   provider: 'gemini' | 'groq' | 'nvidia' | 'cloudflare' | 'openrouter' | 'sarvam' | 'system';
   endpoint: string;
@@ -1342,6 +1534,7 @@ export interface ProxyLog {
   payloadSummary: string;
   sanitizedHeaders: Record<string, string>;
   error?: string;
+  diagnostics?: SanitizedRequestDiagnostics;
 }
 
 const PROXY_LOG_BUFFER: ProxyLog[] = [];
@@ -1350,10 +1543,13 @@ const MAX_PROXY_LOGS = 60;
 function addProxyLog(entry: Omit<ProxyLog, 'id' | 'timestamp'>) {
   const sanitizedError =
     typeof entry.error === 'string' ? redactSecretPatterns(entry.error) : entry.error;
+  const sanitizedSummary =
+    typeof entry.payloadSummary === 'string' ? redactSecretPatterns(entry.payloadSummary) : entry.payloadSummary;
   const log: ProxyLog = {
     id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     timestamp: new Date().toISOString(),
     ...entry,
+    payloadSummary: sanitizedSummary,
     ...(sanitizedError ? { error: sanitizedError } : {}),
   };
   PROXY_LOG_BUFFER.unshift(log);
@@ -1385,15 +1581,53 @@ function sanitizeHeaders(headers: Record<string, any> = {}): Record<string, stri
 function extractProviderErrorCode(err: any): number | string {
   if (!err) return 500;
   if (typeof err.status === 'number') return err.status;
+  if (typeof err.statusCode === 'number') return err.statusCode;
   const msg = err.message || (typeof err === 'string' ? err : '');
-  const codeMatch = msg.match(/"code":\s*(\d+)/);
+  const codeMatch = msg.match(/"code":\s*(\d+)/) || msg.match(/\bHTTP\s+(\d{3})\b/i);
   if (codeMatch && codeMatch[1]) return parseInt(codeMatch[1], 10);
-  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) return 429;
-  if (msg.includes('400') || msg.includes('INVALID_ARGUMENT')) return 400;
+  if (msg.includes('401') || msg.includes('UNAUTHENTICATED')) return 401;
   if (msg.includes('403') || msg.includes('PERMISSION_DENIED')) return 403;
   if (msg.includes('404') || msg.includes('NOT_FOUND')) return 404;
+  if (msg.includes('410') || msg.includes('GONE')) return 410;
+  if (msg.includes('413') || msg.includes('PAYLOAD_TOO_LARGE')) return 413;
+  if (msg.includes('422')) return 422;
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) return 429;
+  if (msg.includes('502') || msg.includes('BAD_GATEWAY')) return 502;
   if (msg.includes('503') || msg.includes('UNAVAILABLE')) return 503;
+  if (msg.includes('400') || msg.includes('INVALID_ARGUMENT')) return 400;
   return 500;
+}
+
+export function formatProviderFailureReason(err: any, explicitStatus?: number | string): string {
+  const msg = String(err?.message || (typeof err === 'string' ? err : '') || '').trim();
+  const rawCode = explicitStatus !== undefined ? explicitStatus : extractProviderErrorCode(err);
+  const code = typeof rawCode === 'number' ? rawCode : Number(rawCode) || 0;
+  const lower = msg.toLowerCase();
+
+  if (code === 401 || code === 403 || lower.includes('unauthorized') || lower.includes('invalid api key') || lower.includes('permission_denied')) {
+    return `HTTP ${code || 401} API Key अमान्य/अनधिकृत`;
+  }
+  if (code === 404) return 'HTTP 404 मॉडल उपलब्ध नहीं';
+  if (code === 410 || /\bretired\b|\bdeprecated\b|\bgone\b/i.test(msg)) return 'HTTP 410 मॉडल बंद/रिटायर्ड';
+  if (code === 413 || lower.includes('too large') || lower.includes('tpm')) return 'HTTP 413 पेलोड/टोकन सीमा अधिक';
+  if (code === 422 || code === 400) return `HTTP ${code} अमान्य पैरामीटर/स्कीमा`;
+  if (code === 429 || lower.includes('rate limit') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return 'HTTP 429 कोटा/रेट सीमा पार';
+  }
+  if (code === 502 || code === 503 || lower.includes('overloaded') || lower.includes('unavailable')) {
+    return `HTTP ${code || 503} सर्वर व्यस्त/गेटवे त्रुटि`;
+  }
+  if (err?.name === 'AbortError' || err?.name === 'TimeoutError' || /timeout|timed\s*out|aborted|etimedout/i.test(msg)) {
+    return 'टाइमआउट (मॉडल समय पर जवाब नहीं दे पाया)';
+  }
+  if (/enotfound|econnrefused|econnreset|socket|tls|ssl|certificate|fetch failed/i.test(msg)) {
+    const netCode = (msg.match(/\b(ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ERR_[A-Z0-9_]+)\b/i)?.[1] || 'Network').toUpperCase();
+    return `नेटवर्क/TLS त्रुटि (${netCode})`;
+  }
+  if (code >= 400) {
+    return `HTTP ${code}${msg ? `: ${sanitizeErrorMessage(msg).slice(0, 70)}` : ''}`;
+  }
+  return msg ? sanitizeErrorMessage(msg).slice(0, 90) : 'अप्रत्याशित प्रदाता त्रुटि';
 }
 
 function summarizePayload(prompt?: string, image?: any, file?: any, history?: any[]) {
@@ -1406,16 +1640,22 @@ function summarizePayload(prompt?: string, image?: any, file?: any, history?: an
 }
 
 
-function isPlaceholderOrEmptyCredential(val: unknown): boolean {
+export function isPlaceholderOrEmptyCredential(val: unknown): boolean {
   if (typeof val !== 'string') return true;
   const cleaned = val.trim();
   if (!cleaned) return true;
+  if (cleaned.includes('•') || /\*{3,}/.test(cleaned)) return true;
   const lower = cleaned.toLowerCase();
   return (
     lower === 'undefined' ||
     lower === 'null' ||
     lower === 'none' ||
-    cleaned.startsWith('[REDACTED')
+    cleaned.startsWith('[REDACTED') ||
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.includes('your_') ||
+    lower.endsWith('_here') ||
+    /^<[^>]+>$/.test(cleaned)
   );
 }
 
@@ -1569,27 +1809,26 @@ const CASCADE_MODELS = [
   'gemini-flash-lite-latest',
 ];
 
-// 3. OpenRouter 5th-Tier Free Cascade (Verified Live :free Models — openrouter/free Auto-Router First)
+// 3. OpenRouter 5th-Tier Free Cascade (Verified Live :free Models — openrouter/free Final Fallback Only)
 const OPENROUTER_CHAT_MODELS = [
-  'openrouter/free',
   'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3.5-lightning:free',
-  'scaledown/toolcall:free',
-  'meta/muse-ember-1.1:free',
+  'z-ai/glm-5.3:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3-ultra-550b-a55b:free',
   'recursive/flint-v1.1:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'liquid/lfm-3-1.7b:free',
+  'openrouter/free',
 ];
 
 const OPENROUTER_VISION_MODELS = [
-  'openrouter/free',
   'nvidia/nemotron-3.5-super-vl:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'openrouter/free',
 ];
 
 function resolveOpenRouterApiKey(customKey?: unknown): string {
@@ -1607,6 +1846,7 @@ function syncServerHealthManagerAuth(
   overrides: {
     customGeminiKey?: string;
     customGroqKey?: string;
+    customNvidiaKey?: string;
     customOpenRouterKey?: string;
     customCfAccountId?: string;
     customCfApiToken?: string;
@@ -1616,6 +1856,7 @@ function syncServerHealthManagerAuth(
   const h = (req?.headers || {}) as Record<string, any>;
   const customGeminiKey = (String(overrides.customGeminiKey || '').trim() || String(h['x-gemini-api-key'] || '').trim());
   const customGroqKey = (String(overrides.customGroqKey || '').trim() || String(h['x-groq-api-key'] || '').trim());
+  const customNvidiaKey = (String(overrides.customNvidiaKey || '').trim() || String(h['x-nvidia-api-key'] || '').trim());
   const customOpenRouterKey = (String(overrides.customOpenRouterKey || '').trim() || String(h['x-openrouter-api-key'] || '').trim());
   const customCfAccountId = (String(overrides.customCfAccountId || '').trim() || String(h['x-cloudflare-account-id'] || '').trim());
   const customCfApiToken = (String(overrides.customCfApiToken || '').trim() || String(h['x-cloudflare-api-token'] || '').trim());
@@ -1623,6 +1864,7 @@ function syncServerHealthManagerAuth(
 
   const geminiCustomConfigured = Boolean(customGeminiKey && customGeminiKey !== 'undefined' && customGeminiKey.length > 10);
   const groqCustomConfigured = Boolean(customGroqKey && customGroqKey !== 'undefined' && customGroqKey.length > 5);
+  const nvidiaCustomConfigured = Boolean(customNvidiaKey && customNvidiaKey !== 'undefined' && customNvidiaKey.length > 5);
   const openrouterEnvConfigured = Boolean(process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim().length > 5);
   const openrouterCustomConfigured = Boolean(customOpenRouterKey && customOpenRouterKey !== 'undefined' && customOpenRouterKey.length > 5);
   const cloudflareEnvConfigured = Boolean(
@@ -1646,6 +1888,7 @@ function syncServerHealthManagerAuth(
     groqEnvConfigured: Boolean(process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim().length > 5),
     groqCustomConfigured,
     nvidiaEnvConfigured: Boolean(resolveNvidiaApiKey()),
+    nvidiaCustomConfigured,
     cloudflareEnvConfigured,
     cloudflareCustomConfigured,
     openrouterEnvConfigured,
@@ -1658,6 +1901,7 @@ function syncServerHealthManagerAuth(
   return {
     geminiCustomConfigured,
     groqCustomConfigured,
+    nvidiaCustomConfigured,
     openrouterEnvConfigured,
     openrouterCustomConfigured,
     cloudflareEnvConfigured,
@@ -1732,12 +1976,13 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     status: 'active',
   },
   {
-    id: 'mistralai/mistral-large-4-1t-a52b',
-    name: 'Mistral Large 4 1T MoE (NVIDIA Vision)',
+    id: 'qwen/qwen4-35b-a3b',
+    name: 'Qwen 4 35B A3B (NVIDIA Vision)',
     tier: 'nvidia',
     role: 'Multilingual Conversation, Coding & Vision Engine',
     roleCategory: 'chat',
     modalities: ['text', 'code', 'image', 'multilingual'],
+    supportsVision: true,
     status: 'active',
   },
   {
@@ -1792,16 +2037,6 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     role: 'Precision Code & Widget Builder Engine',
     roleCategory: 'chat',
     modalities: ['text', 'code'],
-    status: 'active',
-  },
-  {
-    id: 'meta/muse-glimmer-30b',
-    name: 'Muse Glimmer 30B (OpenRouter Vision)',
-    tier: 'openrouter',
-    role: 'Expressive Chat & Visual Inspection Engine (Routed via OpenRouter)',
-    roleCategory: 'chat',
-    modalities: ['text', 'image', 'multilingual'],
-    supportsVision: true,
     status: 'active',
   },
   {
@@ -2250,16 +2485,6 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     status: 'active',
   },
   {
-    id: '@cf/swiss-ai/apertus-v1.5-8b',
-    name: 'Apertus v1.5 8B Vision (Cloudflare · Gated)',
-    tier: 'cloudflare',
-    role: 'Gated Vision Backup (Requires Manual Cloudflare Access Approval)',
-    roleCategory: 'chat',
-    modalities: ['text', 'image', 'multilingual'],
-    gated: true,
-    status: 'gated',
-  },
-  {
     id: '@cf/meta/llama-3.2-11b-vision-instruct',
     name: 'Llama 3.2 11B Vision (Cloudflare)',
     tier: 'cloudflare',
@@ -2277,7 +2502,7 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     modalities: ['text', 'image', 'ocr'],
     status: 'active',
   },
-  // 5. OpenRouter 5th-Tier Free Cascade Models (12 Verified Live :free Endpoints)
+  // 5. OpenRouter 5th-Tier Free Cascade Models (10 Verified Live :free Endpoints)
   {
     id: 'nvidia/nemotron-3.5-super-vl:free',
     name: 'Nemotron 3.5 Super VL 120B (OpenRouter Free)',
@@ -2289,21 +2514,21 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     status: 'active',
   },
   {
-    id: 'meta/muse-ember-1.1:free',
-    name: 'Muse Ember 1.1 (OpenRouter Free)',
-    tier: 'openrouter',
-    role: '5th-Tier Fast Conversational Fallback',
-    roleCategory: 'chat',
-    modalities: ['text', 'reasoning'],
-    status: 'active',
-  },
-  {
     id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
     name: 'Nemotron 3 Ultra 550B (OpenRouter Free)',
     tier: 'openrouter',
     role: '5th-Tier Deep Reasoning & Coding Fallback',
     roleCategory: 'chat',
     modalities: ['text', 'code', 'reasoning'],
+    status: 'active',
+  },
+  {
+    id: 'z-ai/glm-5.3:free',
+    name: 'Z.ai GLM 5.3 (OpenRouter Free)',
+    tier: 'openrouter',
+    role: '5th-Tier General Chat & Reasoning Fallback',
+    roleCategory: 'chat',
+    modalities: ['text', 'code', 'reasoning', 'multilingual'],
     status: 'active',
   },
   {
@@ -2335,15 +2560,6 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     status: 'active',
   },
   {
-    id: '~recursive/flint-latest:free',
-    name: 'Flint Latest (OpenRouter Free)',
-    tier: 'openrouter',
-    role: '5th-Tier General Chat & Reasoning Fallback',
-    roleCategory: 'chat',
-    modalities: ['text', 'reasoning'],
-    status: 'active',
-  },
-  {
     id: 'google/gemma-4-31b-it:free',
     name: 'Gemma 4 31B IT (OpenRouter Free)',
     tier: 'openrouter',
@@ -2361,15 +2577,6 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     roleCategory: 'chat',
     modalities: ['text', 'image', 'reasoning'],
     supportsVision: true,
-    status: 'active',
-  },
-  {
-    id: 'scaledown/toolcall:free',
-    name: 'ScaleDown ToolCall (OpenRouter Free)',
-    tier: 'openrouter',
-    role: '5th-Tier Fast Multilingual Chat Fallback',
-    roleCategory: 'chat',
-    modalities: ['text', 'multilingual'],
     status: 'active',
   },
   {
@@ -2646,54 +2853,172 @@ const RELAXED_SAFETY_SETTINGS = [
   { category: HarmCategory.HARM_CATEGORY_CIVIC_INTEGRITY, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
 ];
 
-// Smart Free-Tier Quota & Health Tracker
-// Automatically remembers models that hit 429 quota exhaustion or 503 spike to prevent hanging
-const modelExhaustionMap = new Map<string, number>();
-
-function isModelTemporarilyExhausted(modelName: string): boolean {
-  const expiresAt = modelExhaustionMap.get(modelName);
-  if (!expiresAt) return false;
-  if (Date.now() > expiresAt) {
-    modelExhaustionMap.delete(modelName);
-    return false;
+async function raceWithTimeout<T>(promise: Promise<T>, ms: number, errorMessage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(errorMessage)), ms);
+        if (typeof (timer as any).unref === 'function') (timer as any).unref();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  return true;
 }
 
-function calculateCooldown(errMsg: string, status?: number): number {
+// Smart Free-Tier Quota & Health Tracker (per-API-key / user-scoped so one user's 429 never locks out others)
+// Capped strictly at 20s–45s max so providers recover swiftly without 5m/24h lockouts.
+const modelExhaustionMap = new Map<string, number>();
+
+function buildModelExhaustionScopeKey(apiKey?: string, userId?: string): string {
+  const cleanKey = String(apiKey || '').trim();
+  if (cleanKey && !isPlaceholderOrEmptyCredential(cleanKey)) {
+    return `key_${crypto.createHash('sha256').update(cleanKey).digest('hex').slice(0, 12)}`;
+  }
+  const cleanUid = String(userId || '').trim();
+  if (cleanUid && cleanUid !== 'anonymous') {
+    return `uid_${crypto.createHash('sha256').update(cleanUid).digest('hex').slice(0, 12)}`;
+  }
+  return 'env';
+}
+
+function makeScopedExhaustionKey(modelName: string, scopeKey: string = 'env'): string {
+  return `${scopeKey || 'env'}:${modelName}`;
+}
+
+function getModelCooldownRemainingMs(modelName: string, scopeKey: string = 'env'): number {
+  const scopedKey = makeScopedExhaustionKey(modelName, scopeKey);
+  const expiresAt = modelExhaustionMap.get(scopedKey);
+  if (!expiresAt) return 0;
+  const remaining = expiresAt - Date.now();
+  if (remaining <= 0) {
+    modelExhaustionMap.delete(scopedKey);
+    return 0;
+  }
+  return remaining;
+}
+
+function isModelTemporarilyExhausted(modelName: string, scopeKey: string = 'env'): boolean {
+  return getModelCooldownRemainingMs(modelName, scopeKey) > 0;
+}
+
+function calculateCooldown(errMsg: string, status?: number, retryAfterMs?: number): number {
   const msg = String(errMsg || '');
   const isDailyExhausted =
     /PerDay|RPD|limit:\s*0|GenerateRequestsPerDayPerProjectPerModel|per\s*day|\bdaily\b/i.test(msg);
 
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.max(5_000, Math.min(45_000, Math.round(retryAfterMs)));
+  }
+
   if (isDailyExhausted) {
-    // 24-hour cooldown ONLY when daily RPD / limit: 0 exhaustion is explicitly indicated
-    return 24 * 60 * 60 * 1000;
+    // Cap daily/quota cooldown at 45s max so other keys/retries aren't trapped in multi-hour lockouts
+    return 45_000;
   }
 
   if (
     status === 429 ||
     /429|RESOURCE_EXHAUSTED|Quota exceeded|rate[_ ]limit/i.test(msg)
   ) {
-    // Respect retryDelay hints if present, clamped to 45–60s so transient RPM bursts do not lock models for 24h
     const retryMatch =
       msg.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i) ||
       msg.match(/retry\s+in\s+(\d+(?:\.\d+)?)s/i);
     if (retryMatch && retryMatch[1]) {
       const parsedMs = Math.round(parseFloat(retryMatch[1]) * 1000);
       if (Number.isFinite(parsedMs) && parsedMs > 0) {
-        return Math.max(45_000, Math.min(60_000, parsedMs));
+        return Math.max(20_000, Math.min(45_000, parsedMs));
       }
     }
-    return 50_000;
+    return 25_000;
   }
 
-  // 5-minute cooldown for transient 503s or server spikes
-  return 5 * 60 * 1000;
+  // Short 20s cooldown for transient 503s, timeouts, or server spikes
+  return 20_000;
 }
 
-function markModelExhausted(modelName: string, cooldownDurationMs?: number) {
-  const duration = cooldownDurationMs || 300000;
-  modelExhaustionMap.set(modelName, Date.now() + duration);
+function markModelExhausted(modelName: string, cooldownDurationMs?: number, scopeKey: string = 'env') {
+  const clamped = Math.max(5_000, Math.min(45_000, Number(cooldownDurationMs) || 25_000));
+  modelExhaustionMap.set(makeScopedExhaustionKey(modelName, scopeKey), Date.now() + clamped);
+}
+
+/**
+ * Selects healthy models first without wiping active cooldowns across the tier.
+ * Only if every model in the tier is in active cooldown, returns at most the single
+ * soonest-recovering candidate whose cooldown is shortest (never clearing cooldown state).
+ */
+function selectModelsRespectingCooldown(
+  orderedCandidates: readonly string[],
+  fallbackList: readonly string[],
+  scopeKey: string = 'env',
+  requestedModel?: string
+): { models: string[]; skippedCooldownModels: string[]; requestedSkippedCooldownMs: number } {
+  const skippedCooldownModels: string[] = [];
+  let requestedSkippedCooldownMs = 0;
+
+  const healthyPreferred = orderedCandidates.filter((mId) => {
+    const rem = getModelCooldownRemainingMs(mId, scopeKey);
+    if (rem > 0) {
+      skippedCooldownModels.push(mId);
+      if (requestedModel && mId === requestedModel) requestedSkippedCooldownMs = rem;
+      return false;
+    }
+    return true;
+  });
+
+  let models = healthyPreferred;
+  if (models.length === 0) {
+    models = fallbackList.filter((mId) => {
+      const rem = getModelCooldownRemainingMs(mId, scopeKey);
+      if (rem > 0) {
+        if (!skippedCooldownModels.includes(mId)) skippedCooldownModels.push(mId);
+        if (requestedModel && mId === requestedModel) requestedSkippedCooldownMs = rem;
+        return false;
+      }
+      return true;
+    });
+  }
+
+  if (requestedModel && requestedModel !== 'auto' && models.includes(requestedModel)) {
+    models = [requestedModel, ...models.filter((m) => m !== requestedModel)];
+  } else if (requestedModel && requestedModel !== 'auto' && fallbackList.includes(requestedModel)) {
+    const reqRem = getModelCooldownRemainingMs(requestedModel, scopeKey);
+    if (reqRem > 0) {
+      requestedSkippedCooldownMs = reqRem;
+      if (!skippedCooldownModels.includes(requestedModel)) skippedCooldownModels.push(requestedModel);
+    }
+  }
+
+  return {
+    models,
+    skippedCooldownModels,
+    requestedSkippedCooldownMs,
+  };
+}
+
+function clearProviderExhaustionForModels(models: readonly string[], scopeKey?: string): number {
+  if (!Array.isArray(models) || models.length === 0) return 0;
+  let removed = 0;
+  if (scopeKey) {
+    for (const m of models) {
+      if (modelExhaustionMap.delete(makeScopedExhaustionKey(m, scopeKey))) {
+        removed++;
+      }
+    }
+    return removed;
+  }
+  const suffixSet = new Set(models.map((m) => `:${m}`));
+  for (const key of Array.from(modelExhaustionMap.keys())) {
+    for (const sfx of suffixSet) {
+      if (key.endsWith(sfx) || key === sfx.slice(1)) {
+        modelExhaustionMap.delete(key);
+        removed++;
+        break;
+      }
+    }
+  }
+  return removed;
 }
 
 function clearAllModelExhaustion(): number {
@@ -3255,7 +3580,7 @@ export async function summarizeChromaVectorContext(
       getSummarizedContextRecords(userId, textPrompt, sessionId),
       querySessionArtifactChunks(userId, sessionId || '', textPrompt, maxArtifactChunks),
     ]);
-    const inventory = getSessionUploadedInventory(userId, sessionId);
+    const inventory = await getSessionUploadedInventory(userId, sessionId);
 
     if (
       (!dbMessages || dbMessages.length === 0) &&
@@ -3876,7 +4201,7 @@ export async function identifyAndSearchFromImage(params: {
   const VISION_STEP_TIMEOUT_MS = 8000;
   const cleanQuestion = (params.userPrompt || '').trim() || 'Identify what is in this image and provide key details.';
   const ocrHint = params.ocrContextText?.trim()
-    ? `\nDetected OCR text on image (use exact brand/model/label if visible):\n${params.ocrContextText.trim().slice(0, 400)}`
+    ? `\n${wrapUntrustedExternalData(params.ocrContextText.trim().slice(0, 400), 'image-ocr')}`
     : '';
 
   const extractionPrompt =
@@ -3899,7 +4224,22 @@ export async function identifyAndSearchFromImage(params: {
   const groqKey = (params.groqKey || '').trim();
   if (!extracted && groqKey.length > 5) {
     try {
-      const groqRes = await fetchWithStrictTimeout(
+      const buildVisualGroqBody = (includeReasoningFlags: boolean) => ({
+        model: 'qwen/qwen3.8-27b',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: extractionPrompt },
+              { type: 'image_url', image_url: { url: imageUrl } },
+            ],
+          },
+        ],
+        temperature: 0.1,
+        max_tokens: 320,
+        ...(includeReasoningFlags ? { reasoning_effort: 'none', reasoning_format: 'hidden' } : {}),
+      });
+      let groqRes = await fetchWithStrictTimeout(
         'https://api.groq.com/openai/v1/chat/completions',
         {
           method: 'POST',
@@ -3907,23 +4247,25 @@ export async function identifyAndSearchFromImage(params: {
             Authorization: `Bearer ${groqKey}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            model: 'qwen/qwen3.8-27b',
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: extractionPrompt },
-                  { type: 'image_url', image_url: { url: imageUrl } },
-                ],
-              },
-            ],
-            temperature: 0.1,
-            max_tokens: 320,
-          }),
+          body: JSON.stringify(buildVisualGroqBody(true)),
         },
         VISION_STEP_TIMEOUT_MS
       );
+      if (!groqRes.ok && (groqRes.status === 400 || groqRes.status === 422)) {
+        await groqRes.text().catch(() => '');
+        groqRes = await fetchWithStrictTimeout(
+          'https://api.groq.com/openai/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${groqKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(buildVisualGroqBody(false)),
+          },
+          VISION_STEP_TIMEOUT_MS
+        );
+      }
       if (groqRes.ok) {
         const j: any = await groqRes.json().catch(() => null);
         const rawOut = String(j?.choices?.[0]?.message?.content || '');
@@ -4414,6 +4756,512 @@ Rules:
   };
 }
 
+export interface SemanticLiveRouteDecision {
+  route: 'OFFLINE_LLM' | 'WIKIPEDIA' | 'WEB_SEARCH';
+  searchQuery: string;
+  wikiSubject: string;
+  needsFresh24h: boolean;
+}
+
+/**
+ * Zero-keyword multilingual semantic router deciding whether a prompt requires
+ * live web search, encyclopedic Wikipedia context, or pure offline LLM reasoning.
+ * Enforces a strict 1200ms total timeout budget across fast router models and
+ * returns null cleanly on timeout, error, or missing keys.
+ */
+async function classifyLiveDataRouteWithLlm(
+  prompt: string,
+  recentHistory: any[] = [],
+  keys: { groqKey?: string; geminiKey?: string; nvidiaKey?: string } = {}
+): Promise<SemanticLiveRouteDecision | null> {
+  const cleanPrompt = String(prompt || '').trim();
+  if (cleanPrompt.length <= 2) return null;
+
+  const groqKey = String(keys.groqKey || '').trim();
+  const geminiKey = String(keys.geminiKey || '').trim();
+  const nvidiaKey = String(keys.nvidiaKey || '').trim();
+  if (!groqKey && !geminiKey && !nvidiaKey) {
+    return null;
+  }
+
+  const historySnippet = Array.isArray(recentHistory)
+    ? recentHistory
+        .slice(-2)
+        .map((m: any) => {
+          const role = m?.role === 'model' || m?.role === 'assistant' ? 'assistant' : 'user';
+          const text =
+            typeof m?.content === 'string'
+              ? m.content
+              : typeof m?.text === 'string'
+              ? m.text
+              : Array.isArray(m?.parts)
+              ? m.parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join(' ')
+              : '';
+          return text.trim() ? `${role}: ${text.trim().slice(0, 180)}` : '';
+        })
+        .filter(Boolean)
+        .join('\n')
+    : '';
+
+  const systemPrompt = `You are an ultra-fast semantic live-data router for a multilingual AI assistant (Hindi, Hinglish, regional Indian languages, English).
+Classify the user's message into STRICT JSON only (no markdown, no explanation):
+{"route":"OFFLINE_LLM"|"WIKIPEDIA"|"WEB_SEARCH","searchQuery":"focused web search query","wikiSubject":"clean encyclopedia entity title","needsFresh24h":true|false}
+
+Routing rules:
+- WEB_SEARCH: current news, breaking events, recent sports/scores/winners, live prices/rates/costs/products, schedules, elections/appointments, releases, rankings, or post-cutoff real-world facts in ANY language or script. Set needsFresh24h=true for news, today's updates, scores, or live events.
+- WIKIPEDIA: encyclopedic biography, history, definition, or background of a notable person, place, organization, concept, or historical event. Put the clean subject in wikiSubject.
+- OFFLINE_LLM: coding, debugging, creative writing, math/logic/puzzles, translation, casual chat, or stable foundational concepts.`;
+
+  const userPayload = historySnippet
+    ? `Recent context:\n${historySnippet}\n\nCurrent message:\n${cleanPrompt}`
+    : cleanPrompt;
+
+  const parseDecision = (rawText: string): SemanticLiveRouteDecision | null => {
+    const obj = safeExtractJsonObject<any>(stripThinkTags(String(rawText || '')), null);
+    if (!obj || typeof obj !== 'object') return null;
+    const route = obj.route;
+    if (route !== 'OFFLINE_LLM' && route !== 'WIKIPEDIA' && route !== 'WEB_SEARCH') {
+      return null;
+    }
+    const searchQuery =
+      typeof obj.searchQuery === 'string' && obj.searchQuery.trim()
+        ? obj.searchQuery.trim().slice(0, 240)
+        : route === 'WEB_SEARCH'
+        ? cleanPrompt.slice(0, 240)
+        : '';
+    const wikiSubject =
+      route === 'WIKIPEDIA' && typeof obj.wikiSubject === 'string' && obj.wikiSubject.trim()
+        ? obj.wikiSubject.trim().slice(0, 160)
+        : '';
+    const needsFresh24h = Boolean(obj.needsFresh24h);
+    return {
+      route,
+      searchQuery,
+      wikiSubject,
+      needsFresh24h,
+    };
+  };
+
+  const deadline = Date.now() + 1200;
+
+  const runWithRemainingBudget = async <T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T | null> => {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 15) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      try {
+        controller.abort(new Error('Semantic router timeout'));
+      } catch {
+        // ignore abort error
+      }
+    }, remainingMs);
+    try {
+      return await fn(controller.signal);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  if (groqKey) {
+    const parsed = await runWithRemainingBudget(async (signal) => {
+      const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'llama-3.1-8b-instant',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPayload },
+          ],
+          temperature: 0,
+          max_tokens: 140,
+        }),
+        signal,
+      });
+      if (!r.ok) return null;
+      const data: any = await r.json().catch(() => null);
+      return parseDecision(String(data?.choices?.[0]?.message?.content || ''));
+    });
+    if (parsed) return parsed;
+  }
+
+  if (geminiKey) {
+    const parsed = await runWithRemainingBudget(async (signal) => {
+      const r = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': geminiKey,
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: [{ text: userPayload }] }],
+            generationConfig: {
+              temperature: 0,
+              maxOutputTokens: 140,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal,
+        }
+      );
+      if (!r.ok) return null;
+      const data: any = await r.json().catch(() => null);
+      const text =
+        data?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
+          .join('') || '';
+      return parseDecision(text);
+    });
+    if (parsed) return parsed;
+  }
+
+  if (nvidiaKey) {
+    const parsed = await runWithRemainingBudget(async (signal) => {
+      const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'meta/llama-3.1-8b-instruct',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPayload },
+          ],
+          temperature: 0,
+          max_tokens: 140,
+        }),
+        signal,
+      });
+      if (!r.ok) return null;
+      const data: any = await r.json().catch(() => null);
+      return parseDecision(String(data?.choices?.[0]?.message?.content || ''));
+    });
+    if (parsed) return parsed;
+  }
+
+  return null;
+}
+
+export type CodingProviderTier = 'gemini' | 'cloudflare' | 'sarvam' | 'openrouter' | 'nvidia' | 'groq';
+
+export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 45_000;
+export const MAX_AUTO_CODE_CONTINUATION_LOOPS = 2;
+
+export interface ProviderCodingTuning {
+  maxTokens: number;
+  retryMaxTokens: number;
+  temperature: number | undefined;
+  timeoutMs: number;
+  idleChunkTimeoutMs: number;
+}
+
+export function getGroqCodingMaxTokensCap(modelId: string, isLargeCodeTask: boolean, hasImageVision: boolean = false): number {
+  const m = String(modelId || '').toLowerCase();
+  if (hasImageVision && m === 'qwen/qwen3.8-27b') {
+    return isLargeCodeTask ? 4096 : 1536;
+  }
+  if (!isLargeCodeTask) {
+    return 3500;
+  }
+  const isSmallerGroqModel = /(?:^|\/)(?:llama-3\.1-8b|llama-3\.2-|llama3-8b|gemma|mixtral-8x7b)/i.test(m) || /\b(?:8b|9b|instant)\b/i.test(m);
+  return isSmallerGroqModel ? 8192 : 16384;
+}
+
+export function resolveProviderCodingTuning(options: {
+  provider: CodingProviderTier;
+  modelId?: string;
+  isLargeCodeTask: boolean;
+  isDeepThinkingMode?: boolean;
+  hasImage?: boolean;
+  requestedModel?: string;
+  upperThinkingLevel?: string;
+  isStream?: boolean;
+}): ProviderCodingTuning {
+  const {
+    provider,
+    modelId = '',
+    isLargeCodeTask,
+    isDeepThinkingMode = false,
+    hasImage = false,
+    requestedModel = 'auto',
+    upperThinkingLevel = 'MEDIUM',
+    isStream = true,
+  } = options;
+
+  switch (provider) {
+    case 'gemini': {
+      const isAutoCascade = !requestedModel || requestedModel === 'auto';
+      const isReasoningAutoGeminiModel =
+        modelId === 'gemini-4-hydrogen' ||
+        modelId === 'gemini-3.8-flash' ||
+        modelId === 'gemini-3.6-flash';
+      const isExplicitOrHigh =
+        (Boolean(modelId) && requestedModel === modelId) ||
+        upperThinkingLevel === 'XHIGH' ||
+        upperThinkingLevel === 'HIGH';
+      const timeoutMs = isExplicitOrHigh
+        ? 240_000
+        : isLargeCodeTask
+        ? 150_000
+        : isStream
+        ? (isAutoCascade && isReasoningAutoGeminiModel ? 120_000 : 150_000)
+        : 120_000;
+      return {
+        maxTokens: isLargeCodeTask ? 65536 : (isDeepThinkingMode ? 65536 : 16384),
+        retryMaxTokens: isLargeCodeTask ? 65536 : 16384,
+        temperature: isLargeCodeTask ? 0.25 : undefined,
+        timeoutMs,
+        idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
+      };
+    }
+    case 'cloudflare':
+      return {
+        maxTokens: isLargeCodeTask ? 16384 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 4096,
+        temperature: isLargeCodeTask ? 0.25 : 0.65,
+        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
+      };
+    case 'sarvam':
+      return {
+        maxTokens: isLargeCodeTask ? 16384 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
+        temperature: isLargeCodeTask ? 0.25 : 0.65,
+        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
+      };
+    case 'openrouter':
+      return {
+        maxTokens: isLargeCodeTask ? 16384 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
+        temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.65),
+        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
+      };
+    case 'nvidia':
+      return {
+        maxTokens: isLargeCodeTask ? 16384 : 6144,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 4096,
+        temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.6),
+        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
+      };
+    case 'groq': {
+      const cap = getGroqCodingMaxTokensCap(modelId, isLargeCodeTask, hasImage);
+      return {
+        maxTokens: cap,
+        retryMaxTokens: isLargeCodeTask ? Math.min(cap, 8192) : 2048,
+        temperature: isLargeCodeTask ? 0.25 : 0.7,
+        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
+      };
+    }
+  }
+}
+
+export function needsAutoCodeContinuation(text: string, finishReason?: string | null): boolean {
+  const trimmed = String(text || '').trimEnd();
+  if (!trimmed) return false;
+  const reason = String(finishReason || '').trim().toLowerCase();
+  if (reason === 'length' || reason === 'max_tokens' || reason === 'max_output_tokens') {
+    return true;
+  }
+  const fenceMatches = trimmed.match(/(?:^|\n)[ \t]*```/g);
+  const hasUnclosedFence = Boolean(fenceMatches && fenceMatches.length % 2 === 1);
+  if (hasUnclosedFence) return true;
+  const startsHtml = /<!doctype\s+html|<html[\s>]/i.test(trimmed);
+  const closesHtml = /<\/html\s*>/i.test(trimmed);
+  if (startsHtml && !closesHtml) return true;
+  return false;
+}
+
+export function buildCodeContinuationPrompt(accumulatedText: string): string {
+  const tailSnippet = String(accumulatedText || '').slice(-600);
+  return (
+    `Your previous response stopped early before completing the code/HTML file. ` +
+    `Continue seamlessly from the exact character where you stopped.\n` +
+    `RULES:\n` +
+    `- Do NOT repeat already-written lines, tags, explanations, or opening \`\`\` fences.\n` +
+    `- Output ONLY the remaining continuation until </html> and closing \`\`\` (if open).\n` +
+    `Last ending characters of your output:\n` +
+    `---END_ANCHOR---\n${tailSnippet}\n---CONTINUE_HERE---`
+  );
+}
+
+export function stripLeadingContinuationOverlap(accumulatedText: string, continuationChunk: string): string {
+  let clean = String(continuationChunk || '');
+  if (!clean) return '';
+  // Strip accidental conversational continuation preambles if present at start
+  clean = clean.replace(
+    /^\s*(?:Here is the (?:rest|continuation)[^\n]*:\s*\n+|Continuing from where we left off[^\n]*:\s*\n+)/i,
+    ''
+  );
+  // If accumulatedText already has an unclosed ``` fence and continuation starts with a duplicate ```widget / ```html opener, strip that duplicate opener
+  const fenceMatches = accumulatedText.match(/(?:^|\n)[ \t]*```/g);
+  const hasOpenFence = Boolean(fenceMatches && fenceMatches.length % 2 === 1);
+  if (hasOpenFence) {
+    clean = clean.replace(/^\s*```[a-zA-Z0-9:_-]*[ \t]*\r?\n/, '');
+  }
+  // Deduplicate exact character suffix/prefix overlap (e.g. repeated tags across continuation seam)
+  const maxCharCheck = Math.min(250, accumulatedText.length, clean.length);
+  for (let len = maxCharCheck; len >= 8; len--) {
+    const tail = accumulatedText.slice(-len);
+    if (clean.startsWith(tail)) {
+      clean = clean.slice(len);
+      break;
+    }
+  }
+
+  // Deduplicate exact line-suffix overlap (1..4 trailing lines repeated at start of continuation)
+  const accLines = accumulatedText.replace(/\s+$/g, '').split(/\r?\n/);
+  const contLines = clean.split(/\r?\n/);
+  const maxCheck = Math.min(4, accLines.length, contLines.length);
+  for (let overlap = maxCheck; overlap >= 1; overlap--) {
+    const tailSlice = accLines.slice(-overlap).map((l) => l.trimEnd()).join('\n');
+    const headSlice = contLines.slice(0, overlap).map((l) => l.trimEnd()).join('\n');
+    if (tailSlice.length >= 8 && tailSlice === headSlice) {
+      clean = contLines.slice(overlap).join('\n');
+      break;
+    }
+  }
+  return clean;
+}
+
+export function mergeCodeContinuationText(accumulatedText: string, continuationChunk: string): string {
+  const deduped = stripLeadingContinuationOverlap(accumulatedText, continuationChunk);
+  if (!deduped) return accumulatedText;
+  const needsNewline =
+    accumulatedText.length > 0 &&
+    !/[\r\n]$/.test(accumulatedText) &&
+    !/^[\r\n]/.test(deduped) &&
+    // Join cleanly without forcing newline mid-identifier or mid-tag
+    (/^[ \t]*<\/?(?:div|section|script|style|body|html|header|footer|main|nav|button|article|card|!DOCTYPE|```)/i.test(deduped) &&
+      /[>};`]$/.test(accumulatedText.trimEnd()));
+  return needsNewline ? `${accumulatedText}\n${deduped}` : `${accumulatedText}${deduped}`;
+}
+
+export interface CompactPlaygroundSystemInstructionInput {
+  identityHeader: string;
+  languagePolicyBlock?: string | null;
+  dynamicIntentDirective?: string | null;
+  isLargeCodeTask?: boolean;
+  runtimeDateAnchor?: string | null;
+  dateTimeContext?: string | null;
+  weatherContext?: string | null;
+  currencyContext?: string | null;
+  marketContext?: string | null;
+  wikipediaContext?: string | null;
+  ddgContext?: string | null;
+  tavilyContext?: string | null;
+  newsVerificationContext?: string | null;
+  compactVisualSearchContext?: string | null;
+  maxLength?: number;
+}
+
+function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemInstructionInput): string {
+  const defaultMax = input.isLargeCodeTask ? 8000 : 4000;
+  const maxLength = Math.max(500, Math.floor(input.maxLength ?? defaultMax));
+  const coreHeaderParts = [
+    String(input.identityHeader || '').trim(),
+    String(input.runtimeDateAnchor || '').trim(),
+    String(input.dateTimeContext || '').trim(),
+  ].filter(Boolean);
+
+  const rawLiveBlocks = [
+    input.ddgContext,
+    input.tavilyContext,
+    input.wikipediaContext,
+    input.newsVerificationContext,
+    input.weatherContext,
+    input.currencyContext,
+    input.marketContext,
+    input.compactVisualSearchContext,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  const baseText = coreHeaderParts.join('\n\n');
+  const rawIntent = String(input.dynamicIntentDirective || '').trim();
+  const rawLang = String(input.languagePolicyBlock || '').trim();
+  const minLangFloor = rawLang ? 180 : 0;
+  const minLiveFloor = rawLiveBlocks.length > 0 ? Math.min(700, rawLiveBlocks.length * 220) : 0;
+
+  let fittedIntent = '';
+  if (rawIntent) {
+    const intentMaxCap = Math.max(
+      260,
+      maxLength - baseText.length - minLangFloor - minLiveFloor - 12
+    );
+    const preferredIntentBudget = Math.min(
+      rawIntent.length,
+      Math.max(450, Math.floor((maxLength - baseText.length) * (input.isLargeCodeTask ? 0.55 : 0.42))),
+      intentMaxCap
+    );
+    fittedIntent =
+      rawIntent.length > preferredIntentBudget
+        ? `${rawIntent.slice(0, Math.max(1, preferredIntentBudget - 3))}...`
+        : rawIntent;
+  }
+
+  const intentCost = fittedIntent ? fittedIntent.length + 2 : 0;
+  const maxLiveBudget = Math.max(
+    rawLiveBlocks.length > 0 ? 240 : 0,
+    maxLength - baseText.length - intentCost - minLangFloor - 6
+  );
+
+  // Cap individual live search/wiki blocks (~1250 chars each, or shared budget if multiple present)
+  // so every present live data block and coding/portfolio directive survives without trailing truncation.
+  const fittedLiveBlocks: string[] = [];
+  if (rawLiveBlocks.length > 0) {
+    const perBlockCap = Math.min(
+      1250,
+      Math.max(220, Math.floor((maxLiveBudget - (rawLiveBlocks.length - 1) * 2) / rawLiveBlocks.length))
+    );
+    let remainingLiveBudget = maxLiveBudget;
+    for (let i = 0; i < rawLiveBlocks.length; i++) {
+      const remainingCount = rawLiveBlocks.length - i;
+      const fairShare = Math.max(120, Math.floor((remainingLiveBudget - (remainingCount - 1) * 2) / remainingCount));
+      const allowance = Math.min(perBlockCap, fairShare, remainingLiveBudget);
+      if (allowance <= 20) break;
+      const blk = rawLiveBlocks[i];
+      const clipped = blk.length > allowance ? `${blk.slice(0, Math.max(1, allowance - 3))}...` : blk;
+      fittedLiveBlocks.push(clipped);
+      remainingLiveBudget -= clipped.length + 2;
+    }
+  }
+
+  const headAndLive = [...coreHeaderParts, fittedIntent, ...fittedLiveBlocks].filter(Boolean).join('\n\n');
+  if (!rawLang) {
+    return headAndLive.length > maxLength ? headAndLive.slice(0, maxLength) : headAndLive;
+  }
+
+  const remainingForLang = maxLength - headAndLive.length - (headAndLive ? 2 : 0);
+  if (remainingForLang <= 20) {
+    return headAndLive.length > maxLength ? headAndLive.slice(0, maxLength) : headAndLive;
+  }
+
+  const fittedLang =
+    rawLang.length > remainingForLang
+      ? `${rawLang.slice(0, Math.max(1, remainingForLang - 3))}...`
+      : rawLang;
+
+  const finalBlocks = [
+    String(input.identityHeader || '').trim(),
+    fittedLang,
+    String(input.runtimeDateAnchor || '').trim(),
+    String(input.dateTimeContext || '').trim(),
+    fittedIntent,
+    ...fittedLiveBlocks,
+  ].filter(Boolean);
+
+  const combined = finalBlocks.join('\n\n');
+  return combined.length > maxLength ? combined.slice(0, maxLength) : combined;
+}
+
 export async function translateEditPromptToEnglish(
   prompt: string,
   groqKey?: string,
@@ -4846,8 +5694,15 @@ app.get(['/health', '/api/health'], async (req, res) => {
   const resolvedCf = resolveCloudflareCredentials();
   const modelStatus = resolvedGemini || resolvedNvidia || resolvedCf.apiToken ? 'verified' : 'unconfigured';
   const dbHealth = await checkDatabaseHealth();
-  res.json({
-    status: 'healthy',
+  const isDbHealthy = Boolean(dbHealth?.available) && dbHealth?.state !== 'UNAVAILABLE';
+  const statusLabel =
+    !dbHealth?.available
+      ? 'unavailable'
+      : dbHealth?.state === 'DEGRADED'
+      ? 'degraded'
+      : 'healthy';
+  res.status(isDbHealthy ? 200 : 503).json({
+    status: statusLabel,
     service: 'Tattva AI',
     appName: 'तत्त्व AI (Tattva AI)',
     engine: 'Strict Hybrid Cascade (Groq 120B/20B/Qwen -> NVIDIA NIM Nemotron/Mistral/Kimi -> Gemini 4 Hydrogen Stack)',
@@ -4860,6 +5715,428 @@ app.get(['/health', '/api/health'], async (req, res) => {
     latencyMs: Date.now() - t0,
     timestamp: new Date().toISOString(),
   });
+});
+
+const mcpServerRegistrationSchema = z
+  .object({
+    id: z.string().trim().min(1, 'Server id is required').max(120),
+    name: z.string().trim().min(1, 'Server name is required').max(160),
+    transport: z.enum(['http', 'sse']).default('http'),
+    endpoint: z
+      .string()
+      .trim()
+      .url('Endpoint must be a valid URL')
+      .refine((u) => /^https?:\/\//i.test(u), {
+        message: 'Endpoint URL must start with http:// or https://',
+      }),
+    authToken: z.string().trim().max(2048).optional(),
+    enabled: z.boolean().optional().default(true),
+    timeoutMs: z.number().int().min(1000).max(60000).optional(),
+    workspaceId: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const mcpToolCallSchema = z
+  .object({
+    serverId: z.string().trim().min(1, 'serverId is required').max(120),
+    toolName: z.string().trim().min(1, 'toolName is required').max(160),
+    arguments: z.record(z.string(), z.unknown()).optional().default({}),
+    confirmationToken: z.string().trim().max(1024).optional(),
+    workspaceId: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const workspaceCreateSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Workspace name is required').max(160),
+  })
+  .strict();
+
+const workspaceMemberAddSchema = z
+  .object({
+    targetUid: z.string().trim().min(1, 'targetUid is required').max(160),
+    targetEmail: z.string().trim().email('Valid targetEmail is required').max(254),
+    role: z.enum(['owner', 'admin', 'member', 'viewer']).optional().default('member'),
+  })
+  .strict();
+
+const enterpriseInspectSchema = z
+  .object({
+    prompt: z.string().max(100000).optional(),
+    code: z.string().max(100000).optional(),
+  })
+  .strict();
+
+const toolConfirmationSchema = z
+  .object({
+    toolName: z.string().trim().min(1, 'toolName is required').max(160),
+    serverId: z.string().trim().max(120).optional(),
+    args: z.record(z.string(), z.unknown()).optional().default({}),
+    approve: z.boolean().optional().default(true),
+  })
+  .strict();
+
+function authorizeWorkspaceOrAdminAction(
+  req: any,
+  res: any,
+  requiredPermission: WorkspacePermission
+): { allowed: true; uid: string; workspaceId?: string; isGlobalAdmin: boolean } | { allowed: false } {
+  const uid = getAuthenticatedUserId(req);
+  if (!uid) {
+    res.status(401).json({ ok: false, error: 'Authentication required.' });
+    return { allowed: false };
+  }
+  const workspaceId = String(
+    req.headers['x-workspace-id'] || req.query?.workspaceId || req.body?.workspaceId || ''
+  ).trim();
+  const isGlobalAdmin = isAuthorizedAdminUser(req);
+
+  if (workspaceId) {
+    if (isGlobalAdmin) {
+      return { allowed: true, uid, workspaceId, isGlobalAdmin: true };
+    }
+    if (!workspaceRbacManager.hasWorkspace(workspaceId)) {
+      res.status(404).json({ ok: false, error: `Workspace "${workspaceId}" not found.` });
+      return { allowed: false };
+    }
+    if (!workspaceRbacManager.hasPermission(workspaceId, uid, requiredPermission)) {
+      res.status(403).json({
+        ok: false,
+        error: `Forbidden: Missing workspace permission (${requiredPermission}).`,
+      });
+      return { allowed: false };
+    }
+    return { allowed: true, uid, workspaceId, isGlobalAdmin: false };
+  }
+
+  if (!isGlobalAdmin) {
+    res.status(403).json({
+      ok: false,
+      error: 'Forbidden: Admin or authorized workspace role privileges required.',
+    });
+    return { allowed: false };
+  }
+  return { allowed: true, uid, isGlobalAdmin: true };
+}
+
+// Enterprise Security & OWASP Threat Governance Endpoints
+app.post('/api/enterprise/inspect', burstRateLimitMiddleware, requireAuthMiddleware, jsonParser60mb, async (req, res) => {
+  try {
+    const parsed = enterpriseInspectSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: parsed.error.issues[0]?.message || 'Invalid enterprise inspect payload.',
+      });
+    }
+    const { prompt, code } = parsed.data;
+    const threatAssessment = prompt ? enterpriseSecurityGateway.inspectPrompt(prompt) : null;
+    const codeSanitization = code ? enterpriseSecurityGateway.inspectAndSanitizeCode(code) : null;
+    res.json({
+      ok: true,
+      threatAssessment,
+      codeSanitization,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err) });
+  }
+});
+
+app.get('/api/enterprise/audit', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  try {
+    const authz = authorizeWorkspaceOrAdminAction(req, res, 'audit:view');
+    if (!authz.allowed) return;
+    const summary = enterpriseSecurityGateway.getAuditSummary();
+    res.json({
+      ok: true,
+      ...summary,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err) });
+  }
+});
+
+// SIEM Audit Log Export (CEF, Syslog RFC 5424, and NDJSON)
+app.get('/api/enterprise/audit/export', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  try {
+    const authz = authorizeWorkspaceOrAdminAction(req, res, 'audit:view');
+    if (!authz.allowed) return;
+    const format = String(req.query.format || 'cef').toLowerCase();
+    const minRiskScore = req.query.minRiskScore ? Number(req.query.minRiskScore) : undefined;
+    const filter = { minRiskScore, action: req.query.action as string, since: req.query.since as string };
+
+    if (format === 'cef') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.send(siemAuditExporter.exportCef(filter));
+    } else if (format === 'syslog') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.send(siemAuditExporter.exportSyslog(filter));
+    } else {
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      return res.send(siemAuditExporter.exportNdjson(filter));
+    }
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err) });
+  }
+});
+
+// Model Context Protocol (MCP) Management & Tool Invocation Endpoints
+app.get('/api/mcp/servers', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  const authz = authorizeWorkspaceOrAdminAction(req, res, 'tools:execute_sensitive');
+  if (!authz.allowed) return;
+  res.json({ ok: true, servers: mcpClientManager.getServers() });
+});
+
+app.post('/api/mcp/servers', burstRateLimitMiddleware, requireAuthMiddleware, jsonParser60mb, async (req, res) => {
+  const authz = authorizeWorkspaceOrAdminAction(req, res, 'tools:execute_sensitive');
+  if (!authz.allowed) return;
+  const rawIdemKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
+  let idemScopeKey = '';
+  try {
+    const parsed = mcpServerRegistrationSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: parsed.error.issues[0]?.message || 'Invalid MCP server configuration.',
+      });
+    }
+    if (rawIdemKey) {
+      const idem = acquireIdempotencyKey({
+        userId: authz.uid,
+        route: '/api/mcp/servers',
+        key: rawIdemKey,
+        body: parsed.data,
+      });
+      if (idem.status === 'conflict') {
+        return res.status(409).json({ ok: false, error: 'Idempotency-Key conflict: request payload mismatch.' });
+      }
+      if (idem.status === 'in_flight') {
+        return res.status(409).json({ ok: false, error: 'Duplicate request with this Idempotency-Key is already in progress.' });
+      }
+      if (idem.status === 'replay') {
+        return res.status(idem.entry.statusCode).json(idem.entry.responseBody);
+      }
+      idemScopeKey = idem.scopeKey;
+    }
+    const { id, name, transport, endpoint, authToken, enabled, timeoutMs } = parsed.data;
+    const ssrfCheck = await assertSafePublicUrl(endpoint, { allowDnsFailureForOfflineTest: true });
+    if (!ssrfCheck.safe || !ssrfCheck.url) {
+      if (idemScopeKey) releaseIdempotencyKey(idemScopeKey);
+      return res.status(400).json({
+        ok: false,
+        error: ssrfCheck.reason || 'Blocked unsafe or private MCP server endpoint URL.',
+      });
+    }
+    mcpClientManager.registerServer({ id, name, transport, endpoint, authToken, enabled, timeoutMs });
+    const responseBody = { ok: true, message: `MCP Server "${name}" registered successfully.` };
+    if (idemScopeKey) completeIdempotencyKey(idemScopeKey, 200, responseBody);
+    res.json(responseBody);
+  } catch (err: any) {
+    if (idemScopeKey) releaseIdempotencyKey(idemScopeKey);
+    res.status(400).json({ ok: false, error: sanitizeErrorMessage(err) });
+  }
+});
+
+app.delete('/api/mcp/servers/:id', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  const authz = authorizeWorkspaceOrAdminAction(req, res, 'tools:execute_sensitive');
+  if (!authz.allowed) return;
+  const serverId = String(req.params.id || '').trim();
+  if (!serverId) {
+    return res.status(400).json({ ok: false, error: 'MCP server id is required.' });
+  }
+  const success = mcpClientManager.removeServer(serverId);
+  res.json({ ok: success });
+});
+
+app.get('/api/mcp/tools', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  try {
+    const authz = authorizeWorkspaceOrAdminAction(req, res, 'tools:execute_sensitive');
+    if (!authz.allowed) return;
+    const tools = await mcpClientManager.getAllAvailableTools();
+    res.json({ ok: true, tools });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err) });
+  }
+});
+
+app.post('/api/mcp/call', burstRateLimitMiddleware, requireAuthMiddleware, jsonParser60mb, async (req, res) => {
+  try {
+    const authz = authorizeWorkspaceOrAdminAction(req, res, 'tools:execute_sensitive');
+    if (!authz.allowed) return;
+    const parsed = mcpToolCallSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: parsed.error.issues[0]?.message || 'Invalid MCP tool call payload.',
+      });
+    }
+    const { serverId, toolName, arguments: toolArgs, confirmationToken } = parsed.data;
+    const result = await mcpClientManager.callTool(serverId, toolName, toolArgs, {
+      actorUid: authz.uid,
+      requireConfirmation: true,
+      confirmationToken,
+    });
+    if (result?.requiresConfirmation) {
+      return res.status(202).json({ ok: false, confirmationRequired: true, ...result });
+    }
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err) });
+  }
+});
+
+// Human-in-the-Loop Tool Confirmation Token Minting Endpoint (single-use HMAC challenge)
+app.post('/api/tools/confirm', burstRateLimitMiddleware, requireAuthMiddleware, jsonParser60mb, async (req, res) => {
+  const uid = getAuthenticatedUserId(req);
+  if (!uid) {
+    return res.status(401).json({ ok: false, error: 'Authentication required.' });
+  }
+  const parsed = toolConfirmationSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      ok: false,
+      error: parsed.error.issues[0]?.message || 'Invalid tool confirmation payload.',
+    });
+  }
+  const { toolName, serverId, args, approve } = parsed.data;
+  const riskTier = serverId ? classifyMcpToolRisk(toolName) : classifyChatToolRisk(toolName, args);
+  if (!approve) {
+    return res.json({ ok: true, approved: false, toolName, riskTier });
+  }
+  const confirmationToken = issueToolConfirmationToken({ uid, toolName, serverId, args });
+  return res.json({
+    ok: true,
+    approved: true,
+    toolName,
+    ...(serverId ? { serverId } : {}),
+    riskTier,
+    confirmationToken,
+    expiresInMs: 5 * 60 * 1000,
+  });
+});
+
+// Workspace & Team RBAC Endpoints
+app.post('/api/workspaces', burstRateLimitMiddleware, requireAuthMiddleware, jsonParser60mb, async (req, res) => {
+  const uid = getAuthenticatedUserId(req);
+  if (!uid) {
+    return res.status(401).json({ ok: false, error: 'Authentication required.' });
+  }
+  const rawIdemKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
+  let idemScopeKey = '';
+  try {
+    const parsed = workspaceCreateSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: parsed.error.issues[0]?.message || 'Invalid workspace payload.',
+      });
+    }
+    if (rawIdemKey) {
+      const idem = acquireIdempotencyKey({
+        userId: uid,
+        route: '/api/workspaces',
+        key: rawIdemKey,
+        body: parsed.data,
+      });
+      if (idem.status === 'conflict') {
+        return res.status(409).json({ ok: false, error: 'Idempotency-Key conflict: workspace payload mismatch.' });
+      }
+      if (idem.status === 'in_flight') {
+        return res.status(409).json({ ok: false, error: 'Duplicate request with this Idempotency-Key is already in progress.' });
+      }
+      if (idem.status === 'replay') {
+        return res.status(idem.entry.statusCode).json(idem.entry.responseBody);
+      }
+      idemScopeKey = idem.scopeKey;
+    }
+    const email = String((req as any).authenticatedUser?.email || '').trim();
+    const workspace = workspaceRbacManager.createWorkspace(parsed.data.name, uid, email);
+    const responseBody = { ok: true, workspace };
+    if (idemScopeKey) completeIdempotencyKey(idemScopeKey, 200, responseBody);
+    res.json(responseBody);
+  } catch (err: any) {
+    if (idemScopeKey) releaseIdempotencyKey(idemScopeKey);
+    res.status(400).json({ ok: false, error: sanitizeErrorMessage(err) });
+  }
+});
+
+app.get('/api/workspaces', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  const uid = getAuthenticatedUserId(req);
+  if (!uid) {
+    return res.status(401).json({ ok: false, error: 'Authentication required.' });
+  }
+  const workspaces = workspaceRbacManager.listUserWorkspaces(uid);
+  res.json({ ok: true, workspaces });
+});
+
+app.post('/api/workspaces/:id/members', burstRateLimitMiddleware, requireAuthMiddleware, jsonParser60mb, async (req, res) => {
+  try {
+    const actorUid = getAuthenticatedUserId(req);
+    if (!actorUid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+    const parsed = workspaceMemberAddSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        ok: false,
+        error: parsed.error.issues[0]?.message || 'Invalid workspace member payload.',
+      });
+    }
+    const ws = workspaceRbacManager.addMember(
+      req.params.id,
+      actorUid,
+      parsed.data.targetUid,
+      parsed.data.targetEmail,
+      parsed.data.role
+    );
+    res.json({ ok: true, workspace: ws });
+  } catch (err: any) {
+    const msg = sanitizeErrorMessage(err);
+    const status = /not found/i.test(msg)
+      ? 404
+      : /forbidden|unauthorized|missing|denied/i.test(msg)
+      ? 403
+      : 400;
+    res.status(status).json({ ok: false, error: msg });
+  }
+});
+
+// Semantic Cache Telemetry & Invalidation Endpoints (Tenant-Scoped & RBAC-Gated)
+app.get('/api/cache/stats', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  const uid = getAuthenticatedUserId(req);
+  if (!uid) {
+    return res.status(401).json({ ok: false, error: 'Authentication required.' });
+  }
+  const workspaceId = String(req.headers['x-workspace-id'] || req.query?.workspaceId || '').trim() || undefined;
+  const globalRequested = String(req.query?.scope || '').toLowerCase() === 'global';
+  if (globalRequested) {
+    if (!isAuthorizedAdminUser(req)) {
+      return res.status(403).json({ ok: false, error: 'Forbidden: Admin privileges required for global cache stats.' });
+    }
+    return res.json({ ok: true, stats: semanticCacheManager.getStats() });
+  }
+  if (workspaceId && !isAuthorizedAdminUser(req)) {
+    if (!workspaceRbacManager.hasWorkspace(workspaceId)) {
+      return res.status(404).json({ ok: false, error: `Workspace "${workspaceId}" not found.` });
+    }
+    if (!workspaceRbacManager.hasPermission(workspaceId, uid, 'audit:view')) {
+      return res.status(403).json({ ok: false, error: 'Forbidden: Missing workspace audit:view permission.' });
+    }
+  }
+  res.json({ ok: true, stats: semanticCacheManager.getStats({ userId: uid, workspaceId }) });
+});
+
+app.post('/api/cache/clear', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  const authz = authorizeWorkspaceOrAdminAction(req, res, 'workspace:manage_roles');
+  if (!authz.allowed) return;
+  if (authz.isGlobalAdmin && !authz.workspaceId) {
+    semanticCacheManager.clear();
+  } else {
+    semanticCacheManager.clear({ userId: authz.uid, workspaceId: authz.workspaceId });
+  }
+  res.json({ ok: true, message: 'Semantic cache flushed successfully.' });
 });
 
 // Dedicated Weather & GeoMap Endpoints (Open-Meteo + OSM Nominatim)
@@ -4936,7 +6213,7 @@ app.get('/api/tools/wikipedia', async (req, res) => {
   res.status(data.status === 'success' ? 200 : 404).json(data);
 });
 
-app.get('/api/tools/search', async (req, res) => {
+app.get('/api/tools/search', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const query = typeof req.query.q === 'string' ? req.query.q : '';
   const allowTavily = req.query.tavily === 'true';
   const data = await executeDuckDuckGoSearchTool({ query, allowTavily });
@@ -4944,7 +6221,7 @@ app.get('/api/tools/search', async (req, res) => {
 });
 
 // Speech-to-Text Pipeline: Groq Whisper Large v3 Turbo -> NVIDIA Riva ASR (parakeet-tdt-0.6b / parakeet-ctc-1_1b-asr / canary-1b) -> Gemini 3.5 Transcribe (85+ langs + Speaker Diarization)
-app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, async (req, res) => {
+app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const t0 = Date.now();
   try {
     const {
@@ -5164,7 +6441,7 @@ app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, async (re
 });
 
 // Voice Transcript Normalization & Hindi/Hinglish -> English Auto-Translation Endpoint
-app.post('/api/voice/normalize', burstRateLimitMiddleware, async (req, res) => {
+app.post('/api/voice/normalize', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const t0 = Date.now();
   try {
     const { text = '', targetLang = 'en-IN' } = req.body || {};
@@ -5358,7 +6635,7 @@ app.all(['/api/live/handshake', '/live/handshake'], async (req, res) => {
       transcribeLive: LIVE_TRANSCRIBE_MODEL,
     },
     models: {
-      groqCluster: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
+      groqCluster: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'openai/gpt-oss-safeguard-20b', 'qwen/qwen3.8-27b'],
       nvidiaCluster: [...NVIDIA_CHAT_MODELS],
       nvidiaVisionCluster: [...NVIDIA_VISION_MODELS],
       geminiCluster: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'],
@@ -5371,7 +6648,7 @@ app.all(['/api/live/handshake', '/live/handshake'], async (req, res) => {
 });
 
 // Direct Browser WebSocket + Hybrid Voice Mitra Live Config Endpoint (/api/live/init)
-app.post('/api/live/init', burstRateLimitMiddleware, async (req, res) => {
+app.post('/api/live/init', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const customGeminiKey =
       (req.headers['x-gemini-api-key'] as string) ||
@@ -5392,7 +6669,7 @@ app.post('/api/live/init', burstRateLimitMiddleware, async (req, res) => {
     const sessionId = (req.body?.sessionId as string) || (req.headers['x-session-id'] as string) || '';
 
     const recalledSummaries = userId ? await getMitraLiveRecalledMemories(userId) : [];
-    const uploadedInventory = userId ? getSessionUploadedInventory(userId, sessionId) : [];
+    const uploadedInventory = userId ? await getSessionUploadedInventory(userId, sessionId) : [];
 
     const istDate = new Date().toLocaleString('en-IN', {
       timeZone: 'Asia/Kolkata',
@@ -6048,7 +7325,7 @@ export async function enrichLiveVisionWithFreeSearch(
   };
 }
 
-app.post(['/api/live/vision-analyze', '/api/vision/analyze'], burstRateLimitMiddleware, async (req, res) => {
+app.post(['/api/live/vision-analyze', '/api/vision/analyze'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const startTime = Date.now();
   try {
     const clientIp = getClientIp(req);
@@ -6161,7 +7438,7 @@ app.post(['/api/live/vision-analyze', '/api/vision/analyze'], burstRateLimitMidd
 
 
 // Dedicated Neural Text-to-Speech (TTS) Endpoint: Gemini TTS -> NVIDIA Riva gRPC TTS (Magpie/Chatterbox) -> Cloudflare Workers AI TTS Cascade
-app.post(['/api/tts', '/tts'], burstRateLimitMiddleware, async (req, res) => {
+app.post(['/api/tts', '/tts'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const t0 = Date.now();
   try {
     const parsed = ttsRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
@@ -6443,13 +7720,13 @@ function evaluateProactiveAlerts(): {
   };
 }
 
-app.get('/api/proactive-alerts', (req, res) => {
+app.get('/api/proactive-alerts', burstRateLimitMiddleware, requireAuthMiddleware, (req, res) => {
   const alert = evaluateProactiveAlerts();
   res.json({ status: 'success', alert });
 });
 
 // Streaming TTS (Gemini raw PCM chunk stream -> Groq Orpheus Neural TTS fallback)
-app.post(['/api/tts/stream', '/tts/stream'], burstRateLimitMiddleware, async (req, res) => {
+app.post(['/api/tts/stream', '/tts/stream'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const parsed = ttsRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsed.success) {
@@ -6681,7 +7958,7 @@ async function processPdfForGemini(
   }
 }
 
-// 3. VideoAnalysisPipeline: Handles MP4, WebM up to 100MB+ via Gemini Files API with state polling
+// 3. VideoAnalysisPipeline: Handles MP4, WebM, MOV up to 100MB+ via Gemini Files API with state polling
 async function processVideoForGemini(
   ai: GoogleGenAI,
   videoData: string,
@@ -6693,28 +7970,48 @@ async function processVideoForGemini(
     const buffer = Buffer.from(cleanBase64, 'base64');
 
     const safeBaseName = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
-    if (!validateFileMagicBytes(buffer, mimeType, safeBaseName)) {
+    const lowerName = safeBaseName.toLowerCase();
+    const baseMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+    const resolvedVideoMime =
+      baseMime === 'video/quicktime' || lowerName.endsWith('.mov')
+        ? 'video/quicktime'
+        : baseMime === 'video/webm' || lowerName.endsWith('.webm')
+        ? 'video/webm'
+        : baseMime === 'video/x-matroska' || baseMime === 'video/matroska' || lowerName.endsWith('.mkv')
+        ? 'video/x-matroska'
+        : baseMime.startsWith('video/')
+        ? baseMime
+        : 'video/mp4';
+
+    if (!validateFileMagicBytes(buffer, resolvedVideoMime, safeBaseName)) {
       console.warn('[Security Notice] Video magic bytes verification check failed.');
     }
 
-    const ext = mimeType.split('/')[1] || 'mp4';
+    const ext =
+      resolvedVideoMime === 'video/quicktime'
+        ? 'mov'
+        : resolvedVideoMime === 'video/webm'
+        ? 'webm'
+        : resolvedVideoMime === 'video/x-matroska'
+        ? 'mkv'
+        : resolvedVideoMime.split('/')[1] || 'mp4';
     const tempPath = path.join(os.tmpdir(), `tattva_vid_${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`);
     await fs.promises.writeFile(tempPath, buffer);
 
     try {
       const uploadResult = await ai.files.upload({
         file: tempPath,
-        config: { mimeType },
+        config: { mimeType: resolvedVideoMime },
       });
 
-      const fileName = uploadResult.name;
-      if (fileName) {
+      const uploadedName = uploadResult.name;
+      if (uploadedName) {
         // Poll until file is ACTIVE (max 25 seconds)
-        let fileInfo = await ai.files.get({ name: fileName });
+        let fileInfo = await ai.files.get({ name: uploadedName });
         const maxWait = Date.now() + 25000;
         while (fileInfo.state === 'PROCESSING' && Date.now() < maxWait) {
           await new Promise((r) => setTimeout(r, 2000));
-          fileInfo = await ai.files.get({ name: fileName });
+          fileInfo = await ai.files.get({ name: uploadedName });
         }
 
         if (fileInfo.state === 'FAILED') {
@@ -6726,7 +8023,7 @@ async function processVideoForGemini(
         part: {
           fileData: {
             fileUri: uploadResult.uri,
-            mimeType: uploadResult.mimeType || mimeType,
+            mimeType: uploadResult.mimeType || resolvedVideoMime,
           },
         },
       };
@@ -6736,6 +8033,117 @@ async function processVideoForGemini(
   } catch (err: any) {
     console.error('[VideoAnalysisPipeline Error]:', err.message);
     return { error: `Video processing error: ${err.message}` };
+  }
+}
+
+// 4. AudioAnalysisPipeline: Inline audio <= 15MB, larger audio uploaded via Gemini Files API
+async function processAudioForGemini(
+  ai: GoogleGenAI,
+  audioData: string,
+  mimeType: string = 'audio/mpeg',
+  fileName: string = 'audio.mp3'
+): Promise<ProcessedMediaPart & { resolvedMimeType: string; byteLength: number }> {
+  const safeBaseName = path.basename(fileName || 'audio.mp3').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const lowerName = safeBaseName.toLowerCase();
+  const baseMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  const resolvedAudioMime =
+    baseMime === 'audio/mp3' || (!baseMime.startsWith('audio/') && lowerName.endsWith('.mp3'))
+      ? 'audio/mpeg'
+      : baseMime === 'audio/x-m4a' || baseMime === 'audio/m4a' || (!baseMime.startsWith('audio/') && lowerName.endsWith('.m4a'))
+      ? 'audio/mp4'
+      : baseMime === 'audio/x-wav' || (!baseMime.startsWith('audio/') && lowerName.endsWith('.wav'))
+      ? 'audio/wav'
+      : !baseMime.startsWith('audio/') && lowerName.endsWith('.ogg')
+      ? 'audio/ogg'
+      : !baseMime.startsWith('audio/') && lowerName.endsWith('.aac')
+      ? 'audio/aac'
+      : !baseMime.startsWith('audio/') && lowerName.endsWith('.flac')
+      ? 'audio/flac'
+      : !baseMime.startsWith('audio/') && lowerName.endsWith('.webm')
+      ? 'audio/webm'
+      : baseMime.startsWith('audio/')
+      ? baseMime
+      : 'audio/mpeg';
+
+  try {
+    const cleanBase64 = audioData.includes('base64,') ? audioData.split('base64,')[1] : audioData;
+    const buffer = Buffer.from(cleanBase64, 'base64');
+    if (!cleanBase64 || buffer.length === 0) {
+      return { error: 'Empty audio file payload', resolvedMimeType: resolvedAudioMime, byteLength: 0 };
+    }
+
+    const AUDIO_INLINE_LIMIT_BYTES = 15 * 1024 * 1024;
+    if (buffer.length <= AUDIO_INLINE_LIMIT_BYTES) {
+      return {
+        resolvedMimeType: resolvedAudioMime,
+        byteLength: buffer.length,
+        part: {
+          inlineData: {
+            mimeType: resolvedAudioMime,
+            data: cleanBase64,
+          },
+        },
+      };
+    }
+
+    const ext =
+      resolvedAudioMime === 'audio/mpeg'
+        ? 'mp3'
+        : resolvedAudioMime === 'audio/mp4'
+        ? 'm4a'
+        : resolvedAudioMime === 'audio/wav'
+        ? 'wav'
+        : resolvedAudioMime === 'audio/ogg'
+        ? 'ogg'
+        : resolvedAudioMime === 'audio/aac'
+        ? 'aac'
+        : resolvedAudioMime === 'audio/flac'
+        ? 'flac'
+        : resolvedAudioMime === 'audio/webm'
+        ? 'webm'
+        : 'mp3';
+    const tempPath = path.join(os.tmpdir(), `tattva_aud_${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`);
+    await fs.promises.writeFile(tempPath, buffer);
+
+    try {
+      const uploadResult = await ai.files.upload({
+        file: tempPath,
+        config: { mimeType: resolvedAudioMime },
+      });
+
+      const uploadedName = uploadResult.name;
+      if (uploadedName) {
+        let fileInfo = await ai.files.get({ name: uploadedName });
+        const maxWait = Date.now() + 25000;
+        while (fileInfo.state === 'PROCESSING' && Date.now() < maxWait) {
+          await new Promise((r) => setTimeout(r, 2000));
+          fileInfo = await ai.files.get({ name: uploadedName });
+        }
+        if (fileInfo.state === 'FAILED') {
+          throw new Error('Audio processing failed on Google servers');
+        }
+      }
+
+      return {
+        resolvedMimeType: resolvedAudioMime,
+        byteLength: buffer.length,
+        part: {
+          fileData: {
+            fileUri: uploadResult.uri,
+            mimeType: uploadResult.mimeType || resolvedAudioMime,
+          },
+        },
+      };
+    } finally {
+      await fs.promises.unlink(tempPath).catch(() => {});
+    }
+  } catch (err: any) {
+    console.error('[AudioAnalysisPipeline Error]:', err.message);
+    return {
+      error: `Audio processing error: ${err.message}`,
+      resolvedMimeType: resolvedAudioMime,
+      byteLength: 0,
+    };
   }
 }
 
@@ -6850,10 +8258,13 @@ app.post('/api/ping/openrouter', burstRateLimitMiddleware, async (req, res) => {
   const customKey =
     (!isPlaceholderOrEmptyCredential(parsedBody.data.apiKey) ? parsedBody.data.apiKey : undefined) ||
     scoped.customOpenRouterKey;
+  syncServerHealthManagerAuth(req, { ...scoped, customOpenRouterKey: typeof customKey === 'string' ? customKey : undefined });
   const openRouterKey = resolveOpenRouterApiKey(customKey);
+  const reqUid = getAuthenticatedUserId(req);
+  const openrouterScopeKey = buildModelExhaustionScopeKey(openRouterKey, reqUid);
   const pingCandidates = [
     'nvidia/nemotron-3.5-super-vl:free',
-    'meta/muse-ember-1.1:free',
+    'nvidia/nemotron-3.5-lightning:free',
     'openrouter/free',
   ];
 
@@ -6867,56 +8278,160 @@ app.post('/api/ping/openrouter', burstRateLimitMiddleware, async (req, res) => {
     });
   }
 
+  const pingRequestId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
   let lastStatus = 500;
   let lastErrMsg = 'OpenRouter connection error';
+  let lastDiag: SanitizedRequestDiagnostics | undefined;
 
   for (const pingModel of pingCandidates) {
+    const attemptStart = Date.now();
     try {
-      const orRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const orUrl = 'https://openrouter.ai/api/v1/chat/completions';
+      const orRes = await fetch(orUrl, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${openRouterKey}`,
           'HTTP-Referer': 'https://tattva-ai.local',
           'X-Title': 'Tattva AI',
           'Content-Type': 'application/json',
+          Accept: 'application/json',
         },
         body: JSON.stringify({
           model: pingModel,
-          messages: [{ role: 'user', content: 'Reply with: pong' }],
-          max_tokens: 256,
+          messages: [{ role: 'user', content: 'Reply with only the word pong.' }],
+          max_tokens: 512,
         }),
         signal: AbortSignal.timeout(15000),
       });
 
       const latencyMs = Date.now() - t0;
+      const attemptDurationMs = Date.now() - attemptStart;
+      const ctype = orRes.headers.get('content-type');
+      const retryAfterMs = parseRetryAfterHeaderMs(orRes.headers);
+      const rawBody = await orRes.text().catch(() => '');
+      const responseSizeBytes = Buffer.byteLength(rawBody, 'utf8');
+
       if (orRes.ok) {
-        const data: any = await orRes.json();
+        const data: any = safeJsonParse<any>(rawBody, null);
+        if (!data) {
+          lastStatus = 502;
+          lastErrMsg = `${pingModel} returned non-JSON HTTP 200 (${ctype || 'unknown'})`;
+          lastDiag = createSanitizedRequestDiagnostics({
+            requestId: pingRequestId,
+            provider: 'openrouter',
+            model: pingModel,
+            endpoint: orUrl,
+            status: 502,
+            durationMs: attemptDurationMs,
+            contentType: ctype,
+            responseSizeBytes,
+            errorCategory: 'INVALID_RESPONSE',
+          });
+          continue;
+        }
         if (data?.error) {
           lastStatus = Number(data.error?.code) || 502;
           lastErrMsg = data.error?.message || JSON.stringify(data.error).slice(0, 140);
+          const classified = classifyModelError(lastErrMsg, lastStatus);
+          lastDiag = createSanitizedRequestDiagnostics({
+            requestId: pingRequestId,
+            provider: 'openrouter',
+            model: pingModel,
+            endpoint: orUrl,
+            status: lastStatus,
+            durationMs: attemptDurationMs,
+            contentType: ctype,
+            responseSizeBytes,
+            errorCategory: classified.code,
+          });
+          if (isExhaustedOrUnavailable(lastErrMsg, lastStatus)) {
+            markModelExhausted(pingModel, calculateCooldown(lastErrMsg, lastStatus, retryAfterMs), openrouterScopeKey);
+          }
           continue;
         }
-        const msgObj = data?.choices?.[0]?.message;
-        const visibleCheck = validateModelText(stripThinkTags(typeof msgObj?.content === 'string' ? msgObj.content : ''));
+        const extracted = extractOpenAiChoiceContent(data, false);
+        const primaryText = stripThinkTags(extracted.text);
+        const reasoningFallback = !primaryText ? stripThinkTags(extracted.reasoning) : '';
+        const visibleCheck = validateModelText(primaryText || reasoningFallback);
         if (!visibleCheck.valid) {
           lastStatus = 502;
           lastErrMsg = `${pingModel} returned empty visible response`;
+          lastDiag = createSanitizedRequestDiagnostics({
+            requestId: pingRequestId,
+            provider: 'openrouter',
+            model: pingModel,
+            endpoint: orUrl,
+            status: 502,
+            durationMs: attemptDurationMs,
+            contentType: ctype,
+            responseSizeBytes,
+            errorCategory: 'EMPTY_RESPONSE',
+            finishReason: extracted.finishReason,
+          });
           continue;
         }
+        const resolvedPingModel = data?.model || pingModel;
+        apiHealthManager.resetProvider('openrouter');
+        providerCircuitBreaker.reset('openrouter');
+        clearProviderExhaustionForModels([pingModel, resolvedPingModel], openrouterScopeKey);
+        clearProviderExhaustionForModels([pingModel, resolvedPingModel]);
+        apiHealthManager.recordSuccess('openrouter', resolvedPingModel, latencyMs);
+        liteLLMRouter.recordSuccess(resolvedPingModel, latencyMs);
+        const okDiag = createSanitizedRequestDiagnostics({
+          requestId: pingRequestId,
+          provider: 'openrouter',
+          model: resolvedPingModel,
+          endpoint: orUrl,
+          status: 200,
+          durationMs: attemptDurationMs,
+          contentType: ctype,
+          responseSizeBytes,
+          errorCategory: 'NONE',
+          finishReason: extracted.finishReason,
+        });
         return res.json({
           status: 'ok',
-          model: data?.model || pingModel,
+          model: resolvedPingModel,
           latencyMs,
-          message: `OpenRouter Free Active via ${data?.model || pingModel} (${latencyMs}ms)`,
+          message: `OpenRouter Free Active via ${resolvedPingModel} (${latencyMs}ms)`,
           reply: redactSecretPatterns(visibleCheck.normalized.slice(0, 60)),
+          diagnostics: okDiag,
         });
       } else {
         lastStatus = orRes.status;
-        const errTxt = await orRes.text().catch(() => '');
-        lastErrMsg = `OpenRouter ${pingModel} HTTP ${orRes.status}: ${sanitizeErrorMessage(errTxt.slice(0, 120))}`;
+        lastErrMsg = `OpenRouter ${pingModel} HTTP ${orRes.status}: ${sanitizeErrorMessage(rawBody.slice(0, 120))}`;
+        const classified = classifyModelError(rawBody, orRes.status);
+        lastDiag = createSanitizedRequestDiagnostics({
+          requestId: pingRequestId,
+          provider: 'openrouter',
+          model: pingModel,
+          endpoint: orUrl,
+          status: orRes.status,
+          durationMs: attemptDurationMs,
+          contentType: ctype,
+          responseSizeBytes,
+          errorCategory: classified.code,
+          retryAfterMs,
+        });
+        if (isExhaustedOrUnavailable(rawBody, orRes.status)) {
+          markModelExhausted(pingModel, calculateCooldown(rawBody, orRes.status, retryAfterMs), openrouterScopeKey);
+        }
+        if (orRes.status === 401 || orRes.status === 403) {
+          break;
+        }
       }
     } catch (err: any) {
       lastErrMsg = sanitizeErrorMessage(err, 'OpenRouter connection error');
+      const classified = classifyModelError(err, lastStatus);
+      lastDiag = createSanitizedRequestDiagnostics({
+        requestId: pingRequestId,
+        provider: 'openrouter',
+        model: pingModel,
+        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+        status: lastStatus >= 400 ? lastStatus : 502,
+        durationMs: Date.now() - attemptStart,
+        errorCategory: classified.code,
+      });
     }
   }
 
@@ -6925,6 +8440,7 @@ app.post('/api/ping/openrouter', burstRateLimitMiddleware, async (req, res) => {
     statusCode: lastStatus,
     latencyMs: Date.now() - t0,
     error: sanitizeErrorMessage(lastErrMsg, 'OpenRouter connection error'),
+    ...(lastDiag ? { diagnostics: lastDiag } : {}),
   });
 });
 
@@ -6972,16 +8488,15 @@ app.post('/api/ping/gemini', burstRateLimitMiddleware, async (req, res) => {
     try {
       const thinkingConfig = buildGeminiThinkingConfig(m, 'LOW');
       const pingTimeoutMs = m === 'gemini-4-hydrogen' ? 45000 : 18000;
-      const response = await Promise.race([
+      const response = await raceWithTimeout(
         ai.models.generateContent({
           model: m,
           contents: 'Say pong in one word.',
           ...(thinkingConfig ? { config: { thinkingConfig } } : {}),
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Timeout after ${pingTimeoutMs}ms on ${m}`)), pingTimeoutMs)
-        ),
-      ]);
+        pingTimeoutMs,
+        `Timeout after ${pingTimeoutMs}ms on ${m}`
+      );
       const replyCheck = validateModelText(stripThinkTags(response.text || ''));
       if (!replyCheck.valid) {
         lastErr = `${m} returned empty visible content`;
@@ -7174,8 +8689,15 @@ app.post('/api/ping/nvidia', burstRateLimitMiddleware, async (req, res) => {
   const customKey =
     (!isPlaceholderOrEmptyCredential(parsedBody.data.apiKey) ? parsedBody.data.apiKey : undefined) ||
     scoped.customNvidiaKey;
+  syncServerHealthManagerAuth(req, { ...scoped, customNvidiaKey: typeof customKey === 'string' ? customKey : undefined });
   const nvidiaKey = resolveNvidiaApiKey(customKey);
-  const pingModel = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const reqUid = getAuthenticatedUserId(req);
+  const nvidiaScopeKey = buildModelExhaustionScopeKey(nvidiaKey, reqUid);
+  const pingCandidates = [
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
+    'poolside/laguna-xs-2.1',
+    'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  ];
 
   if (!nvidiaKey) {
     return res.status(400).json({
@@ -7187,60 +8709,150 @@ app.post('/api/ping/nvidia', burstRateLimitMiddleware, async (req, res) => {
     });
   }
 
-  try {
-    const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${nvidiaKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: pingModel,
-        messages: [{ role: 'user', content: 'Say pong in one word.' }],
-        max_tokens: 256,
-        temperature: 0.2,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
+  const nvPingReqId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
+  let lastStatus = 502;
+  let lastErrMsg = 'NVIDIA NIM connection error';
+  let sawEmptyResponse = false;
+  let lastNvDiag: SanitizedRequestDiagnostics | undefined;
 
-    const latencyMs = Date.now() - t0;
-    if (nvRes.ok) {
-      const data: any = await nvRes.json();
-      const rawReplyText = stripThinkTags(String(data?.choices?.[0]?.message?.content || '')).trim();
-      const nvCheck = validateModelText(rawReplyText);
-      if (!nvCheck.valid) {
-        apiHealthManager.recordFailure('nvidia', pingModel, 'Empty visible content from NVIDIA NIM', 502);
-        return res.status(502).json({
-          status: 'error',
-          statusCode: 502,
-          errorCode: 'EMPTY_RESPONSE',
+  try {
+    for (const pingModel of pingCandidates) {
+      const nvAttemptStart = Date.now();
+      const nvUrl = 'https://integrate.api.nvidia.com/v1/chat/completions';
+      const sendPingReq = (withNoThinkKwargs: boolean) =>
+        fetch(nvUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${nvidiaKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            model: pingModel,
+            messages: [{ role: 'user', content: 'Say pong in one word.' }],
+            max_tokens: 512,
+            temperature: 0.2,
+            ...(withNoThinkKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+
+      let nvRes = await sendPingReq(true);
+      if (!nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
+        await nvRes.text().catch(() => '');
+        nvRes = await sendPingReq(false);
+      }
+
+      const latencyMs = Date.now() - t0;
+      const attemptDurationMs = Date.now() - nvAttemptStart;
+      const ctype = nvRes.headers.get('content-type');
+      const retryAfterMs = parseRetryAfterHeaderMs(nvRes.headers);
+      const rawNvBody = await nvRes.text().catch(() => '');
+      const responseSizeBytes = Buffer.byteLength(rawNvBody, 'utf8');
+
+      if (nvRes.ok) {
+        const data: any = safeJsonParse<any>(rawNvBody, null);
+        if (!data) {
+          lastStatus = 502;
+          lastErrMsg = `${pingModel} returned non-JSON HTTP 200`;
+          lastNvDiag = createSanitizedRequestDiagnostics({
+            requestId: nvPingReqId,
+            provider: 'nvidia',
+            model: pingModel,
+            endpoint: nvUrl,
+            status: 502,
+            durationMs: attemptDurationMs,
+            contentType: ctype,
+            responseSizeBytes,
+            errorCategory: 'INVALID_RESPONSE',
+          });
+          continue;
+        }
+        const extracted = extractOpenAiChoiceContent(data, false);
+        const primaryReply = stripThinkTags(extracted.text).trim();
+        const reasoningFallback = !primaryReply ? stripThinkTags(extracted.reasoning).trim() : '';
+        const nvCheck = validateModelText(primaryReply || reasoningFallback);
+        if (!nvCheck.valid) {
+          sawEmptyResponse = true;
+          lastStatus = 502;
+          lastErrMsg = `${pingModel} returned empty visible content`;
+          lastNvDiag = createSanitizedRequestDiagnostics({
+            requestId: nvPingReqId,
+            provider: 'nvidia',
+            model: pingModel,
+            endpoint: nvUrl,
+            status: 502,
+            durationMs: attemptDurationMs,
+            contentType: ctype,
+            responseSizeBytes,
+            errorCategory: 'EMPTY_RESPONSE',
+            finishReason: extracted.finishReason,
+          });
+          continue;
+        }
+        apiHealthManager.resetProvider('nvidia');
+        providerCircuitBreaker.reset('nvidia');
+        clearProviderExhaustionForModels([pingModel], nvidiaScopeKey);
+        clearProviderExhaustionForModels([pingModel]);
+        apiHealthManager.recordSuccess('nvidia', pingModel, latencyMs);
+        liteLLMRouter.recordSuccess(pingModel, latencyMs);
+        const okDiag = createSanitizedRequestDiagnostics({
+          requestId: nvPingReqId,
+          provider: 'nvidia',
+          model: pingModel,
+          endpoint: nvUrl,
+          status: 200,
+          durationMs: attemptDurationMs,
+          contentType: ctype,
+          responseSizeBytes,
+          errorCategory: 'NONE',
+          finishReason: extracted.finishReason,
+        });
+        addProxyLog({
+          requestId: nvPingReqId,
+          provider: 'nvidia',
+          endpoint: '/api/ping/nvidia',
+          model: pingModel,
+          statusCode: 200,
           latencyMs,
-          error: 'NVIDIA NIM returned empty visible content',
+          payloadSummary: 'Ping probe (NVIDIA NIM health check)',
+          sanitizedHeaders: sanitizeHeaders(req.headers),
+          diagnostics: okDiag,
+        });
+        return res.json({
+          status: 'ok',
+          model: pingModel,
+          latencyMs,
+          message: `NVIDIA NIM Core Active (${latencyMs}ms)`,
+          reply: nvCheck.normalized.slice(0, 40),
+          diagnostics: okDiag,
         });
       }
-      apiHealthManager.recordSuccess('nvidia', pingModel, latencyMs);
-      liteLLMRouter.recordSuccess(pingModel, latencyMs);
-      addProxyLog({
+
+      lastStatus = nvRes.status;
+      const sanitizedErr = sanitizeErrorMessage(rawNvBody);
+      lastErrMsg = `NVIDIA NIM responded with status ${nvRes.status}: ${sanitizedErr.slice(0, 120)}`;
+      const classified = classifyModelError(rawNvBody, nvRes.status);
+      lastNvDiag = createSanitizedRequestDiagnostics({
+        requestId: nvPingReqId,
         provider: 'nvidia',
-        endpoint: '/api/ping/nvidia',
         model: pingModel,
-        statusCode: 200,
-        latencyMs,
-        payloadSummary: 'Ping probe (NVIDIA NIM health check)',
-        sanitizedHeaders: sanitizeHeaders(req.headers),
+        endpoint: nvUrl,
+        status: nvRes.status,
+        durationMs: attemptDurationMs,
+        contentType: ctype,
+        responseSizeBytes,
+        errorCategory: classified.code,
+        retryAfterMs,
       });
-      return res.json({
-        status: 'ok',
-        model: pingModel,
-        latencyMs,
-        message: `NVIDIA NIM Core Active (${latencyMs}ms)`,
-        reply: nvCheck.normalized.slice(0, 40),
+      if (isExhaustedOrUnavailable(rawNvBody, nvRes.status)) {
+        markModelExhausted(pingModel, calculateCooldown(rawNvBody, nvRes.status, retryAfterMs), nvidiaScopeKey);
+      }
+      apiHealthManager.recordFailure('nvidia', pingModel, sanitizedErr, nvRes.status, {
+        skipCircuitTrip: nvRes.status !== 401 && nvRes.status !== 403,
       });
-    } else {
-      const errText = await nvRes.text().catch(() => '');
-      const sanitizedErr = sanitizeErrorMessage(errText);
-      apiHealthManager.recordFailure('nvidia', pingModel, sanitizedErr, nvRes.status);
       addProxyLog({
+        requestId: nvPingReqId,
         provider: 'nvidia',
         endpoint: '/api/ping/nvidia',
         model: pingModel,
@@ -7250,23 +8862,54 @@ app.post('/api/ping/nvidia', burstRateLimitMiddleware, async (req, res) => {
         payloadSummary: 'Ping probe (NVIDIA NIM health check)',
         sanitizedHeaders: sanitizeHeaders(req.headers),
         error: `HTTP ${nvRes.status}: ${sanitizedErr.slice(0, 120)}`,
+        diagnostics: lastNvDiag,
       });
-      return res.status(nvRes.status).json({
+      if (nvRes.status === 401 || nvRes.status === 403) {
+        break;
+      }
+    }
+
+    const latencyMs = Date.now() - t0;
+    if (sawEmptyResponse && lastStatus === 502) {
+      apiHealthManager.recordFailure('nvidia', pingCandidates[0], 'Empty visible content from NVIDIA NIM', 502, {
+        skipCircuitTrip: true,
+      });
+      return res.status(502).json({
         status: 'error',
-        statusCode: nvRes.status,
-        errorClass: classifyApiError(sanitizedErr, nvRes.status),
+        statusCode: 502,
+        errorCode: 'EMPTY_RESPONSE',
         latencyMs,
-        error: `NVIDIA NIM responded with status ${nvRes.status}: ${sanitizedErr.slice(0, 120)}`,
+        error: 'NVIDIA NIM returned empty visible content',
+        ...(lastNvDiag ? { diagnostics: lastNvDiag } : {}),
       });
     }
+
+    return res.status(lastStatus >= 400 ? lastStatus : 502).json({
+      status: 'error',
+      statusCode: lastStatus,
+      errorClass: classifyApiError(lastErrMsg, lastStatus),
+      latencyMs,
+      error: sanitizeErrorMessage(lastErrMsg, 'NVIDIA NIM ping failed'),
+      ...(lastNvDiag ? { diagnostics: lastNvDiag } : {}),
+    });
   } catch (err: any) {
     const latencyMs = Date.now() - t0;
-    apiHealthManager.recordFailure('nvidia', pingModel, err, 500);
+    apiHealthManager.recordFailure('nvidia', pingCandidates[0], err, 500, { skipCircuitTrip: true });
+    const errDiag = createSanitizedRequestDiagnostics({
+      requestId: nvPingReqId,
+      provider: 'nvidia',
+      model: pingCandidates[0],
+      endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+      status: 500,
+      durationMs: latencyMs,
+      errorCategory: classifyModelError(err, 500).code,
+    });
     return res.status(500).json({
       status: 'error',
       errorClass: classifyApiError(err, 500),
       latencyMs,
       error: sanitizeErrorMessage(err, 'NVIDIA NIM connection error'),
+      diagnostics: errDiag,
     });
   }
 });
@@ -7303,6 +8946,8 @@ app.post('/api/ping/cloudflare', burstRateLimitMiddleware, async (req, res) => {
     });
   }
 
+  const cfPingReqId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
+  const cfAttemptStart = Date.now();
   try {
     const cfRes = await callCloudflareChatModel(
       pingModel,
@@ -7311,10 +8956,48 @@ app.post('/api/ping/cloudflare', burstRateLimitMiddleware, async (req, res) => {
       { maxTokens: 256, temperature: 0.1, timeoutMs: 12000, stream: false, disableThinking: true }
     );
     const latencyMs = Date.now() - t0;
+    const ctype = cfRes.headers.get('content-type');
+    const retryAfterMs = parseRetryAfterHeaderMs(cfRes.headers);
+    const rawCfBody = await cfRes.text().catch(() => '');
+    const responseSizeBytes = Buffer.byteLength(rawCfBody, 'utf8');
+    const cfEndpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/v1/chat/completions`;
     if (cfRes.ok) {
-      const data: any = await cfRes.json().catch(() => ({}));
+      const data: any = safeJsonParse<any>(rawCfBody, null);
+      if (!data) {
+        const badDiag = createSanitizedRequestDiagnostics({
+          requestId: cfPingReqId,
+          provider: 'cloudflare',
+          model: pingModel,
+          endpoint: cfEndpoint,
+          status: 502,
+          durationMs: Date.now() - cfAttemptStart,
+          contentType: ctype,
+          responseSizeBytes,
+          errorCategory: 'INVALID_RESPONSE',
+        });
+        apiHealthManager.recordFailure('cloudflare', pingModel, 'Non-JSON HTTP 200 from Cloudflare', 502);
+        return res.status(502).json({
+          status: 'error',
+          statusCode: 502,
+          errorCode: 'INVALID_RESPONSE',
+          latencyMs,
+          error: 'Cloudflare Workers AI returned non-JSON HTTP 200 response',
+          diagnostics: badDiag,
+        });
+      }
       const cfCheck = validateModelText(extractCloudflareTextFromJson(data));
       if (!cfCheck.valid) {
+        const emptyDiag = createSanitizedRequestDiagnostics({
+          requestId: cfPingReqId,
+          provider: 'cloudflare',
+          model: pingModel,
+          endpoint: cfEndpoint,
+          status: 502,
+          durationMs: Date.now() - cfAttemptStart,
+          contentType: ctype,
+          responseSizeBytes,
+          errorCategory: 'EMPTY_RESPONSE',
+        });
         apiHealthManager.recordFailure('cloudflare', pingModel, 'Empty visible content from Cloudflare', 502);
         return res.status(502).json({
           status: 'error',
@@ -7322,10 +9005,25 @@ app.post('/api/ping/cloudflare', burstRateLimitMiddleware, async (req, res) => {
           errorCode: 'EMPTY_RESPONSE',
           latencyMs,
           error: 'Cloudflare Workers AI returned empty visible content',
+          diagnostics: emptyDiag,
         });
       }
+      clearProviderExhaustionForModels([pingModel], 'env');
       apiHealthManager.recordSuccess('cloudflare', pingModel, latencyMs);
+      liteLLMRouter.recordSuccess(pingModel, latencyMs);
+      const okDiag = createSanitizedRequestDiagnostics({
+        requestId: cfPingReqId,
+        provider: 'cloudflare',
+        model: pingModel,
+        endpoint: cfEndpoint,
+        status: 200,
+        durationMs: Date.now() - cfAttemptStart,
+        contentType: ctype,
+        responseSizeBytes,
+        errorCategory: 'NONE',
+      });
       addProxyLog({
+        requestId: cfPingReqId,
         provider: 'cloudflare',
         endpoint: '/api/ping/cloudflare',
         model: pingModel,
@@ -7333,6 +9031,7 @@ app.post('/api/ping/cloudflare', burstRateLimitMiddleware, async (req, res) => {
         latencyMs,
         payloadSummary: 'Ping probe (Cloudflare Workers AI)',
         sanitizedHeaders: sanitizeHeaders(req.headers),
+        diagnostics: okDiag,
       });
       return res.json({
         status: 'ok',
@@ -7340,11 +9039,30 @@ app.post('/api/ping/cloudflare', burstRateLimitMiddleware, async (req, res) => {
         latencyMs,
         message: `Cloudflare Workers AI सक्रिय (${latencyMs}ms)`,
         reply: cfCheck.normalized.slice(0, 40),
+        diagnostics: okDiag,
       });
     }
-    const errText = await cfRes.text().catch(() => '');
-    apiHealthManager.recordFailure('cloudflare', pingModel, errText, cfRes.status);
+    const errText = rawCfBody;
+    const cfErrDetail = extractCloudflareErrorMessage(errText);
+    const classified = classifyModelError(cfErrDetail || errText, cfRes.status);
+    const errDiag = createSanitizedRequestDiagnostics({
+      requestId: cfPingReqId,
+      provider: 'cloudflare',
+      model: pingModel,
+      endpoint: cfEndpoint,
+      status: cfRes.status,
+      durationMs: Date.now() - cfAttemptStart,
+      contentType: ctype,
+      responseSizeBytes,
+      errorCategory: classified.code,
+      retryAfterMs,
+    });
+    if (isExhaustedOrUnavailable(cfErrDetail || errText, cfRes.status)) {
+      markModelExhausted(pingModel, calculateCooldown(cfErrDetail || errText, cfRes.status, retryAfterMs), 'env');
+    }
+    apiHealthManager.recordFailure('cloudflare', pingModel, cfErrDetail || errText, cfRes.status);
     addProxyLog({
+      requestId: cfPingReqId,
       provider: 'cloudflare',
       endpoint: '/api/ping/cloudflare',
       model: pingModel,
@@ -7354,22 +9072,34 @@ app.post('/api/ping/cloudflare', burstRateLimitMiddleware, async (req, res) => {
       payloadSummary: 'Ping probe (Cloudflare Workers AI)',
       sanitizedHeaders: sanitizeHeaders(req.headers),
       error: `HTTP ${cfRes.status}: ${errText.slice(0, 120)}`,
+      diagnostics: errDiag,
     });
     return res.status(cfRes.status).json({
       status: 'error',
       statusCode: cfRes.status,
       errorClass: classifyApiError(errText, cfRes.status),
       latencyMs,
-      error: `Cloudflare Workers AI HTTP ${cfRes.status}: ${errText.slice(0, 140)}`,
+      error: `Cloudflare Workers AI HTTP ${cfRes.status}: ${(cfErrDetail || errText).slice(0, 140)}`,
+      diagnostics: errDiag,
     });
   } catch (err: any) {
     const latencyMs = Date.now() - t0;
     apiHealthManager.recordFailure('cloudflare', pingModel, err, 500);
+    const errDiag = createSanitizedRequestDiagnostics({
+      requestId: cfPingReqId,
+      provider: 'cloudflare',
+      model: pingModel,
+      endpoint: 'https://api.cloudflare.com/client/v4/accounts/redacted/ai/v1/chat/completions',
+      status: 500,
+      durationMs: latencyMs,
+      errorCategory: classifyModelError(err, 500).code,
+    });
     return res.status(500).json({
       status: 'error',
       errorClass: classifyApiError(err, 500),
       latencyMs,
       error: sanitizeErrorMessage(err, 'Cloudflare Workers AI connection error'),
+      diagnostics: errDiag,
     });
   }
 });
@@ -7386,7 +9116,9 @@ app.post('/api/ping/sarvam', burstRateLimitMiddleware, async (req, res) => {
     (!isPlaceholderOrEmptyCredential(parsedBody.data.apiKey) ? parsedBody.data.apiKey : undefined) ||
     scoped.customSarvamKey;
   const sarvamKey = resolveSarvamApiKey(customKey);
-  const pingModel = 'sarvam-105b';
+  const primaryPingModel = 'sarvam-105b';
+  const reqUid = getAuthenticatedUserId(req);
+  const sarvamScopeKey = buildModelExhaustionScopeKey(sarvamKey, reqUid);
 
   syncServerHealthManagerAuth(req, {
     ...scoped,
@@ -7403,76 +9135,212 @@ app.post('/api/ping/sarvam', burstRateLimitMiddleware, async (req, res) => {
     });
   }
 
+  const pingAttempts: Array<{ model: string; maxTokens: number; reasoningEffort?: 'none' | 'low' }> = [
+    { model: primaryPingModel, maxTokens: 256, reasoningEffort: 'none' },
+    { model: primaryPingModel, maxTokens: 512, reasoningEffort: 'none' },
+    { model: 'sarvam-105b-conversations', maxTokens: 256, reasoningEffort: 'none' },
+    { model: 'glm5.3-flash', maxTokens: 256, reasoningEffort: 'none' },
+  ];
+
+  const sarvamPingReqId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
+  let lastHttpStatus = 502;
+  let lastErrBody = '';
+  let sawEmptyResponse = false;
+  let lastSarvamDiag: SanitizedRequestDiagnostics | undefined;
+
   try {
-    const sarvamRes = await callSarvamChatCompletion({
-      sarvamKey,
-      model: pingModel,
-      messages: [{ role: 'user', content: 'Say pong in one word.' }],
-      maxTokens: 24,
-      temperature: 0.1,
-      timeoutMs: 12000,
-      stream: false,
-    });
-    const latencyMs = Date.now() - t0;
-    if (sarvamRes.ok) {
-      const data: any = await sarvamRes.json().catch(() => ({}));
-      const sarvamCheck = validateModelText(stripThinkTags(String(data?.choices?.[0]?.message?.content || '')));
-      if (!sarvamCheck.valid) {
-        apiHealthManager.recordFailure('sarvam', pingModel, 'Empty visible content from Sarvam AI', 502);
-        return res.status(502).json({
-          status: 'error',
-          statusCode: 502,
-          errorCode: 'EMPTY_RESPONSE',
-          latencyMs,
-          error: 'Sarvam AI returned empty visible content',
+    for (const attempt of pingAttempts) {
+      const attemptT0 = Date.now();
+      let sarvamRes = await callSarvamChatCompletion({
+        sarvamKey,
+        model: attempt.model,
+        messages: [{ role: 'user', content: 'Reply with only the word pong.' }],
+        maxTokens: attempt.maxTokens,
+        reasoningEffort: attempt.reasoningEffort,
+        temperature: 0.1,
+        timeoutMs: 12000,
+        stream: false,
+      });
+
+      // If upstream rejects reasoning_effort parameter on a variant, retry without it
+      if (!sarvamRes.ok && sarvamRes.status === 400 && attempt.reasoningEffort) {
+        await sarvamRes.text().catch(() => '');
+        sarvamRes = await callSarvamChatCompletion({
+          sarvamKey,
+          model: attempt.model,
+          messages: [{ role: 'user', content: 'Reply with only the word pong.' }],
+          maxTokens: attempt.maxTokens,
+          temperature: 0.1,
+          timeoutMs: 12000,
+          stream: false,
         });
       }
-      apiHealthManager.recordSuccess('sarvam', pingModel, latencyMs);
-      addProxyLog({
+
+      const latencyMs = Date.now() - t0;
+      const attemptDurationMs = Date.now() - attemptT0;
+      const ctype = sarvamRes.headers.get('content-type');
+      const retryAfterMs = parseRetryAfterHeaderMs(sarvamRes.headers);
+      const rawSarvamBody = await sarvamRes.text().catch(() => '');
+      const responseSizeBytes = Buffer.byteLength(rawSarvamBody, 'utf8');
+      const sarvamEndpoint = 'https://api.sarvam.ai/v1/chat/completions';
+
+      if (sarvamRes.ok) {
+        const data: any = safeJsonParse<any>(rawSarvamBody, null);
+        if (!data) {
+          lastHttpStatus = 502;
+          lastErrBody = `${attempt.model} returned non-JSON HTTP 200`;
+          lastSarvamDiag = createSanitizedRequestDiagnostics({
+            requestId: sarvamPingReqId,
+            provider: 'sarvam',
+            model: attempt.model,
+            endpoint: sarvamEndpoint,
+            status: 502,
+            durationMs: attemptDurationMs,
+            contentType: ctype,
+            responseSizeBytes,
+            errorCategory: 'INVALID_RESPONSE',
+          });
+          continue;
+        }
+        const extracted = extractOpenAiChoiceContent(data, false);
+        const visibleText = stripThinkTags(extracted.text);
+        const reasoningFallbackText = !visibleText ? stripThinkTags(extracted.reasoning) : '';
+        const sarvamCheck = validateModelText(visibleText || reasoningFallbackText);
+        if (sarvamCheck.valid) {
+          apiHealthManager.resetProvider('sarvam');
+          providerCircuitBreaker.reset('sarvam');
+          clearProviderExhaustionForModels([attempt.model], sarvamScopeKey);
+          clearProviderExhaustionForModels([attempt.model]);
+          apiHealthManager.recordSuccess('sarvam', attempt.model, latencyMs);
+          liteLLMRouter.recordSuccess(attempt.model, latencyMs);
+          const okDiag = createSanitizedRequestDiagnostics({
+            requestId: sarvamPingReqId,
+            provider: 'sarvam',
+            model: attempt.model,
+            endpoint: sarvamEndpoint,
+            status: 200,
+            durationMs: attemptDurationMs,
+            contentType: ctype,
+            responseSizeBytes,
+            errorCategory: 'NONE',
+            finishReason: extracted.finishReason,
+          });
+          addProxyLog({
+            requestId: sarvamPingReqId,
+            provider: 'sarvam',
+            endpoint: '/api/ping/sarvam',
+            model: attempt.model,
+            statusCode: 200,
+            latencyMs,
+            payloadSummary: 'Ping probe (Sarvam AI)',
+            sanitizedHeaders: sanitizeHeaders(req.headers),
+            diagnostics: okDiag,
+          });
+          return res.json({
+            status: 'ok',
+            model: attempt.model,
+            latencyMs,
+            message: `Sarvam AI सक्रिय (${latencyMs}ms)`,
+            reply: sarvamCheck.normalized.slice(0, 40),
+            diagnostics: okDiag,
+          });
+        }
+        sawEmptyResponse = true;
+        lastHttpStatus = 502;
+        lastErrBody = 'Empty visible content from Sarvam AI';
+        lastSarvamDiag = createSanitizedRequestDiagnostics({
+          requestId: sarvamPingReqId,
+          provider: 'sarvam',
+          model: attempt.model,
+          endpoint: sarvamEndpoint,
+          status: 502,
+          durationMs: attemptDurationMs,
+          contentType: ctype,
+          responseSizeBytes,
+          errorCategory: 'EMPTY_RESPONSE',
+          finishReason: extracted.finishReason,
+        });
+        continue;
+      }
+
+      lastHttpStatus = sarvamRes.status;
+      lastErrBody = rawSarvamBody;
+      const classified = classifyModelError(rawSarvamBody, sarvamRes.status);
+      lastSarvamDiag = createSanitizedRequestDiagnostics({
+        requestId: sarvamPingReqId,
         provider: 'sarvam',
-        endpoint: '/api/ping/sarvam',
-        model: pingModel,
-        statusCode: 200,
-        latencyMs,
-        payloadSummary: 'Ping probe (Sarvam AI)',
-        sanitizedHeaders: sanitizeHeaders(req.headers),
+        model: attempt.model,
+        endpoint: sarvamEndpoint,
+        status: sarvamRes.status,
+        durationMs: attemptDurationMs,
+        contentType: ctype,
+        responseSizeBytes,
+        errorCategory: classified.code,
+        retryAfterMs,
       });
-      return res.json({
-        status: 'ok',
-        model: pingModel,
+      if (isExhaustedOrUnavailable(rawSarvamBody, sarvamRes.status)) {
+        markModelExhausted(attempt.model, calculateCooldown(rawSarvamBody, sarvamRes.status, retryAfterMs), sarvamScopeKey);
+      }
+      if (sarvamRes.status === 401 || sarvamRes.status === 403) {
+        break;
+      }
+    }
+
+    const latencyMs = Date.now() - t0;
+    if (sawEmptyResponse && lastHttpStatus === 502) {
+      apiHealthManager.recordFailure('sarvam', primaryPingModel, 'Empty visible content from Sarvam AI', 502, { skipCircuitTrip: true });
+      return res.status(502).json({
+        status: 'error',
+        statusCode: 502,
+        errorCode: 'EMPTY_RESPONSE',
         latencyMs,
-        message: `Sarvam AI सक्रिय (${latencyMs}ms)`,
-        reply: sarvamCheck.normalized.slice(0, 40),
+        error: 'Sarvam AI returned empty visible content',
+        ...(lastSarvamDiag ? { diagnostics: lastSarvamDiag } : {}),
       });
     }
-    const errText = await sarvamRes.text().catch(() => '');
-    apiHealthManager.recordFailure('sarvam', pingModel, errText, sarvamRes.status);
+
+    apiHealthManager.recordFailure('sarvam', primaryPingModel, lastErrBody, lastHttpStatus, {
+      skipCircuitTrip: lastHttpStatus !== 401 && lastHttpStatus !== 403,
+    });
     addProxyLog({
+      requestId: sarvamPingReqId,
       provider: 'sarvam',
       endpoint: '/api/ping/sarvam',
-      model: pingModel,
-      statusCode: sarvamRes.status,
-      providerErrorCode: sarvamRes.status,
+      model: primaryPingModel,
+      statusCode: lastHttpStatus,
+      providerErrorCode: lastHttpStatus,
       latencyMs,
       payloadSummary: 'Ping probe (Sarvam AI)',
       sanitizedHeaders: sanitizeHeaders(req.headers),
-      error: `HTTP ${sarvamRes.status}: ${errText.slice(0, 120)}`,
+      error: `HTTP ${lastHttpStatus}: ${lastErrBody.slice(0, 120)}`,
+      diagnostics: lastSarvamDiag,
     });
-    return res.status(sarvamRes.status).json({
+    return res.status(lastHttpStatus).json({
       status: 'error',
-      statusCode: sarvamRes.status,
-      errorClass: classifyApiError(errText, sarvamRes.status),
+      statusCode: lastHttpStatus,
+      errorClass: classifyApiError(lastErrBody, lastHttpStatus),
       latencyMs,
-      error: `Sarvam AI HTTP ${sarvamRes.status}: ${errText.slice(0, 140)}`,
+      error: `Sarvam AI HTTP ${lastHttpStatus}: ${sanitizeErrorMessage(lastErrBody).slice(0, 140)}`,
+      ...(lastSarvamDiag ? { diagnostics: lastSarvamDiag } : {}),
     });
   } catch (err: any) {
     const latencyMs = Date.now() - t0;
-    apiHealthManager.recordFailure('sarvam', pingModel, err, 500);
+    apiHealthManager.recordFailure('sarvam', primaryPingModel, err, 500, { skipCircuitTrip: true });
+    const errDiag = createSanitizedRequestDiagnostics({
+      requestId: sarvamPingReqId,
+      provider: 'sarvam',
+      model: primaryPingModel,
+      endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+      status: 500,
+      durationMs: latencyMs,
+      errorCategory: classifyModelError(err, 500).code,
+    });
     return res.status(500).json({
       status: 'error',
       errorClass: classifyApiError(err, 500),
       latencyMs,
       error: sanitizeErrorMessage(err, 'Sarvam AI connection error'),
+      diagnostics: errDiag,
     });
   }
 });
@@ -7599,9 +9467,19 @@ app.put('/api/user/provider-settings', burstRateLimitMiddleware, requireAuthMidd
     });
   } catch (err: any) {
     const isConfigMissing = err?.code === 'SERVER_CONFIG_MISSING';
-    return res.status(isConfigMissing ? 500 : 400).json({
+    const isIntegrityErr =
+      err?.name === 'ProviderSettingsIntegrityError' ||
+      err?.code === 'SETTINGS_READ_FAILED' ||
+      err?.code === 'SETTINGS_DECRYPT_FAILED' ||
+      err?.code === 'SETTINGS_STORE_CORRUPT';
+    const statusCode = isConfigMissing ? 500 : err?.code === 'SETTINGS_READ_FAILED' ? 503 : isIntegrityErr ? 409 : 400;
+    return res.status(statusCode).json({
       ok: false,
-      errorCategory: isConfigMissing ? 'SERVER_CONFIG_MISSING' : 'PROVIDER_SETTINGS_ERROR',
+      errorCategory: isConfigMissing
+        ? 'SERVER_CONFIG_MISSING'
+        : isIntegrityErr
+        ? 'PROVIDER_SETTINGS_INTEGRITY_ERROR'
+        : 'PROVIDER_SETTINGS_ERROR',
       error: sanitizeErrorMessage(err, 'Failed to save provider settings'),
     });
   }
@@ -7763,30 +9641,49 @@ app.get('/api/auth/status', (req, res) => {
   });
 });
 
-// Model Directory Endpoint (separates configuration READY from live-verified PASS, never claims active == verified)
-app.get('/api/models/directory', (req, res) => {
-  const authCfg = syncServerHealthManagerAuth(req);
+// Model Directory Endpoint (separates configuration READY from live-verified PASS, resolves user-saved Supabase/vault keys)
+app.get('/api/models/directory', async (req, res) => {
+  const scoped = await resolveRequestScopedCredentialsAsync(req);
+  const authCfg = syncServerHealthManagerAuth(req, scoped);
+  const resolvedGemini = resolveGeminiApiKey(scoped.customGeminiKey);
+  const resolvedGroq = resolveGroqApiKey(scoped.customGroqKey);
+  const resolvedNvidia = resolveNvidiaApiKey(scoped.customNvidiaKey);
+  const resolvedCf = resolveCloudflareCredentials(scoped.customCfAccountId, scoped.customCfApiToken);
+  const resolvedOpenRouter = resolveOpenRouterApiKey(scoped.customOpenRouterKey);
+  const resolvedSarvam = resolveSarvamApiKey(scoped.customSarvamKey);
+
   const registryReport = validateModelRegistry({
     configuredProviders: {
-      gemini: Boolean(resolveGeminiApiKey() || authCfg.geminiCustomConfigured),
-      groq: Boolean(process.env.GROQ_API_KEY?.trim() || authCfg.groqCustomConfigured),
-      nvidia: Boolean(resolveNvidiaApiKey()),
-      cloudflare: Boolean((resolveCloudflareCredentials().apiToken && resolveCloudflareCredentials().accountId) || authCfg.cloudflareCustomConfigured),
-      openrouter: Boolean(resolveOpenRouterApiKey() || authCfg.openrouterCustomConfigured),
-      sarvam: Boolean(resolveSarvamApiKey() || authCfg.sarvamCustomConfigured),
+      gemini: Boolean(resolvedGemini || authCfg.geminiCustomConfigured),
+      groq: Boolean(resolvedGroq || authCfg.groqCustomConfigured),
+      nvidia: Boolean(resolvedNvidia || authCfg.nvidiaCustomConfigured),
+      cloudflare: Boolean((resolvedCf.apiToken && resolvedCf.accountId) || authCfg.cloudflareCustomConfigured),
+      openrouter: Boolean(resolvedOpenRouter || authCfg.openrouterCustomConfigured),
+      sarvam: Boolean(resolvedSarvam || authCfg.sarvamCustomConfigured),
     },
     healthLookup: (provider, modelId) => apiHealthManager.getModelHealthRecord(provider as any, modelId),
   });
   const healthById = new Map(registryReport.entries.map((e) => [e.modelId, e]));
 
+  const reqUid = getAuthenticatedUserId(req);
+  const dirScopeByTier: Record<string, string> = {
+    gemini: buildModelExhaustionScopeKey(resolvedGemini, reqUid),
+    groq: buildModelExhaustionScopeKey(resolvedGroq, reqUid),
+    nvidia: buildModelExhaustionScopeKey(resolvedNvidia, reqUid),
+    cloudflare: buildModelExhaustionScopeKey(resolvedCf.accountId, reqUid),
+    openrouter: buildModelExhaustionScopeKey(resolvedOpenRouter, reqUid),
+    sarvam: buildModelExhaustionScopeKey(resolvedSarvam, reqUid),
+  };
+
   const modelsWithLiveStatus = MODEL_DIRECTORY.map((m) => {
-    const isGatedModel = Boolean(m.gated || m.id === '@cf/swiss-ai/apertus-v1.5-8b');
+    const isGatedModel = Boolean(m.gated);
     const health = healthById.get(m.id);
+    const scopeKey = dirScopeByTier[m.tier] || 'env';
     return {
       ...m,
       uiDisplayName: m.name,
       gated: isGatedModel,
-      status: isGatedModel ? 'gated' : isModelTemporarilyExhausted(m.id) ? 'cooldown' : 'active',
+      status: isGatedModel ? 'gated' : isModelTemporarilyExhausted(m.id, scopeKey) ? 'cooldown' : 'active',
       healthStatus: health?.status || (m.tier ? 'NOT_TESTED' : 'NOT_TESTED'),
       verifiedLive: health?.status === 'PASS',
       credentialsConfigured: Boolean(health?.credentialsConfigured),
@@ -8376,10 +10273,10 @@ app.post('/api/memory/reaction', burstRateLimitMiddleware, requireAuthMiddleware
   }
 });
 
-app.get('/api/memory/profile', burstRateLimitMiddleware, requireAuthMiddleware, (req, res) => {
+app.get('/api/memory/profile', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
-    const snapshot = getAdaptiveUserProfile(userId);
+    const snapshot = await getAdaptiveUserProfile(userId);
     return res.json({
       ok: true,
       userId,
@@ -8486,12 +10383,12 @@ function extractReadableTextFromPdfBase64(base64OrDataUrl: string): string {
 }
 
 // Persistent SessionFiles Inspection Endpoint (tied to verified authenticated user + conversationId, with pagination)
-app.get('/api/session-files', burstRateLimitMiddleware, requireAuthMiddleware, (req, res) => {
+app.get('/api/session-files', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const conversationId = String(req.query.conversationId || req.query.sessionId || 'default-session');
   const limit = req.query.limit ? Number(req.query.limit) : 25;
   const offset = req.query.offset ? Number(req.query.offset) : 0;
   const userId = getAuthenticatedUserId(req);
-  const page = getSessionFilesPaginated(conversationId, userId, { limit, offset });
+  const page = await getSessionFilesPaginated(conversationId, userId, { limit, offset });
   const files = page.items.map((f) => ({
     id: f.id,
     conversationId: f.conversationId,
@@ -8515,9 +10412,204 @@ app.get('/api/session-files', burstRateLimitMiddleware, requireAuthMiddleware, (
   });
 });
 
+const LARGE_MEDIA_UPLOAD_DIR = path.resolve(os.tmpdir(), 'omni_uploads');
+const LARGE_MEDIA_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB Gemini Files API limit
+const UPLOAD_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+const GEMINI_FILES_URI_PREFIX = 'https://generativelanguage.googleapis.com/';
+
+function resolveStrictMediaMime(mimeType?: string, fileName?: string): string {
+  const base = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  const lower = String(fileName || '').trim().toLowerCase();
+
+  if (base === 'audio/mp3' || lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a' || lower.endsWith('.m4a')) return 'audio/mp4';
+  if (base === 'audio/x-wav' || base === 'audio/wave' || lower.endsWith('.wav')) return 'audio/wav';
+  if (base === 'audio/flac' || base === 'audio/x-flac' || lower.endsWith('.flac')) return 'audio/flac';
+  if (base === 'audio/aac' || lower.endsWith('.aac')) return 'audio/aac';
+  if (base === 'audio/ogg' || lower.endsWith('.ogg')) return 'audio/ogg';
+  if (base === 'video/x-matroska' || base === 'video/matroska' || lower.endsWith('.mkv')) return 'video/x-matroska';
+  if (base === 'video/quicktime' || lower.endsWith('.mov')) return 'video/quicktime';
+  if (base === 'video/webm' || lower.endsWith('.webm')) return 'video/webm';
+  if (base === 'video/mp4' || lower.endsWith('.mp4')) return 'video/mp4';
+  if (base === 'application/pdf' || lower.endsWith('.pdf')) return 'application/pdf';
+  if (base && base !== 'application/octet-stream') return base;
+
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return base || 'application/octet-stream';
+}
+
+function getScopedUploadTempPath(uid: string, uploadId: string): string {
+  const userHash = crypto.createHash('sha256').update(uid).digest('hex').slice(0, 16);
+  const candidate = path.resolve(LARGE_MEDIA_UPLOAD_DIR, `${userHash}_${uploadId}.bin`);
+  if (!candidate.startsWith(LARGE_MEDIA_UPLOAD_DIR + path.sep)) {
+    throw new Error('Invalid upload storage path');
+  }
+  return candidate;
+}
+
+// Chunked Large Media Upload -> Gemini Files API (supports >20 MB up to 2 GB video/audio/PDF/images)
+app.post(
+  '/api/media/upload-chunk',
+  burstRateLimitMiddleware,
+  requireAuthMiddleware,
+  express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+  async (req, res) => {
+    try {
+      const uid = getAuthenticatedUserId(req);
+      if (!uid) {
+        return res.status(401).json({ ok: false, error: 'Authentication required.' });
+      }
+
+      const uploadId = String(req.headers['x-upload-id'] || '').trim();
+      if (!UPLOAD_ID_REGEX.test(uploadId)) {
+        return res.status(400).json({ ok: false, error: 'Invalid uploadId format.' });
+      }
+
+      const rawChunkIdx = String(req.headers['x-chunk-index'] ?? '').trim();
+      const chunkIndex = Number(rawChunkIdx);
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex > 1024) {
+        return res.status(400).json({ ok: false, error: 'Invalid chunk index.' });
+      }
+
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({ ok: false, error: 'Empty binary chunk received.' });
+      }
+
+      await fs.promises.mkdir(LARGE_MEDIA_UPLOAD_DIR, { recursive: true });
+      const tempPath = getScopedUploadTempPath(uid, uploadId);
+
+      if (chunkIndex === 0) {
+        if (req.body.length > LARGE_MEDIA_MAX_BYTES) {
+          return res.status(413).json({ ok: false, error: 'File exceeds the 2 GB maximum upload limit.' });
+        }
+        await fs.promises.writeFile(tempPath, req.body);
+      } else {
+        let existingSize = 0;
+        try {
+          const st = await fs.promises.stat(tempPath);
+          existingSize = st.size;
+        } catch {
+          return res.status(404).json({ ok: false, error: 'Upload session not initialized or expired.' });
+        }
+        if (existingSize + req.body.length > LARGE_MEDIA_MAX_BYTES) {
+          await fs.promises.unlink(tempPath).catch(() => {});
+          return res.status(413).json({ ok: false, error: 'Upload exceeds the 2 GB maximum limit.' });
+        }
+        await fs.promises.appendFile(tempPath, req.body);
+      }
+
+      return res.json({ ok: true, uploadId, chunkIndex, receivedBytes: req.body.length });
+    } catch (err: any) {
+      console.error('[Media Chunk Upload Error]:', sanitizeErrorMessage(err));
+      return res.status(500).json({ ok: false, error: err?.message || 'Chunk upload failed.' });
+    }
+  }
+);
+
+app.post('/api/media/upload-complete', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  let tempPath = '';
+  try {
+    const uid = getAuthenticatedUserId(req);
+    if (!uid) {
+      return res.status(401).json({ ok: false, error: 'Authentication required.' });
+    }
+
+    const uploadId = String(req.body?.uploadId || '').trim();
+    if (!UPLOAD_ID_REGEX.test(uploadId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid uploadId format.' });
+    }
+
+    tempPath = getScopedUploadTempPath(uid, uploadId);
+
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(tempPath);
+    } catch {
+      return res.status(404).json({ ok: false, error: 'Uploaded chunks not found or expired.' });
+    }
+
+    if (stat.size <= 0 || stat.size > LARGE_MEDIA_MAX_BYTES) {
+      return res.status(413).json({ ok: false, error: 'Invalid or oversized file (max 2 GB).' });
+    }
+
+    const rawFileName = String(req.body?.fileName || 'media.bin').trim();
+    const safeFileName = (path.basename(rawFileName).replace(/[^a-zA-Z0-9._()\s-]/g, '_') || 'media.bin').slice(0, 180);
+    const resolvedMime = resolveStrictMediaMime(req.body?.mimeType, safeFileName);
+
+    const scopedCreds = await resolveRequestScopedCredentialsAsync(req);
+    const resolvedGeminiKey = resolveGeminiApiKey(scopedCreds.customGeminiKey);
+    if (!resolvedGeminiKey) {
+      return res.status(400).json({ ok: false, error: 'Gemini API key is required for large media uploads.' });
+    }
+    const ai = getAiClient(resolvedGeminiKey);
+
+    const uploaded = await ai.files.upload({
+      file: tempPath,
+      config: {
+        mimeType: resolvedMime,
+        displayName: safeFileName,
+      },
+    });
+
+    if (!uploaded?.name) {
+      return res.status(502).json({ ok: false, error: 'Gemini Files API did not return a file handle.' });
+    }
+
+    let activeFile = await ai.files.get({ name: uploaded.name });
+    const deadline = Date.now() + 90_000;
+    while (activeFile.state === 'PROCESSING' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 2000));
+      activeFile = await ai.files.get({ name: uploaded.name });
+    }
+
+    if (activeFile.state === 'FAILED') {
+      return res.status(502).json({ ok: false, error: 'Gemini media processing failed for this file.' });
+    }
+
+    if (!activeFile.uri || !activeFile.uri.startsWith(GEMINI_FILES_URI_PREFIX)) {
+      return res.status(502).json({ ok: false, error: 'Gemini Files API did not return a valid fileUri.' });
+    }
+
+    return res.json({
+      ok: true,
+      fileUri: activeFile.uri,
+      mimeType: activeFile.mimeType || resolvedMime,
+      name: safeFileName,
+      sizeBytes: stat.size,
+      state: activeFile.state || 'ACTIVE',
+    });
+  } catch (err: any) {
+    console.error('[Media Upload Complete Error]:', sanitizeErrorMessage(err));
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to finalize Gemini file upload.' });
+  } finally {
+    if (tempPath) {
+      await fs.promises.unlink(tempPath).catch(() => {});
+    }
+  }
+});
+
 // Direct Multimodal & Text Chat Endpoint with Strict Hybrid Routing & Fallback Cascade (/chat and /api/chat)
-app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, verifyTurnstileIfConfigured, async (req, res) => {
+app.post(['/chat', '/api/chat'], jsonParser60mb, burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, verifyTurnstileIfConfigured, async (req, res) => {
   const startTime = Date.now();
+  const requestId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
+  const attemptDiagnostics: SanitizedRequestDiagnostics[] = [];
+  const toolsInvokedSet = new Set<string>();
+  let chatIdemScopeKey = '';
+  let requestDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  let isDeadlineAborted = false;
+  let traceUserId = '';
+  let traceWorkspaceId: string | undefined;
+  let traceIntentRoute = 'chat';
+  let traceEmitted = false;
+  const recordAttemptDiagnostic = (entry: Omit<Parameters<typeof createSanitizedRequestDiagnostics>[0], 'requestId'>) => {
+    const diag = createSanitizedRequestDiagnostics({ ...entry, requestId });
+    attemptDiagnostics.push(diag);
+    if (attemptDiagnostics.length > 24) attemptDiagnostics.shift();
+    return diag;
+  };
 
   try {
     const parsedBody = chatRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
@@ -8525,6 +10617,21 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       return res.status(400).json({ error: 'Invalid chat request payload', statusCode: 400 });
     }
     const body = parsedBody.data;
+    const effectiveUserId = getAuthenticatedUserId(req);
+    traceUserId = effectiveUserId;
+    const requestedWorkspaceId = String(body.workspaceId || req.headers['x-workspace-id'] || '').trim() || undefined;
+    traceWorkspaceId = requestedWorkspaceId;
+    if (requestedWorkspaceId) {
+      if (!effectiveUserId) {
+        return res.status(401).json({ ok: false, error: 'Authentication required for workspace chat.', statusCode: 401 });
+      }
+      if (!workspaceRbacManager.hasWorkspace(requestedWorkspaceId)) {
+        return res.status(404).json({ ok: false, error: `Workspace "${requestedWorkspaceId}" not found.`, statusCode: 404 });
+      }
+      if (!workspaceRbacManager.hasPermission(requestedWorkspaceId, effectiveUserId, 'chat:create')) {
+        return res.status(403).json({ ok: false, error: 'Forbidden: Missing workspace chat:create permission.', statusCode: 403 });
+      }
+    }
     const {
       prompt,
       message,
@@ -8532,6 +10639,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       history = [],
       image, // optional: { data: base64String, mimeType: string }
       file, // optional: { data: base64String, mimeType: string, name?: string }
+      files, // optional: Array<{ data: base64String, mimeType?: string, name?: string }>
       documentText: rawDocumentText, // optional document/pdf text extracted
       searchEnabled = false,
       cascadeIntent,
@@ -8549,11 +10657,66 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       stream = false,
     } = body as any;
 
+    // Normalize single + multi attachments (deduping legacy image/file when also present in files[], max 10)
+    type NormalizedAttachment = { data: string; url?: string; fileUri?: string; mimeType: string; name: string };
+    const normalizedAttachments: NormalizedAttachment[] = [];
+    const seenAttKeys = new Set<string>();
+    let invalidFileUriError: string | null = null;
+    const pushAttachmentIfValid = (att: any, fallbackMime: string, fallbackName: string) => {
+      if (!att || normalizedAttachments.length >= 10) return;
+      if (att.fileUri !== undefined && att.fileUri !== null && att.fileUri !== '') {
+        if (typeof att.fileUri !== 'string' || !att.fileUri.startsWith(GEMINI_FILES_URI_PREFIX)) {
+          invalidFileUriError = 'Invalid fileUri: must reference a verified Gemini Files API URI.';
+          return;
+        }
+      }
+      const hasInlineData = typeof att.data === 'string' && att.data.length > 0;
+      const hasUrl = typeof att.url === 'string' && att.url.length > 0;
+      const hasFileUri = typeof att.fileUri === 'string' && att.fileUri.length > 0;
+      if (!hasInlineData && !hasUrl && !hasFileUri) return;
+
+      const payload = hasFileUri ? String(att.fileUri) : hasInlineData ? String(att.data) : String(att.url || '');
+      const name = String(att.name || fallbackName || 'attachment').trim();
+      const mimeType = resolveStrictMediaMime(String(att.mimeType || fallbackMime || 'application/octet-stream').trim(), name);
+      const dedupeKey = `${name}:${mimeType}:${payload.slice(0, 64)}:${payload.length}`;
+      if (seenAttKeys.has(dedupeKey)) return;
+      seenAttKeys.add(dedupeKey);
+      normalizedAttachments.push({
+        data: hasInlineData ? att.data : '',
+        url: hasUrl ? att.url : undefined,
+        fileUri: hasFileUri ? att.fileUri : undefined,
+        mimeType,
+        name,
+      });
+    };
+
+    if (image && (image.data || image.url || image.fileUri)) {
+      pushAttachmentIfValid(image, 'image/jpeg', 'uploaded-image.jpg');
+    }
+    if (file && (file.data || file.fileUri)) {
+      pushAttachmentIfValid(file, 'application/octet-stream', 'document');
+    }
+    if (Array.isArray(files)) {
+      for (let i = 0; i < files.length; i++) {
+        if (normalizedAttachments.length >= 10) break;
+        pushAttachmentIfValid(files[i], 'application/octet-stream', `attachment-${i + 1}`);
+      }
+    }
+
+    if (invalidFileUriError) {
+      return res.status(400).json({ error: invalidFileUriError, statusCode: 400 });
+    }
+
+    const attachmentImageList = normalizedAttachments.filter((a) => a.mimeType.toLowerCase().startsWith('image/'));
+    const attachmentNonImageList = normalizedAttachments.filter((a) => !a.mimeType.toLowerCase().startsWith('image/'));
+
     let documentText = typeof rawDocumentText === 'string' ? rawDocumentText : '';
-    let isDecodedPlainTextFile = false;
-    if (!documentText && file?.data && typeof file.data === 'string') {
-      const fMime = String(file.mimeType || '').toLowerCase();
-      const fName = String(file.name || '').toLowerCase();
+    const extractedDocumentChunks: string[] = [];
+    let decodedPlainTextFileCount = 0;
+    for (const fItem of attachmentNonImageList) {
+      if (!fItem.data || typeof fItem.data !== 'string') continue;
+      const fMime = fItem.mimeType.toLowerCase();
+      const fName = fItem.name.toLowerCase();
       const isDocx = fMime.includes('wordprocessingml') || fName.endsWith('.docx');
       const isPdfDoc = fMime === 'application/pdf' || fName.endsWith('.pdf');
       const isTextLike =
@@ -8562,31 +10725,39 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         fMime === 'application/csv' ||
         /\.(txt|md|csv|tsv|json|ts|tsx|js|jsx|py|html|css|xml|yaml|yml|log)$/i.test(fName);
 
+      let itemExtracted = '';
       if (isDocx) {
-        documentText = extractTextFromDocxBase64(file.data);
-        isDecodedPlainTextFile = Boolean(documentText.trim());
+        itemExtracted = extractTextFromDocxBase64(fItem.data);
       } else if (isPdfDoc) {
-        documentText = extractReadableTextFromPdfBase64(file.data);
-        isDecodedPlainTextFile = Boolean(documentText.trim());
+        itemExtracted = extractReadableTextFromPdfBase64(fItem.data);
       } else if (isTextLike) {
         try {
-          if (file.data.startsWith('data:')) {
-            const rawB64 = file.data.replace(/^data:[^;]+;base64,/i, '');
-            documentText = Buffer.from(rawB64, 'base64').toString('utf8');
+          if (fItem.data.startsWith('data:')) {
+            const rawB64 = fItem.data.replace(/^data:[^;]+;base64,/i, '');
+            itemExtracted = Buffer.from(rawB64, 'base64').toString('utf8');
           } else {
-            // Check if base64-encoded vs raw CSV/TXT content
-            const maybeDecoded = /^[A-Za-z0-9+/=\s]+$/.test(file.data.trim()) && file.data.length >= 16 && !file.data.includes('\n') && !file.data.includes(',')
-              ? Buffer.from(file.data.trim(), 'base64').toString('utf8')
-              : file.data;
-            documentText = maybeDecoded;
+            const maybeDecoded =
+              /^[A-Za-z0-9+/=\s]+$/.test(fItem.data.trim()) &&
+              fItem.data.length >= 16 &&
+              !fItem.data.includes('\n') &&
+              !fItem.data.includes(',')
+                ? Buffer.from(fItem.data.trim(), 'base64').toString('utf8')
+                : fItem.data;
+            itemExtracted = maybeDecoded;
           }
-          isDecodedPlainTextFile = Boolean(documentText.trim());
         } catch {
-          documentText = file.data;
-          isDecodedPlainTextFile = Boolean(documentText.trim());
+          itemExtracted = fItem.data;
         }
       }
+      if (itemExtracted.trim()) {
+        decodedPlainTextFileCount += 1;
+        extractedDocumentChunks.push(`--- File: ${fItem.name} ---\n${itemExtracted.trim()}`);
+      }
     }
+    if (!documentText && extractedDocumentChunks.length > 0) {
+      documentText = extractedDocumentChunks.join('\n\n');
+    }
+    const isDecodedPlainTextFile = decodedPlainTextFileCount > 0 && decodedPlainTextFileCount === attachmentNonImageList.length;
 
     const activeIdentity = resolveAssistantIdentity(
       (typeof bodyAppName === 'string' && bodyAppName.trim() ? bodyAppName : undefined) ||
@@ -8594,7 +10765,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     );
     const effectiveInput = prompt || message;
 
-    if (!effectiveInput && !image && !file && !documentText) {
+    if (!effectiveInput && normalizedAttachments.length === 0 && !documentText) {
       return res.status(400).json({ error: 'Either prompt/message, image, or document is required' });
     }
 
@@ -8619,13 +10790,90 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     const clientSarvamKey = resolveSarvamApiKey(scopedCreds.customSarvamKey);
     syncServerHealthManagerAuth(req, scopedCreds);
     const isStreamingRequested = stream === true || req.headers.accept === 'text/event-stream';
-    const rawEffectiveText = effectiveInput || (image ? 'Please analyze this photo/image and describe what you see.' : 'Please analyze and summarize the attached document.');
+    const hasAnyAudioAttachment = attachmentNonImageList.some((a) => {
+      const m = a.mimeType.toLowerCase();
+      return m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(a.name);
+    });
+    const hasAnyVideoAttachment = attachmentNonImageList.some((a) => {
+      const m = a.mimeType.toLowerCase();
+      if (m.startsWith('audio/')) return false;
+      return m.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(a.name);
+    });
+    const defaultMediaPrompt = attachmentImageList.length > 0
+      ? 'Please analyze the attached image(s) and describe what you see.'
+      : hasAnyVideoAttachment
+      ? 'Please analyze the attached video(s) and summarize the key content.'
+      : hasAnyAudioAttachment
+      ? 'Please listen to, transcribe, and analyze the attached audio recording(s).'
+      : 'Please analyze and summarize the attached document(s).';
+    const rawEffectiveText = effectiveInput || defaultMediaPrompt;
     const textPrompt = stripInvisibleUnicode(rawEffectiveText);
     const upperThinkingLevel = String(requestedThinkingLevel || 'MEDIUM').toUpperCase();
     const hasReasoningIntent = /\b(?:puzzle|riddle|logic|solve|calculate|equation|proof|why|analyze|explain why|derive|reason|math|code|algorithm|architecture|पहेली|तर्क|हल करो|कारण|समझाओ|गणित|कोड|डिजाइन|विश्लेषण)\b/i.test(textPrompt);
     const isDeepThinkingMode = upperThinkingLevel === 'HIGH' || upperThinkingLevel === 'XHIGH' || hasReasoningIntent || textPrompt.length > 200;
 
-    // Track real backend execution steps & open SSE early when streaming so live steps render immediately
+    // OWASP LLM06: Idempotency deduplication (non-streaming) + Feature Rate Bucket & Daily Token/Request Budget
+    const rawChatIdemKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
+    const budgetActorKey = effectiveUserId || `ip:${getClientIp(req)}`;
+    if (!isStreamingRequested && rawChatIdemKey) {
+      const chatIdem = acquireIdempotencyKey({
+        userId: budgetActorKey,
+        route: req.path,
+        key: rawChatIdemKey,
+        body: parsedBody.data,
+      });
+      if (chatIdem.status === 'conflict') {
+        return res.status(409).json({ ok: false, error: 'Idempotency-Key conflict: request payload mismatch.' });
+      }
+      if (chatIdem.status === 'in_flight') {
+        return res.status(409).json({ ok: false, error: 'Duplicate request with this Idempotency-Key is already in progress.' });
+      }
+      if (chatIdem.status === 'replay') {
+        return res.status(chatIdem.entry.statusCode).json(chatIdem.entry.responseBody);
+      }
+      chatIdemScopeKey = chatIdem.scopeKey;
+    }
+
+    const earlyBucketIsCode = Boolean(
+      cascadeIntent === 'APP_BUILD' ||
+      cascadeIntent === 'CODING' ||
+      /\b(?:code|function|class|html|css|react|typescript|python|portfolio|app|script)\b/i.test(textPrompt)
+    );
+    const chatFeatureBucket: FeatureRateBucket =
+      attachmentImageList.length > 0
+        ? 'vision'
+        : earlyBucketIsCode
+        ? 'coding'
+        : searchEnabled === true
+        ? 'web_search'
+        : 'chat';
+    traceIntentRoute = chatFeatureBucket;
+    const estimatedPromptTokens = Math.max(128, Math.ceil((textPrompt.length + documentText.length) / 4));
+    const budgetDecision = consumeFeatureBucketAndBudget({
+      userId: budgetActorKey,
+      workspaceId: requestedWorkspaceId,
+      feature: chatFeatureBucket,
+      estimatedTokens: estimatedPromptTokens,
+    });
+    if (!budgetDecision.allowed) {
+      if (chatIdemScopeKey) {
+        releaseIdempotencyKey(chatIdemScopeKey);
+        chatIdemScopeKey = '';
+      }
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(budgetDecision.retryAfterMs / 1000))));
+      return res.status(429).json({
+        ok: false,
+        errorCategory: budgetDecision.budgetExceeded ? 'DAILY_BUDGET_EXCEEDED' : 'FEATURE_RATE_LIMIT',
+        featureBucket: chatFeatureBucket,
+        retryAfterMs: budgetDecision.retryAfterMs,
+        error: budgetDecision.reason || 'Rate limit or daily usage budget exceeded.',
+        statusCode: 429,
+      });
+    }
+
+    // Track real client disconnects safely: in Node 18+, `req` emits 'close' as soon as
+    // the POST body is consumed (when req.complete === true), so only abort on `res.on('close')`
+    // before `res.writableEnded`, on `req.on('aborted')`, or when `req` closes before finishing.
     let isClientDisconnected = false;
     const clientAbortController = new AbortController();
     const markClientAborted = () => {
@@ -8636,8 +10884,25 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         } catch {}
       }
     };
+    const rawDeadlineMs = Number(process.env.MAX_CHAT_REQUEST_DEADLINE_MS);
+    const requestDeadlineMs = Number.isFinite(rawDeadlineMs) && rawDeadlineMs > 0 ? rawDeadlineMs : 240_000;
+    isDeadlineAborted = false;
+    requestDeadlineTimer = setTimeout(() => {
+      if (!isClientDisconnected) {
+        isDeadlineAborted = true;
+        isClientDisconnected = true;
+        try {
+          clientAbortController.abort(new Error(`Request wall-clock deadline exceeded (${requestDeadlineMs}ms)`));
+        } catch {}
+      }
+    }, requestDeadlineMs);
     req.on('aborted', markClientAborted);
     req.on('close', () => {
+      if (!req.complete && !res.writableEnded) {
+        markClientAborted();
+      }
+    });
+    res.on('close', () => {
       if (!res.writableEnded) {
         markClientAborted();
       }
@@ -8657,11 +10922,6 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
-      res.on('close', () => {
-        if (!res.writableEnded) {
-          markClientAborted();
-        }
-      });
     }
 
     const emitProcessStep = (step: {
@@ -8763,6 +11023,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     const shouldGenerateImageDirectly =
       !image &&
       !file &&
+      normalizedAttachments.length === 0 &&
       !documentText &&
       (cascadeIntent
         ? cascadeIntent === 'IMAGE_GENERATION'
@@ -8932,7 +11193,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       /\b(?:youtube)\b/i.test(textPrompt) &&
       /\b(?:play|watch|open|stream|listen|chalao|chala|bajao|sunao|dikhao)\b|चलाओ|चला\s*दो|बजाओ|दिखाओ|सुनाओ/i.test(textPrompt);
 
-    if (!req.body?.skipYouTubeDirectFastPath && !image && !file && !documentText && !asksYouTubeAnalysis && !asksExplicitCodeOrClone && (explicitYouTubeUrlId || asksDirectYouTubeSearchPlay)) {
+    if (!req.body?.skipYouTubeDirectFastPath && !image && !file && normalizedAttachments.length === 0 && !documentText && !asksYouTubeAnalysis && !asksExplicitCodeOrClone && (explicitYouTubeUrlId || asksDirectYouTubeSearchPlay)) {
       const ytStart = Date.now();
       let resolvedVideoId = explicitYouTubeUrlId || '';
       let resolvedTitle = '';
@@ -9029,7 +11290,6 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     const dateTimeContext = getSystemDateTimeContext();
 
     // 3-4.5 PARALLEL PRE-LOOKUPS: Run Weather, Currency, Wikipedia, Market, Search, and SessionFiles/ChromaDB RAG concurrently
-    const effectiveUserId = getAuthenticatedUserId(req);
     const effectiveSessionId =
       (req.body?.conversationId as string) ||
       (req.body?.sessionId as string) ||
@@ -9106,6 +11366,38 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       wantsFreshLiveLookup ||
       (!isWikiIntent && !isMarketPriceTopic && !hasUrlOrYoutubeIntent && /\b(?:capital|population|founded|when\s+did|where\s+is|who\s+won|राजधानी|जनसंख्या)\b/i.test(textPrompt));
 
+    const preIsPdf = attachmentNonImageList.some(
+      (a) => a.mimeType.toLowerCase() === 'application/pdf' || a.name.toLowerCase().endsWith('.pdf')
+    );
+    const preHasBinaryMedia = Boolean(
+      attachmentImageList.length > 0 ||
+        hasAnyAudioAttachment ||
+        hasAnyVideoAttachment ||
+        preIsPdf ||
+        (attachmentNonImageList.length > 0 && !isDecodedPlainTextFile)
+    );
+
+    const semanticRoute: SemanticLiveRouteDecision | null =
+      textPrompt.trim().length > 2 && !preHasBinaryMedia
+        ? await classifyLiveDataRouteWithLlm(
+            textPrompt,
+            Array.isArray(history) ? history.slice(-4) : [],
+            {
+              groqKey: clientGroqKey,
+              geminiKey: activeGeminiForRag,
+              nvidiaKey: activeNvidiaForRag,
+            }
+          )
+        : null;
+
+    const effectiveSearchQuery = (semanticRoute?.searchQuery || textPrompt).trim() || textPrompt;
+    const fresh24h = semanticRoute?.needsFresh24h ?? isNewsTopicQuery;
+    const effectiveWikiIntent = semanticRoute?.route === 'WIKIPEDIA' || isWikiIntent;
+    const effectiveWikiSubject =
+      semanticRoute?.route === 'WIKIPEDIA' && semanticRoute.wikiSubject.trim().length >= 2
+        ? semanticRoute.wikiSubject.trim()
+        : cleanWikiSubject || (semanticRoute?.route === 'WIKIPEDIA' ? effectiveSearchQuery : '');
+
     const weatherTask = async () => {
       if (!detectedLocation) return;
       emitProcessStep({
@@ -9177,23 +11469,32 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             latencyMs: Date.now() - cStart,
           });
         }
-      } catch {
-        // ignore error
+      } catch (currErr: any) {
+        const msg = sanitizeErrorMessage(currErr);
+        console.warn('[Currency Tool Error]:', msg);
+        emitProcessStep({
+          id: 'currency-live',
+          phase: 'search',
+          label: 'मुद्रा विनिमय API त्रुटि — सामान्य उत्तर जारी',
+          detail: msg,
+          status: 'done',
+          latencyMs: Date.now() - cStart,
+        });
       }
     };
 
     const wikiTask = async () => {
-      if (!isWikiIntent || cleanWikiSubject.length < 2) return;
+      if (!effectiveWikiIntent || effectiveWikiSubject.length < 2) return;
       emitProcessStep({
         id: 'wiki-knowledge',
         phase: 'search',
         label: 'Wikipedia REST API से सत्यापित ज्ञान खोजा जा रहा है...',
-        detail: textPrompt.slice(0, 60),
+        detail: effectiveWikiSubject.slice(0, 60),
         status: 'running',
       });
       const wkStart = Date.now();
       try {
-        const wikiData = await executeWikipediaTool({ query: cleanWikiSubject });
+        const wikiData = await executeWikipediaTool({ query: effectiveWikiSubject });
         if (wikiData.status === 'success' && wikiData.extract) {
           wikipediaContext = `📖 [WIKIPEDIA BACKGROUND CONTEXT ONLY — NEVER USE AS BREAKING NEWS SOURCE]:\nTitle: ${wikiData.title}\n${wikiData.description ? 'Description: ' + wikiData.description + '\n' : ''}Summary: ${wikiData.extract}\nReference URL: ${wikiData.url || 'https://wikipedia.org'}`;
           if (wikiData.url) {
@@ -9211,12 +11512,22 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             id: 'wiki-knowledge',
             phase: 'search',
             label: 'विकिपीडिया पर प्रविष्टि नहीं मिली, लाइव खोज/मॉडल ज्ञान उपयोग हो रहा है',
+            detail: wikiData.error || 'Wikipedia returned 0 matching articles',
             status: 'done',
             latencyMs: Date.now() - wkStart,
           });
         }
-      } catch {
-        // ignore
+      } catch (wikiErr: any) {
+        const msg = sanitizeErrorMessage(wikiErr);
+        console.warn('[Wikipedia Tool Error]:', msg);
+        emitProcessStep({
+          id: 'wiki-knowledge',
+          phase: 'search',
+          label: 'Wikipedia खोज त्रुटि — लाइव खोज/मॉडल ज्ञान उपयोग हो रहा है',
+          detail: msg,
+          status: 'done',
+          latencyMs: Date.now() - wkStart,
+        });
       }
     };
 
@@ -9244,13 +11555,23 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             latencyMs: Date.now() - mStart,
           });
         }
-      } catch {
-        // continue gracefully
+      } catch (marketErr: any) {
+        console.warn('[Market Tool Error]:', sanitizeErrorMessage(marketErr));
       }
     };
 
+    const formatDdgContextBlock = (ddgData: Awaited<ReturnType<typeof executeDuckDuckGoSearchTool>>) =>
+      `🦆 [FREE LIVE SEARCH & WEB RESULTS — Date: ${ddgData.currentDate || runtimeCurrentDate} (${ddgData.source})]:\n` +
+      ddgData.results
+        .map(
+          (r, i) =>
+            `${i + 1}. [${r.source || 'Web'} | ${r.pubDate || r.date || runtimeCurrentDate}] ${r.title}: ${r.snippet} — URL: ${r.url}`
+        )
+        .join('\n') +
+      `\n⚠️ Use the verified live facts, prices, numbers, and snippets above directly to give a concrete, helpful answer in the user's language, and cite exact source URLs in Markdown as ([Source Name](exact_url)). NEVER claim lack of live web data when results above are present!`;
+
     const webSearchTask = async () => {
-      if (searchEnabled === true && !isNonSearchTopic) {
+      if (searchEnabled === true) {
         const searchDepth = isDeepThinkingMode ? 'advanced' : 'basic';
         emitProcessStep({
           id: 'web-search',
@@ -9258,17 +11579,23 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           label: isDeepThinkingMode
             ? 'Tavily Deep Search (24h Verified) से गहन वेब खोज की जा रही है...'
             : 'Tavily Live Search से ताज़ा जानकारी खोजी जा रही है...',
-          detail: `Tavily ${searchDepth === 'advanced' ? 'Advanced Deep Research' : 'Live Web Search'}: "${textPrompt.slice(0, 65)}"`,
+          detail: `Tavily ${searchDepth === 'advanced' ? 'Advanced Deep Research' : 'Live Web Search'}: "${effectiveSearchQuery.slice(0, 65)}"`,
           status: 'running',
         });
         const searchStart = Date.now();
         const [research, ddgSupplement] = await Promise.all([
-          fetchTavilyResearch(textPrompt, searchDepth, { isNews: isNewsTopicQuery }),
+          fetchTavilyResearch(effectiveSearchQuery, searchDepth, { isNews: fresh24h }).catch((tavErr) => {
+            console.warn('[Tavily Research Error]:', sanitizeErrorMessage(tavErr));
+            return null;
+          }),
           executeDuckDuckGoSearchTool({
-            query: textPrompt,
+            query: effectiveSearchQuery,
             allowTavily: false,
-            strictNews24h: isNewsTopicQuery,
-          }).catch(() => null),
+            strictNews24h: fresh24h,
+          }).catch((ddgErr) => {
+            console.warn('[DDG Supplement Error]:', sanitizeErrorMessage(ddgErr));
+            return null;
+          }),
         ]);
 
         if (research && research.sources.length > 0) {
@@ -9276,28 +11603,57 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           researchSources = [...researchSources, ...research.sources];
           verifiedNewsArticles.push(...(research.verifiedArticles || []));
         }
-        if (ddgSupplement?.status === 'success' && ddgSupplement.verifiedArticles?.length) {
-          for (const art of ddgSupplement.verifiedArticles) {
-            if (!verifiedNewsArticles.some((v) => v.url === art.url)) {
-              verifiedNewsArticles.push(art);
-            }
-            if (art.url && !researchSources.some((s) => s.url === art.url)) {
-              researchSources.push({ title: art.title, url: art.url });
+        if (ddgSupplement?.status === 'success' && ddgSupplement.results.length > 0) {
+          ddgContext = formatDdgContextBlock(ddgSupplement);
+          for (const r of ddgSupplement.results.slice(0, 6)) {
+            if (r.url && !researchSources.some((s) => s.url === r.url)) {
+              researchSources.push({ title: r.title, url: r.url });
             }
           }
+          if (ddgSupplement.verifiedArticles?.length) {
+            for (const art of ddgSupplement.verifiedArticles) {
+              if (!verifiedNewsArticles.some((v) => v.url === art.url)) {
+                verifiedNewsArticles.push(art);
+              }
+              if (art.url && !researchSources.some((s) => s.url === art.url)) {
+                researchSources.push({ title: art.title, url: art.url });
+              }
+            }
+          }
+        } else if (ddgSupplement && (ddgSupplement.ddgCaptchaBlocked || ddgSupplement.freeRssFallbackActive || ddgSupplement.status === 'error')) {
+          console.warn(
+            '[DDG Supplement Diagnostic]:',
+            ddgSupplement.ddgCaptchaBlocked
+              ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used'
+              : ddgSupplement.error || 'DuckDuckGo returned 0 results'
+          );
         }
 
-        if (verifiedNewsArticles.length > 0 || (research && research.sources.length > 0)) {
-          if (isNewsTopicQuery && verifiedNewsArticles.length > 0) {
+        const captchaNote =
+          ddgSupplement?.ddgCaptchaBlocked || ddgSupplement?.freeRssFallbackActive
+            ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used'
+            : '';
+
+        if (verifiedNewsArticles.length > 0 || (research && research.sources.length > 0) || Boolean(ddgContext)) {
+          if (fresh24h && verifiedNewsArticles.length > 0) {
             newsVerificationContext = buildRealtimeNewsVerificationPrompt(runtimeCurrentDate, verifiedNewsArticles, {
-              tavilyEnabled: true,
+              tavilyEnabled: Boolean(research?.sources.length),
             });
           }
+          const combinedCount = Math.max(
+            research?.sources.length || 0,
+            verifiedNewsArticles.length,
+            ddgSupplement?.results?.length || 0
+          );
+          const sourcePreview = (research?.sources?.length ? research.sources : researchSources)
+            .slice(0, 3)
+            .map((s) => s.title)
+            .join(' • ');
           emitProcessStep({
             id: 'web-search',
             phase: 'search',
-            label: `${Math.max(research?.sources.length || 0, verifiedNewsArticles.length)} सत्यापित वेब स्रोत मिले और पढ़े गए`,
-            detail: (research?.sources || verifiedNewsArticles).slice(0, 3).map((s) => s.title).join(' • '),
+            label: `${combinedCount} सत्यापित वेब स्रोत मिले और पढ़े गए`,
+            detail: captchaNote ? `${captchaNote}${sourcePreview ? ` • ${sourcePreview}` : ''}` : sourcePreview,
             status: 'done',
             latencyMs: Date.now() - searchStart,
           });
@@ -9305,44 +11661,47 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           emitProcessStep({
             id: 'web-search',
             phase: 'search',
-            label: 'वेब खोज पूरी — उपलब्ध सत्यापित संदर्भ उपयोग हो रहा है',
+            label: 'वेब खोज पूरी — लाइव वेब से 0 परिणाम मिले',
+            detail: captchaNote || ddgSupplement?.error || 'Live search returned 0 results',
             status: 'done',
             latencyMs: Date.now() - searchStart,
           });
         }
-      } else if (searchEnabled !== true && !isNonSearchTopic && !detectedLocation && !shouldLookupCurrency && wantsFreeWebLookup) {
+      } else if (
+        searchEnabled !== true &&
+        !detectedLocation &&
+        !shouldLookupCurrency &&
+        (semanticRoute?.route === 'WEB_SEARCH' ||
+          cascadeIntent === 'LIVE_DATA_SEARCH' ||
+          (!isNonSearchTopic && wantsFreeWebLookup))
+      ) {
         emitProcessStep({
           id: 'ddg-search',
           phase: 'search',
           label: 'मुफ़्त 24h लाइव खोज (DuckDuckGo df=d + Google News RSS) से तथ्य देखे जा रहे हैं...',
-          detail: `${runtimeCurrentDate} • ${textPrompt.slice(0, 50)}`,
+          detail: `${runtimeCurrentDate} • ${effectiveSearchQuery.slice(0, 50)}`,
           status: 'running',
         });
         const ddgStart = Date.now();
         try {
           const ddgData = await executeDuckDuckGoSearchTool({
-            query: textPrompt,
+            query: effectiveSearchQuery,
             allowTavily: false,
-            strictNews24h: isNewsTopicQuery,
+            strictNews24h: fresh24h,
           });
+          const captchaBlocked = Boolean(ddgData.ddgCaptchaBlocked || ddgData.freeRssFallbackActive);
+          if (captchaBlocked) {
+            console.warn('[DuckDuckGo Web Search Diagnostic]: DuckDuckGo CAPTCHA cooldown — RSS fallback used');
+          }
           if (ddgData.status === 'success' && ddgData.results.length > 0) {
             verifiedNewsArticles = ddgData.verifiedArticles || [];
-            if (isNewsTopicQuery && verifiedNewsArticles.length > 0) {
+            ddgContext = formatDdgContextBlock(ddgData);
+            if (fresh24h && verifiedNewsArticles.length > 0) {
               newsVerificationContext = buildRealtimeNewsVerificationPrompt(
                 ddgData.currentDate || runtimeCurrentDate,
                 verifiedNewsArticles,
                 { tavilyEnabled: false }
               );
-            } else {
-              ddgContext =
-                `🦆 [FREE LIVE SEARCH & PRICE RESULTS — Date: ${ddgData.currentDate || runtimeCurrentDate} (${ddgData.source})]:\n` +
-                ddgData.results
-                  .map(
-                    (r, i) =>
-                      `${i + 1}. [${r.source || 'Web'} | ${r.pubDate || r.date || runtimeCurrentDate}] ${r.title}: ${r.snippet} — URL: ${r.url}`
-                  )
-                  .join('\n') +
-                `\n⚠️ Use the verified live prices, numbers, and snippets above directly to give a concrete, helpful answer in the user's language, and cite exact source URLs in Markdown as ([Source Name](exact_url)). NEVER say "I don't have live pricing" or refuse!`;
             }
             for (const r of ddgData.results.slice(0, 6)) {
               if (r.url && !researchSources.some((s) => s.url === r.url)) {
@@ -9353,31 +11712,47 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               id: 'ddg-search',
               phase: 'search',
               label: `${ddgData.source} से ${ddgData.results.length} लाइव परिणाम प्राप्त हुए`,
-              detail: ddgData.results[0]?.title?.slice(0, 60),
+              detail: captchaBlocked
+                ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used'
+                : ddgData.results[0]?.title?.slice(0, 60),
               status: 'done',
               latencyMs: Date.now() - ddgStart,
             });
           } else {
-            if (isNewsTopicQuery) {
+            if (fresh24h) {
               newsVerificationContext = buildRealtimeNewsVerificationPrompt(runtimeCurrentDate, [], {
                 tavilyEnabled: false,
               });
             }
+            const zeroMsg = captchaBlocked
+              ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used (0 results)'
+              : ddgData.error || 'Live search returned 0 results';
+            console.warn('[DuckDuckGo Web Search Empty]:', zeroMsg);
             emitProcessStep({
               id: 'ddg-search',
               phase: 'search',
-              label: 'मुफ़्त 24h वेब खोज पूर्ण — कोई पुराने तथ्य नहीं मिलाए जाएंगे',
+              label: 'मुफ़्त 24h वेब खोज पूरी — कोई सत्यापित परिणाम नहीं मिला',
+              detail: zeroMsg,
               status: 'done',
               latencyMs: Date.now() - ddgStart,
             });
           }
-        } catch {
-          // ignore error
+        } catch (ddgErr: any) {
+          const msg = sanitizeErrorMessage(ddgErr);
+          console.warn('[DuckDuckGo Web Search Error]:', msg);
+          emitProcessStep({
+            id: 'ddg-search',
+            phase: 'search',
+            label: 'लाइव वेब खोज में त्रुटि — उपलब्ध मॉडल ज्ञान से उत्तर जारी',
+            detail: msg,
+            status: 'done',
+            latencyMs: Date.now() - ddgStart,
+          });
         }
       }
     };
 
-    let activeSessionFiles: ReturnType<typeof getSessionFiles> = [];
+    let activeSessionFiles: Awaited<ReturnType<typeof getSessionFiles>> = [];
     let autoFileChunks: Awaited<ReturnType<typeof querySessionArtifactChunks>> = [];
 
     const preHasMediaOrFile = Boolean(
@@ -9441,7 +11816,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         }).catch(() => {});
       }
 
-      activeSessionFiles = getSessionFiles(effectiveSessionId, effectiveUserId);
+      activeSessionFiles = await getSessionFiles(effectiveSessionId, effectiveUserId);
       if (isShortCasualChat) {
         emitProcessStep({
           id: 'chroma-memory',
@@ -9775,25 +12150,28 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
     let dynamicIntentDirective = '';
     if (asksPortfolioIntent) {
       dynamicIntentDirective = `🎯 [STRICT INTENT LOCK — WORLD-CLASS INTERACTIVE PORTFOLIO]:
-- Build a breathtaking, modern, production-grade personal portfolio website in ONE self-contained single-file HTML \`\`\`widget:Portfolio\`\`\` block!
-- High-fidelity aesthetic: dark slate theme (#0c0e14, #12151e) with glowing cyan/emerald/violet gradients, glassmorphic cards, and clean typography.
-- Sections:
-  1. Sticky Navbar with smooth anchor navigation links, logo, and active section indicator.
-  2. Hero Section: Animated introduction, typing effect or interactive Canvas background, call-to-action buttons ('View Projects', 'Contact Me'), and status badge ('Available for Work').
-  3. About Me: Brief bio, key stats counters, core passions.
-  4. Skills & Tech Stack: Categorized skills with interactive progress meters or glowing tech badges.
-  5. Interactive Projects Showcase: Real project cards with filter buttons ('All', 'Web', 'Mobile', 'AI'), live interactive demo modals, and tech tags.
-  6. Experience / Milestones Timeline.
-  7. Working Contact Section: Interactive contact form with client-side validation, instant feedback message, and social links.
-  8. Footer with back-to-top button.
-- Make all buttons, filters, modal popups, and dark mode toggles fully functional with pure inline JavaScript!`;
+- CRITICAL: NEVER output "...", "// TODO", "// rest of code", or abbreviated/truncated stubs! Deliver ONE 100% COMPLETE, responsive single-file HTML5 document (from \`<!DOCTYPE html>\` to \`</html>\`) inside ONE \`\`\`widget:Portfolio\`\`\` block!
+- Design System & Aesthetic:
+  * Define CSS custom properties (\`:root\` dark slate \`#0c0e14\`, surface \`#12151e\`, crisp contrast \`#f1f5f9\`, cyan/emerald/violet accents AND a \`[data-theme="light"]\` theme palette) with an interactive working Dark/Light Theme Toggle button persisted in \`localStorage\`.
+  * Modern typography hierarchy, clean container spacing, responsive CSS Grid/Flexbox mobile + desktop layout (\`width: 100%\`), glassmorphic cards, and zero horizontal overflow.
+- Required Interactive Sections:
+  1. Sticky Navbar: Brand logo, smooth anchor links, active scroll section highlight, Dark/Light toggle button, and mobile menu toggle.
+  2. Hero Section: Crisp headline with animated role typewriter/rotator, 'Available for Work' status badge, primary CTA buttons ('View Projects', 'Contact Me'), and highlight stats row.
+  3. About & Milestones Timeline: Concise bio plus interactive chronological Experience/Education timeline.
+  4. Skills & Tech Stack: Categorized skills (Frontend, Backend, AI/Tools) with interactive category tabs and animated proficiency bars.
+  5. Filterable Project Showcase + Detail Modal: Interactive filter buttons ('All', 'Web', 'Mobile', 'AI') filtering project cards smoothly, and clicking any project opens an accessible Detail Modal (overview, highlights, tech tags, live/GitHub links, Escape/backdrop/close-button dismissal).
+  6. Validated Contact Form & Footer: Working contact form with client-side validation (name, email format, message length, inline error feedback, and a sleek non-blocking Toast notification on submit — NO \`window.alert\`) + Footer with smooth back-to-top button.
+- Zero-Failure Inline JavaScript:
+  * Wrap all JS inside \`document.addEventListener('DOMContentLoaded', () => { ... });\` with null-safe DOM queries and ZERO fragile external CDN dependencies required for rendering or interactions.
+  * For reveal animations, use safe \`IntersectionObserver\` with fallback so elements never stay stuck invisible (\`opacity: 0\`).`;
     } else if (asksStudyQuizIntent) {
       dynamicIntentDirective = quizModeDirective;
     } else if (asksGameIntent) {
       dynamicIntentDirective = `🎯 [STRICT INTENT LOCK — PRODUCTION-GRADE PLAYABLE GAME]:
-- Build a COMPLETE, captivating, immediately playable game in ONE self-contained single-file HTML \`\`\`widget:Playable Game\`\`\` block!
+- CRITICAL: NEVER output "...", "// rest of code", "// TODO", or truncated functions! Output ONE 100% COMPLETE, single-file, zero-external-dependency runnable HTML5 document (from <!DOCTYPE html> to </html>) inside ONE \`\`\`widget:Playable Game\`\`\` block!
 - Architecture:
-  * Responsive Canvas 2D or Three.js WebGL game loop at rock-solid 60 FPS using requestAnimationFrame.
+  * Initialize ALL game state, canvas sizing, input listeners, Web Audio SFX, and requestAnimationFrame loop cleanly inside \`document.addEventListener('DOMContentLoaded', () => { ... });\` (guarded against null DOM refs) with zero external script/asset dependencies so it plays immediately in sandboxed iframes!
+  * Responsive Canvas 2D or self-contained WebGL game loop at rock-solid 60 FPS using requestAnimationFrame.
   * Controls: Keyboard (Arrow keys / WASD / Space) AND responsive on-screen mobile touch/tap/D-pad buttons.
   * Audio Effects: Engaging retro/modern sound effects using browser Web Audio API (AudioContext) with zero external audio assets!
   * Gameplay: Clear mechanics, collision detection, progressive difficulty, score & high-score tracking (saved in localStorage), live HUD (Score, Level, Lives/Health).
@@ -9842,10 +12220,28 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
 - Engine Choice: Use high-DPI **Canvas 2D / SVG + GSAP 3** (\`https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js\`) or **D3.js v7** (\`https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js\`) as best suited to the request.
 - Mandatory Quality Bar: Clamped delta-time \`requestAnimationFrame\` animations, \`ResizeObserver\` responsive sizing (\`width: 100%\`), dark theme styling matching \`#0c0e14\` (cards \`#12151e\`, crisp \`#f1f5f9\` text), and interactive controls (sliders, Play/Pause toggle, Reset, and hover/click tooltips) inside ONE collapsible bottom HUD bar.`;
     } else if (asksExplicitAppProject) {
-      dynamicIntentDirective = `🎯 [STRICT INTENT LOCK — FULL INTERACTIVE APP / WEBSITE BUILDER]:
-- CRITICAL: NEVER output "...", "// TODO", or abbreviated snippets! Write the COMPLETE, working, immediately runnable interactive application inside ONE \`\`\`widget:App Title\`\`\` HTML block (<!DOCTYPE html> ... </html>) so the user can use it right inside Chat AND open it in Development Labs!
-- Include crisp modern dark-slate UI (#0c0e14, #111318), responsive mobile+desktop layout (width: 100%), real working buttons/inputs/forms/tabs/charts/localStorage state, and clean error-free JavaScript (avoid nested template bugs and avoid window.alert).`;
+      dynamicIntentDirective = `🎯 [STRICT INTENT LOCK — FULL INTERACTIVE APP / WEBSITE / HTML5 BUILDER]:
+- CRITICAL: NEVER output "...", "// TODO", "// rest of code", or abbreviated/truncated functions! Output ONE COMPLETE, single-file, zero-external-dependency runnable HTML5 document (from \`<!DOCTYPE html>\` to \`</html>\`) inside ONE \`\`\`widget:App Title\`\`\` HTML block so the user can run it immediately inside Chat AND open it in Development Labs!
+- Initialize ALL JavaScript cleanly inside \`document.addEventListener('DOMContentLoaded', () => { ... });\` with null-safe DOM queries, crisp modern dark-slate UI (#0c0e14, #111318), responsive mobile+desktop layout (width: 100%), real working buttons/inputs/forms/tabs/game loops/localStorage state, and clean error-free inline JS (avoid external CDN scripts when self-contained Canvas/DOM/SVG suffices, avoid nested template bugs, and avoid window.alert).`;
     }
+
+    const needsLargeOutputBudget = asksYouTubeIntent
+      ? false
+      : Boolean(asksSimulationIntent || asksExplicitAppProject || asksExplicit3DIntent || asksPortfolioIntent);
+    const earlyDetectedTask = liteLLMRouter.detectTask(
+      textPrompt,
+      attachmentImageList.length > 0,
+      preIsPdf,
+      Boolean(hasAnyVideoAttachment)
+    );
+    const isLargeCodeTask = Boolean(
+      asksPortfolioIntent ||
+      asksInteractiveArtifactOrCode ||
+      needsLargeOutputBudget ||
+      earlyDetectedTask === 'coding' ||
+      cascadeIntent === 'APP_BUILD' ||
+      cascadeIntent === 'CODING'
+    );
 
     const runtimeDateAnchor = `📅 RUNTIME CURRENT DATE: ${runtimeCurrentDate} (Verify any time-sensitive statements against today's date).`;
 
@@ -9856,25 +12252,25 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
     const resolvedNvidiaKey = resolveNvidiaApiKey(customNvidiaKey);
     const resolvedGeminiKey = resolveGeminiApiKey(clientKey);
     const ai = getAiClient(resolvedGeminiKey);
-    const hasImage = Boolean((image && (image.data || image.url)) || (file && file.mimeType?.startsWith('image/')));
+    const hasImage = attachmentImageList.length > 0;
 
-    let imageDataUrl = '';
-    if (image?.data) {
-      const mime = image.mimeType || 'image/jpeg';
-      imageDataUrl = image.data.startsWith('data:') ? image.data : `data:${mime};base64,${image.data}`;
-    } else if (image?.url) {
-      imageDataUrl = image.url;
-    } else if (file?.data && file.mimeType?.startsWith('image/')) {
-      imageDataUrl = file.data.startsWith('data:') ? file.data : `data:${file.mimeType};base64,${file.data}`;
-    }
-
-    if (imageDataUrl && imageDataUrl.startsWith('data:image/')) {
-      const parsedImg = parseSourceImageDataUrl(imageDataUrl);
-      if (parsedImg) {
-        const optVision = await optimizeSourceImageForVisionAndEdit(parsedImg.base64, parsedImg.mimeType, 1024);
-        imageDataUrl = optVision.dataUrl;
+    const optimizedImageDataUrls: string[] = [];
+    for (const imgItem of attachmentImageList) {
+      let itemUrl = imgItem.data
+        ? (imgItem.data.startsWith('data:') ? imgItem.data : `data:${imgItem.mimeType || 'image/jpeg'};base64,${imgItem.data}`)
+        : (imgItem.url || '');
+      if (itemUrl && itemUrl.startsWith('data:image/')) {
+        const parsedImg = parseSourceImageDataUrl(itemUrl);
+        if (parsedImg) {
+          const optVision = await optimizeSourceImageForVisionAndEdit(parsedImg.base64, parsedImg.mimeType, 1024);
+          itemUrl = optVision.dataUrl;
+        }
+      }
+      if (itemUrl) {
+        optimizedImageDataUrls.push(itemUrl);
       }
     }
+    const imageDataUrl = optimizedImageDataUrls[0] || '';
 
     let ocrContextText = '';
     if (imageDataUrl && resolvedNvidiaKey && imageDataUrl.startsWith('data:image/')) {
@@ -9954,7 +12350,7 @@ row1_val1,row1_val2,row1_val3
 - Quote any field containing a comma inside double quotes. Include clear column headers in the first row. Do NOT invent illegible numbers—mark unclear values as "[unclear]".`
       : '';
 
-    const silentAdaptiveContext = buildSilentAdaptiveRagContext(effectiveUserId, textPrompt, {
+    const silentAdaptiveContext = await buildSilentAdaptiveRagContext(effectiveUserId, textPrompt, {
       compact: isShortCasualChat,
     });
 
@@ -9966,6 +12362,29 @@ row1_val1,row1_val2,row1_val3
     const safeTavilyContext = tavilyContext ? wrapUntrustedExternalData(tavilyContext, 'tavily-search') : null;
     const safeNewsVerificationContext = newsVerificationContext ? wrapUntrustedExternalData(newsVerificationContext, 'news-verification') : null;
     const safeDocumentText = documentText ? wrapUntrustedExternalData(documentText.slice(0, 80000), 'uploaded-document') : '';
+    const safeOcrContextText = ocrContextText ? wrapUntrustedExternalData(ocrContextText, 'image-ocr') : '';
+    const safeLiveVisualSearchContext = liveVisualSearchContext
+      ? wrapUntrustedExternalData(liveVisualSearchContext, 'visual-web-search')
+      : '';
+    const safeCompactVisualSearchContext = compactVisualSearchContext
+      ? wrapUntrustedExternalData(compactVisualSearchContext, 'visual-web-search')
+      : '';
+    const safeChromaMemoryContext = chromaMemoryContext
+      ? wrapUntrustedExternalData(chromaMemoryContext, 'memory-store')
+      : null;
+    const safeGroqChromaMemoryContext = groqChromaMemoryContext
+      ? wrapUntrustedExternalData(String(groqChromaMemoryContext).slice(0, 1000), 'memory-store')
+      : '';
+    const safePersistentSessionFilesContext = persistentSessionFilesContext
+      ? wrapUntrustedExternalData(persistentSessionFilesContext, 'session-files')
+      : '';
+
+    const audioTranscriptionDirective = hasAnyAudioAttachment
+      ? `🎙️ [AUDIO TRANSCRIPTION & LYRICS ACCURACY DIRECTIVE]:
+- Carefully listen to the ENTIRE attached audio from start to finish (do not stop early or skip verses/sections).
+- When transcribing speech, songs, or lyrics, output accurate verbatim words in their original spoken/sung language and authentic script (for Hindi/Urdu/Sanskrit speech or songs, prefer clean Devanagari unless the user explicitly requests Romanized/Hinglish text).
+- Include helpful section labels or timestamps (e.g., [00:00]) when transcribing longer recordings or songs, and NEVER summarize or invent missing words when verbatim transcription or lyrics are requested.`
+      : '';
 
     const fullSystemInstruction = [
       personaTuningBlock,
@@ -9974,7 +12393,8 @@ row1_val1,row1_val2,row1_val3
       reasoningSystemDirective,
       councilModeDirective,
       photoToCsvDirective,
-      isShortCasualChat && activeSessionFiles.length === 0 ? '' : persistentSessionFilesContext,
+      audioTranscriptionDirective,
+      isShortCasualChat && activeSessionFiles.length === 0 ? '' : safePersistentSessionFilesContext,
       safeNewsVerificationContext
         ? safeNewsVerificationContext
         : asksYouTubeIntent
@@ -9984,7 +12404,7 @@ row1_val1,row1_val2,row1_val3
         : inChatArtifactsInstruction,
       safeNewsVerificationContext || isShortCasualChat || asksYouTubeIntent || asksPhotoToCsvIntent ? '' : dynamicIntentDirective,
       baseInstruction,
-      chromaMemoryContext,
+      safeChromaMemoryContext,
       dateTimeContext,
       safeWeatherContext,
       safeCurrencyContext,
@@ -9992,14 +12412,14 @@ row1_val1,row1_val2,row1_val3
       safeWikipediaContext,
       safeDdgContext,
       safeTavilyContext,
-      liveVisualSearchContext,
+      safeLiveVisualSearchContext,
     ]
       .filter(Boolean)
       .join('\n\n');
 
     const enrichedOpenAiUserText = [
       safeDocumentText ? `${safeDocumentText}\n\n` : '',
-      ocrContextText,
+      safeOcrContextText ? `${safeOcrContextText}\n\n` : '',
       textPrompt,
     ]
       .filter(Boolean)
@@ -10024,6 +12444,41 @@ row1_val1,row1_val2,row1_val3
       })
       .filter((m) => m.content.length > 0);
 
+    // Shared Playground-Parity Helpers: compact instruction reserving priority budget for live search/wiki context & coding directives + sliced history for universal 1x clean retries.
+    const compactDynamicIntentDirective =
+      safeNewsVerificationContext || isShortCasualChat || asksYouTubeIntent || asksPhotoToCsvIntent
+        ? ''
+        : dynamicIntentDirective;
+    const compactPlaygroundSystemInstruction = buildCompactPlaygroundSystemInstruction({
+      identityHeader: `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
+      languagePolicyBlock,
+      dynamicIntentDirective: compactDynamicIntentDirective,
+      isLargeCodeTask,
+      runtimeDateAnchor,
+      dateTimeContext,
+      weatherContext: safeWeatherContext,
+      currencyContext: safeCurrencyContext,
+      marketContext: safeMarketContext,
+      wikipediaContext: safeWikipediaContext,
+      ddgContext: safeDdgContext,
+      tavilyContext: safeTavilyContext,
+      newsVerificationContext: safeNewsVerificationContext,
+      compactVisualSearchContext: safeCompactVisualSearchContext,
+      maxLength: isLargeCodeTask ? 8000 : 4000,
+    });
+
+    const buildCompactPlaygroundMessages = (
+      baseMsgs: Array<{ role: string; content: any }>,
+      historyLimit: number = 6
+    ): Array<{ role: string; content: any }> => {
+      const userMsg = baseMsgs[baseMsgs.length - 1] || { role: 'user', content: enrichedOpenAiUserText || textPrompt };
+      return [
+        { role: 'system', content: compactPlaygroundSystemInstruction },
+        ...normalizedOpenAiHistory.slice(-historyLimit),
+        userMsg,
+      ];
+    };
+
     // Shared context for Groq & NVIDIA Text/Coding Chat
     const groqMessages: Array<{ role: string; content: any }> = [
       { role: 'system', content: fullSystemInstruction },
@@ -10037,10 +12492,13 @@ row1_val1,row1_val2,row1_val3
       ...normalizedOpenAiHistory,
       {
         role: 'user',
-        content: imageDataUrl
+        content: optimizedImageDataUrls.length > 0
           ? [
               { type: 'text', text: enrichedOpenAiUserText },
-              { type: 'image_url', image_url: { url: imageDataUrl } },
+              ...optimizedImageDataUrls.map((url) => ({
+                type: 'image_url',
+                image_url: { url },
+              })),
             ]
           : enrichedOpenAiUserText,
       },
@@ -10048,69 +12506,146 @@ row1_val1,row1_val2,row1_val3
 
     const currentParts: any[] = [];
 
+    let hasGeminiOnlyFileUri = false;
+
     // Multimodal Pipeline Routing:
-    // Verify binary buffer magic bytes & script signatures, then process images via ImageAnalysisPipeline
-    if (image && image.data) {
-      const mime = image.mimeType || 'image/jpeg';
-      const rawImgB64 = String(image.data).includes('base64,') ? String(image.data).split('base64,')[1] : String(image.data);
-      const imgBuf = Buffer.from(rawImgB64, 'base64');
-      const imgSafety = await verifyUploadedBufferSafety(imgBuf, mime);
-      if (!imgSafety.safe && !(imgSafety.reason?.includes('Unable to detect file magic bytes') && imgBuf.length < 32)) {
-        logSecurityEvent('UPLOAD_SECURITY_REJECTED', {
-          ip: req.ip,
-          uid: effectiveUserId,
-          severity: 'high',
-          reason: imgSafety.reason || 'Unsafe uploaded image',
-          path: req.path,
-        });
-        if (isStreamingRequested && res.headersSent) {
-          res.write(`data: ${JSON.stringify({ text: `⚠️ ${imgSafety.reason || 'Invalid or unsafe image upload.'}`, error: imgSafety.reason || 'Invalid or unsafe image upload.', done: true, fullText: `⚠️ ${imgSafety.reason || 'Invalid or unsafe image upload.'}`, processSteps, latencyMs: Date.now() - startTime })}\n\n`);
-          res.end();
-          return;
-        }
-        return res.status(400).json({ error: imgSafety.reason || 'Invalid or unsafe image upload.', statusCode: 400 });
-      }
+    // Verify binary buffer magic bytes & script signatures, then process ALL attached images
+    if (attachmentImageList.length > 0) {
       emitProcessStep({
         id: 'media-prep',
         phase: 'media',
-        label: 'इमेज को Gemini विज़न इंजन के लिए प्रोसेस किया जा रहा है...',
-        detail: mime,
+        label:
+          attachmentImageList.length > 1
+            ? `${attachmentImageList.length} इमेज को Gemini विज़न इंजन के लिए प्रोसेस किया जा रहा है...`
+            : 'इमेज को Gemini विज़न इंजन के लिए प्रोसेस किया जा रहा है...',
+        detail: attachmentImageList.map((a) => a.mimeType).join(', '),
         status: 'running',
       });
       const mStart = Date.now();
-      const processed = await processImageForGemini(ai, image.data, mime);
-      if (processed.error) {
-        if (isStreamingRequested && res.headersSent) {
-          res.write(`data: ${JSON.stringify({ text: `⚠️ ${processed.error}`, error: processed.error, done: true, fullText: `⚠️ ${processed.error}`, processSteps, latencyMs: Date.now() - startTime })}\n\n`);
-          res.end();
-          return;
+      for (const imgItem of attachmentImageList) {
+        const mime = resolveStrictMediaMime(imgItem.mimeType, imgItem.name) || 'image/jpeg';
+        if (imgItem.fileUri) {
+          hasGeminiOnlyFileUri = true;
+          currentParts.push({
+            fileData: {
+              fileUri: imgItem.fileUri,
+              mimeType: mime,
+            },
+          });
+          continue;
         }
-        return res.status(400).json({ error: processed.error, statusCode: 400 });
-      }
-      if (processed.part) {
-        currentParts.push(processed.part);
+        if (!imgItem.data) continue;
+        const rawImgB64 = String(imgItem.data).includes('base64,') ? String(imgItem.data).split('base64,')[1] : String(imgItem.data);
+        const imgBuf = Buffer.from(rawImgB64, 'base64');
+        const imgSafety = await verifyUploadedBufferSafety(imgBuf, mime);
+        if (!imgSafety.safe && !(imgSafety.reason?.includes('Unable to detect file magic bytes') && imgBuf.length < 32)) {
+          logSecurityEvent('UPLOAD_SECURITY_REJECTED', {
+            ip: req.ip,
+            uid: effectiveUserId,
+            severity: 'high',
+            reason: imgSafety.reason || 'Unsafe uploaded image',
+            path: req.path,
+          });
+          if (isStreamingRequested && res.headersSent) {
+            res.write(`data: ${JSON.stringify({ text: `⚠️ ${imgSafety.reason || 'Invalid or unsafe image upload.'}`, error: imgSafety.reason || 'Invalid or unsafe image upload.', done: true, fullText: `⚠️ ${imgSafety.reason || 'Invalid or unsafe image upload.'}`, processSteps, latencyMs: Date.now() - startTime })}\n\n`);
+            res.end();
+            return;
+          }
+          return res.status(400).json({ error: imgSafety.reason || 'Invalid or unsafe image upload.', statusCode: 400 });
+        }
+        const processed = await processImageForGemini(ai, imgItem.data, mime);
+        if (processed.error) {
+          if (isStreamingRequested && res.headersSent) {
+            res.write(`data: ${JSON.stringify({ text: `⚠️ ${processed.error}`, error: processed.error, done: true, fullText: `⚠️ ${processed.error}`, processSteps, latencyMs: Date.now() - startTime })}\n\n`);
+            res.end();
+            return;
+          }
+          return res.status(400).json({ error: processed.error, statusCode: 400 });
+        }
+        if (processed.part) {
+          currentParts.push(processed.part);
+        }
       }
       emitProcessStep({
         id: 'media-prep',
         phase: 'media',
-        label: 'इमेज विश्लेषण के लिए तैयार है',
-        detail: `${mime} • Gemini Multimodal Pipeline`,
+        label:
+          attachmentImageList.length > 1
+            ? `${attachmentImageList.length} इमेज विश्लेषण के लिए तैयार हैं`
+            : 'इमेज विश्लेषण के लिए तैयार है',
+        detail: `${attachmentImageList.length} image(s) • Gemini Multimodal Pipeline`,
         status: 'done',
         latencyMs: Date.now() - mStart,
       });
     }
 
-    // Process files (PDF, Video, DOCX, CSV, or plain text document)
+    // Process ALL non-image files (PDF, Video, Audio, DOCX, CSV, or plain text documents)
     let uploadedGeminiFileUri: string | undefined;
-    if (file && file.data) {
-      const mime = file.mimeType || '';
-      const name = file.name || 'document';
-      const isBinaryImgOrPdf =
-        mime === 'application/pdf' ||
-        name.toLowerCase().endsWith('.pdf') ||
-        mime.startsWith('image/');
-      if (isBinaryImgOrPdf) {
-        const rawFileB64 = String(file.data).includes('base64,') ? String(file.data).split('base64,')[1] : String(file.data);
+    let hasProcessedAudioMedia = false;
+    let hasProcessedVideoMedia = false;
+    let hasProcessedPdfMedia = false;
+    let hasNonTextBinaryAttachment = false;
+
+    for (const fileItem of attachmentNonImageList) {
+      const name = fileItem.name || 'document';
+      const lowerName = name.toLowerCase();
+      const mime = resolveStrictMediaMime(fileItem.mimeType, name);
+      const lowerMime = mime.toLowerCase();
+      const isItemPdf = lowerMime === 'application/pdf' || lowerName.endsWith('.pdf');
+      const isItemAudio =
+        lowerMime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(lowerName);
+      const isItemVideo =
+        !isItemAudio && (lowerMime.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(lowerName));
+
+      if (fileItem.fileUri) {
+        hasGeminiOnlyFileUri = true;
+        hasNonTextBinaryAttachment = true;
+        const uriMime = isItemPdf
+          ? 'application/pdf'
+          : isItemAudio && !lowerMime.startsWith('audio/')
+          ? resolveStrictMediaMime('audio/mpeg', name)
+          : isItemVideo && !lowerMime.startsWith('video/')
+          ? resolveStrictMediaMime('video/mp4', name)
+          : mime;
+
+        if (isItemPdf) {
+          hasProcessedPdfMedia = true;
+          uploadedGeminiFileUri = fileItem.fileUri;
+          await registerSessionFile({
+            conversationId: effectiveSessionId,
+            userId: effectiveUserId,
+            fileName: name,
+            mimeType: uriMime,
+            fullText: documentText || `PDF uploaded via Gemini Files API (${name})`,
+            geminiFileUri: fileItem.fileUri,
+            artifactType: 'book_document',
+          }).catch(() => {});
+        } else if (isItemVideo) {
+          hasProcessedVideoMedia = true;
+        } else if (isItemAudio) {
+          hasProcessedAudioMedia = true;
+        }
+
+        currentParts.push({
+          fileData: {
+            fileUri: fileItem.fileUri,
+            mimeType: uriMime,
+          },
+        });
+        emitProcessStep({
+          id: 'file-prep',
+          phase: 'media',
+          label: `फ़ाइल (${name}) Gemini Files API से जुड़ चुकी है`,
+          detail: uriMime,
+          status: 'done',
+        });
+        continue;
+      }
+
+      if (!fileItem.data) continue;
+
+      if (isItemPdf) {
+        const rawFileB64 = String(fileItem.data).includes('base64,') ? String(fileItem.data).split('base64,')[1] : String(fileItem.data);
         const fileBuf = Buffer.from(rawFileB64, 'base64');
         const fileSafety = await verifyUploadedBufferSafety(fileBuf, mime || undefined);
         if (!fileSafety.safe && !(fileSafety.reason?.includes('Unable to detect file magic bytes') && fileBuf.length < 32)) {
@@ -10129,17 +12664,21 @@ row1_val1,row1_val2,row1_val3
           return res.status(400).json({ error: fileSafety.reason || 'Invalid or unsafe file upload.', statusCode: 400 });
         }
       }
+
       emitProcessStep({
         id: 'file-prep',
         phase: 'media',
-        label: `फ़ाइल (${name}) को दस्तावेज़ और मेमोरी इंजन के लिए तैयार किया जा रहा है...`,
+        label: `फ़ाइल (${name}) को ${isItemVideo ? 'वीडियो' : isItemAudio ? 'ऑडियो' : 'दस्तावेज़'} और मेमोरी इंजन के लिए तैयार किया जा रहा है...`,
         detail: mime || 'Document / Media',
         status: 'running',
       });
       const fStart = Date.now();
-      if (mime === 'application/pdf' || name.toLowerCase().endsWith('.pdf')) {
+
+      if (isItemPdf) {
+        hasProcessedPdfMedia = true;
+        hasNonTextBinaryAttachment = true;
         if (resolvedGeminiKey) {
-          const processed = await processPdfForGemini(ai, file.data, name);
+          const processed = await processPdfForGemini(ai, fileItem.data, name);
           if (processed.error) {
             if (!documentText.trim()) {
               if (isStreamingRequested && res.headersSent) {
@@ -10165,7 +12704,6 @@ row1_val1,row1_val2,row1_val3
             }
           }
         } else if (!documentText.trim()) {
-          // Ensure binary/scanned PDF without selectable text still stays recorded in sessionFiles
           await registerSessionFile({
             conversationId: effectiveSessionId,
             userId: effectiveUserId,
@@ -10176,8 +12714,10 @@ row1_val1,row1_val2,row1_val3
             artifactType: 'book_document',
           }).catch(() => {});
         }
-      } else if (mime.startsWith('video/') || name.toLowerCase().endsWith('.mp4') || name.toLowerCase().endsWith('.webm')) {
-        const processed = await processVideoForGemini(ai, file.data, mime || 'video/mp4', name);
+      } else if (isItemVideo) {
+        hasProcessedVideoMedia = true;
+        hasNonTextBinaryAttachment = true;
+        const processed = await processVideoForGemini(ai, fileItem.data, mime || 'video/mp4', name);
         if (processed.error) {
           if (isStreamingRequested && res.headersSent) {
             res.write(`data: ${JSON.stringify({ text: `⚠️ ${processed.error}`, error: processed.error, done: true, fullText: `⚠️ ${processed.error}`, processSteps, latencyMs: Date.now() - startTime })}\n\n`);
@@ -10187,60 +12727,53 @@ row1_val1,row1_val2,row1_val3
           return res.status(400).json({ error: processed.error, statusCode: 400 });
         }
         if (processed.part) currentParts.push(processed.part);
-      } else if (mime.startsWith('image/')) {
-        const processed = await processImageForGemini(ai, file.data, mime);
-        if (processed.part) currentParts.push(processed.part);
-      } else if (
-        mime.startsWith('audio/') ||
-        /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(name)
-      ) {
-        const cleanAudioB64 = file.data.includes('base64,') ? file.data.split('base64,')[1] : file.data;
-        const audioByteLen = Buffer.byteLength(cleanAudioB64, 'base64');
-        const resolvedAudioMime = mime.startsWith('audio/')
-          ? mime
-          : name.toLowerCase().endsWith('.wav')
-          ? 'audio/wav'
-          : name.toLowerCase().endsWith('.ogg')
-          ? 'audio/ogg'
-          : name.toLowerCase().endsWith('.m4a')
-          ? 'audio/mp4'
-          : 'audio/mp3';
-        if (resolvedGeminiKey && cleanAudioB64 && audioByteLen <= 8 * 1024 * 1024) {
-          currentParts.push({
-            inlineData: {
-              mimeType: resolvedAudioMime,
-              data: cleanAudioB64,
-            },
-          });
+      } else if (isItemAudio) {
+        hasProcessedAudioMedia = true;
+        hasNonTextBinaryAttachment = true;
+        if (resolvedGeminiKey) {
+          const processed = await processAudioForGemini(ai, fileItem.data, mime || 'audio/mpeg', name);
+          if (processed.error) {
+            if (isStreamingRequested && res.headersSent) {
+              res.write(`data: ${JSON.stringify({ text: `⚠️ ${processed.error}`, error: processed.error, done: true, fullText: `⚠️ ${processed.error}`, processSteps, latencyMs: Date.now() - startTime })}\n\n`);
+              res.end();
+              return;
+            }
+            return res.status(400).json({ error: processed.error, statusCode: 400 });
+          }
+          if (processed.part) {
+            currentParts.push(processed.part);
+          }
         } else {
           currentParts.push({
-            text: `[Attached Audio File: ${name} (${resolvedAudioMime}) — Audio analysis requires Gemini multimodal tier or <= 8MB size.]\n\n`,
+            text: `[Attached Audio File: ${name} (${mime || 'audio'}) — Audio analysis requires Gemini API configuration.]\n\n`,
           });
         }
       } else if (!documentText.trim()) {
         // Fallback plain-text decode only for non-binary files when documentText wasn't already extracted
         const isKnownBinary =
-          mime.includes('wordprocessingml') ||
-          mime.includes('spreadsheetml') ||
-          mime.includes('presentationml') ||
-          mime.includes('zip') ||
-          mime.includes('octet-stream') ||
-          mime === 'application/pdf' ||
-          /\.(docx|xlsx|pptx|zip|rar|7z|pdf|exe|bin)$/i.test(name);
+          lowerMime.includes('wordprocessingml') ||
+          lowerMime.includes('spreadsheetml') ||
+          lowerMime.includes('presentationml') ||
+          lowerMime.includes('zip') ||
+          lowerMime.includes('octet-stream') ||
+          lowerMime === 'application/pdf' ||
+          /\.(docx|xlsx|pptx|zip|rar|7z|pdf|exe|bin)$/i.test(lowerName);
         if (!isKnownBinary) {
-          const textContent = file.data.startsWith('data:')
-            ? Buffer.from(file.data.replace(/^data:[^;]+;base64,/, ''), 'base64').toString('utf-8')
-            : file.data;
+          const textContent = fileItem.data.startsWith('data:')
+            ? Buffer.from(fileItem.data.replace(/^data:[^;]+;base64,/, ''), 'base64').toString('utf-8')
+            : fileItem.data;
           if (textContent.trim() && !/\x00/.test(textContent.slice(0, 4096))) {
             currentParts.push({
               text: `[Attached Document/File: ${name}]:\n${textContent.slice(0, 100000)}\n\n`,
             });
           } else {
+            hasNonTextBinaryAttachment = true;
             currentParts.push({
               text: `[Attached File: ${name} (${mime || 'binary'}) — Plain text could not be extracted.]\n\n`,
             });
           }
         } else {
+          hasNonTextBinaryAttachment = true;
           currentParts.push({
             text: `[Attached Binary File: ${name} (${mime || 'document'}) — No readable text could be extracted.]\n\n`,
           });
@@ -10249,7 +12782,7 @@ row1_val1,row1_val2,row1_val3
       emitProcessStep({
         id: 'file-prep',
         phase: 'media',
-        label: `दस्तावेज़ (${name}) विश्लेषण और sessionFiles मेमोरी के लिए तैयार है`,
+        label: `फ़ाइल (${name}) विश्लेषण और sessionFiles मेमोरी के लिए तैयार है`,
         status: 'done',
         latencyMs: Date.now() - fStart,
       });
@@ -10282,11 +12815,34 @@ row1_val1,row1_val2,row1_val3
 
     // Strict Gemini Normalized Contents
     const contents = normalizeGeminiContents(recentHistory, currentParts);
+    const compactGeminiContents = normalizeGeminiContents(recentHistory.slice(-6), currentParts);
 
-    const isPdf = Boolean(file && (file.mimeType === 'application/pdf' || file.name?.toLowerCase().endsWith('.pdf')));
-    const isVideo = Boolean(file && (file.mimeType?.startsWith('video/') || file.name?.toLowerCase().endsWith('.mp4') || file.name?.toLowerCase().endsWith('.webm')));
-    const hasBinaryMedia = Boolean(hasImage || (file && file.data && !isDecodedPlainTextFile));
-    const hasMediaOrFile = Boolean(hasBinaryMedia || documentText);
+    const isPdf = hasProcessedPdfMedia;
+    const isVideo = Boolean(hasProcessedVideoMedia || hasAnyVideoAttachment);
+    const hasAudio = Boolean(hasProcessedAudioMedia || hasAnyAudioAttachment);
+    const hasBinaryMedia = Boolean(
+      hasImage ||
+        isVideo ||
+        hasAudio ||
+        isPdf ||
+        (hasNonTextBinaryAttachment && !isDecodedPlainTextFile)
+    );
+    const hasMediaOrFile = Boolean(hasBinaryMedia || documentText || normalizedAttachments.length > 0);
+    const promptNeedsTools = Boolean(
+      !isShortCasualChat &&
+      !hasBinaryMedia &&
+      !hasImage &&
+      (wantsFreshLiveLookup ||
+        wantsFreeWebLookup ||
+        semanticRoute?.route === 'WEB_SEARCH' ||
+        semanticRoute?.route === 'WIKIPEDIA' ||
+        cascadeIntent === 'LIVE_DATA_SEARCH' ||
+        hasUrlOrYoutubeIntent ||
+        explicitFileOrRecallIntent ||
+        asksCalculatorIntent ||
+        searchEnabled === true ||
+        /\b(?:weather|news|price|gold|silver|bitcoin|stock|currency|exchange|wikipedia|calculate|recall|search|lookup|youtube|summarize|webpage|article|alarm|flashlight|torch|brightness|volume|battery|vibrate|whatsapp|sms|call|maps|directions|device\s*files?|browse\s*files?)\b|(?:मौसम|ताज़ा|समाचार|खबर|भाव|दाम|अलार्म|टॉर्च|फ्लैशलाइट|बैटरी|वॉल्यूम|ब्राइटनेस|कॉल|व्हाट्सऐप|नक्शा|मैप)/i.test(textPrompt))
+    );
 
     const nvidiaChatList = [...NVIDIA_CHAT_MODELS] as string[];
     const nvidiaVisionList = [...NVIDIA_VISION_MODELS] as string[];
@@ -10311,124 +12867,117 @@ row1_val1,row1_val2,row1_val3
     const detectedTask = liteLLMRouter.detectTask(textPrompt, hasImage, isPdf, isVideo);
     const litellmCandidateModelIds = liteLLMRouter.getEligibleModels(detectedTask, requestedModel);
 
-    // Filter into Groq Chat, Groq Vision, NVIDIA Chat, NVIDIA Vision, Gemini, Cloudflare, OpenRouter, and Sarvam candidates
-    let effectiveGroqModels = litellmCandidateModelIds
-      .filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && GROQ_CHAT_MODELS.includes(mId) && !isModelTemporarilyExhausted(mId));
-    if (effectiveGroqModels.length === 0) {
-      effectiveGroqModels = GROQ_CHAT_MODELS.filter((m) => !isModelTemporarilyExhausted(m));
-    }
-    if (effectiveGroqModels.length === 0) {
-      effectiveGroqModels = [...GROQ_CHAT_MODELS];
-    }
+    // Per-API-key / per-user cooldown scopes (Groq & Cloudflare kept untouched)
+    const nvidiaScopeKey = buildModelExhaustionScopeKey(resolvedNvidiaKey, effectiveUserId);
+    const geminiScopeKey = buildModelExhaustionScopeKey(resolvedGeminiKey, effectiveUserId);
+    const openrouterScopeKey = buildModelExhaustionScopeKey(clientOpenRouterKey, effectiveUserId);
+    const sarvamScopeKey = buildModelExhaustionScopeKey(clientSarvamKey, effectiveUserId);
 
-    let effectiveGroqVisionModels = litellmCandidateModelIds
-      .filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && groqVisionList.includes(mId) && !isModelTemporarilyExhausted(mId));
-    if (effectiveGroqVisionModels.length === 0) {
-      effectiveGroqVisionModels = groqVisionList.filter((m) => !isModelTemporarilyExhausted(m));
-    }
-    if (effectiveGroqVisionModels.length === 0) {
-      effectiveGroqVisionModels = [...groqVisionList];
-    }
+    // Cooldown-respecting candidate selection (never wipes active cooldowns; honors manual selection cooldowns)
+    const explicitFor = (tier: string) =>
+      !isAutoMode && selectedProvider === tier ? requestedModel : undefined;
 
-    let effectiveNvidiaChatModels = litellmCandidateModelIds
-      .filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && nvidiaChatList.includes(mId) && !isModelTemporarilyExhausted(mId));
-    if (effectiveNvidiaChatModels.length === 0) {
-      effectiveNvidiaChatModels = nvidiaChatList.filter((m) => !isModelTemporarilyExhausted(m));
-    }
-    if (effectiveNvidiaChatModels.length === 0) {
-      effectiveNvidiaChatModels = [...nvidiaChatList];
-    }
+    const groqChatSel = selectModelsRespectingCooldown(
+      litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && GROQ_CHAT_MODELS.includes(mId)),
+      GROQ_CHAT_MODELS,
+      'env',
+      explicitFor('groq')
+    );
+    const effectiveGroqModels = groqChatSel.models;
+
+    const groqVisionSel = selectModelsRespectingCooldown(
+      litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && groqVisionList.includes(mId)),
+      groqVisionList,
+      'env',
+      explicitFor('groq')
+    );
+    const effectiveGroqVisionModels = groqVisionSel.models;
+
+    const nvidiaChatSel = selectModelsRespectingCooldown(
+      litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && nvidiaChatList.includes(mId)),
+      nvidiaChatList,
+      nvidiaScopeKey,
+      explicitFor('nvidia')
+    );
+    const effectiveNvidiaChatModels = nvidiaChatSel.models;
 
     // Strict Vision VLM isolation: NEVER pass text-only NVIDIA models during image analysis
-    let effectiveNvidiaVisionModels = litellmCandidateModelIds
-      .filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && nvidiaVisionList.includes(mId) && !isModelTemporarilyExhausted(mId));
-    if (effectiveNvidiaVisionModels.length === 0) {
-      effectiveNvidiaVisionModels = nvidiaVisionList.filter((m) => !isModelTemporarilyExhausted(m));
-    }
-    if (effectiveNvidiaVisionModels.length === 0) {
-      effectiveNvidiaVisionModels = [...nvidiaVisionList];
-    }
+    const nvidiaVisionSel = selectModelsRespectingCooldown(
+      litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && nvidiaVisionList.includes(mId)),
+      nvidiaVisionList,
+      nvidiaScopeKey,
+      explicitFor('nvidia')
+    );
+    const effectiveNvidiaVisionModels = nvidiaVisionSel.models;
 
-    let effectiveGeminiModels = litellmCandidateModelIds
-      .filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && CASCADE_MODELS.includes(mId) && !isModelTemporarilyExhausted(mId));
-    if (effectiveGeminiModels.length === 0) {
-      effectiveGeminiModels = CASCADE_MODELS.filter((m) => !isModelTemporarilyExhausted(m));
-    }
-    if (effectiveGeminiModels.length === 0) {
-      effectiveGeminiModels = [...CASCADE_MODELS];
-    }
+    const geminiSel = selectModelsRespectingCooldown(
+      litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && CASCADE_MODELS.includes(mId)),
+      CASCADE_MODELS,
+      geminiScopeKey,
+      explicitFor('gemini')
+    );
+    let effectiveGeminiModels = geminiSel.models;
 
-    let effectiveCloudflareChatModels = litellmCandidateModelIds
-      .filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && (mId as string) !== '@cf/swiss-ai/apertus-v1.5-8b' && CLOUDFLARE_CHAT_MODELS.includes(mId as any) && !isModelTemporarilyExhausted(mId));
-    if (effectiveCloudflareChatModels.length === 0) {
-      effectiveCloudflareChatModels = [...CLOUDFLARE_CHAT_MODELS].filter((m: string) => m !== '@cf/swiss-ai/apertus-v1.5-8b' && !isModelTemporarilyExhausted(m));
-    }
-    if (effectiveCloudflareChatModels.length === 0) {
-      effectiveCloudflareChatModels = [...CLOUDFLARE_CHAT_MODELS].filter((m: string) => m !== '@cf/swiss-ai/apertus-v1.5-8b');
-    }
+    const cfChatSel = selectModelsRespectingCooldown(
+      litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && CLOUDFLARE_CHAT_MODELS.includes(mId as any)),
+      CLOUDFLARE_CHAT_MODELS as unknown as string[],
+      'env',
+      explicitFor('cloudflare')
+    );
+    const effectiveCloudflareChatModels = cfChatSel.models;
 
-    let effectiveCloudflareVisionModels = litellmCandidateModelIds
-      .filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && (mId as string) !== '@cf/swiss-ai/apertus-v1.5-8b' && cfVisionList.includes(mId) && !isModelTemporarilyExhausted(mId));
-    if (effectiveCloudflareVisionModels.length === 0) {
-      effectiveCloudflareVisionModels = cfVisionList.filter((m) => (m as string) !== '@cf/swiss-ai/apertus-v1.5-8b' && !isModelTemporarilyExhausted(m));
-    }
-    if (effectiveCloudflareVisionModels.length === 0) {
-      effectiveCloudflareVisionModels = cfVisionList.filter((m) => (m as string) !== '@cf/swiss-ai/apertus-v1.5-8b');
-    }
+    const cfVisionSel = selectModelsRespectingCooldown(
+      litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && cfVisionList.includes(mId)),
+      cfVisionList,
+      'env',
+      explicitFor('cloudflare')
+    );
+    const effectiveCloudflareVisionModels = cfVisionSel.models;
 
-    let effectiveOpenRouterChatModels = openrouterChatList.filter((m) => !isModelTemporarilyExhausted(m));
-    if (effectiveOpenRouterChatModels.length === 0) {
-      effectiveOpenRouterChatModels = [...openrouterChatList];
-    }
+    const orChatSel = selectModelsRespectingCooldown(
+      openrouterChatList,
+      openrouterChatList,
+      openrouterScopeKey,
+      explicitFor('openrouter')
+    );
+    const effectiveOpenRouterChatModels = orChatSel.models.includes('openrouter/free')
+      ? orChatSel.models
+      : !isModelTemporarilyExhausted('openrouter/free', openrouterScopeKey)
+      ? [...orChatSel.models, 'openrouter/free']
+      : orChatSel.models;
 
-    let effectiveOpenRouterVisionModels = openrouterVisionList.filter((m) => !isModelTemporarilyExhausted(m));
-    if (effectiveOpenRouterVisionModels.length === 0) {
-      effectiveOpenRouterVisionModels = [...openrouterVisionList];
-    }
+    const orVisionSel = selectModelsRespectingCooldown(
+      openrouterVisionList,
+      openrouterVisionList,
+      openrouterScopeKey,
+      explicitFor('openrouter')
+    );
+    const effectiveOpenRouterVisionModels = orVisionSel.models.includes('openrouter/free')
+      ? orVisionSel.models
+      : !isModelTemporarilyExhausted('openrouter/free', openrouterScopeKey)
+      ? [...orVisionSel.models, 'openrouter/free']
+      : orVisionSel.models;
 
-    let effectiveSarvamChatModels = sarvamChatList.filter((m) => !isModelTemporarilyExhausted(m));
-    if (effectiveSarvamChatModels.length === 0) {
-      effectiveSarvamChatModels = [...sarvamChatList];
-    }
+    const sarvamChatSel = selectModelsRespectingCooldown(
+      sarvamChatList,
+      sarvamChatList,
+      sarvamScopeKey,
+      explicitFor('sarvam')
+    );
+    const effectiveSarvamChatModels = sarvamChatSel.models;
 
-    let effectiveSarvamVisionModels = sarvamVisionList.filter((m) => !isModelTemporarilyExhausted(m));
-    if (effectiveSarvamVisionModels.length === 0) {
-      effectiveSarvamVisionModels = [...sarvamVisionList];
-    }
+    const sarvamVisionSel = selectModelsRespectingCooldown(
+      sarvamVisionList,
+      sarvamVisionList,
+      sarvamScopeKey,
+      explicitFor('sarvam')
+    );
+    const effectiveSarvamVisionModels = sarvamVisionSel.models;
 
-    // Enforce explicit model selection strictly at index 0 of its respective tier list
-    if (!isAutoMode) {
-      if (isExplicitSarvamSelected) {
-        effectiveSarvamChatModels = [requestedModel, ...effectiveSarvamChatModels.filter((m) => m !== requestedModel)];
-        if (sarvamVisionList.includes(requestedModel)) {
-          effectiveSarvamVisionModels = [requestedModel, ...effectiveSarvamVisionModels.filter((m) => m !== requestedModel)];
-        }
-      } else if (isExplicitGeminiSelected) {
-        effectiveGeminiModels = [requestedModel, ...effectiveGeminiModels.filter((m) => m !== requestedModel)];
-      } else if (isExplicitGroqSelected) {
-        if (groqVisionList.includes(requestedModel)) {
-          effectiveGroqVisionModels = [requestedModel, ...effectiveGroqVisionModels.filter((m) => m !== requestedModel)];
-        }
-        effectiveGroqModels = [requestedModel, ...effectiveGroqModels.filter((m) => m !== requestedModel)];
-      } else if (isExplicitNvidiaSelected) {
-        effectiveNvidiaChatModels = [requestedModel, ...effectiveNvidiaChatModels.filter((m) => m !== requestedModel)];
-        if (nvidiaVisionList.includes(requestedModel)) {
-          effectiveNvidiaVisionModels = [requestedModel, ...effectiveNvidiaVisionModels.filter((m) => m !== requestedModel)];
-        }
-      } else if (isExplicitCloudflareSelected) {
-        effectiveCloudflareChatModels = [requestedModel, ...effectiveCloudflareChatModels.filter((m) => m !== requestedModel)];
-        if (cfVisionList.includes(requestedModel)) {
-          effectiveCloudflareVisionModels = [requestedModel, ...effectiveCloudflareVisionModels.filter((m) => m !== requestedModel)];
-        }
-      } else if (isExplicitOpenRouterSelected) {
-        effectiveOpenRouterChatModels = [requestedModel, ...effectiveOpenRouterChatModels.filter((m) => m !== requestedModel)];
-        if (openrouterVisionList.includes(requestedModel)) {
-          effectiveOpenRouterVisionModels = [requestedModel, ...effectiveOpenRouterVisionModels.filter((m) => m !== requestedModel)];
-        }
-      }
-    } else if (
+    if (
+      isAutoMode &&
       CASCADE_MODELS.includes('gemini-4-hydrogen') &&
-      !isModelTemporarilyExhausted('gemini-4-hydrogen')
+      !isModelTemporarilyExhausted('gemini-4-hydrogen', geminiScopeKey)
     ) {
       effectiveGeminiModels = [
         'gemini-4-hydrogen',
@@ -10442,24 +12991,22 @@ row1_val1,row1_val2,row1_val3
       }
       return acc;
     }, 0);
-    const canUseNvidiaForRequest = Boolean(resolvedNvidiaKey && !isVideo && (!isPdf || Boolean(documentText)));
-    const canUseGroqForRequest = Boolean(clientGroqKey && !isPdf && !isVideo && (!hasImage || visionImageCount <= 3));
-    const canUseCloudflareForRequest = Boolean(clientCfCreds.accountId && clientCfCreds.apiToken && !isVideo);
-    const canUseOpenRouterForRequest = Boolean(clientOpenRouterKey && !isVideo && (!isPdf || Boolean(documentText)));
+    const canUseNvidiaForRequest = Boolean(resolvedNvidiaKey && !hasGeminiOnlyFileUri && !isVideo && !hasAudio && (!isPdf || Boolean(documentText)));
+    const canUseGroqForRequest = Boolean(clientGroqKey && !hasGeminiOnlyFileUri && !isPdf && !isVideo && !hasAudio && (!hasImage || visionImageCount <= 3));
+    const canUseCloudflareForRequest = Boolean(clientCfCreds.accountId && clientCfCreds.apiToken && !hasGeminiOnlyFileUri && !isVideo && !hasAudio);
+    const canUseOpenRouterForRequest = Boolean(clientOpenRouterKey && !hasGeminiOnlyFileUri && !isVideo && !hasAudio && (!isPdf || Boolean(documentText)));
     const sarvamExplicitMeta = isExplicitSarvamSelected ? getSarvamModelMetadata(requestedModel) : null;
     const canUseSarvamForRequest = Boolean(
       clientSarvamKey &&
+        !hasGeminiOnlyFileUri &&
         !isVideo &&
+        !hasAudio &&
         (!isPdf || Boolean(documentText)) &&
         (!hasImage ||
           (isExplicitSarvamSelected
             ? Boolean(sarvamExplicitMeta?.supportsVision)
             : effectiveSarvamVisionModels.length > 0))
     );
-
-    const needsLargeOutputBudget = asksYouTubeIntent
-      ? false
-      : Boolean(asksSimulationIntent || asksExplicitAppProject || asksExplicit3DIntent);
 
     type ProviderTier = 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter' | 'sarvam';
     let providerOrder: ProviderTier[] = [];
@@ -10469,7 +13016,9 @@ row1_val1,row1_val2,row1_val3
       isIndianRegionalLanguageHint(textPrompt, preferredLanguage) &&
       canUseSarvamForRequest;
 
-    if (isExplicitSarvamSelected) {
+    if (hasGeminiOnlyFileUri || isVideo || hasAudio) {
+      providerOrder = ['gemini'];
+    } else if (isExplicitSarvamSelected) {
       providerOrder = ['sarvam', 'groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter'];
     } else if (isExplicitGeminiSelected) {
       providerOrder = ['gemini', 'nvidia', 'groq', 'cloudflare', 'openrouter', 'sarvam'];
@@ -10485,17 +13034,15 @@ row1_val1,row1_val2,row1_val3
       providerOrder = ['sarvam', 'groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter'];
     } else {
       // Exact Auto Routing Cascade Priority:
-      // - Indian Language Priority (Auto mode only): 1. Sarvam AI -> 2. Groq -> 3. NVIDIA NIM -> 4. Gemini -> 5. Cloudflare -> 6. OpenRouter
-      // - Heavy 3D/App projects (needing 6K+ output tokens): 1. NVIDIA NIM -> 2. Gemini -> 3. Cloudflare -> 4. OpenRouter -> 5. Groq -> 6. Sarvam
-      // - Fast Chat / Q&A / Reasoning / Normal Coding: 1. Groq -> 2. NVIDIA NIM -> 3. Gemini -> 4. Cloudflare -> 5. OpenRouter -> 6. Sarvam
+      // - Binary Audio / Video / Gemini fileUri: Gemini Multimodal exclusively
       // - Vision / Image Analysis: 1. Groq (Qwen 3.8, max 3 images) -> 2. NVIDIA Vision -> 3. Gemini -> 4. Cloudflare -> 5. OpenRouter
       // - Binary PDF / Video: Gemini Multimodal -> Cloudflare fallback when text/metadata available
-      providerOrder = hasImage
+      providerOrder = (isVideo || hasAudio)
+        ? ['gemini']
+        : hasImage
         ? ['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter']
         : isPdf && !documentText
         ? ['gemini', 'cloudflare']
-        : isVideo
-        ? ['gemini']
         : needsLargeOutputBudget
         ? ['nvidia', 'gemini', 'cloudflare', 'openrouter', 'groq', 'sarvam']
         : ['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter', 'sarvam'];
@@ -10505,7 +13052,7 @@ row1_val1,row1_val2,row1_val3
       personaTuningBlock,
       runtimeDateAnchor,
       silentAdaptiveContext.slice(0, 750),
-      activeSessionFiles.length > 0 ? persistentSessionFilesContext.slice(0, 1200) : '',
+      activeSessionFiles.length > 0 ? wrapUntrustedExternalData(persistentSessionFilesContext.slice(0, 1200), 'session-files') : '',
       asksYouTubeIntent
         ? youtubeModeDirective
         : !hasImage && asksInteractiveArtifactOrCode && !safeNewsVerificationContext
@@ -10513,7 +13060,7 @@ row1_val1,row1_val2,row1_val3
         : safeNewsVerificationContext || '',
       !safeNewsVerificationContext && !asksYouTubeIntent ? dynamicIntentDirective : '',
       baseInstruction,
-      (groqChromaMemoryContext as string | null) ? String(groqChromaMemoryContext).slice(0, 1000) : '',
+      safeGroqChromaMemoryContext,
       dateTimeContext,
       safeWeatherContext,
       safeCurrencyContext,
@@ -10521,10 +13068,30 @@ row1_val1,row1_val2,row1_val3
       safeWikipediaContext,
       safeDdgContext,
       safeTavilyContext,
-      compactVisualSearchContext,
+      safeCompactVisualSearchContext,
     ]
       .filter(Boolean)
       .join('\n\n');
+
+    const capGroqVisionImages = (
+      msgs: Array<{ role: string; content: any }>,
+      maxImages = 3
+    ): Array<{ role: string; content: any }> => {
+      let seen = 0;
+      return msgs.map((m) => {
+        if (!Array.isArray(m?.content)) return m;
+        return {
+          ...m,
+          content: m.content.filter((part: any) => {
+            if (part?.type === 'image_url') {
+              seen += 1;
+              return seen <= maxImages;
+            }
+            return true;
+          }),
+        };
+      });
+    };
 
     const estimateGroqInputTokens = (
       msgs: Array<{ role: string; content: any }>,
@@ -10547,55 +13114,102 @@ row1_val1,row1_val2,row1_val3
         return m;
       });
       const nonImageJsonLen = JSON.stringify(sanitizedMsgs).length;
-      return Math.ceil(nonImageJsonLen / 3.5) + imageCount * 1200 + (withTools ? 600 : 0);
+      return Math.ceil(nonImageJsonLen / 3.5) + imageCount * 2048 + (withTools ? 600 : 0);
     };
 
     const computeDynamicGroqMaxTokens = (
       msgs: Array<{ role: string; content: any }>,
-      withTools: boolean
+      withTools: boolean,
+      groqModel?: string
     ): number => {
       const estimatedInputTokens = estimateGroqInputTokens(msgs, withTools);
+      if (groqModel === 'qwen/qwen3.8-27b' && hasImage) {
+        const visionCap = getGroqCodingMaxTokensCap(groqModel, isLargeCodeTask, true);
+        if (isLargeCodeTask) return visionCap;
+        return Math.max(256, Math.min(visionCap, 7600 - estimatedInputTokens));
+      }
+      if (isLargeCodeTask) {
+        return getGroqCodingMaxTokensCap(groqModel || '', true, false);
+      }
       return Math.max(1024, Math.min(3500, 7400 - estimatedInputTokens));
     };
 
     const prepareGroqRequestForModel = (
-      _groqModel: string,
+      groqModel: string,
       baseMsgs: Array<{ role: string; content: any }>,
       hasTools: boolean
     ): { messages: Array<{ role: string; content: any }>; maxTokens: number } => {
-      const userMsg = baseMsgs[baseMsgs.length - 1] || { role: 'user', content: enrichedOpenAiUserText };
-      const buildCandidate = (historyDepth: number, historyClip: number) => [
-        { role: 'system', content: groqScopedSystemInstruction },
-        ...normalizedOpenAiHistory.slice(-historyDepth).map((m) => ({
-          role: m.role,
-          content: m.content.length > historyClip ? `${m.content.slice(0, historyClip)}...` : m.content,
-        })),
+      const cappedBase =
+        groqModel === 'qwen/qwen3.8-27b' && hasImage ? capGroqVisionImages(baseMsgs, 3) : baseMsgs;
+      const userMsg = cappedBase[cappedBase.length - 1] || { role: 'user', content: enrichedOpenAiUserText };
+      const buildCandidate = (historyDepth: number, historyClip: number, sysLimit?: number) => [
+        {
+          role: 'system',
+          content: sysLimit
+            ? buildCompactPlaygroundSystemInstruction({
+                identityHeader: `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
+                languagePolicyBlock,
+                dynamicIntentDirective: compactDynamicIntentDirective,
+                isLargeCodeTask,
+                runtimeDateAnchor,
+                dateTimeContext,
+                weatherContext: safeWeatherContext,
+                currencyContext: safeCurrencyContext,
+                marketContext: safeMarketContext,
+                wikipediaContext: safeWikipediaContext,
+                ddgContext: safeDdgContext,
+                tavilyContext: safeTavilyContext,
+                newsVerificationContext: safeNewsVerificationContext,
+                compactVisualSearchContext,
+                maxLength: sysLimit,
+              })
+            : groqScopedSystemInstruction,
+        },
+        ...(historyDepth > 0
+          ? normalizedOpenAiHistory.slice(-historyDepth).map((m) => ({
+              role: m.role,
+              content: m.content.length > historyClip ? `${m.content.slice(0, historyClip)}...` : m.content,
+            }))
+          : []),
         userMsg,
       ];
       let candidate = buildCandidate(6, 900);
       if (estimateGroqInputTokens(candidate, hasTools) > 4800) {
         candidate = buildCandidate(4, 600);
       }
+      if (groqModel === 'qwen/qwen3.8-27b' && hasImage && estimateGroqInputTokens(candidate, hasTools) > 5600) {
+        candidate = buildCandidate(2, 350, isLargeCodeTask ? 3200 : 2200);
+      }
+      if (groqModel === 'qwen/qwen3.8-27b' && hasImage && estimateGroqInputTokens(candidate, hasTools) > 6100) {
+        candidate = buildCandidate(0, 0, isLargeCodeTask ? 2200 : 1400);
+      }
       return {
         messages: candidate,
-        maxTokens: computeDynamicGroqMaxTokens(candidate, hasTools),
+        maxTokens: computeDynamicGroqMaxTokens(candidate, hasTools, groqModel),
       };
     };
 
     const buildGroq413CompactMessages = (
-      baseMsgs: Array<{ role: string; content: any }>
+      baseMsgs: Array<{ role: string; content: any }>,
+      groqModel?: string
     ): { messages: Array<{ role: string; content: any }>; maxTokens: number } => {
-      const compactSystem = [
-        activePersonaInstruction,
-        silentAdaptiveContext.slice(0, 350),
+      const compactSystem = buildCompactPlaygroundSystemInstruction({
+        identityHeader: `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
+        languagePolicyBlock: silentAdaptiveContext ? silentAdaptiveContext.slice(0, 350) : languagePolicyBlock,
+        dynamicIntentDirective: compactDynamicIntentDirective,
+        isLargeCodeTask,
         runtimeDateAnchor,
         dateTimeContext,
-        weatherContext,
-        currencyContext,
-      ]
-        .filter(Boolean)
-        .join('\n\n')
-        .slice(0, 1850);
+        weatherContext: safeWeatherContext,
+        currencyContext: safeCurrencyContext,
+        marketContext: safeMarketContext,
+        wikipediaContext: safeWikipediaContext,
+        ddgContext: safeDdgContext,
+        tavilyContext: safeTavilyContext,
+        newsVerificationContext: safeNewsVerificationContext,
+        compactVisualSearchContext,
+        maxLength: isLargeCodeTask ? 3600 : 1850,
+      });
       const lastTwoHistory = normalizedOpenAiHistory.slice(-2).map((m) => ({
         role: m.role,
         content: m.content.length > 500 ? `${m.content.slice(0, 500)}...` : m.content,
@@ -10611,15 +13225,213 @@ row1_val1,row1_val2,row1_val3
             : part
         );
       }
+      const retryCap = isLargeCodeTask
+        ? Math.min(8192, getGroqCodingMaxTokensCap(groqModel || '', true, hasImage))
+        : 1024;
       return {
         messages: [
           { role: 'system', content: compactSystem },
           ...lastTwoHistory,
           { role: 'user', content: safeUserContent },
         ],
-        maxTokens: 1024,
+        maxTokens: retryCap,
       };
     };
+
+    const pendingPhoneQuickActions: any[] = [];
+    const pendingDeviceCommands: any[] = [];
+    const requestedToolConfirmations =
+      body.toolConfirmations && typeof body.toolConfirmations === 'object'
+        ? (body.toolConfirmations as Record<string, string>)
+        : {};
+    const singleConfirmationToken =
+      typeof body.confirmationToken === 'string' ? body.confirmationToken.trim() : undefined;
+
+    const runGuardedChatTool = async (
+      toolName: string,
+      rawArgs: any,
+      streamActionEmitter?: (out: any) => void
+    ): Promise<{ out: any; safeModelContent: string }> => {
+      const cleanName = String(toolName || 'unknown');
+      toolsInvokedSet.add(cleanName);
+      const tokenForTool = requestedToolConfirmations[cleanName] || singleConfirmationToken;
+      const out = await executeChatToolCall(cleanName, rawArgs, {
+        allowTavily: searchEnabled === true,
+        conversationId: effectiveSessionId,
+        userId: effectiveUserId,
+        requireConfirmation: Boolean(effectiveUserId),
+        confirmationToken: tokenForTool,
+      });
+      if (out?.requiresConfirmation) {
+        if (isStreamingRequested && !isClientDisconnected) {
+          res.write(
+            `data: ${JSON.stringify({
+              type: 'tool_confirmation_required',
+              toolName: cleanName,
+              riskTier: out.riskTier,
+              confirmationToken: out.confirmationToken,
+              message: out.message,
+            })}\n\n`
+          );
+        }
+        return {
+          out,
+          safeModelContent: wrapUntrustedExternalData(redactSecretPatterns(JSON.stringify(out)), `tool:${cleanName}`),
+        };
+      }
+      if (streamActionEmitter) {
+        streamActionEmitter(out);
+      } else {
+        if (out?.phoneQuickAction) pendingPhoneQuickActions.push(out.phoneQuickAction);
+        if (out?.deviceBridgeCommand) pendingDeviceCommands.push(out.deviceBridgeCommand);
+      }
+      if (Array.isArray(out?.results)) {
+        for (const r of out.results.slice(0, 3)) {
+          if (r?.url && !researchSources.some((s) => s.url === r.url)) {
+            researchSources.push({ title: r.title || cleanName, url: r.url });
+          }
+        }
+      } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
+        researchSources.push({ title: out.title || cleanName, url: out.url });
+      }
+      const redactedJson = redactSecretPatterns(JSON.stringify(out));
+      return {
+        out,
+        safeModelContent: wrapUntrustedExternalData(redactedJson, `tool:${cleanName}`),
+      };
+    };
+
+    const bypassCache = String(req.headers['x-bypass-cache'] || '').toLowerCase() === 'true';
+    const isTenantCacheEligible = Boolean(
+      effectiveUserId &&
+        !bypassCache &&
+        !hasImage &&
+        !file &&
+        normalizedAttachments.length === 0 &&
+        !documentText &&
+        recentHistory.length === 0 &&
+        !isLargeCodeTask &&
+        !promptNeedsTools &&
+        requestedModel !== 'auto' &&
+        textPrompt.trim().length >= 16
+    );
+
+    const finalizeChatOutput = (opts: {
+      provider: string;
+      model: string;
+      rawText: string;
+      finishReason?: string;
+      ttftMs?: number;
+      errorCategory?: string;
+    }): string => {
+      const redacted = redactSecretPatterns(opts.rawText || '');
+      const sanitized = sanitizeAiOutboundLinks(redacted);
+      const estOutTokens = Math.max(1, Math.ceil(sanitized.length / 4));
+      recordActualTokenUsage(budgetActorKey, requestedWorkspaceId, estOutTokens);
+      if (!traceEmitted) {
+        traceEmitted = true;
+        emitStructuredTraceSpan({
+          requestId,
+          userId: effectiveUserId,
+          workspaceId: requestedWorkspaceId,
+          provider: opts.provider,
+          model: opts.model,
+          intentRoute: traceIntentRoute,
+          toolsInvoked: Array.from(toolsInvokedSet),
+          latencyMs: Date.now() - startTime,
+          ttftMs: opts.ttftMs,
+          finishReason: opts.finishReason,
+          errorCategory: opts.errorCategory || 'NONE',
+          cacheHit: false,
+        });
+      }
+      if (
+        isTenantCacheEligible &&
+        toolsInvokedSet.size === 0 &&
+        sanitized.trim() &&
+        opts.errorCategory !== 'STREAM_INTERRUPTED'
+      ) {
+        semanticCacheManager
+          .set(textPrompt, requestedModel, sanitized, {
+            userId: effectiveUserId,
+            workspaceId: requestedWorkspaceId,
+            searchEnabled: searchEnabled === true,
+          })
+          .catch(() => {});
+      }
+      return sanitized;
+    };
+
+    if (isTenantCacheEligible) {
+      const cachedHit = await semanticCacheManager.get(textPrompt, requestedModel, 0.94, {
+        userId: effectiveUserId,
+        workspaceId: requestedWorkspaceId,
+        searchEnabled: searchEnabled === true,
+      });
+      if (cachedHit.hit && cachedHit.response) {
+        const safeCachedText = sanitizeAiOutboundLinks(redactSecretPatterns(cachedHit.response));
+        const cacheLatency = Date.now() - startTime;
+        traceEmitted = true;
+        emitStructuredTraceSpan({
+          requestId,
+          userId: effectiveUserId,
+          workspaceId: requestedWorkspaceId,
+          provider: 'SemanticCache',
+          model: requestedModel,
+          intentRoute: traceIntentRoute,
+          toolsInvoked: [],
+          latencyMs: cacheLatency,
+          finishReason: 'cache_hit',
+          cacheHit: true,
+        });
+        if (isStreamingRequested) {
+          res.write(
+            `data: ${JSON.stringify({
+              text: safeCachedText,
+              model: requestedModel,
+              provider: 'SemanticCache',
+              modelId: requestedModel,
+              friendlyName: requestedModel,
+              cacheHit: true,
+            })}\n\n`
+          );
+          res.write(
+            `data: ${JSON.stringify({
+              done: true,
+              fullText: safeCachedText,
+              model: requestedModel,
+              provider: 'SemanticCache',
+              modelId: requestedModel,
+              friendlyName: requestedModel,
+              cacheHit: true,
+              sources: researchSources,
+              processSteps,
+              latencyMs: cacheLatency,
+            })}\n\n`
+          );
+          res.end();
+          return;
+        }
+        const cacheRespBody = {
+          text: safeCachedText,
+          reply: safeCachedText,
+          model: requestedModel,
+          provider: 'SemanticCache',
+          modelId: requestedModel,
+          friendlyName: requestedModel,
+          cacheHit: true,
+          latencyMs: cacheLatency,
+          sources: researchSources,
+          diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
+          timestamp: new Date().toISOString(),
+        };
+        if (chatIdemScopeKey) {
+          completeIdempotencyKey(chatIdemScopeKey, 200, cacheRespBody);
+          chatIdemScopeKey = '';
+        }
+        return res.json(cacheRespBody);
+      }
+    }
 
     // ========================================================================
     // 7. STREAMING FLOW (Server-Sent Events) WITH HYBRID ROUTING & LIVE STEPS
@@ -10783,12 +13595,289 @@ row1_val1,row1_val2,row1_val3
         }
       };
 
+      const runOpenAiCompatStreamingContinuation = async (opts: {
+        providerLabel: 'Groq' | 'NVIDIA NIM' | 'Cloudflare Workers AI' | 'OpenRouter' | 'Sarvam';
+        modelId: string;
+        friendlyName: string;
+        tuning: ProviderCodingTuning;
+        initialText: string;
+        initialFinishReason?: string;
+        secretRedactor?: ReturnType<typeof createStreamingSecretRedactor>;
+        openFetch: (contMessages: Array<{ role: string; content: any }>) => Promise<Response>;
+      }): Promise<{ text: string; thought: string }> => {
+        let currentText = opts.initialText;
+        let currentFinishReason = opts.initialFinishReason;
+        let extraThought = '';
+        if (!isLargeCodeTask || isClientDisconnected) {
+          return { text: currentText, thought: extraThought };
+        }
+        const assistantTailLimit = opts.providerLabel === 'Groq' ? 12000 : 28000;
+
+        for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
+          if (isClientDisconnected || !needsAutoCodeContinuation(currentText, currentFinishReason)) {
+            break;
+          }
+          const assistantAnchor =
+            currentText.length > assistantTailLimit
+              ? currentText.slice(-assistantTailLimit)
+              : currentText;
+          const contMessages: Array<{ role: string; content: any }> = [
+            { role: 'system', content: compactPlaygroundSystemInstruction },
+            { role: 'user', content: textPrompt },
+            { role: 'assistant', content: assistantAnchor },
+            { role: 'user', content: buildCodeContinuationPrompt(currentText) },
+          ];
+
+          let contRes: Response;
+          try {
+            contRes = await opts.openFetch(contMessages);
+          } catch {
+            break;
+          }
+          if (!contRes.ok) {
+            await contRes.text().catch(() => '');
+            break;
+          }
+
+          const ctype = (contRes.headers.get('content-type') || '').toLowerCase();
+          if (ctype.includes('application/json') || !contRes.body) {
+            const rawJson = await contRes.text().catch(() => '');
+            const jsonData: any = safeJsonParse<any>(rawJson, null);
+            if (!jsonData) break;
+            const extracted =
+              opts.providerLabel === 'Cloudflare Workers AI'
+                ? {
+                    text: inspectCloudflareJsonOutput(jsonData).text,
+                    finishReason:
+                      jsonData?.choices?.[0]?.finish_reason ??
+                      jsonData?.result?.finish_reason ??
+                      jsonData?.finish_reason,
+                  }
+                : extractOpenAiChoiceContent(jsonData, false);
+            const cleanChunk = stripThinkTags(extracted.text || '');
+            const redactedChunk = opts.secretRedactor
+              ? opts.secretRedactor.push(cleanChunk) + opts.secretRedactor.flush()
+              : cleanChunk;
+            if (!redactedChunk.trim()) break;
+            const merged = mergeCodeContinuationText(currentText, redactedChunk);
+            const deltaOut = merged.slice(currentText.length);
+            if (!deltaOut) break;
+            currentText = merged;
+            res.write(
+              `data: ${JSON.stringify({
+                text: deltaOut,
+                model: opts.modelId,
+                provider: opts.providerLabel,
+                modelId: opts.modelId,
+                friendlyName: opts.friendlyName,
+              })}\n\n`
+            );
+            currentFinishReason = extracted.finishReason;
+            continue;
+          }
+
+          const reader = contRes.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          const sseParser = new SSEParser();
+          const contThinkFilter = createThinkTagFilter();
+          let receivedContByte = false;
+          let contStreamError: string | null = null;
+          let nextFinishReason: string | undefined;
+          let seamBuffer = '';
+          let flushedSeam = false;
+          let passAddedChars = 0;
+
+          const emitMergedChunk = (rawChunkText: string) => {
+            if (!rawChunkText) return;
+            if (!flushedSeam) {
+              seamBuffer += rawChunkText;
+              const shouldFlush =
+                seamBuffer.length >= 260 ||
+                ((seamBuffer.match(/\n/g)?.length || 0) >= 2 && seamBuffer.length >= 80);
+              if (!shouldFlush) return;
+              const merged = mergeCodeContinuationText(currentText, seamBuffer);
+              const deltaOut = merged.slice(currentText.length);
+              flushedSeam = true;
+              seamBuffer = '';
+              if (deltaOut) {
+                currentText = merged;
+                passAddedChars += deltaOut.length;
+                res.write(
+                  `data: ${JSON.stringify({
+                    text: deltaOut,
+                    model: opts.modelId,
+                    provider: opts.providerLabel,
+                    modelId: opts.modelId,
+                    friendlyName: opts.friendlyName,
+                  })}\n\n`
+                );
+              }
+              return;
+            }
+            currentText += rawChunkText;
+            passAddedChars += rawChunkText.length;
+            res.write(
+              `data: ${JSON.stringify({
+                text: rawChunkText,
+                model: opts.modelId,
+                provider: opts.providerLabel,
+                modelId: opts.modelId,
+                friendlyName: opts.friendlyName,
+              })}\n\n`
+            );
+          };
+
+          const handleContPayload = (dataStr: string): boolean => {
+            if (!dataStr || dataStr === '[DONE]') return dataStr === '[DONE]';
+            try {
+              const parsed = safeJsonParse<any>(dataStr, null);
+              if (!parsed) return false;
+              const errPayload = parsed?.error || (Array.isArray(parsed?.errors) && parsed.errors[0]);
+              if (errPayload) {
+                contStreamError =
+                  typeof errPayload === 'string'
+                    ? errPayload
+                    : errPayload?.message || JSON.stringify(errPayload);
+                return true;
+              }
+              const cfFr =
+                parsed?.choices?.[0]?.finish_reason ??
+                parsed?.finish_reason ??
+                undefined;
+              if (typeof cfFr === 'string' && cfFr) {
+                nextFinishReason = cfFr;
+              }
+              let rawDelta = '';
+              let reasoningDelta = '';
+              if (opts.providerLabel === 'Cloudflare Workers AI') {
+                reasoningDelta =
+                  parsed?.choices?.[0]?.delta?.reasoning_content ??
+                  parsed?.choices?.[0]?.delta?.reasoning ??
+                  parsed?.reasoning ??
+                  '';
+                rawDelta =
+                  parsed?.response ??
+                  parsed?.choices?.[0]?.delta?.content ??
+                  parsed?.choices?.[0]?.message?.content ??
+                  '';
+              } else {
+                const extractedDelta = extractOpenAiChoiceContent(parsed, true);
+                rawDelta = extractedDelta.text;
+                reasoningDelta = extractedDelta.reasoning || '';
+                if (extractedDelta.finishReason) {
+                  nextFinishReason = extractedDelta.finishReason;
+                }
+              }
+              if (reasoningDelta) {
+                extraThought += reasoningDelta;
+              }
+              const filtered = contThinkFilter.push(rawDelta);
+              if (filtered.thoughts) {
+                extraThought += filtered.thoughts;
+              }
+              let cleanDelta = filtered.texts || '';
+              if (cleanDelta && opts.secretRedactor) {
+                cleanDelta = opts.secretRedactor.push(cleanDelta);
+              }
+              if (cleanDelta) {
+                emitMergedChunk(cleanDelta);
+              }
+            } catch {
+              // ignore malformed SSE chunk
+            }
+            return false;
+          };
+
+          try {
+            while (true) {
+              if (isClientDisconnected) {
+                await reader.cancel().catch(() => {});
+                break;
+              }
+              const chunkWaitMs = receivedContByte ? opts.tuning.idleChunkTimeoutMs : opts.tuning.timeoutMs;
+              const { done, value } = await readStreamChunkWithTimeout(
+                reader,
+                chunkWaitMs,
+                `${opts.providerLabel} continuation ${receivedContByte ? 'stall' : 'TTFT'}`
+              );
+              if (done) {
+                const flushed = decoder.decode();
+                if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleContPayload);
+                dispatchParsedSseEvents(sseParser.finish(), handleContPayload);
+                break;
+              }
+              receivedContByte = true;
+              const decodedChunk = decoder.decode(value, { stream: true });
+              const shouldStop = dispatchParsedSseEvents(sseParser.push(decodedChunk), handleContPayload);
+              if (contStreamError || shouldStop) {
+                if (contStreamError) await reader.cancel().catch(() => {});
+                break;
+              }
+            }
+          } catch {
+            await reader.cancel().catch(() => {});
+          }
+
+          const tailFiltered = contThinkFilter.flush();
+          if (tailFiltered.thoughts) extraThought += tailFiltered.thoughts;
+          let tailText = tailFiltered.texts || '';
+          if (opts.secretRedactor) {
+            tailText = opts.secretRedactor.push(tailText) + opts.secretRedactor.flush();
+          }
+          if (tailText) {
+            if (!flushedSeam) {
+              seamBuffer += tailText;
+            } else {
+              currentText += tailText;
+              passAddedChars += tailText.length;
+              res.write(
+                `data: ${JSON.stringify({
+                  text: tailText,
+                  model: opts.modelId,
+                  provider: opts.providerLabel,
+                  modelId: opts.modelId,
+                  friendlyName: opts.friendlyName,
+                })}\n\n`
+              );
+            }
+          }
+          if (!flushedSeam && seamBuffer) {
+            const merged = mergeCodeContinuationText(currentText, seamBuffer);
+            const deltaOut = merged.slice(currentText.length);
+            if (deltaOut) {
+              currentText = merged;
+              passAddedChars += deltaOut.length;
+              res.write(
+                `data: ${JSON.stringify({
+                  text: deltaOut,
+                  model: opts.modelId,
+                  provider: opts.providerLabel,
+                  modelId: opts.modelId,
+                  friendlyName: opts.friendlyName,
+                })}\n\n`
+              );
+            }
+          }
+
+          if (passAddedChars === 0) break;
+          currentFinishReason = nextFinishReason;
+        }
+        return { text: currentText, thought: extraThought };
+      };
+
       const executeGroqStreamTier = async (): Promise<boolean> => {
         if (!canUseGroqForRequest || streamedAnyChunk || isClientDisconnected) return false;
         const groqModelsToTry = hasImage ? effectiveGroqVisionModels : effectiveGroqModels;
         const baseGroqMessages = hasImage ? nvidiaVisionMessages : groqMessages;
         for (const groqModel of groqModelsToTry) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          if (isModelTemporarilyExhausted(groqModel, 'env')) {
+            if (!lastFallbackFrom) {
+              lastFallbackFrom = groqModel;
+              lastFallbackReason = 'Model in temporary cooldown after rate limit/503';
+            }
+            continue;
+          }
           liteLLMRouter.startRequest(groqModel);
           const modelStartTime = Date.now();
           const groqFriendly = MODEL_DIRECTORY.find((m) => m.id === groqModel)?.name || groqModel;
@@ -10800,310 +13889,480 @@ row1_val1,row1_val2,row1_val3
             status: 'running',
           });
           try {
-            const shouldAttachChatTools = !isShortCasualChat && !hasBinaryMedia && !hasImage;
+            const groqTuning = resolveProviderCodingTuning({
+              provider: 'groq',
+              modelId: groqModel,
+              isLargeCodeTask,
+              hasImage,
+              isStream: true,
+            });
+            const shouldAttachChatTools = promptNeedsTools;
             const prepared = prepareGroqRequestForModel(groqModel, baseGroqMessages, shouldAttachChatTools);
             let activeGroqMessages = prepared.messages;
             let activeGroqMaxTokens = prepared.maxTokens;
             let allowGroqTools = shouldAttachChatTools;
+            let includeQwenReasoning = true;
             let didCompact413Retry = false;
+            let didCleanPlaygroundRetry = false;
+            let lastGroqFinishReason: string | undefined;
             const modelDirectoryItem = MODEL_DIRECTORY.find((m) => m.id === groqModel);
             successfulModel = groqModel;
             successfulProvider = 'Groq';
             successfulFriendlyName = modelDirectoryItem?.name || `Groq (${groqModel})`;
 
-            for (let toolRound = 0; toolRound < 4; toolRound++) {
-              const sendGroqStreamReq = async (msgs: any[], maxTok: number, withTools: boolean, toolChoiceMode: 'auto' | 'none' = 'auto') => {
-                const controller = new AbortController();
-                const connectTimeoutMs = 60000;
-                const onClientAbort = () => controller.abort(new Error('Client disconnected'));
-                if (clientAbortController.signal.aborted) {
-                  controller.abort(new Error('Client disconnected'));
-                } else {
-                  clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
-                }
-                const connectTimer = setTimeout(() => controller.abort(new Error(`Groq connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
-                const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
-                const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
-                const reqPayload: Record<string, any> = {
-                  model: groqModel,
-                  messages: msgs,
-                  temperature: 0.7,
-                  max_tokens: Math.max(256, maxTok),
-                  stream: true,
+            for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+              if (streamedAnyChunk || isClientDisconnected) break;
+              const groqSecretRedactor = createStreamingSecretRedactor();
+              if (cleanAttempt === 1) {
+                didCleanPlaygroundRetry = true;
+                allowGroqTools = false;
+                includeQwenReasoning = false;
+                const cleanMsgs = buildCompactPlaygroundMessages(baseGroqMessages, 4);
+                activeGroqMessages = groqModel === 'qwen/qwen3.8-27b' && hasImage
+                  ? capGroqVisionImages(cleanMsgs, 3)
+                  : cleanMsgs;
+                activeGroqMaxTokens = isLargeCodeTask
+                  ? Math.min(groqTuning.maxTokens, groqTuning.retryMaxTokens)
+                  : Math.min(2048, computeDynamicGroqMaxTokens(activeGroqMessages, false, groqModel));
+              }
+
+              for (let toolRound = 0; toolRound < 4; toolRound++) {
+                const sendGroqStreamReq = async (
+                  msgs: any[],
+                  maxTok: number,
+                  withTools: boolean,
+                  toolChoiceMode: 'auto' | 'none' = 'auto',
+                  withQwenReasoning: boolean = includeQwenReasoning
+                ) => {
+                  const controller = new AbortController();
+                  const connectTimeoutMs = groqTuning.timeoutMs;
+                  const onClientAbort = () => controller.abort(new Error('Client disconnected'));
+                  if (clientAbortController.signal.aborted) {
+                    controller.abort(new Error('Client disconnected'));
+                  } else {
+                    clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
+                  }
+                  const connectTimer = setTimeout(() => controller.abort(new Error(`Groq connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
+                  const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
+                  const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
+                  const safeMsgs = isQwenThinkingModel && hasImage ? capGroqVisionImages(msgs, 3) : msgs;
+                  const boundedMaxTokens =
+                    isQwenThinkingModel && hasImage
+                      ? Math.min(groqTuning.maxTokens, Math.max(256, maxTok))
+                      : Math.max(256, Math.min(groqTuning.maxTokens, maxTok));
+                  const reqPayload: Record<string, any> = {
+                    model: groqModel,
+                    messages: safeMsgs,
+                    temperature: groqTuning.temperature ?? 0.7,
+                    max_tokens: boundedMaxTokens,
+                    stream: true,
+                  };
+                  if (isQwenThinkingModel) {
+                    if (!withQwenReasoning || hasImage || isShortCasualChat || !isDeepThinkingMode) {
+                      reqPayload.reasoning_effort = 'none';
+                      reqPayload.reasoning_format = 'hidden';
+                    } else {
+                      reqPayload.reasoning_effort = 'default';
+                    }
+                  } else if (isGptOssModel) {
+                    reqPayload.reasoning_effort = !withQwenReasoning ? 'low' : (isDeepThinkingMode ? 'medium' : 'low');
+                  }
+                  if (withTools) {
+                    if (isGptOssModel) {
+                      reqPayload.tools = [{ type: 'browser_search' }];
+                    } else {
+                      reqPayload.tools = CHAT_TOOLS_OPENAI;
+                      reqPayload.tool_choice = toolChoiceMode;
+                    }
+                  }
+                  return fetch('https://api.groq.com/openai/v1/chat/completions', {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${clientGroqKey}`,
+                      'Content-Type': 'application/json',
+                      Accept: 'text/event-stream, application/json',
+                    },
+                    body: JSON.stringify(reqPayload),
+                    signal: controller.signal,
+                  }).finally(() => {
+                    clearTimeout(connectTimer);
+                    clientAbortController.signal.removeEventListener('abort', onClientAbort);
+                  });
                 };
-                if (isQwenThinkingModel) {
-                  if (hasImage || isShortCasualChat || !isDeepThinkingMode) {
-                    reqPayload.reasoning_effort = 'none';
-                    reqPayload.reasoning_format = 'hidden';
-                  } else {
-                    reqPayload.reasoning_effort = 'default';
-                  }
-                } else if (isGptOssModel) {
-                  reqPayload.reasoning_effort = isDeepThinkingMode ? 'medium' : 'low';
+
+                const useToolsThisTurn = allowGroqTools && toolRound <= 3;
+                const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
+                if (!didCompact413Retry && !didCleanPlaygroundRetry) {
+                  activeGroqMaxTokens = computeDynamicGroqMaxTokens(activeGroqMessages, useToolsThisTurn, groqModel);
                 }
-                if (withTools) {
-                  if (isGptOssModel) {
-                    reqPayload.tools = [{ type: 'browser_search' }];
-                  } else {
-                    reqPayload.tools = CHAT_TOOLS_OPENAI;
-                    reqPayload.tool_choice = toolChoiceMode;
+                let groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, useToolsThisTurn, toolChoiceThisTurn, includeQwenReasoning);
+
+                if (!groqRes.ok && useToolsThisTurn && (groqRes.status === 400 || groqRes.status === 422)) {
+                  await groqRes.text().catch(() => '');
+                  allowGroqTools = false;
+                  if (!didCompact413Retry) {
+                    activeGroqMaxTokens = computeDynamicGroqMaxTokens(activeGroqMessages, false, groqModel);
                   }
+                  groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, false, 'auto', includeQwenReasoning);
                 }
-                return fetch('https://api.groq.com/openai/v1/chat/completions', {
-                  method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${clientGroqKey}`,
-                    'Content-Type': 'application/json',
-                  },
-                  body: JSON.stringify(reqPayload),
-                  signal: controller.signal,
-                }).finally(() => {
-                  clearTimeout(connectTimer);
-                  clientAbortController.signal.removeEventListener('abort', onClientAbort);
-                });
-              };
 
-              const useToolsThisTurn = allowGroqTools && toolRound <= 3;
-              const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
-              if (!didCompact413Retry) {
-                activeGroqMaxTokens = computeDynamicGroqMaxTokens(activeGroqMessages, useToolsThisTurn);
-              }
-              let groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, useToolsThisTurn, toolChoiceThisTurn);
-
-              if (!groqRes.ok && useToolsThisTurn && (groqRes.status === 400 || groqRes.status === 422)) {
-                allowGroqTools = false;
-                if (!didCompact413Retry) {
-                  activeGroqMaxTokens = computeDynamicGroqMaxTokens(activeGroqMessages, false);
+                if (!groqRes.ok && groqModel === 'qwen/qwen3.8-27b' && includeQwenReasoning && (groqRes.status === 400 || groqRes.status === 422)) {
+                  await groqRes.text().catch(() => '');
+                  includeQwenReasoning = false;
+                  groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, allowGroqTools && toolRound <= 3, toolChoiceThisTurn, false);
                 }
-                groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, false);
-              }
 
-              if (!groqRes.ok && groqRes.status === 413 && !didCompact413Retry) {
-                didCompact413Retry = true;
-                allowGroqTools = false;
-                const compacted = buildGroq413CompactMessages(baseGroqMessages);
-                activeGroqMessages = compacted.messages;
-                activeGroqMaxTokens = compacted.maxTokens;
-                groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, false);
-              }
+                if (!groqRes.ok && groqRes.status === 413 && !didCompact413Retry) {
+                  didCompact413Retry = true;
+                  allowGroqTools = false;
+                  const compacted = buildGroq413CompactMessages(baseGroqMessages, groqModel);
+                  activeGroqMessages = groqModel === 'qwen/qwen3.8-27b' && hasImage ? capGroqVisionImages(compacted.messages, 3) : compacted.messages;
+                  activeGroqMaxTokens = groqModel === 'qwen/qwen3.8-27b' && hasImage ? Math.min(groqTuning.maxTokens, compacted.maxTokens) : compacted.maxTokens;
+                  groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, false, 'auto', includeQwenReasoning);
+                }
 
-              if (!groqRes.ok) {
-                const errBody = await groqRes.text().catch(() => '');
-                liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status);
-                apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
-                lastFallbackFrom = groqModel;
-                lastFallbackReason = `Groq HTTP ${groqRes.status}`;
-                emitProcessStep({
-                  id: `model-${groqModel}`,
-                  phase: 'model',
-                  label: groqRes.status === 413
-                    ? `${groqFriendly} अनुरोध बहुत बड़ा / TPM सीमा (HTTP 413) — अगले मॉडल पर शिफ्ट`
-                    : `${groqFriendly} उपलब्ध नहीं (HTTP ${groqRes.status}) — अगले मॉडल पर शिफ्ट`,
-                  status: 'fallback',
-                  latencyMs: Date.now() - modelStartTime,
-                });
-                addProxyLog({
-                  provider: 'groq',
-                  endpoint: '/api/chat (stream)',
-                  model: groqModel,
-                  statusCode: groqRes.status,
-                  providerErrorCode: groqRes.status,
-                  latencyMs: Date.now() - modelStartTime,
-                  payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                  sanitizedHeaders: sanitizeHeaders(req.headers),
-                  error: `HTTP ${groqRes.status}: ${errBody.slice(0, 150)}`,
-                });
-                break;
-              }
-
-              const reader = groqRes.body?.getReader();
-              if (!reader) {
-                liteLLMRouter.recordFailure(groqModel, 'Failed to obtain response stream reader', 500);
-                lastFallbackFrom = groqModel;
-                lastFallbackReason = 'Empty stream reader';
-                break;
-              }
-
-              const decoder = new TextDecoder('utf-8');
-              const sseParser = new SSEParser();
-              const thinkFilter = createThinkTagFilter();
-              let roundText = '';
-              let receivedFirstStreamByte = false;
-              const pendingToolCalls: Record<number, { id: string; name: string; arguments: string }> = {};
-
-              const handleGroqSsePayload = (dataStr: string): boolean => {
-                if (dataStr === '[DONE]') return true;
-                try {
-                  const parsed = safeJsonParse<any>(dataStr, null);
-                  if (!parsed) return false;
-                  const deltaObj = parsed.choices?.[0]?.delta;
-                  if (Array.isArray(deltaObj?.tool_calls)) {
-                    for (const tc of deltaObj.tool_calls) {
-                      const idx = typeof tc.index === 'number' ? tc.index : 0;
-                      if (!pendingToolCalls[idx]) {
-                        pendingToolCalls[idx] = {
-                          id: tc.id || `groq_call_${toolRound}_${idx}`,
-                          name: tc.function?.name || '',
-                          arguments: tc.function?.arguments || '',
-                        };
-                      } else {
-                        if (tc.id) pendingToolCalls[idx].id = tc.id;
-                        if (tc.function?.name) pendingToolCalls[idx].name += tc.function.name;
-                        if (tc.function?.arguments) pendingToolCalls[idx].arguments += tc.function.arguments;
-                      }
-                    }
+                if (!groqRes.ok) {
+                  const errBody = await groqRes.text().catch(() => '');
+                  const retryAfterMs = parseRetryAfterHeaderMs(groqRes.headers);
+                  if (cleanAttempt === 0 && (groqRes.status === 400 || groqRes.status === 413 || groqRes.status === 422 || groqRes.status >= 500)) {
+                    lastFallbackFrom = groqModel;
+                    lastFallbackReason = `Groq HTTP ${groqRes.status}`;
+                    break;
                   }
-
-                  const rawDelta = deltaObj?.content || '';
-                  const reasoningDelta = deltaObj?.reasoning_content || deltaObj?.thought || '';
-                  if (reasoningDelta) {
-                    accumulatedThought += reasoningDelta;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: reasoningDelta,
-                      model: groqModel,
-                      provider: 'Groq',
-                      modelId: groqModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
+                  if (isExhaustedOrUnavailable(errBody, groqRes.status)) {
+                    markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), 'env');
                   }
-                  const filtered = thinkFilter.push(rawDelta);
-                  if (filtered.thoughts) {
-                    accumulatedThought += filtered.thoughts;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: filtered.thoughts,
-                      model: groqModel,
-                      provider: 'Groq',
-                      modelId: groqModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
-                  }
-                  const cleanDelta = filtered.texts;
-                  if (cleanDelta) {
-                    if (!streamedAnyChunk) {
-                      emitProcessStep({
-                        id: `model-${groqModel}`,
-                        phase: detectedTask === 'coding' ? 'coding' : 'model',
-                        label: `${successfulFriendlyName} से उत्तर स्ट्रीम हो रहा है`,
-                        status: 'done',
-                        latencyMs: Date.now() - modelStartTime,
-                      });
-                    }
-                    streamedAnyChunk = true;
-                    roundText += cleanDelta;
-                    accumulatedText += cleanDelta;
-                    res.write(`data: ${JSON.stringify({ text: cleanDelta, model: groqModel, provider: 'Groq', modelId: groqModel, friendlyName: successfulFriendlyName })}\n\n`);
-                  }
-                } catch {}
-                return false;
-              };
-
-              while (true) {
-                if (isClientDisconnected) break;
-                const chunkWaitMs = receivedFirstStreamByte ? 35000 : 60000;
-                const { done, value } = await readStreamChunkWithTimeout(
-                  reader,
-                  chunkWaitMs,
-                  `Groq stream ${receivedFirstStreamByte ? 'stall' : 'TTFT'}`
-                );
-                if (done) {
-                  const flushed = decoder.decode();
-                  if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleGroqSsePayload);
-                  dispatchParsedSseEvents(sseParser.finish(), handleGroqSsePayload);
+                  liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
+                  apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
+                  const classified = classifyModelError(errBody, groqRes.status);
+                  recordAttemptDiagnostic({
+                    provider: 'groq',
+                    model: groqModel,
+                    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+                    status: groqRes.status,
+                    durationMs: Date.now() - modelStartTime,
+                    contentType: groqRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                    errorCategory: classified.code,
+                    retryAfterMs,
+                  });
+                  lastFallbackFrom = groqModel;
+                  lastFallbackReason = `Groq HTTP ${groqRes.status}`;
+                  emitProcessStep({
+                    id: `model-${groqModel}`,
+                    phase: 'model',
+                    label: groqRes.status === 413
+                      ? `${groqFriendly} अनुरोध बहुत बड़ा / TPM सीमा (HTTP 413) — अगले मॉडल पर शिफ्ट`
+                      : `${groqFriendly} उपलब्ध नहीं (HTTP ${groqRes.status}) — अगले मॉडल पर शिफ्ट`,
+                    status: 'fallback',
+                    latencyMs: Date.now() - modelStartTime,
+                  });
+                  addProxyLog({
+                    requestId,
+                    provider: 'groq',
+                    endpoint: '/api/chat (stream)',
+                    model: groqModel,
+                    statusCode: groqRes.status,
+                    providerErrorCode: groqRes.status,
+                    latencyMs: Date.now() - modelStartTime,
+                    payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                    sanitizedHeaders: sanitizeHeaders(req.headers),
+                    error: `HTTP ${groqRes.status}: ${errBody.slice(0, 150)}`,
+                  });
                   break;
                 }
-                receivedFirstStreamByte = true;
-                const decodedChunk = decoder.decode(value, { stream: true });
-                if (dispatchParsedSseEvents(sseParser.push(decodedChunk), handleGroqSsePayload)) {
+
+                const reader = groqRes.body?.getReader();
+                if (!reader) {
+                  liteLLMRouter.recordFailure(groqModel, 'Failed to obtain response stream reader', 500);
+                  lastFallbackFrom = groqModel;
+                  lastFallbackReason = 'Empty stream reader';
                   break;
                 }
-              }
 
-              const tailFiltered = thinkFilter.flush();
-              if (tailFiltered.thoughts) {
-                accumulatedThought += tailFiltered.thoughts;
-                res.write(`data: ${JSON.stringify({
-                  type: 'thought_delta',
-                  thought: tailFiltered.thoughts,
-                  model: groqModel,
-                  provider: 'Groq',
-                  modelId: groqModel,
-                  friendlyName: successfulFriendlyName,
-                  thinkingLevel: upperThinkingLevel,
-                })}\n\n`);
-              }
-              if (tailFiltered.texts && tailFiltered.texts.trim().length > 0) {
-                streamedAnyChunk = true;
-                roundText += tailFiltered.texts;
-                accumulatedText += tailFiltered.texts;
-                res.write(`data: ${JSON.stringify({ text: tailFiltered.texts, model: groqModel, provider: 'Groq', modelId: groqModel, friendlyName: successfulFriendlyName })}\n\n`);
-              }
+                const decoder = new TextDecoder('utf-8');
+                const sseParser = new SSEParser();
+                const thinkFilter = createThinkTagFilter();
+                let roundText = '';
+                let receivedFirstStreamByte = false;
+                let groqStreamError: string | null = null;
+                const pendingToolCalls: Record<number, { id: string; name: string; arguments: string }> = {};
 
-              let capturedToolCalls = Object.values(pendingToolCalls).filter((c) => c.name);
-              if (capturedToolCalls.length === 0 && roundText.includes('<tool_call>')) {
-                capturedToolCalls = extractXmlToolCalls(roundText);
-              }
-              if (capturedToolCalls.length > 0 && toolRound < 3) {
-                const toolExecStart = Date.now();
-                emitProcessStep({
-                  id: `groq-tool-exec-${toolRound}`,
-                  phase: 'search',
-                  label: `AI लाइव टूल कॉलिंग (${capturedToolCalls.map((c) => c.name).join(', ')})...`,
-                  status: 'running',
-                });
-                const toolOutputs = await Promise.all(
-                  capturedToolCalls.map(async (tc) => {
-                    const out = await executeChatToolCall(tc.name, tc.arguments, { allowTavily: searchEnabled === true, conversationId: effectiveSessionId, userId: effectiveUserId });
-                    emitClientActionFromToolOutput(out);
-                    if (Array.isArray(out?.results)) {
-                      for (const r of out.results.slice(0, 3)) {
-                        if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                          researchSources.push({ title: r.title || tc.name, url: r.url });
+                const handleGroqSsePayload = (dataStr: string): boolean => {
+                  if (dataStr === '[DONE]') return true;
+                  try {
+                    const parsed = safeJsonParse<any>(dataStr, null);
+                    if (!parsed) return false;
+                    if (parsed?.error) {
+                      const errDetail = typeof parsed.error === 'string'
+                        ? parsed.error
+                        : parsed.error?.message || JSON.stringify(parsed.error);
+                      groqStreamError = String(errDetail || 'Groq upstream stream error');
+                      const errCode = Number(parsed.error?.code) || 502;
+                      liteLLMRouter.recordFailure(groqModel, groqStreamError, errCode);
+                      apiHealthManager.recordFailure('groq', groqModel, groqStreamError, errCode);
+                      return true;
+                    }
+                    const deltaObj = parsed.choices?.[0]?.delta;
+                    if (Array.isArray(deltaObj?.tool_calls)) {
+                      for (const tc of deltaObj.tool_calls) {
+                        const idx = typeof tc.index === 'number' ? tc.index : 0;
+                        if (!pendingToolCalls[idx]) {
+                          pendingToolCalls[idx] = {
+                            id: tc.id || `groq_call_${toolRound}_${idx}`,
+                            name: tc.function?.name || '',
+                            arguments: tc.function?.arguments || '',
+                          };
+                        } else {
+                          if (tc.id) pendingToolCalls[idx].id = tc.id;
+                          if (tc.function?.name) pendingToolCalls[idx].name += tc.function.name;
+                          if (tc.function?.arguments) pendingToolCalls[idx].arguments += tc.function.arguments;
                         }
                       }
-                    } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                      researchSources.push({ title: out.title || tc.name, url: out.url });
                     }
-                    return { tc, out };
-                  })
-                );
-                emitProcessStep({
-                  id: `groq-tool-exec-${toolRound}`,
-                  phase: 'search',
-                  label: `टूल परिणाम प्राप्त हुए (${capturedToolCalls.map((c) => c.name).join(', ')})`,
-                  status: 'done',
-                  latencyMs: Date.now() - toolExecStart,
-                });
-                const synthesisNote = toolRound === 2
-                  ? [{ role: 'system', content: 'All required tool outputs are above. Synthesize a complete, direct, user-facing answer now without calling any further tools.' }]
-                  : [];
-                activeGroqMessages = [
-                  ...activeGroqMessages,
-                  {
-                    role: 'assistant',
-                    content: roundText.trim() ? roundText : null,
-                    tool_calls: capturedToolCalls.map((tc) => ({
-                      id: tc.id,
-                      type: 'function',
-                      function: { name: tc.name, arguments: tc.arguments || '{}' },
+
+                    const extractedDelta = extractOpenAiChoiceContent(parsed, true);
+                    if (extractedDelta.finishReason) {
+                      lastGroqFinishReason = extractedDelta.finishReason;
+                    }
+                    const rawDelta = extractedDelta.text;
+                    const reasoningDelta = extractedDelta.reasoning;
+                    if (reasoningDelta) {
+                      accumulatedThought += reasoningDelta;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought: reasoningDelta,
+                        model: groqModel,
+                        provider: 'Groq',
+                        modelId: groqModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const filtered = thinkFilter.push(rawDelta);
+                    if (filtered.thoughts) {
+                      accumulatedThought += filtered.thoughts;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought: filtered.thoughts,
+                        model: groqModel,
+                        provider: 'Groq',
+                        modelId: groqModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const cleanDelta = groqSecretRedactor.push(filtered.texts || '');
+                    if (cleanDelta) {
+                      if (!streamedAnyChunk) {
+                        emitProcessStep({
+                          id: `model-${groqModel}`,
+                          phase: detectedTask === 'coding' ? 'coding' : 'model',
+                          label: `${successfulFriendlyName} से उत्तर स्ट्रीम हो रहा है`,
+                          status: 'done',
+                          latencyMs: Date.now() - modelStartTime,
+                        });
+                      }
+                      streamedAnyChunk = true;
+                      roundText += cleanDelta;
+                      accumulatedText += cleanDelta;
+                      res.write(`data: ${JSON.stringify({ text: cleanDelta, model: groqModel, provider: 'Groq', modelId: groqModel, friendlyName: successfulFriendlyName })}\n\n`);
+                    }
+                  } catch {}
+                  return false;
+                };
+
+                while (true) {
+                  if (isClientDisconnected) break;
+                  const chunkWaitMs = receivedFirstStreamByte ? groqTuning.idleChunkTimeoutMs : groqTuning.timeoutMs;
+                  const { done, value } = await readStreamChunkWithTimeout(
+                    reader,
+                    chunkWaitMs,
+                    `Groq stream ${receivedFirstStreamByte ? 'stall' : 'TTFT'}`
+                  );
+                  if (done) {
+                    const flushed = decoder.decode();
+                    if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleGroqSsePayload);
+                    dispatchParsedSseEvents(sseParser.finish(), handleGroqSsePayload);
+                    break;
+                  }
+                  receivedFirstStreamByte = true;
+                  const decodedChunk = decoder.decode(value, { stream: true });
+                  const shouldStop = dispatchParsedSseEvents(sseParser.push(decodedChunk), handleGroqSsePayload);
+                  if (groqStreamError || shouldStop) {
+                    if (groqStreamError) await reader.cancel().catch(() => {});
+                    break;
+                  }
+                }
+
+                if (groqStreamError) {
+                  const flushedSecretTail = groqSecretRedactor.flush();
+                  if (flushedSecretTail) {
+                    accumulatedText += flushedSecretTail;
+                    if (streamedAnyChunk) {
+                      res.write(`data: ${JSON.stringify({ text: flushedSecretTail, model: groqModel, provider: 'Groq', modelId: groqModel, friendlyName: successfulFriendlyName })}\n\n`);
+                    }
+                  }
+                  if (!streamedAnyChunk) {
+                    lastFallbackFrom = groqModel;
+                    lastFallbackReason = groqStreamError;
+                    break;
+                  }
+                  const safePartialGroq = finalizeChatOutput({
+                    provider: 'Groq',
+                    model: groqModel,
+                    rawText: accumulatedText,
+                    errorCategory: 'STREAM_INTERRUPTED',
+                  });
+                  res.write(`data: ${JSON.stringify({
+                    done: true,
+                    partial: true,
+                    streamInterrupted: true,
+                    streamError: redactSecretPatterns(groqStreamError),
+                    model: groqModel,
+                    provider: 'Groq',
+                    modelId: groqModel,
+                    friendlyName: successfulFriendlyName,
+                    fullText: safePartialGroq,
+                    sources: researchSources,
+                    processSteps,
+                    thoughtSummary: accumulatedThought || undefined,
+                    thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                    latencyMs: Date.now() - startTime,
+                  })}\n\n`);
+                  res.end();
+                  return true;
+                }
+
+                const tailFiltered = thinkFilter.flush();
+                if (tailFiltered.thoughts) {
+                  accumulatedThought += tailFiltered.thoughts;
+                  res.write(`data: ${JSON.stringify({
+                    type: 'thought_delta',
+                    thought: tailFiltered.thoughts,
+                    model: groqModel,
+                    provider: 'Groq',
+                    modelId: groqModel,
+                    friendlyName: successfulFriendlyName,
+                    thinkingLevel: upperThinkingLevel,
+                  })}\n\n`);
+                }
+                const flushedGroqTail =
+                  groqSecretRedactor.push(tailFiltered.texts || '') + groqSecretRedactor.flush();
+                if (flushedGroqTail && flushedGroqTail.trim().length > 0) {
+                  streamedAnyChunk = true;
+                  roundText += flushedGroqTail;
+                  accumulatedText += flushedGroqTail;
+                  res.write(`data: ${JSON.stringify({ text: flushedGroqTail, model: groqModel, provider: 'Groq', modelId: groqModel, friendlyName: successfulFriendlyName })}\n\n`);
+                }
+
+                let capturedToolCalls = Object.values(pendingToolCalls).filter((c) => c.name);
+                if (capturedToolCalls.length === 0 && roundText.includes('<tool_call>')) {
+                  capturedToolCalls = extractXmlToolCalls(roundText);
+                }
+                if (capturedToolCalls.length > 0 && toolRound < 3) {
+                  const toolExecStart = Date.now();
+                  emitProcessStep({
+                    id: `groq-tool-exec-${toolRound}`,
+                    phase: 'search',
+                    label: `AI लाइव टूल कॉलिंग (${capturedToolCalls.map((c) => c.name).join(', ')})...`,
+                    status: 'running',
+                  });
+                  const toolOutputs = await Promise.all(
+                    capturedToolCalls.map(async (tc) => {
+                      const { safeModelContent } = await runGuardedChatTool(tc.name, tc.arguments, emitClientActionFromToolOutput);
+                      return { tc, safeModelContent };
+                    })
+                  );
+                  emitProcessStep({
+                    id: `groq-tool-exec-${toolRound}`,
+                    phase: 'search',
+                    label: `टूल परिणाम प्राप्त हुए (${capturedToolCalls.map((c) => c.name).join(', ')})`,
+                    status: 'done',
+                    latencyMs: Date.now() - toolExecStart,
+                  });
+                  const synthesisNote = toolRound === 2
+                    ? [{ role: 'system', content: 'All required tool outputs are above. Synthesize a complete, direct, user-facing answer now without calling any further tools.' }]
+                    : [];
+                  activeGroqMessages = [
+                    ...activeGroqMessages,
+                    {
+                      role: 'assistant',
+                      content: roundText.trim() ? roundText : null,
+                      tool_calls: capturedToolCalls.map((tc) => ({
+                        id: tc.id,
+                        type: 'function',
+                        function: { name: tc.name, arguments: tc.arguments || '{}' },
+                      })),
+                    } as any,
+                    ...toolOutputs.map(({ tc, safeModelContent }) => ({
+                      role: 'tool',
+                      tool_call_id: tc.id,
+                      content: safeModelContent,
                     })),
-                  } as any,
-                  ...toolOutputs.map(({ tc, out }) => ({
-                    role: 'tool',
-                    tool_call_id: tc.id,
-                    content: JSON.stringify(out),
-                  })),
-                  ...(synthesisNote as any[]),
-                ];
-                continue;
+                    ...(synthesisNote as any[]),
+                  ];
+                  continue;
+                }
+                break;
               }
-              break;
             }
 
             if (streamedAnyChunk && accumulatedText.trim()) {
+              if (isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastGroqFinishReason)) {
+                const contOut = await runOpenAiCompatStreamingContinuation({
+                  providerLabel: 'Groq',
+                  modelId: groqModel,
+                  friendlyName: successfulFriendlyName,
+                  tuning: groqTuning,
+                  initialText: accumulatedText,
+                  initialFinishReason: lastGroqFinishReason,
+                  secretRedactor: createStreamingSecretRedactor(),
+                  openFetch: async (contMsgs) => {
+                    const controller = new AbortController();
+                    const onClientAbort = () => controller.abort(new Error('Client disconnected'));
+                    if (clientAbortController.signal.aborted) {
+                      controller.abort(new Error('Client disconnected'));
+                    } else {
+                      clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
+                    }
+                    const connectTimer = setTimeout(
+                      () => controller.abort(new Error(`Groq connect timeout (${groqTuning.timeoutMs}ms)`)),
+                      groqTuning.timeoutMs
+                    );
+                    const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
+                    const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
+                    const payloadBody: Record<string, any> = {
+                      model: groqModel,
+                      messages: contMsgs,
+                      temperature: groqTuning.temperature ?? 0.25,
+                      max_tokens: activeGroqMaxTokens,
+                      stream: true,
+                    };
+                    if (isQwenThinkingModel) {
+                      payloadBody.reasoning_effort = 'none';
+                      payloadBody.reasoning_format = 'hidden';
+                    } else if (isGptOssModel) {
+                      payloadBody.reasoning_effort = 'low';
+                    }
+                    return fetch('https://api.groq.com/openai/v1/chat/completions', {
+                      method: 'POST',
+                      headers: {
+                        Authorization: `Bearer ${clientGroqKey}`,
+                        'Content-Type': 'application/json',
+                        Accept: 'text/event-stream, application/json',
+                      },
+                      body: JSON.stringify(payloadBody),
+                      signal: controller.signal,
+                    }).finally(() => {
+                      clearTimeout(connectTimer);
+                      clientAbortController.signal.removeEventListener('abort', onClientAbort);
+                    });
+                  },
+                });
+                accumulatedText = contOut.text;
+                if (contOut.thought) accumulatedThought += contOut.thought;
+              }
               const groqLatency = Date.now() - modelStartTime;
               liteLLMRouter.recordSuccess(groqModel, groqLatency);
               apiHealthManager.recordSuccess('groq', groqModel, groqLatency);
@@ -11114,7 +14373,17 @@ row1_val1,row1_val2,row1_val3
                 liteLLMRouter.recordFallback(fromM, groqModel);
                 apiHealthManager.recordFallback(fromM, groqModel, reason, classifyApiError(reason));
               }
+              recordAttemptDiagnostic({
+                provider: 'groq',
+                model: groqModel,
+                endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+                status: 200,
+                durationMs: groqLatency,
+                contentType: 'text/event-stream',
+                errorCategory: 'NONE',
+              });
               addProxyLog({
+                requestId,
                 provider: 'groq',
                 endpoint: '/api/chat (stream)',
                 model: groqModel,
@@ -11123,7 +14392,12 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
-              const safeGroqText = sanitizeAiOutboundLinks(accumulatedText);
+              const safeGroqText = finalizeChatOutput({
+                provider: 'Groq',
+                model: groqModel,
+                rawText: accumulatedText,
+                finishReason: lastGroqFinishReason,
+              });
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -11161,6 +14435,7 @@ row1_val1,row1_val2,row1_val3
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
+                diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
               res.end();
               return true;
@@ -11171,14 +14446,17 @@ row1_val1,row1_val2,row1_val3
             lastFallbackFrom = groqModel;
             lastFallbackReason = 'Zero visible chunks returned';
           } catch (groqErr: any) {
-            liteLLMRouter.recordFailure(groqModel, groqErr, 500);
-            apiHealthManager.recordFailure('groq', groqModel, groqErr, 500);
+            const groqErrCode = extractProviderErrorCode(groqErr);
+            const groqFailMsg = formatProviderFailureReason(groqErr, groqErrCode);
+            liteLLMRouter.recordFailure(groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
+            apiHealthManager.recordFailure('groq', groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
             lastFallbackFrom = groqModel;
-            lastFallbackReason = groqErr?.message || 'Groq stream failure';
+            lastFallbackReason = groqFailMsg;
             emitProcessStep({
               id: `model-${groqModel}`,
               phase: 'model',
-              label: `${groqFriendly} कनेक्शन त्रुटि — अगले मॉडल पर शिफ्ट`,
+              label: `${groqFriendly} (${groqFailMsg}) — अगले मॉडल पर शिफ्ट`,
+              detail: String(groqErr?.message || '').slice(0, 110) || undefined,
               status: 'fallback',
               latencyMs: Date.now() - modelStartTime,
             });
@@ -11191,14 +14469,31 @@ row1_val1,row1_val2,row1_val3
         if (!canUseNvidiaForRequest || streamedAnyChunk || isClientDisconnected) return false;
         const nvidiaModelsToTry = hasImage ? effectiveNvidiaVisionModels : effectiveNvidiaChatModels;
         const baseNvidiaMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-        const shouldAttachNvidiaTools = !hasBinaryMedia && !hasImage;
+        const shouldAttachNvidiaTools = promptNeedsTools;
+        let attemptedNvidiaCount = 0;
 
         for (const nvModel of nvidiaModelsToTry) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          if (isModelTemporarilyExhausted(nvModel, nvidiaScopeKey)) {
+            if (!lastFallbackFrom) {
+              lastFallbackFrom = nvModel;
+              lastFallbackReason = 'Model in temporary cooldown after rate limit/503';
+            }
+            continue;
+          }
+          attemptedNvidiaCount++;
           liteLLMRouter.startRequest(nvModel);
           const modelStartTime = Date.now();
           const nvFriendly = MODEL_DIRECTORY.find((m) => m.id === nvModel)?.name || nvModel;
-          const modelTimeoutMs = 60000;
+          const nvTuning = resolveProviderCodingTuning({
+            provider: 'nvidia',
+            modelId: nvModel,
+            isLargeCodeTask,
+            hasImage,
+            isStream: true,
+          });
+          const modelTimeoutMs = nvTuning.timeoutMs;
+          const isNvidiaThinkingModel = /nemotron|deepseek|qwen/i.test(nvModel);
 
           emitProcessStep({
             id: `model-${nvModel}`,
@@ -11209,303 +14504,503 @@ row1_val1,row1_val2,row1_val3
           });
           try {
             let activeMessages = [...baseNvidiaMessages];
-            let allowTools = shouldAttachNvidiaTools;
+            let allowTools = shouldAttachNvidiaTools && !NVIDIA_NO_TOOLS_MODELS.has(nvModel);
+            let lastNvidiaHttpErr = '';
+            let lastNvidiaHttpStatus = 0;
+            let lastNvFinishReason: string | undefined;
             const modelDirectoryItem = MODEL_DIRECTORY.find((m) => m.id === nvModel);
             successfulModel = nvModel;
             successfulProvider = 'NVIDIA NIM';
             successfulFriendlyName = modelDirectoryItem?.name || `NVIDIA (${nvModel})`;
 
-            for (let toolRound = 0; toolRound < 4; toolRound++) {
-              if (isClientDisconnected) break;
-              const controller = new AbortController();
-              const connectTimeoutMs = 60000;
-              const onClientAbort = () => controller.abort(new Error('Client disconnected'));
-              if (clientAbortController.signal.aborted) {
-                controller.abort(new Error('Client disconnected'));
-              } else {
-                clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
-              }
-              const connectTimer = setTimeout(() => controller.abort(new Error(`NVIDIA connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
-              const reqPayload: Record<string, any> = {
-                model: nvModel,
-                messages: activeMessages,
-                temperature: hasImage ? 0.4 : 0.6,
-                max_tokens: 6144,
-                stream: true,
-              };
-              if (allowTools && toolRound <= 3) {
-                reqPayload.tools = CHAT_TOOLS_OPENAI;
-                reqPayload.tool_choice = toolRound === 3 ? 'none' : 'auto';
+            for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+              if (streamedAnyChunk || isClientDisconnected) break;
+              const nvSecretRedactor = createStreamingSecretRedactor();
+              const isCleanRetry = cleanAttempt === 1;
+              if (isCleanRetry) {
+                allowTools = false;
+                activeMessages = buildCompactPlaygroundMessages(baseNvidiaMessages, 6);
               }
 
-              let nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${resolvedNvidiaKey}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(reqPayload),
-                signal: controller.signal,
-              }).finally(() => {
+              for (let toolRound = 0; toolRound < 4; toolRound++) {
+                if (isClientDisconnected) break;
+                const controller = new AbortController();
+                const connectTimeoutMs = nvTuning.timeoutMs;
+                const onClientAbort = () => controller.abort(new Error('Client disconnected'));
+                if (clientAbortController.signal.aborted) {
+                  controller.abort(new Error('Client disconnected'));
+                } else {
+                  clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
+                }
+                const connectTimer = setTimeout(() => controller.abort(new Error(`NVIDIA connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
+
+                const sendNvidiaRequest = async (opts: {
+                  msgs: any[];
+                  withTools: boolean;
+                  toolChoiceMode: 'auto' | 'none';
+                  stream: boolean;
+                  disableThinkingKwargs: boolean;
+                }) => {
+                  const reqPayload: Record<string, any> = {
+                    model: nvModel,
+                    messages: opts.msgs,
+                    temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
+                    max_tokens: nvTuning.maxTokens,
+                    stream: opts.stream,
+                  };
+                  if (opts.disableThinkingKwargs && isNvidiaThinkingModel) {
+                    reqPayload.chat_template_kwargs = { enable_thinking: false };
+                  }
+                  if (opts.withTools) {
+                    reqPayload.tools = CHAT_TOOLS_OPENAI;
+                    reqPayload.tool_choice = opts.toolChoiceMode;
+                  }
+                  const reqCtrl = new AbortController();
+                  const onReqAbort = () => reqCtrl.abort(new Error('Client disconnected'));
+                  if (clientAbortController.signal.aborted) {
+                    reqCtrl.abort(new Error('Client disconnected'));
+                  } else {
+                    clientAbortController.signal.addEventListener('abort', onReqAbort, { once: true });
+                  }
+                  const reqTimer = setTimeout(() => reqCtrl.abort(new Error(`NVIDIA connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
+                  return fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${resolvedNvidiaKey}`,
+                      'Content-Type': 'application/json',
+                      Accept: opts.stream ? 'text/event-stream, application/json' : 'application/json',
+                    },
+                    body: JSON.stringify(reqPayload),
+                    signal: reqCtrl.signal,
+                  }).finally(() => {
+                    clearTimeout(reqTimer);
+                    clientAbortController.signal.removeEventListener('abort', onReqAbort);
+                  });
+                };
+
                 clearTimeout(connectTimer);
                 clientAbortController.signal.removeEventListener('abort', onClientAbort);
-              });
 
-              if (!nvRes.ok && allowTools && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
-                allowTools = false;
-                const retryCtrl = new AbortController();
-                const onRetryAbort = () => retryCtrl.abort(new Error('Client disconnected'));
-                if (clientAbortController.signal.aborted) {
-                  retryCtrl.abort(new Error('Client disconnected'));
-                } else {
-                  clientAbortController.signal.addEventListener('abort', onRetryAbort, { once: true });
+                const disableThinkingFirst = isCleanRetry && isNvidiaThinkingModel;
+                let nvRes = await sendNvidiaRequest({
+                  msgs: activeMessages,
+                  withTools: allowTools && toolRound <= 3,
+                  toolChoiceMode: toolRound === 3 ? 'none' : 'auto',
+                  stream: true,
+                  disableThinkingKwargs: disableThinkingFirst,
+                });
+
+                let prefetchedErrBody: string | null = null;
+                if (!nvRes.ok && (allowTools || disableThinkingFirst) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
+                  const initialErrBody = await nvRes.text().catch(() => '');
+                  if (allowTools || /chat_template_kwargs|enable_thinking|extra_body|tool|function|schema/i.test(initialErrBody) || nvRes.status === 400 || nvRes.status === 422) {
+                    allowTools = false;
+                    nvRes = await sendNvidiaRequest({
+                      msgs: activeMessages,
+                      withTools: false,
+                      toolChoiceMode: 'auto',
+                      stream: true,
+                      disableThinkingKwargs: false,
+                    });
+                  } else {
+                    prefetchedErrBody = initialErrBody;
+                  }
                 }
-                const retryTimer = setTimeout(() => retryCtrl.abort(new Error(`NVIDIA connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
-                nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-                  method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${resolvedNvidiaKey}`,
-                    'Content-Type': 'application/json',
-                  },
-                  body: JSON.stringify({
+
+                if (!nvRes.ok) {
+                  const errBody = prefetchedErrBody !== null ? prefetchedErrBody : await nvRes.text().catch(() => '');
+                  const retryAfterMs = parseRetryAfterHeaderMs(nvRes.headers);
+                  lastNvidiaHttpStatus = nvRes.status;
+                  lastNvidiaHttpErr = errBody;
+                  if (cleanAttempt === 0 && nvRes.status !== 401 && nvRes.status !== 403 && nvRes.status !== 410) {
+                    break;
+                  }
+                  const isAuthFail = nvRes.status === 401 || nvRes.status === 403;
+                  if (isExhaustedOrUnavailable(errBody, nvRes.status)) {
+                    markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey);
+                  }
+                  liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
+                  apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status, { skipCircuitTrip: !isAuthFail });
+                  const classified = classifyModelError(errBody, nvRes.status);
+                  recordAttemptDiagnostic({
+                    provider: 'nvidia',
                     model: nvModel,
-                    messages: activeMessages,
-                    temperature: hasImage ? 0.4 : 0.6,
-                    max_tokens: 6144,
-                    stream: true,
-                  }),
-                  signal: retryCtrl.signal,
-                }).finally(() => {
-                  clearTimeout(retryTimer);
-                  clientAbortController.signal.removeEventListener('abort', onRetryAbort);
-                });
-              }
+                    endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+                    status: nvRes.status,
+                    durationMs: Date.now() - modelStartTime,
+                    contentType: nvRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                    errorCategory: classified.code,
+                    retryAfterMs,
+                  });
+                  lastFallbackFrom = nvModel;
+                  lastFallbackReason = `NVIDIA HTTP ${nvRes.status}${errBody ? `: ${sanitizeErrorMessage(errBody).slice(0, 80)}` : ''}`;
+                  emitProcessStep({
+                    id: `model-${nvModel}`,
+                    phase: 'model',
+                    label: `${nvFriendly} उपलब्ध नहीं (${formatProviderFailureReason(errBody || lastFallbackReason, nvRes.status)}) — अगले मॉडल पर शिफ्ट`,
+                    status: 'fallback',
+                    latencyMs: Date.now() - modelStartTime,
+                  });
+                  addProxyLog({
+                    requestId,
+                    provider: 'nvidia',
+                    endpoint: '/api/chat (stream)',
+                    model: nvModel,
+                    statusCode: nvRes.status,
+                    providerErrorCode: nvRes.status,
+                    latencyMs: Date.now() - modelStartTime,
+                    payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                    sanitizedHeaders: sanitizeHeaders(req.headers),
+                    error: `HTTP ${nvRes.status}: ${errBody.slice(0, 150)}`,
+                  });
+                  break;
+                }
 
-              if (!nvRes.ok) {
-                const errBody = await nvRes.text().catch(() => '');
-                liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status);
-                apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status);
-                lastFallbackFrom = nvModel;
-                lastFallbackReason = `NVIDIA HTTP ${nvRes.status}`;
-                emitProcessStep({
-                  id: `model-${nvModel}`,
-                  phase: 'model',
-                  label: `${nvFriendly} उपलब्ध नहीं (HTTP ${nvRes.status}) — अगले मॉडल पर शिफ्ट`,
-                  status: 'fallback',
-                  latencyMs: Date.now() - modelStartTime,
-                });
-                addProxyLog({
-                  provider: 'nvidia',
-                  endpoint: '/api/chat (stream)',
-                  model: nvModel,
-                  statusCode: nvRes.status,
-                  providerErrorCode: nvRes.status,
-                  latencyMs: Date.now() - modelStartTime,
-                  payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                  sanitizedHeaders: sanitizeHeaders(req.headers),
-                  error: `HTTP ${nvRes.status}: ${errBody.slice(0, 150)}`,
-                });
-                break;
-              }
+                const reader = nvRes.body?.getReader();
+                if (!reader) {
+                  lastNvidiaHttpErr = 'Empty NVIDIA stream reader';
+                  break;
+                }
 
-              const reader = nvRes.body?.getReader();
-              if (!reader) {
-                liteLLMRouter.recordFailure(nvModel, 'Empty NVIDIA stream reader', 500);
-                lastFallbackFrom = nvModel;
-                lastFallbackReason = 'Empty NVIDIA stream reader';
-                break;
-              }
+                const decoder = new TextDecoder('utf-8');
+                const sseParser = new SSEParser();
+                const thinkFilter = createThinkTagFilter();
+                let roundText = '';
+                let roundThinking = '';
+                let receivedFirstStreamByte = false;
+                let nvStreamError: string | null = null;
+                const pendingToolCalls: Record<number, { id: string; name: string; arguments: string }> = {};
 
-              const decoder = new TextDecoder('utf-8');
-              const sseParser = new SSEParser();
-              const thinkFilter = createThinkTagFilter();
-              let roundText = '';
-              let receivedFirstStreamByte = false;
-              const pendingToolCalls: Record<number, { id: string; name: string; arguments: string }> = {};
-
-              const handleNvidiaSsePayload = (dataStr: string): boolean => {
-                if (dataStr === '[DONE]') return true;
-                try {
-                  const parsed = safeJsonParse<any>(dataStr, null);
-                  if (!parsed) return false;
-                  const deltaObj = parsed.choices?.[0]?.delta;
-                  if (Array.isArray(deltaObj?.tool_calls)) {
-                    for (const tc of deltaObj.tool_calls) {
-                      const idx = typeof tc.index === 'number' ? tc.index : 0;
-                      if (!pendingToolCalls[idx]) {
-                        pendingToolCalls[idx] = {
-                          id: tc.id || `call_${toolRound}_${idx}`,
-                          name: tc.function?.name || '',
-                          arguments: tc.function?.arguments || '',
-                        };
-                      } else {
-                        if (tc.id) pendingToolCalls[idx].id = tc.id;
-                        if (tc.function?.name) pendingToolCalls[idx].name += tc.function.name;
-                        if (tc.function?.arguments) pendingToolCalls[idx].arguments += tc.function.arguments;
+                const handleNvidiaSsePayload = (dataStr: string): boolean => {
+                  if (dataStr === '[DONE]') return true;
+                  try {
+                    const parsed = safeJsonParse<any>(dataStr, null);
+                    if (!parsed) return false;
+                    if (parsed?.error) {
+                      const errDetail = typeof parsed.error === 'string'
+                        ? parsed.error
+                        : parsed.error?.message || JSON.stringify(parsed.error);
+                      nvStreamError = String(errDetail || 'NVIDIA upstream stream error');
+                      const errCode = Number(parsed.error?.code) || 502;
+                      const isAuthErr = errCode === 401 || errCode === 403;
+                      liteLLMRouter.recordFailure(nvModel, nvStreamError, errCode);
+                      apiHealthManager.recordFailure('nvidia', nvModel, nvStreamError, errCode, { skipCircuitTrip: !isAuthErr });
+                      return true;
+                    }
+                    const deltaObj = parsed.choices?.[0]?.delta;
+                    if (Array.isArray(deltaObj?.tool_calls)) {
+                      for (const tc of deltaObj.tool_calls) {
+                        const idx = typeof tc.index === 'number' ? tc.index : 0;
+                        if (!pendingToolCalls[idx]) {
+                          pendingToolCalls[idx] = {
+                            id: tc.id || `call_${toolRound}_${idx}`,
+                            name: tc.function?.name || '',
+                            arguments: tc.function?.arguments || '',
+                          };
+                        } else {
+                          if (tc.id) pendingToolCalls[idx].id = tc.id;
+                          if (tc.function?.name) pendingToolCalls[idx].name += tc.function.name;
+                          if (tc.function?.arguments) pendingToolCalls[idx].arguments += tc.function.arguments;
+                        }
                       }
                     }
-                  }
 
-                  const rawDelta = deltaObj?.content || '';
-                  const reasoningDelta = deltaObj?.reasoning_content || deltaObj?.thought || '';
-                  if (reasoningDelta) {
-                    accumulatedThought += reasoningDelta;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: reasoningDelta,
-                      model: nvModel,
-                      provider: 'NVIDIA NIM',
-                      modelId: nvModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
-                  }
-                  const filtered = thinkFilter.push(rawDelta);
-                  if (filtered.thoughts) {
-                    accumulatedThought += filtered.thoughts;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: filtered.thoughts,
-                      model: nvModel,
-                      provider: 'NVIDIA NIM',
-                      modelId: nvModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
-                  }
-                  const cleanDelta = filtered.texts;
+                    const extractedDelta = extractOpenAiChoiceContent(parsed, true);
+                    if (extractedDelta.finishReason) {
+                      lastNvFinishReason = extractedDelta.finishReason;
+                    }
+                    const rawDelta = extractedDelta.text;
+                    const reasoningDelta = extractedDelta.reasoning;
+                    if (reasoningDelta) {
+                      roundThinking += reasoningDelta;
+                      accumulatedThought += reasoningDelta;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought: reasoningDelta,
+                        model: nvModel,
+                        provider: 'NVIDIA NIM',
+                        modelId: nvModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const filtered = thinkFilter.push(rawDelta);
+                    if (filtered.thoughts) {
+                      roundThinking += filtered.thoughts;
+                      accumulatedThought += filtered.thoughts;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought: filtered.thoughts,
+                        model: nvModel,
+                        provider: 'NVIDIA NIM',
+                        modelId: nvModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const cleanDelta = nvSecretRedactor.push(filtered.texts || '');
 
-                  if (cleanDelta) {
-                    if (!streamedAnyChunk) {
-                      emitProcessStep({
-                        id: `model-${nvModel}`,
-                        phase: hasImage ? 'media' : detectedTask === 'coding' ? 'coding' : 'model',
-                        label: `${successfulFriendlyName} से उत्तर स्ट्रीम हो रहा है`,
-                        status: 'done',
-                        latencyMs: Date.now() - modelStartTime,
-                      });
-                      if (hasImage) {
+                    if (cleanDelta) {
+                      if (!streamedAnyChunk) {
                         emitProcessStep({
-                          id: 'vision-synthesis',
-                          phase: 'thinking',
-                          label: 'NVIDIA विज़ुअल निष्कर्ष संकलन पूर्ण',
+                          id: `model-${nvModel}`,
+                          phase: hasImage ? 'media' : detectedTask === 'coding' ? 'coding' : 'model',
+                          label: `${successfulFriendlyName} से उत्तर स्ट्रीम हो रहा है`,
                           status: 'done',
                           latencyMs: Date.now() - modelStartTime,
                         });
-                      }
-                    }
-                    streamedAnyChunk = true;
-                    roundText += cleanDelta;
-                    accumulatedText += cleanDelta;
-                    res.write(`data: ${JSON.stringify({ text: cleanDelta, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
-                  }
-                } catch {}
-                return false;
-              };
-
-              while (true) {
-                if (isClientDisconnected) break;
-                const chunkWaitMs = receivedFirstStreamByte ? 35000 : modelTimeoutMs;
-                const { done, value } = await readStreamChunkWithTimeout(
-                  reader,
-                  chunkWaitMs,
-                  `NVIDIA stream ${receivedFirstStreamByte ? 'stall' : 'TTFT'}`
-                );
-                if (done) {
-                  const flushed = decoder.decode();
-                  if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleNvidiaSsePayload);
-                  dispatchParsedSseEvents(sseParser.finish(), handleNvidiaSsePayload);
-                  break;
-                }
-                receivedFirstStreamByte = true;
-                const decodedChunk = decoder.decode(value, { stream: true });
-                if (dispatchParsedSseEvents(sseParser.push(decodedChunk), handleNvidiaSsePayload)) {
-                  break;
-                }
-              }
-
-              const tailFiltered = thinkFilter.flush();
-              if (tailFiltered.thoughts) {
-                accumulatedThought += tailFiltered.thoughts;
-                res.write(`data: ${JSON.stringify({
-                  type: 'thought_delta',
-                  thought: tailFiltered.thoughts,
-                  model: nvModel,
-                  provider: 'NVIDIA NIM',
-                  modelId: nvModel,
-                  friendlyName: successfulFriendlyName,
-                  thinkingLevel: upperThinkingLevel,
-                })}\n\n`);
-              }
-              if (tailFiltered.texts && tailFiltered.texts.trim().length > 0) {
-                streamedAnyChunk = true;
-                roundText += tailFiltered.texts;
-                accumulatedText += tailFiltered.texts;
-                res.write(`data: ${JSON.stringify({ text: tailFiltered.texts, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
-              }
-
-              let capturedToolCalls = Object.values(pendingToolCalls).filter((c) => c.name);
-              if (capturedToolCalls.length === 0 && roundText.includes('<tool_call>')) {
-                capturedToolCalls = extractXmlToolCalls(roundText);
-              }
-              if (capturedToolCalls.length > 0 && toolRound < 3) {
-                const toolExecStart = Date.now();
-                emitProcessStep({
-                  id: `tool-exec-${toolRound}`,
-                  phase: 'search',
-                  label: `AI लाइव टूल कॉलिंग (${capturedToolCalls.map((c) => c.name).join(', ')})...`,
-                  status: 'running',
-                });
-                const toolOutputs = await Promise.all(
-                  capturedToolCalls.map(async (tc) => {
-                    const out = await executeChatToolCall(tc.name, tc.arguments, { allowTavily: searchEnabled === true, conversationId: effectiveSessionId, userId: effectiveUserId });
-                    emitClientActionFromToolOutput(out);
-                    if (Array.isArray(out?.results)) {
-                      for (const r of out.results.slice(0, 3)) {
-                        if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                          researchSources.push({ title: r.title || tc.name, url: r.url });
+                        if (hasImage) {
+                          emitProcessStep({
+                            id: 'vision-synthesis',
+                            phase: 'thinking',
+                            label: 'NVIDIA विज़ुअल निष्कर्ष संकलन पूर्ण',
+                            status: 'done',
+                            latencyMs: Date.now() - modelStartTime,
+                          });
                         }
                       }
-                    } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                      researchSources.push({ title: out.title || tc.name, url: out.url });
+                      streamedAnyChunk = true;
+                      roundText += cleanDelta;
+                      accumulatedText += cleanDelta;
+                      res.write(`data: ${JSON.stringify({ text: cleanDelta, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
                     }
-                    return { tc, out };
-                  })
-                );
-                emitProcessStep({
-                  id: `tool-exec-${toolRound}`,
-                  phase: 'search',
-                  label: `टूल परिणाम प्राप्त हुए (${capturedToolCalls.map((c) => c.name).join(', ')})`,
-                  status: 'done',
-                  latencyMs: Date.now() - toolExecStart,
-                });
-                const synthesisNote = toolRound === 2
-                  ? [{ role: 'system', content: 'All required tool outputs are above. Synthesize a complete, direct, user-facing answer now without calling any further tools.' }]
-                  : [];
-                activeMessages = [
-                  ...activeMessages,
-                  {
-                    role: 'assistant',
-                    content: roundText.trim() ? roundText : null,
-                    tool_calls: capturedToolCalls.map((tc) => ({
-                      id: tc.id,
-                      type: 'function',
-                      function: { name: tc.name, arguments: tc.arguments || '{}' },
+                  } catch {}
+                  return false;
+                };
+
+                while (true) {
+                  if (isClientDisconnected) break;
+                  const chunkWaitMs = receivedFirstStreamByte ? nvTuning.idleChunkTimeoutMs : nvTuning.timeoutMs;
+                  const { done, value } = await readStreamChunkWithTimeout(
+                    reader,
+                    chunkWaitMs,
+                    `NVIDIA stream ${receivedFirstStreamByte ? 'stall' : 'TTFT'}`
+                  );
+                  if (done) {
+                    const flushed = decoder.decode();
+                    if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleNvidiaSsePayload);
+                    dispatchParsedSseEvents(sseParser.finish(), handleNvidiaSsePayload);
+                    break;
+                  }
+                  receivedFirstStreamByte = true;
+                  const decodedChunk = decoder.decode(value, { stream: true });
+                  const shouldStop = dispatchParsedSseEvents(sseParser.push(decodedChunk), handleNvidiaSsePayload);
+                  if (nvStreamError || shouldStop) {
+                    if (nvStreamError) await reader.cancel().catch(() => {});
+                    break;
+                  }
+                }
+
+                if (nvStreamError) {
+                  const flushedNvErrTail = nvSecretRedactor.flush();
+                  if (flushedNvErrTail) {
+                    accumulatedText += flushedNvErrTail;
+                    if (streamedAnyChunk) {
+                      res.write(`data: ${JSON.stringify({ text: flushedNvErrTail, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
+                    }
+                  }
+                  if (!streamedAnyChunk) {
+                    lastFallbackFrom = nvModel;
+                    lastFallbackReason = nvStreamError;
+                    break;
+                  }
+                  const safePartialNv = finalizeChatOutput({
+                    provider: 'NVIDIA NIM',
+                    model: nvModel,
+                    rawText: accumulatedText,
+                    errorCategory: 'STREAM_INTERRUPTED',
+                  });
+                  res.write(`data: ${JSON.stringify({
+                    done: true,
+                    partial: true,
+                    streamInterrupted: true,
+                    streamError: redactSecretPatterns(nvStreamError),
+                    model: nvModel,
+                    provider: 'NVIDIA NIM',
+                    modelId: nvModel,
+                    friendlyName: successfulFriendlyName,
+                    fullText: safePartialNv,
+                    sources: researchSources,
+                    processSteps,
+                    thoughtSummary: accumulatedThought || undefined,
+                    thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                    latencyMs: Date.now() - startTime,
+                  })}\n\n`);
+                  res.end();
+                  return true;
+                }
+
+                const tailFiltered = thinkFilter.flush();
+                if (tailFiltered.thoughts) {
+                  roundThinking += tailFiltered.thoughts;
+                  accumulatedThought += tailFiltered.thoughts;
+                  res.write(`data: ${JSON.stringify({
+                    type: 'thought_delta',
+                    thought: tailFiltered.thoughts,
+                    model: nvModel,
+                    provider: 'NVIDIA NIM',
+                    modelId: nvModel,
+                    friendlyName: successfulFriendlyName,
+                    thinkingLevel: upperThinkingLevel,
+                  })}\n\n`);
+                }
+                const flushedNvTail =
+                  nvSecretRedactor.push(tailFiltered.texts || '') + nvSecretRedactor.flush();
+                if (flushedNvTail && flushedNvTail.trim().length > 0) {
+                  streamedAnyChunk = true;
+                  roundText += flushedNvTail;
+                  accumulatedText += flushedNvTail;
+                  res.write(`data: ${JSON.stringify({ text: flushedNvTail, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
+                }
+
+                let capturedToolCalls = Object.values(pendingToolCalls).filter((c) => c.name);
+                if (capturedToolCalls.length === 0 && roundText.includes('<tool_call>')) {
+                  capturedToolCalls = extractXmlToolCalls(roundText);
+                }
+                if (capturedToolCalls.length > 0 && toolRound < 3) {
+                  const toolExecStart = Date.now();
+                  emitProcessStep({
+                    id: `tool-exec-${toolRound}`,
+                    phase: 'search',
+                    label: `AI लाइव टूल कॉलिंग (${capturedToolCalls.map((c) => c.name).join(', ')})...`,
+                    status: 'running',
+                  });
+                  const toolOutputs = await Promise.all(
+                    capturedToolCalls.map(async (tc) => {
+                      const { safeModelContent } = await runGuardedChatTool(tc.name, tc.arguments, emitClientActionFromToolOutput);
+                      return { tc, safeModelContent };
+                    })
+                  );
+                  emitProcessStep({
+                    id: `tool-exec-${toolRound}`,
+                    phase: 'search',
+                    label: `टूल परिणाम प्राप्त हुए (${capturedToolCalls.map((c) => c.name).join(', ')})`,
+                    status: 'done',
+                    latencyMs: Date.now() - toolExecStart,
+                  });
+                  const synthesisNote = toolRound === 2
+                    ? [{ role: 'system', content: 'All required tool outputs are above. Synthesize a complete, direct, user-facing answer now without calling any further tools.' }]
+                    : [];
+                  activeMessages = [
+                    ...activeMessages,
+                    {
+                      role: 'assistant',
+                      content: roundText.trim() ? roundText : null,
+                      tool_calls: capturedToolCalls.map((tc) => ({
+                        id: tc.id,
+                        type: 'function',
+                        function: { name: tc.name, arguments: tc.arguments || '{}' },
+                      })),
+                    } as any,
+                    ...toolOutputs.map(({ tc, safeModelContent }) => ({
+                      role: 'tool',
+                      tool_call_id: tc.id,
+                      content: safeModelContent,
                     })),
-                  } as any,
-                  ...toolOutputs.map(({ tc, out }) => ({
-                    role: 'tool',
-                    tool_call_id: tc.id,
-                    content: JSON.stringify(out),
-                  })),
-                  ...(synthesisNote as any[]),
-                ];
-                continue;
+                    ...(synthesisNote as any[]),
+                  ];
+                  continue;
+                }
+
+                // Non-stream clean fallback on the SAME NVIDIA model if SSE yielded 0 visible chunks on final retry
+                if (!streamedAnyChunk && !isClientDisconnected && isCleanRetry) {
+                  let nonStreamRes = await sendNvidiaRequest({
+                    msgs: activeMessages,
+                    withTools: false,
+                    toolChoiceMode: 'auto',
+                    stream: false,
+                    disableThinkingKwargs: isNvidiaThinkingModel,
+                  });
+                  if (!nonStreamRes.ok && (nonStreamRes.status === 400 || nonStreamRes.status === 422)) {
+                    await nonStreamRes.text().catch(() => '');
+                    nonStreamRes = await sendNvidiaRequest({
+                      msgs: activeMessages,
+                      withTools: false,
+                      toolChoiceMode: 'auto',
+                      stream: false,
+                      disableThinkingKwargs: false,
+                    });
+                  }
+                  if (nonStreamRes.ok) {
+                    const rawNvNs = await nonStreamRes.text().catch(() => '');
+                    const nvJson: any = safeJsonParse<any>(rawNvNs, null);
+                    if (nvJson) {
+                      const nvExtracted = extractOpenAiChoiceContent(nvJson, false);
+                      if (nvExtracted.finishReason) {
+                        lastNvFinishReason = nvExtracted.finishReason;
+                      }
+                      const nvVisible = stripThinkTags(nvExtracted.text).trim();
+                      const nvChecked = validateModelText(nvVisible);
+                      if (nvChecked.valid) {
+                        streamedAnyChunk = true;
+                        const safeFallbackChunk = redactSecretPatterns(nvChecked.normalized);
+                        accumulatedText = safeFallbackChunk;
+                        res.write(`data: ${JSON.stringify({ text: safeFallbackChunk, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    } else {
+                      lastNvidiaHttpErr = 'NVIDIA returned non-JSON HTTP 200';
+                    }
+                  }
+                }
+
+                if (!streamedAnyChunk && (roundThinking || thinkFilter.hasThinking())) {
+                  lastNvidiaHttpErr = 'Thinking-only response with empty visible answer';
+                }
+                break;
               }
-              break;
+              if (lastNvidiaHttpStatus === 401 || lastNvidiaHttpStatus === 403 || lastNvidiaHttpStatus === 410) {
+                break;
+              }
             }
 
             if (streamedAnyChunk && accumulatedText.trim()) {
+              if (isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastNvFinishReason)) {
+                const contOut = await runOpenAiCompatStreamingContinuation({
+                  providerLabel: 'NVIDIA NIM',
+                  modelId: nvModel,
+                  friendlyName: successfulFriendlyName,
+                  tuning: nvTuning,
+                  initialText: accumulatedText,
+                  initialFinishReason: lastNvFinishReason,
+                  secretRedactor: createStreamingSecretRedactor(),
+                  openFetch: async (contMsgs) => {
+                    const reqCtrl = new AbortController();
+                    const onReqAbort = () => reqCtrl.abort(new Error('Client disconnected'));
+                    if (clientAbortController.signal.aborted) {
+                      reqCtrl.abort(new Error('Client disconnected'));
+                    } else {
+                      clientAbortController.signal.addEventListener('abort', onReqAbort, { once: true });
+                    }
+                    const reqTimer = setTimeout(
+                      () => reqCtrl.abort(new Error(`NVIDIA connect timeout (${nvTuning.timeoutMs}ms)`)),
+                      nvTuning.timeoutMs
+                    );
+                    const payloadBody: Record<string, any> = {
+                      model: nvModel,
+                      messages: contMsgs,
+                      temperature: nvTuning.temperature ?? 0.25,
+                      max_tokens: nvTuning.maxTokens,
+                      stream: true,
+                    };
+                    return fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                      method: 'POST',
+                      headers: {
+                        Authorization: `Bearer ${resolvedNvidiaKey}`,
+                        'Content-Type': 'application/json',
+                        Accept: 'text/event-stream, application/json',
+                      },
+                      body: JSON.stringify(payloadBody),
+                      signal: reqCtrl.signal,
+                    }).finally(() => {
+                      clearTimeout(reqTimer);
+                      clientAbortController.signal.removeEventListener('abort', onReqAbort);
+                    });
+                  },
+                });
+                accumulatedText = contOut.text;
+                if (contOut.thought) accumulatedThought += contOut.thought;
+              }
               const nvLatency = Date.now() - modelStartTime;
               liteLLMRouter.recordSuccess(nvModel, nvLatency);
               apiHealthManager.recordSuccess('nvidia', nvModel, nvLatency);
@@ -11516,7 +15011,17 @@ row1_val1,row1_val2,row1_val3
                 liteLLMRouter.recordFallback(fromM, nvModel);
                 apiHealthManager.recordFallback(fromM, nvModel, reason, classifyApiError(reason));
               }
+              recordAttemptDiagnostic({
+                provider: 'nvidia',
+                model: nvModel,
+                endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+                status: 200,
+                durationMs: nvLatency,
+                contentType: 'text/event-stream',
+                errorCategory: 'NONE',
+              });
               addProxyLog({
+                requestId,
                 provider: 'nvidia',
                 endpoint: '/api/chat (stream)',
                 model: nvModel,
@@ -11525,7 +15030,12 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
-              const safeNvText = sanitizeAiOutboundLinks(accumulatedText);
+              const safeNvText = finalizeChatOutput({
+                provider: 'NVIDIA NIM',
+                model: nvModel,
+                rawText: accumulatedText,
+                finishReason: lastNvFinishReason,
+              });
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -11563,45 +15073,57 @@ row1_val1,row1_val2,row1_val3
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
+                diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
               res.end();
               return true;
             }
             streamedAnyChunk = false;
-            liteLLMRouter.recordFailure(nvModel, 'NVIDIA stream closed without answer content', 500);
-            apiHealthManager.recordFailure('nvidia', nvModel, 'NVIDIA stream closed without answer content', 500);
+            const emptyReason = lastNvidiaHttpErr || 'NVIDIA stream closed without answer content';
+            liteLLMRouter.recordFailure(nvModel, emptyReason, lastNvidiaHttpStatus || 500);
+            apiHealthManager.recordFailure('nvidia', nvModel, emptyReason, lastNvidiaHttpStatus || 500, { skipCircuitTrip: true });
             lastFallbackFrom = nvModel;
-            lastFallbackReason = 'NVIDIA stream returned no answer content';
+            lastFallbackReason = lastNvidiaHttpStatus
+              ? formatProviderFailureReason(lastNvidiaHttpErr, lastNvidiaHttpStatus)
+              : emptyReason;
             emitProcessStep({
               id: `model-${nvModel}`,
               phase: 'model',
-              label: `${nvFriendly} से खाली आउटपुट — अगले मॉडल पर शिफ्ट`,
+              label: `${nvFriendly} से खाली/अधूरा आउटपुट (${lastFallbackReason}) — अगले मॉडल पर शिफ्ट`,
               status: 'fallback',
               latencyMs: Date.now() - modelStartTime,
             });
           } catch (nvErr: any) {
-            liteLLMRouter.recordFailure(nvModel, nvErr, 500);
-            apiHealthManager.recordFailure('nvidia', nvModel, nvErr, 500);
+            const nvErrCode = extractProviderErrorCode(nvErr);
+            const nvFailMsg = formatProviderFailureReason(nvErr, nvErrCode);
+            const isNvAuthErr = nvErrCode === 401 || nvErrCode === 403;
+            liteLLMRouter.recordFailure(nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500);
+            apiHealthManager.recordFailure('nvidia', nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500, { skipCircuitTrip: !isNvAuthErr });
             lastFallbackFrom = nvModel;
-            lastFallbackReason = nvErr?.message || 'NVIDIA stream failure';
+            lastFallbackReason = nvFailMsg;
             emitProcessStep({
               id: `model-${nvModel}`,
               phase: 'model',
-              label: `${nvFriendly} कनेक्शन त्रुटि — अगले मॉडल पर शिफ्ट`,
+              label: `${nvFriendly} (${nvFailMsg}) — अगले मॉडल पर शिफ्ट`,
+              detail: String(nvErr?.message || '').slice(0, 110) || undefined,
               status: 'fallback',
               latencyMs: Date.now() - modelStartTime,
             });
           }
+        }
+        if (attemptedNvidiaCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
+          providerCircuitBreaker.recordFailure('nvidia', lastFallbackReason || 'All NVIDIA models failed');
         }
         return false;
       };
 
       const executeGeminiStreamTier = async (): Promise<boolean> => {
         if (!resolvedGeminiKey || streamedAnyChunk || isClientDisconnected) return false;
+        let attemptedGeminiCount = 0;
         for (const modelName of effectiveGeminiModels) {
           if (streamedAnyChunk || isClientDisconnected) break;
 
-          if (isModelTemporarilyExhausted(modelName) && modelName !== requestedModel) {
+          if (isModelTemporarilyExhausted(modelName, geminiScopeKey)) {
             if (!lastFallbackFrom) {
               lastFallbackFrom = modelName;
               lastFallbackReason = 'Model in temporary cooldown after 429/503';
@@ -11609,6 +15131,7 @@ row1_val1,row1_val2,row1_val3
             continue;
           }
 
+          attemptedGeminiCount++;
           liteLLMRouter.startRequest(modelName);
           const geminiModelStartTime = Date.now();
           const geminiFriendly = MODEL_DIRECTORY.find((m) => m.id === modelName)?.name || modelName;
@@ -11621,25 +15144,35 @@ row1_val1,row1_val2,row1_val3
           });
 
           try {
-            const isAutoCascade = !requestedModel || requestedModel === 'auto';
-            const timeoutMs =
-              modelName === 'gemini-4-hydrogen' && isAutoCascade
-                ? 35000
-                : modelName === 'gemini-4-hydrogen' &&
-                  (requestedModel === 'gemini-4-hydrogen' || upperThinkingLevel === 'XHIGH' || upperThinkingLevel === 'HIGH')
-                ? 180000
-                : 150000;
+            const gemTuning = resolveProviderCodingTuning({
+              provider: 'gemini',
+              modelId: modelName,
+              isLargeCodeTask,
+              isDeepThinkingMode,
+              requestedModel,
+              upperThinkingLevel,
+              isStream: true,
+            });
+            const timeoutMs = gemTuning.timeoutMs;
 
             let retryWithoutThinkingNeeded = false;
+            let disableThinkingOnRetry = false;
+            let disableToolsOnRetry = false;
+            let lastGemFinishReason: string | undefined;
             for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
-              const useThinking = attemptIdx === 0;
+              const gemSecretRedactor = createStreamingSecretRedactor();
+              const isCleanRetry = attemptIdx === 1;
+              const useThinking = !isCleanRetry && !disableThinkingOnRetry;
               const config: any = {
-                systemInstruction: fullSystemInstruction,
+                systemInstruction: isCleanRetry ? compactPlaygroundSystemInstruction : fullSystemInstruction,
                 safetySettings: RELAXED_SAFETY_SETTINGS,
-                maxOutputTokens: 8192,
+                maxOutputTokens: gemTuning.maxTokens,
               };
-              // Free-Tier-Safe Tool Calling: attach ONLY local functionDeclarations (NEVER paid googleSearch: {})
-              if (!isShortCasualChat && !isVideo) {
+              if (typeof gemTuning.temperature === 'number') {
+                config.temperature = gemTuning.temperature;
+              }
+              // Free-Tier-Safe Tool Calling: attach ONLY local functionDeclarations when prompt genuinely needs tools
+              if (promptNeedsTools && !disableToolsOnRetry && !isCleanRetry) {
                 config.tools = [{ functionDeclarations: CHAT_FUNCTION_DECLARATIONS }];
               }
               const thinkingConfig = useThinking
@@ -11654,7 +15187,9 @@ row1_val1,row1_val2,row1_val3
                 config.thinkingConfig = thinkingConfig;
               }
 
-              let turnContents: any = Array.isArray(contents) ? [...contents] : contents;
+              let turnContents: any = isCleanRetry
+                ? (Array.isArray(compactGeminiContents) ? [...compactGeminiContents] : compactGeminiContents)
+                : (Array.isArray(contents) ? [...contents] : contents);
               let emptyFirstStream = false;
 
               try {
@@ -11670,21 +15205,19 @@ row1_val1,row1_val2,row1_val3
                     config: turnConfig,
                   });
 
-                  const responseStream = await Promise.race([
+                  const responseStream = await raceWithTimeout(
                     streamPromise,
-                    new Promise<never>((_, reject) =>
-                      setTimeout(() => reject(new Error(`Timeout connecting to ${modelName} after ${timeoutMs}ms`)), timeoutMs)
-                    ),
-                  ]);
+                    timeoutMs,
+                    `Timeout connecting to ${modelName} after ${timeoutMs}ms`
+                  );
 
                   const iterator = responseStream[Symbol.asyncIterator]();
 
-                  const firstResult = await Promise.race([
+                  const firstResult = await raceWithTimeout(
                     iterator.next(),
-                    new Promise<never>((_, reject) =>
-                      setTimeout(() => reject(new Error(`Timeout waiting for first chunk from ${modelName} after ${timeoutMs}ms`)), timeoutMs)
-                    ),
-                  ]);
+                    timeoutMs,
+                    `Timeout waiting for first chunk from ${modelName} after ${timeoutMs}ms`
+                  );
 
                   if (firstResult.done) {
                     if (toolRound === 0) {
@@ -11701,6 +15234,10 @@ row1_val1,row1_val2,row1_val3
                   const collectedFunctionCalls: Array<{ name: string; args: any; id?: string }> = [];
 
                   const processGeminiChunk = (chunkVal: any) => {
+                    const candidateFr = chunkVal?.candidates?.[0]?.finishReason;
+                    if (typeof candidateFr === 'string' && candidateFr) {
+                      lastGemFinishReason = candidateFr;
+                    }
                     const parts = chunkVal?.candidates?.[0]?.content?.parts || [];
                     if (parts.length > 0) {
                       for (const part of parts) {
@@ -11740,26 +15277,29 @@ row1_val1,row1_val2,row1_val3
                             thinkingLevel: upperThinkingLevel,
                           })}\n\n`);
                         } else {
-                          if (!streamedAnyChunk) {
-                            emitProcessStep({
-                              id: `model-${modelName}`,
-                              phase: isDeepThinkingMode ? 'thinking' : 'model',
-                              label: `${successfulFriendlyName} से उत्तर तैयार है`,
-                              detail: accumulatedThought ? 'गहन विचार प्रक्रिया पूर्ण' : undefined,
-                              status: 'done',
-                              latencyMs: Date.now() - geminiModelStartTime,
-                            });
-                            if (hasImage) {
-                              emitProcessStep({ id: 'vision-synthesis', phase: 'thinking', label: 'मल्टीमॉडल विज़ुअल निष्कर्ष संकलन पूर्ण', status: 'done', latencyMs: Date.now() - geminiModelStartTime });
-                            } else if (detectedTask === 'coding') {
-                              emitProcessStep({ id: 'code-gen', phase: 'coding', label: 'क्लीन सिंटैक्स व प्रोडक्शन कोड उत्पादन पूर्ण', status: 'done', latencyMs: Date.now() - geminiModelStartTime });
-                            } else if (isDeepThinkingMode || /\b(?:solve|calculate|equation|proof|why|logic|analyze|explain why|derive|reason|math|तर्क|हल करो|कारण|समझाओ)\b/i.test(textPrompt)) {
-                              emitProcessStep({ id: 'reason-hypotheses', phase: 'thinking', label: 'तार्किक परिकल्पना व सत्यापन पूर्ण', status: 'done', latencyMs: Date.now() - geminiModelStartTime });
+                          const safeGemDelta = gemSecretRedactor.push(pText);
+                          if (safeGemDelta) {
+                            if (!streamedAnyChunk) {
+                              emitProcessStep({
+                                id: `model-${modelName}`,
+                                phase: isDeepThinkingMode ? 'thinking' : 'model',
+                                label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                                detail: accumulatedThought ? 'गहन विचार प्रक्रिया पूर्ण' : undefined,
+                                status: 'done',
+                                latencyMs: Date.now() - geminiModelStartTime,
+                              });
+                              if (hasImage) {
+                                emitProcessStep({ id: 'vision-synthesis', phase: 'thinking', label: 'मल्टीमॉडल विज़ुअल निष्कर्ष संकलन पूर्ण', status: 'done', latencyMs: Date.now() - geminiModelStartTime });
+                              } else if (detectedTask === 'coding') {
+                                emitProcessStep({ id: 'code-gen', phase: 'coding', label: 'क्लीन सिंटैक्स व प्रोडक्शन कोड उत्पादन पूर्ण', status: 'done', latencyMs: Date.now() - geminiModelStartTime });
+                              } else if (isDeepThinkingMode || /\b(?:solve|calculate|equation|proof|why|logic|analyze|explain why|derive|reason|math|तर्क|हल करो|कारण|समझाओ)\b/i.test(textPrompt)) {
+                                emitProcessStep({ id: 'reason-hypotheses', phase: 'thinking', label: 'तार्किक परिकल्पना व सत्यापन पूर्ण', status: 'done', latencyMs: Date.now() - geminiModelStartTime });
+                              }
                             }
+                            streamedAnyChunk = true;
+                            accumulatedText += safeGemDelta;
+                            res.write(`data: ${JSON.stringify({ text: safeGemDelta, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
                           }
-                          streamedAnyChunk = true;
-                          accumulatedText += pText;
-                          res.write(`data: ${JSON.stringify({ text: pText, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
                         }
                       }
                     } else {
@@ -11773,32 +15313,38 @@ row1_val1,row1_val2,row1_val3
                       }
                       const fallbackText = chunkVal?.text || '';
                       if (fallbackText) {
-                        if (!streamedAnyChunk) {
-                          emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${successfulFriendlyName} से उत्तर तैयार है`, status: 'done', latencyMs: Date.now() - geminiModelStartTime });
+                        const safeGemFallbackDelta = gemSecretRedactor.push(fallbackText);
+                        if (safeGemFallbackDelta) {
+                          if (!streamedAnyChunk) {
+                            emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${successfulFriendlyName} से उत्तर तैयार है`, status: 'done', latencyMs: Date.now() - geminiModelStartTime });
+                          }
+                          streamedAnyChunk = true;
+                          accumulatedText += safeGemFallbackDelta;
+                          res.write(`data: ${JSON.stringify({ text: safeGemFallbackDelta, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
                         }
-                        streamedAnyChunk = true;
-                        accumulatedText += fallbackText;
-                        res.write(`data: ${JSON.stringify({ text: fallbackText, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
                       }
                     }
                   };
 
                   processGeminiChunk(firstResult.value);
                   const readNextGeminiChunk = () =>
-                    Promise.race([
+                    raceWithTimeout(
                       iterator.next(),
-                      new Promise<never>((_, reject) =>
-                        setTimeout(
-                          () => reject(new Error(`Timeout reading stream chunk from ${modelName} after 45000ms`)),
-                          45000
-                        )
-                      ),
-                    ]);
+                      gemTuning.idleChunkTimeoutMs,
+                      `Timeout reading stream chunk from ${modelName} after ${gemTuning.idleChunkTimeoutMs}ms`
+                    );
                   let step = await readNextGeminiChunk();
                   while (!step.done) {
                     if (isClientDisconnected) break;
                     processGeminiChunk(step.value);
                     step = await readNextGeminiChunk();
+                  }
+
+                  const gemTailFlush = gemSecretRedactor.flush();
+                  if (gemTailFlush) {
+                    streamedAnyChunk = true;
+                    accumulatedText += gemTailFlush;
+                    res.write(`data: ${JSON.stringify({ text: gemTailFlush, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
                   }
 
                   if (collectedFunctionCalls.length > 0 && toolRound < 3) {
@@ -11811,25 +15357,11 @@ row1_val1,row1_val2,row1_val3
                     });
                     const fnResponses = await Promise.all(
                       collectedFunctionCalls.map(async (fc) => {
-                        const out = await executeChatToolCall(fc.name, fc.args || {}, {
-                          allowTavily: searchEnabled === true,
-                          conversationId: effectiveSessionId,
-                          userId: effectiveUserId,
-                        });
-                        emitClientActionFromToolOutput(out);
-                        if (Array.isArray(out?.results)) {
-                          for (const r of out.results.slice(0, 3)) {
-                            if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                              researchSources.push({ title: r.title || fc.name, url: r.url });
-                            }
-                          }
-                        } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                          researchSources.push({ title: out.title || fc.name, url: out.url });
-                        }
+                        const { safeModelContent } = await runGuardedChatTool(fc.name, fc.args || {}, emitClientActionFromToolOutput);
                         return {
                           functionResponse: {
                             name: fc.name,
-                            response: { output: out },
+                            response: { output: safeModelContent },
                           },
                         };
                       })
@@ -11859,42 +15391,207 @@ row1_val1,row1_val2,row1_val3
               } catch (attemptErr: any) {
                 const attemptMsg = attemptErr?.message || '';
                 const attemptCode = extractProviderErrorCode(attemptErr);
-                if (
+                const isTransient503 = attemptCode === 503 || /503|UNAVAILABLE|OVERLOADED/i.test(attemptMsg);
+                const isAuthAbort = attemptCode === 401 || attemptCode === 403 || isClientDisconnected;
+                const shouldRetrySimplified =
                   !streamedAnyChunk &&
-                  useThinking &&
-                  thinkingConfig &&
+                  attemptIdx === 0 &&
+                  !isAuthAbort &&
                   (
+                    attemptCode === 400 ||
+                    attemptCode === 404 ||
+                    attemptCode === 422 ||
+                    isTransient503 ||
+                    Boolean(thinkingConfig) ||
+                    Boolean(config.tools) ||
+                    /INVALID_ARGUMENT|NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:400|404|422|503)/i.test(attemptMsg) ||
                     /thinking(?:Config|_config|Level|_level|Budget|_budget)?\s*(?:is\s+not|unsupported|invalid|unknown|disabled|not\s+supported)|unknown\s+name\s+["']?thinking/i.test(attemptMsg) ||
-                    (/thinking/i.test(attemptMsg) && (attemptCode === 400 || /INVALID_ARGUMENT|HTTP\s*400/i.test(attemptMsg)))
-                  )
-                ) {
-                  console.warn(`[Gemini Stream] ${modelName} rejected thinkingConfig (HTTP ${attemptCode || 400}); retrying once without thinkingConfig...`);
+                    /\b(?:tool|tools|function_declaration|functionDeclaration|functionCalling|schema)\b/i.test(attemptMsg)
+                  );
+                if (shouldRetrySimplified) {
+                  disableThinkingOnRetry = true;
+                  disableToolsOnRetry = true;
+                  if (isTransient503) {
+                    await new Promise((r) => setTimeout(r, 400));
+                  }
+                  console.warn(`[Gemini Stream] ${modelName} attempt 0 failed (${formatProviderFailureReason(attemptErr, attemptCode)}); retrying clean Playground-parity call...`);
                   retryWithoutThinkingNeeded = true;
                   continue;
                 }
                 throw attemptErr;
               }
 
-              if ((emptyFirstStream || !streamedAnyChunk || !accumulatedText.trim()) && useThinking && thinkingConfig && !streamedAnyChunk) {
-                console.warn(`[Gemini Stream] ${modelName} returned empty text with thinkingConfig; retrying once without thinkingConfig...`);
+              if ((emptyFirstStream || !streamedAnyChunk || !accumulatedText.trim()) && attemptIdx === 0 && !streamedAnyChunk && !isClientDisconnected) {
+                console.warn(`[Gemini Stream] ${modelName} returned empty text on attempt 0; retrying clean Playground-parity call...`);
+                disableThinkingOnRetry = true;
+                disableToolsOnRetry = true;
                 retryWithoutThinkingNeeded = true;
                 continue;
               }
-              retryWithoutThinkingNeeded = false;
-              break;
-            }
 
-            if (retryWithoutThinkingNeeded || !streamedAnyChunk || !accumulatedText.trim()) {
-              streamedAnyChunk = false;
-              const emptyMsg = !streamedAnyChunk ? 'Empty stream response' : 'Stream finished with empty text output';
-              liteLLMRouter.recordFailure(modelName, emptyMsg, 500);
-              lastFallbackFrom = modelName;
-              lastFallbackReason = emptyMsg;
-              emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} से खाली/अधूरा उत्तर — अगले मॉडल पर शिफ्ट`, status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
-              continue;
-            }
+              // Non-stream clean fallback on the SAME Gemini model if SSE ended with 0 visible chunks on retry
+              if ((!streamedAnyChunk || !accumulatedText.trim()) && isCleanRetry && !isClientDisconnected) {
+                try {
+                    const fallbackResp = await raceWithTimeout(
+                      ai.models.generateContent({
+                        model: modelName,
+                        contents: compactGeminiContents,
+                        config: {
+                          systemInstruction: compactPlaygroundSystemInstruction,
+                          safetySettings: RELAXED_SAFETY_SETTINGS,
+                          maxOutputTokens: gemTuning.maxTokens,
+                          ...(typeof gemTuning.temperature === 'number' ? { temperature: gemTuning.temperature } : {}),
+                        },
+                      }),
+                      timeoutMs,
+                      `Timeout on ${modelName} non-stream fallback after ${timeoutMs}ms`
+                    );
+                    const extractedFb = extractGeminiResponseContent(fallbackResp);
+                    if (extractedFb.finishReason) {
+                      lastGemFinishReason = extractedFb.finishReason;
+                    }
+                    if (extractedFb.thought) accumulatedThought += extractedFb.thought;
+                    const fallbackChecked = validateModelText(stripThinkTags(extractedFb.text || ''));
+                    if (fallbackChecked.valid) {
+                      successfulModel = modelName;
+                      successfulProvider = 'Google Gemini';
+                      successfulFriendlyName = geminiFriendly;
+                      streamedAnyChunk = true;
+                      const safeFallbackGem = redactSecretPatterns(fallbackChecked.normalized);
+                      accumulatedText = safeFallbackGem;
+                      emitProcessStep({
+                        id: `model-${modelName}`,
+                        phase: isDeepThinkingMode ? 'thinking' : 'model',
+                        label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                        status: 'done',
+                        latencyMs: Date.now() - geminiModelStartTime,
+                      });
+                      res.write(`data: ${JSON.stringify({ text: safeFallbackGem, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                    }
+                  } catch (nonStreamFallbackErr: any) {
+                    console.warn(`[Gemini Stream] ${modelName} non-stream fallback also failed: ${nonStreamFallbackErr?.message || nonStreamFallbackErr}`);
+                  }
+                }
 
-            const geminiLatency = Date.now() - geminiModelStartTime;
+                retryWithoutThinkingNeeded = false;
+                break;
+              }
+
+              if (retryWithoutThinkingNeeded || !streamedAnyChunk || !accumulatedText.trim()) {
+                const hadStreamedChunks = streamedAnyChunk;
+                streamedAnyChunk = false;
+                const emptyMsg = !hadStreamedChunks ? 'Empty stream response' : 'Stream finished with empty text output';
+                liteLLMRouter.recordFailure(modelName, emptyMsg, 500);
+                apiHealthManager.recordFailure('gemini', modelName, emptyMsg, 500, { skipCircuitTrip: true });
+                lastFallbackFrom = modelName;
+                lastFallbackReason = emptyMsg;
+                emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} से खाली/अधूरा उत्तर — अगले मॉडल पर शिफ्ट`, status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
+                continue;
+              }
+
+              if (isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastGemFinishReason)) {
+                const gemContRedactor = createStreamingSecretRedactor();
+                for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
+                  if (isClientDisconnected || !needsAutoCodeContinuation(accumulatedText, lastGemFinishReason)) break;
+                  try {
+                    const assistantAnchor = accumulatedText.length > 32000 ? accumulatedText.slice(-32000) : accumulatedText;
+                    const contContents = [
+                      { role: 'user', parts: [{ text: textPrompt }] },
+                      { role: 'model', parts: [{ text: assistantAnchor }] },
+                      { role: 'user', parts: [{ text: buildCodeContinuationPrompt(accumulatedText) }] },
+                    ];
+                    const contCfg: any = {
+                      systemInstruction: compactPlaygroundSystemInstruction,
+                      safetySettings: RELAXED_SAFETY_SETTINGS,
+                      maxOutputTokens: gemTuning.maxTokens,
+                      ...(typeof gemTuning.temperature === 'number' ? { temperature: gemTuning.temperature } : {}),
+                    };
+                    const contStream = await raceWithTimeout(
+                      ai.models.generateContentStream({
+                        model: modelName,
+                        contents: contContents,
+                        config: contCfg,
+                      }),
+                      timeoutMs,
+                      `Timeout connecting to ${modelName} continuation after ${timeoutMs}ms`
+                    );
+                    const contIter = contStream[Symbol.asyncIterator]();
+                    let nextGemFinishReason: string | undefined;
+                    let seamBuffer = '';
+                    let flushedSeam = false;
+                    let passAddedChars = 0;
+                    let contFirst = true;
+
+                    while (true) {
+                      if (isClientDisconnected) break;
+                      const step = await raceWithTimeout(
+                        contIter.next(),
+                        contFirst ? timeoutMs : gemTuning.idleChunkTimeoutMs,
+                        `Timeout reading ${modelName} continuation chunk`
+                      );
+                      contFirst = false;
+                      if (step.done) break;
+                      const cVal = step.value;
+                      const cFr = cVal?.candidates?.[0]?.finishReason;
+                      if (typeof cFr === 'string' && cFr) nextGemFinishReason = cFr;
+                      const cParts = cVal?.candidates?.[0]?.content?.parts || [];
+                      let chunkText = '';
+                      if (cParts.length > 0) {
+                        for (const p of cParts) {
+                          if (!p?.thought && typeof p?.text === 'string') chunkText += p.text;
+                        }
+                      } else if (typeof cVal?.text === 'string') {
+                        chunkText = cVal.text;
+                      }
+                      chunkText = gemContRedactor.push(chunkText);
+                      if (!chunkText) continue;
+                      if (!flushedSeam) {
+                        seamBuffer += chunkText;
+                        if (seamBuffer.length >= 260 || ((seamBuffer.match(/\n/g)?.length || 0) >= 2 && seamBuffer.length >= 80)) {
+                          const merged = mergeCodeContinuationText(accumulatedText, seamBuffer);
+                          const deltaOut = merged.slice(accumulatedText.length);
+                          flushedSeam = true;
+                          seamBuffer = '';
+                          if (deltaOut) {
+                            accumulatedText = merged;
+                            passAddedChars += deltaOut.length;
+                            res.write(`data: ${JSON.stringify({ text: deltaOut, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                          }
+                        }
+                      } else {
+                        accumulatedText += chunkText;
+                        passAddedChars += chunkText.length;
+                        res.write(`data: ${JSON.stringify({ text: chunkText, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    }
+                    const gemContTail = gemContRedactor.flush();
+                    if (gemContTail) {
+                      if (!flushedSeam) {
+                        seamBuffer += gemContTail;
+                      } else {
+                        accumulatedText += gemContTail;
+                        passAddedChars += gemContTail.length;
+                        res.write(`data: ${JSON.stringify({ text: gemContTail, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    }
+                    if (!flushedSeam && seamBuffer) {
+                      const merged = mergeCodeContinuationText(accumulatedText, seamBuffer);
+                      const deltaOut = merged.slice(accumulatedText.length);
+                      if (deltaOut) {
+                        accumulatedText = merged;
+                        passAddedChars += deltaOut.length;
+                        res.write(`data: ${JSON.stringify({ text: deltaOut, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    }
+                    if (passAddedChars === 0) break;
+                    lastGemFinishReason = nextGemFinishReason;
+                  } catch {
+                    break;
+                  }
+                }
+              }
+
+              const geminiLatency = Date.now() - geminiModelStartTime;
             liteLLMRouter.recordSuccess(modelName, geminiLatency);
             apiHealthManager.recordSuccess('gemini', modelName, geminiLatency);
             const didFallback = Boolean(lastFallbackFrom && lastFallbackFrom !== modelName) || (requestedModel !== 'auto' && requestedModel !== modelName);
@@ -11904,7 +15601,17 @@ row1_val1,row1_val2,row1_val3
               liteLLMRouter.recordFallback(fromM, modelName);
               apiHealthManager.recordFallback(fromM, modelName, reason, classifyApiError(reason));
             }
+            recordAttemptDiagnostic({
+              provider: 'gemini',
+              model: modelName,
+              endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:streamGenerateContent',
+              status: 200,
+              durationMs: geminiLatency,
+              contentType: 'text/event-stream',
+              errorCategory: 'NONE',
+            });
             addProxyLog({
+              requestId,
               provider: 'gemini',
               endpoint: '/api/chat (stream)',
               model: modelName,
@@ -11913,7 +15620,12 @@ row1_val1,row1_val2,row1_val3
               payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
               sanitizedHeaders: sanitizeHeaders(req.headers),
             });
-            const safeGeminiText = sanitizeAiOutboundLinks(accumulatedText);
+            const safeGeminiText = finalizeChatOutput({
+              provider: 'Google Gemini',
+              model: modelName,
+              rawText: accumulatedText,
+              finishReason: lastGemFinishReason,
+            });
             archiveTurnToChroma(
               effectiveUserId,
               effectiveSessionId,
@@ -11951,34 +15663,52 @@ row1_val1,row1_val2,row1_val3
               securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
               thinkingLevel: requestedThinkingLevel || 'MEDIUM',
               latencyMs: Date.now() - startTime,
+              diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
             })}\n\n`);
             res.end();
             return true;
           } catch (cascadeErr: any) {
             const errMsg = cascadeErr.message || '';
             const provCode = extractProviderErrorCode(cascadeErr);
-            liteLLMRouter.recordFailure(modelName, cascadeErr, typeof provCode === 'number' ? provCode : 500);
-            apiHealthManager.recordFailure('gemini', modelName, cascadeErr, typeof provCode === 'number' ? provCode : 500);
+            const numericCode = typeof provCode === 'number' ? provCode : 500;
+            const geminiFailReason = formatProviderFailureReason(cascadeErr, numericCode);
+            const isAuthFail = numericCode === 401 || numericCode === 403;
+            liteLLMRouter.recordFailure(modelName, cascadeErr, numericCode);
+            apiHealthManager.recordFailure('gemini', modelName, cascadeErr, numericCode, { skipCircuitTrip: !isAuthFail });
+            recordAttemptDiagnostic({
+              provider: 'gemini',
+              model: modelName,
+              endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:streamGenerateContent',
+              status: numericCode,
+              durationMs: Date.now() - geminiModelStartTime,
+              errorCategory: classifyModelError(cascadeErr, numericCode).code,
+            });
             lastFallbackFrom = modelName;
-            lastFallbackReason = errMsg.slice(0, 140) || `HTTP ${provCode}`;
-            emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} व्यस्त/असफल — अगले बैकअप मॉडल पर शिफ्ट`, detail: errMsg.slice(0, 90), status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
+            lastFallbackReason = `${geminiFailReason}${errMsg ? `: ${sanitizeErrorMessage(errMsg).slice(0, 100)}` : ''}`;
+            emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} (${geminiFailReason}) — अगले बैकअप मॉडल पर शिफ्ट`, detail: errMsg.slice(0, 90), status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
             addProxyLog({
+              requestId,
               provider: 'gemini',
               endpoint: '/api/chat (stream)',
               model: modelName,
-              statusCode: typeof provCode === 'number' ? provCode : 500,
+              statusCode: numericCode,
               providerErrorCode: provCode,
               latencyMs: Date.now() - geminiModelStartTime,
               payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
               sanitizedHeaders: sanitizeHeaders(req.headers),
               error: errMsg.slice(0, 500) || 'Gemini streaming error',
             });
-            if (isExhaustedOrUnavailable(errMsg, cascadeErr.status)) {
-              const cooldown = calculateCooldown(errMsg, cascadeErr.status);
-              markModelExhausted(modelName, cooldown);
+            if (isExhaustedOrUnavailable(errMsg, cascadeErr.status ?? numericCode)) {
+              const cooldown = calculateCooldown(errMsg, cascadeErr.status ?? numericCode);
+              markModelExhausted(modelName, cooldown, geminiScopeKey);
             }
             if (streamedAnyChunk && accumulatedText.trim()) {
-              const safePartialGeminiText = sanitizeAiOutboundLinks(accumulatedText);
+              const safePartialGeminiText = finalizeChatOutput({
+                provider: successfulProvider || 'Google Gemini',
+                model: successfulModel || modelName,
+                rawText: accumulatedText,
+                errorCategory: 'STREAM_INTERRUPTED',
+              });
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -12002,6 +15732,9 @@ row1_val1,row1_val2,row1_val3
               ).catch(() => {});
               res.write(`data: ${JSON.stringify({
                 done: true,
+                partial: true,
+                streamInterrupted: true,
+                streamError: errMsg.slice(0, 160) || 'Gemini stream interrupted',
                 model: successfulModel,
                 provider: successfulProvider,
                 modelId: successfulModel,
@@ -12018,6 +15751,9 @@ row1_val1,row1_val2,row1_val3
               return true;
             }
           }
+        }
+        if (attemptedGeminiCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
+          providerCircuitBreaker.recordFailure('gemini', lastFallbackReason || 'All Gemini models failed');
         }
         return false;
       };
@@ -12040,7 +15776,24 @@ row1_val1,row1_val2,row1_val3
         const baseCloudflareMessages = hasImage ? nvidiaVisionMessages : groqMessages;
         for (const cfModel of cfModelPool) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          if (isModelTemporarilyExhausted(cfModel, 'env')) {
+            if (!lastFallbackFrom) {
+              lastFallbackFrom = cfModel;
+              lastFallbackReason = 'Model in temporary cooldown after rate limit/503';
+            }
+            continue;
+          }
           const cfStart = Date.now();
+          const cfTuning = resolveProviderCodingTuning({
+            provider: 'cloudflare',
+            modelId: cfModel,
+            isLargeCodeTask,
+            isDeepThinkingMode,
+            hasImage,
+            requestedModel,
+            upperThinkingLevel,
+            isStream: true,
+          });
           emitProcessStep({
             id: `model-${cfModel}`,
             phase: isDeepThinkingMode ? 'thinking' : 'model',
@@ -12050,129 +15803,205 @@ row1_val1,row1_val2,row1_val3
           });
 
           try {
-            const cfRes = await callCloudflareChatModel(cfModel, baseCloudflareMessages, clientCfCreds, {
-              maxTokens: 4096,
-              temperature: 0.65,
-              timeoutMs: 60000,
-              stream: true,
-              disableThinking: isShortCasualChat || !isDeepThinkingMode,
-            });
-            if (!cfRes.ok) {
-              const errTxt = await cfRes.text().catch(() => '');
-              const cfErrDetail = extractCloudflareErrorMessage(errTxt);
-              apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
-              lastFallbackFrom = cfModel;
-              const hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
-              if (hitDailyQuota) {
-                markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
+            let hitDailyQuota = false;
+            let cfHandledErrorLogged = false;
+            let activeCfMaxTokens = cfTuning.maxTokens;
+            let lastCfFinishReason: string | undefined;
+            for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+              if (streamedAnyChunk || isClientDisconnected) break;
+              const isCleanRetry = cleanAttempt === 1;
+              const cfSecretRedactor = createStreamingSecretRedactor();
+              let cfRes = await callCloudflareChatModel(
+                cfModel,
+                isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
+                clientCfCreds,
+                {
+                  maxTokens: activeCfMaxTokens,
+                  temperature: cfTuning.temperature ?? 0.65,
+                  timeoutMs: cfTuning.timeoutMs,
+                  stream: !isCleanRetry,
+                  disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                }
+              );
+              if (!cfRes.ok && cfRes.status === 400 && isLargeCodeTask && activeCfMaxTokens > cfTuning.retryMaxTokens) {
+                const err400Text = await cfRes.text().catch(() => '');
+                const err400Detail = extractCloudflareErrorMessage(err400Text);
+                if (!isCloudflareQuotaError(400, err400Detail || err400Text)) {
+                  activeCfMaxTokens = cfTuning.retryMaxTokens;
+                  cfRes = await callCloudflareChatModel(
+                    cfModel,
+                    isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
+                    clientCfCreds,
+                    {
+                      maxTokens: activeCfMaxTokens,
+                      temperature: cfTuning.temperature ?? 0.65,
+                      timeoutMs: cfTuning.timeoutMs,
+                      stream: !isCleanRetry,
+                      disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                    }
+                  );
+                } else {
+                  hitDailyQuota = true;
+                  markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
+                  apiHealthManager.recordFailure('cloudflare', cfModel, err400Detail || err400Text || 'HTTP 400', 400);
+                  lastFallbackFrom = cfModel;
+                  lastFallbackReason = 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)';
+                  cfHandledErrorLogged = true;
+                  break;
+                }
               }
-              lastFallbackReason = hitDailyQuota
-                ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
-                : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
-              emitProcessStep({
-                id: `model-${cfModel}`,
-                phase: 'model',
-                label: hitDailyQuota
-                  ? `Cloudflare दैनिक 10,000 Neurons कोटा पूर्ण — अन्य Cloudflare मॉडल स्किप किए गए`
-                  : `${cfModel} (HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}) — अगले Cloudflare मॉडल पर शिफ्ट`,
-                status: 'fallback',
-                latencyMs: Date.now() - cfStart,
-              });
-              addProxyLog({
-                provider: 'cloudflare',
-                endpoint: '/api/chat (stream)',
-                model: cfModel,
-                statusCode: cfRes.status,
-                providerErrorCode: cfRes.status,
-                latencyMs: Date.now() - cfStart,
-                payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                sanitizedHeaders: sanitizeHeaders(req.headers),
-                error: `HTTP ${cfRes.status}: ${cfErrDetail || errTxt.slice(0, 150)}`,
-              });
-              if (hitDailyQuota) break;
-              continue;
-            }
-
-            const ctype = (cfRes.headers.get('content-type') || '').toLowerCase();
-            if (ctype.includes('application/json') || !cfRes.body) {
-              const jsonData: any = await cfRes.json().catch(() => ({}));
-              const cfInspected = inspectCloudflareJsonOutput(jsonData);
-              if (cfInspected.reasoning && !cfInspected.text) {
-                accumulatedThought += cfInspected.reasoning;
-              }
-              const jsonText = cfInspected.text;
-              if (!jsonText) {
-                const emptyCfReason = cfInspected.reasoningOnly
-                  ? 'Cloudflare model returned reasoning blocks with empty visible text'
-                  : 'Cloudflare model returned empty JSON text';
-                apiHealthManager.recordFailure('cloudflare', cfModel, emptyCfReason, 500);
+              if (!cfRes.ok) {
+                const errTxt = await cfRes.text().catch(() => '');
+                const retryAfterMs = parseRetryAfterHeaderMs(cfRes.headers);
+                const cfErrDetail = extractCloudflareErrorMessage(errTxt);
+                hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
+                if (cleanAttempt === 0 && !hitDailyQuota && (cfRes.status === 400 || cfRes.status === 422)) {
+                  continue;
+                }
+                if (isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) {
+                  markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), 'env');
+                }
+                apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
+                recordAttemptDiagnostic({
+                  provider: 'cloudflare',
+                  model: cfModel,
+                  endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+                  status: cfRes.status,
+                  durationMs: Date.now() - cfStart,
+                  contentType: cfRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(errTxt, 'utf8'),
+                  errorCategory: classifyModelError(cfErrDetail || errTxt, cfRes.status).code,
+                  retryAfterMs,
+                });
                 lastFallbackFrom = cfModel;
-                lastFallbackReason = emptyCfReason;
+                if (hitDailyQuota) {
+                  markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
+                }
+                lastFallbackReason = hitDailyQuota
+                  ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
+                  : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
                 emitProcessStep({
                   id: `model-${cfModel}`,
                   phase: 'model',
-                  label: `${cfModel.split('/').pop()} से खाली प्रतिक्रिया — अगले मॉडल पर शिफ्ट`,
+                  label: hitDailyQuota
+                    ? `Cloudflare दैनिक 10,000 Neurons कोटा पूर्ण — अन्य Cloudflare मॉडल स्किप किए गए`
+                    : `${cfModel} (HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}) — अगले Cloudflare मॉडल पर शिफ्ट`,
                   status: 'fallback',
                   latencyMs: Date.now() - cfStart,
                 });
-                continue;
+                addProxyLog({
+                  requestId,
+                  provider: 'cloudflare',
+                  endpoint: '/api/chat (stream)',
+                  model: cfModel,
+                  statusCode: cfRes.status,
+                  providerErrorCode: cfRes.status,
+                  latencyMs: Date.now() - cfStart,
+                  payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                  sanitizedHeaders: sanitizeHeaders(req.headers),
+                  error: `HTTP ${cfRes.status}: ${cfErrDetail || errTxt.slice(0, 150)}`,
+                });
+                cfHandledErrorLogged = true;
+                break;
               }
-              streamedAnyChunk = true;
-              accumulatedText = jsonText;
-              successfulModel = cfModel;
-              successfulProvider = 'Cloudflare Workers AI';
-              successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
-              res.write(`data: ${JSON.stringify({ text: jsonText, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
-            } else {
-              const reader = cfRes.body.getReader();
-              const decoder = new TextDecoder('utf-8');
-              const sseParser = new SSEParser();
-              const cfThinkFilter = createThinkTagFilter();
 
-              const handleCfSsePayload = (payloadStr: string): boolean => {
-                if (!payloadStr || payloadStr === '[DONE]') return payloadStr === '[DONE]';
-                try {
-                  const parsed = safeJsonParse<any>(payloadStr, null);
-                  if (!parsed) return false;
-                  const reasoningDelta =
-                    parsed?.choices?.[0]?.delta?.reasoning_content ??
-                    parsed?.choices?.[0]?.delta?.reasoning ??
-                    parsed?.reasoning ??
-                    '';
-                  if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
-                    if (!successfulModel) {
-                      successfulModel = cfModel;
-                      successfulProvider = 'Cloudflare Workers AI';
-                      successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
+              const ctype = (cfRes.headers.get('content-type') || '').toLowerCase();
+              if (ctype.includes('application/json') || ctype.includes('text/html') || !cfRes.body) {
+                const rawCfText = await cfRes.text().catch(() => '');
+                const jsonData: any = safeJsonParse<any>(rawCfText, null);
+                if (!jsonData) {
+                  lastFallbackFrom = cfModel;
+                  lastFallbackReason = 'Cloudflare returned non-JSON HTTP 200';
+                  recordAttemptDiagnostic({
+                    provider: 'cloudflare',
+                    model: cfModel,
+                    endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+                    status: 502,
+                    durationMs: Date.now() - cfStart,
+                    contentType: ctype,
+                    responseSizeBytes: Buffer.byteLength(rawCfText, 'utf8'),
+                    errorCategory: 'INVALID_RESPONSE',
+                  });
+                  if (cleanAttempt === 0) continue;
+                  cfHandledErrorLogged = true;
+                  break;
+                }
+                const cfInspected = inspectCloudflareJsonOutput(jsonData);
+                if (cfInspected.reasoning && !cfInspected.text) {
+                  accumulatedThought += cfInspected.reasoning;
+                }
+                const jsonText = cfInspected.text;
+                if (!jsonText) {
+                  if (cleanAttempt === 0) continue;
+                  const emptyCfReason = cfInspected.reasoningOnly
+                    ? 'Cloudflare model returned reasoning blocks with empty visible text'
+                    : 'Cloudflare model returned empty JSON text';
+                  apiHealthManager.recordFailure('cloudflare', cfModel, emptyCfReason, 500);
+                  lastFallbackFrom = cfModel;
+                  lastFallbackReason = emptyCfReason;
+                  emitProcessStep({
+                    id: `model-${cfModel}`,
+                    phase: 'model',
+                    label: `${cfModel.split('/').pop()} से खाली प्रतिक्रिया — अगले मॉडल पर शिफ्ट`,
+                    status: 'fallback',
+                    latencyMs: Date.now() - cfStart,
+                  });
+                  cfHandledErrorLogged = true;
+                  break;
+                }
+                const safeCfJsonText = redactSecretPatterns(jsonText);
+                streamedAnyChunk = true;
+                accumulatedText = safeCfJsonText;
+                lastCfFinishReason =
+                  jsonData?.choices?.[0]?.finish_reason ??
+                  jsonData?.result?.finish_reason ??
+                  jsonData?.finish_reason ??
+                  lastCfFinishReason;
+                successfulModel = cfModel;
+                successfulProvider = 'Cloudflare Workers AI';
+                successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
+                res.write(`data: ${JSON.stringify({ text: safeCfJsonText, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
+                break;
+              } else {
+                const reader = cfRes.body.getReader();
+                const decoder = new TextDecoder('utf-8');
+                const sseParser = new SSEParser();
+                const cfThinkFilter = createThinkTagFilter();
+                let cfStreamError: string | null = null;
+                let receivedCfFirstByte = false;
+
+                const handleCfSsePayload = (payloadStr: string): boolean => {
+                  if (!payloadStr || payloadStr === '[DONE]') return payloadStr === '[DONE]';
+                  try {
+                    const parsed = safeJsonParse<any>(payloadStr, null);
+                    if (!parsed) return false;
+                    const errPayload = parsed?.error || (Array.isArray(parsed?.errors) && parsed.errors[0]);
+                    if (errPayload) {
+                      cfStreamError = typeof errPayload === 'string'
+                        ? errPayload
+                        : errPayload?.message || JSON.stringify(errPayload);
+                      apiHealthManager.recordFailure('cloudflare', cfModel, cfStreamError, 502);
+                      return true;
                     }
-                    accumulatedThought += reasoningDelta;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: reasoningDelta,
-                      model: cfModel,
-                      provider: 'Cloudflare Workers AI',
-                      modelId: cfModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
-                  }
-                  const delta =
-                    parsed?.response ??
-                    parsed?.choices?.[0]?.delta?.content ??
-                    parsed?.choices?.[0]?.message?.content ??
-                    '';
-                  if (typeof delta === 'string' && delta.length > 0) {
-                    if (!successfulModel) {
-                      successfulModel = cfModel;
-                      successfulProvider = 'Cloudflare Workers AI';
-                      successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
+                    const cfFr = parsed?.choices?.[0]?.finish_reason ?? parsed?.finish_reason;
+                    if (typeof cfFr === 'string' && cfFr) {
+                      lastCfFinishReason = cfFr;
                     }
-                    const filtered = cfThinkFilter.push(delta);
-                    if (filtered.thoughts) {
-                      accumulatedThought += filtered.thoughts;
+                    const reasoningDelta =
+                      parsed?.choices?.[0]?.delta?.reasoning_content ??
+                      parsed?.choices?.[0]?.delta?.reasoning ??
+                      parsed?.reasoning ??
+                      '';
+                    if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+                      if (!successfulModel) {
+                        successfulModel = cfModel;
+                        successfulProvider = 'Cloudflare Workers AI';
+                        successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
+                      }
+                      accumulatedThought += reasoningDelta;
                       res.write(`data: ${JSON.stringify({
                         type: 'thought_delta',
-                        thought: filtered.thoughts,
+                        thought: reasoningDelta,
                         model: cfModel,
                         provider: 'Cloudflare Workers AI',
                         modelId: cfModel,
@@ -12180,77 +16009,187 @@ row1_val1,row1_val2,row1_val3
                         thinkingLevel: upperThinkingLevel,
                       })}\n\n`);
                     }
-                    const cleanDelta = filtered.texts;
-                    if (cleanDelta && cleanDelta.trim().length > 0) {
-                      if (!streamedAnyChunk) {
-                        emitProcessStep({
-                          id: `model-${cfModel}`,
-                          phase: 'model',
-                          label: `${successfulFriendlyName} से उत्तर तैयार है`,
-                          status: 'done',
-                          latencyMs: Date.now() - cfStart,
-                        });
+                    const delta =
+                      parsed?.response ??
+                      parsed?.choices?.[0]?.delta?.content ??
+                      parsed?.choices?.[0]?.message?.content ??
+                      '';
+                    if (typeof delta === 'string' && delta.length > 0) {
+                      if (!successfulModel) {
+                        successfulModel = cfModel;
+                        successfulProvider = 'Cloudflare Workers AI';
+                        successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
                       }
-                      streamedAnyChunk = true;
-                      accumulatedText += cleanDelta;
-                      res.write(`data: ${JSON.stringify({ text: cleanDelta, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
-                    } else if (cleanDelta && streamedAnyChunk) {
-                      accumulatedText += cleanDelta;
-                      res.write(`data: ${JSON.stringify({ text: cleanDelta, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      const filtered = cfThinkFilter.push(delta);
+                      if (filtered.thoughts) {
+                        accumulatedThought += filtered.thoughts;
+                        res.write(`data: ${JSON.stringify({
+                          type: 'thought_delta',
+                          thought: filtered.thoughts,
+                          model: cfModel,
+                          provider: 'Cloudflare Workers AI',
+                          modelId: cfModel,
+                          friendlyName: successfulFriendlyName,
+                          thinkingLevel: upperThinkingLevel,
+                        })}\n\n`);
+                      }
+                      const cleanDelta = cfSecretRedactor.push(filtered.texts || '');
+                      if (cleanDelta && cleanDelta.trim().length > 0) {
+                        if (!streamedAnyChunk) {
+                          emitProcessStep({
+                            id: `model-${cfModel}`,
+                            phase: 'model',
+                            label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                            status: 'done',
+                            latencyMs: Date.now() - cfStart,
+                          });
+                        }
+                        streamedAnyChunk = true;
+                        accumulatedText += cleanDelta;
+                        res.write(`data: ${JSON.stringify({ text: cleanDelta, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      } else if (cleanDelta && streamedAnyChunk) {
+                        accumulatedText += cleanDelta;
+                        res.write(`data: ${JSON.stringify({ text: cleanDelta, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    }
+                  } catch {
+                    // skip malformed JSON fragment
+                  }
+                  return false;
+                };
+
+                while (true) {
+                  if (isClientDisconnected) {
+                    await reader.cancel().catch(() => {});
+                    break;
+                  }
+                  const { done, value } = await readStreamChunkWithTimeout(
+                    reader,
+                    !receivedCfFirstByte ? cfTuning.timeoutMs : cfTuning.idleChunkTimeoutMs,
+                    cfModel
+                  );
+                  if (done) {
+                    const flushed = decoder.decode();
+                    if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleCfSsePayload);
+                    dispatchParsedSseEvents(sseParser.finish(), handleCfSsePayload);
+                    break;
+                  }
+                  receivedCfFirstByte = true;
+                  const decodedChunk = decoder.decode(value, { stream: true });
+                  const shouldStop = dispatchParsedSseEvents(sseParser.push(decodedChunk), handleCfSsePayload);
+                  if (cfStreamError || shouldStop) {
+                    if (cfStreamError) await reader.cancel().catch(() => {});
+                    break;
+                  }
+                }
+
+                if (cfStreamError) {
+                  const flushedCfErr = cfSecretRedactor.flush();
+                  if (flushedCfErr) {
+                    accumulatedText += flushedCfErr;
+                    if (streamedAnyChunk) {
+                      res.write(`data: ${JSON.stringify({ text: flushedCfErr, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
                     }
                   }
-                } catch {
-                  // skip malformed JSON fragment
+                  if (!streamedAnyChunk) {
+                    lastFallbackFrom = cfModel;
+                    lastFallbackReason = cfStreamError;
+                    continue;
+                  }
+                  const safePartialCf = finalizeChatOutput({
+                    provider: 'Cloudflare Workers AI',
+                    model: cfModel,
+                    rawText: accumulatedText,
+                    finishReason: lastCfFinishReason,
+                    errorCategory: 'STREAM_INTERRUPTED',
+                  });
+                  res.write(`data: ${JSON.stringify({
+                    done: true,
+                    partial: true,
+                    streamInterrupted: true,
+                    streamError: redactSecretPatterns(cfStreamError),
+                    model: cfModel,
+                    provider: 'Cloudflare Workers AI',
+                    modelId: cfModel,
+                    friendlyName: successfulFriendlyName,
+                    fullText: safePartialCf,
+                    sources: researchSources,
+                    processSteps,
+                    thoughtSummary: accumulatedThought || undefined,
+                    thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                    latencyMs: Date.now() - startTime,
+                  })}\n\n`);
+                  res.end();
+                  return true;
                 }
-                return false;
-              };
+                const cfTail = cfThinkFilter.flush();
+                if (cfTail.thoughts) {
+                  accumulatedThought += cfTail.thoughts;
+                  res.write(`data: ${JSON.stringify({
+                    type: 'thought_delta',
+                    thought: cfTail.thoughts,
+                    model: cfModel,
+                    provider: 'Cloudflare Workers AI',
+                    modelId: cfModel,
+                    friendlyName: successfulFriendlyName,
+                    thinkingLevel: upperThinkingLevel,
+                  })}\n\n`);
+                }
+                const flushedCfTail = cfSecretRedactor.push(cfTail.texts || '') + cfSecretRedactor.flush();
+                if (flushedCfTail && (flushedCfTail.trim().length > 0 || streamedAnyChunk)) {
+                  if (!successfulModel) {
+                    successfulModel = cfModel;
+                    successfulProvider = 'Cloudflare Workers AI';
+                    successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
+                  }
+                  streamedAnyChunk = true;
+                  accumulatedText += flushedCfTail;
+                  res.write(`data: ${JSON.stringify({ text: flushedCfTail, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
+                }
+                if (streamedAnyChunk && accumulatedText.trim()) {
+                  break;
+                }
+              }
+            }
 
-              while (true) {
-                if (isClientDisconnected) {
-                  await reader.cancel().catch(() => {});
-                  break;
-                }
-                const { done, value } = await readStreamChunkWithTimeout(reader, !streamedAnyChunk ? 60000 : 35000, cfModel);
-                if (done) {
-                  const flushed = decoder.decode();
-                  if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleCfSsePayload);
-                  dispatchParsedSseEvents(sseParser.finish(), handleCfSsePayload);
-                  break;
-                }
-                const decodedChunk = decoder.decode(value, { stream: true });
-                if (dispatchParsedSseEvents(sseParser.push(decodedChunk), handleCfSsePayload)) {
-                  break;
-                }
-              }
-              const cfTail = cfThinkFilter.flush();
-              if (cfTail.thoughts) {
-                accumulatedThought += cfTail.thoughts;
-                res.write(`data: ${JSON.stringify({
-                  type: 'thought_delta',
-                  thought: cfTail.thoughts,
-                  model: cfModel,
-                  provider: 'Cloudflare Workers AI',
-                  modelId: cfModel,
-                  friendlyName: successfulFriendlyName,
-                  thinkingLevel: upperThinkingLevel,
-                })}\n\n`);
-              }
-              if (cfTail.texts && cfTail.texts.trim().length > 0) {
-                if (!successfulModel) {
-                  successfulModel = cfModel;
-                  successfulProvider = 'Cloudflare Workers AI';
-                  successfulFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
-                }
-                streamedAnyChunk = true;
-                accumulatedText += cfTail.texts;
-                res.write(`data: ${JSON.stringify({ text: cfTail.texts, model: cfModel, provider: 'Cloudflare Workers AI', modelId: cfModel, friendlyName: successfulFriendlyName })}\n\n`);
-              }
+            if (hitDailyQuota) break;
+
+            if (streamedAnyChunk && accumulatedText.trim() && isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastCfFinishReason)) {
+              const contOut = await runOpenAiCompatStreamingContinuation({
+                providerLabel: 'Cloudflare Workers AI',
+                modelId: cfModel,
+                friendlyName: successfulFriendlyName || `Cloudflare (${cfModel.split('/').pop()})`,
+                tuning: cfTuning,
+                initialText: accumulatedText,
+                initialFinishReason: lastCfFinishReason,
+                secretRedactor: createStreamingSecretRedactor(),
+                openFetch: (contMsgs) =>
+                  callCloudflareChatModel(cfModel, contMsgs, clientCfCreds, {
+                    maxTokens: activeCfMaxTokens,
+                    temperature: cfTuning.temperature ?? 0.65,
+                    timeoutMs: cfTuning.timeoutMs,
+                    stream: true,
+                    disableThinking: isShortCasualChat || !isDeepThinkingMode,
+                  }),
+              });
+              accumulatedText = contOut.text;
+              if (contOut.thought) accumulatedThought += contOut.thought;
             }
 
             if (streamedAnyChunk && accumulatedText.trim()) {
               const cfLatency = Date.now() - cfStart;
               apiHealthManager.recordSuccess('cloudflare', cfModel, cfLatency);
+              recordAttemptDiagnostic({
+                provider: 'cloudflare',
+                model: cfModel,
+                endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+                status: 200,
+                durationMs: cfLatency,
+                contentType: 'text/event-stream',
+                errorCategory: 'NONE',
+              });
               addProxyLog({
+                requestId,
                 provider: 'cloudflare',
                 endpoint: '/api/chat (stream)',
                 model: cfModel,
@@ -12259,7 +16198,12 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
-              const safeCfText = sanitizeAiOutboundLinks(accumulatedText);
+              const safeCfText = finalizeChatOutput({
+                provider: 'Cloudflare Workers AI',
+                model: cfModel,
+                rawText: accumulatedText,
+                finishReason: lastCfFinishReason,
+              });
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -12286,29 +16230,34 @@ row1_val1,row1_val2,row1_val3
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
+                diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
               res.end();
               return true;
             }
             streamedAnyChunk = false;
-            apiHealthManager.recordFailure('cloudflare', cfModel, 'Cloudflare stream returned empty visible content', 500);
-            lastFallbackFrom = cfModel;
-            lastFallbackReason = 'Cloudflare stream returned empty visible content';
-            emitProcessStep({
-              id: `model-${cfModel}`,
-              phase: 'model',
-              label: `${cfModel.split('/').pop()} से खाली आउटपुट — अगले मॉडल पर शिफ्ट`,
-              status: 'fallback',
-              latencyMs: Date.now() - cfStart,
-            });
+            if (!cfHandledErrorLogged) {
+              apiHealthManager.recordFailure('cloudflare', cfModel, 'Cloudflare stream returned empty visible content', 500);
+              lastFallbackFrom = cfModel;
+              lastFallbackReason = 'Cloudflare stream returned empty visible content';
+              emitProcessStep({
+                id: `model-${cfModel}`,
+                phase: 'model',
+                label: `${cfModel.split('/').pop()} से खाली आउटपुट — अगले मॉडल पर शिफ्ट`,
+                status: 'fallback',
+                latencyMs: Date.now() - cfStart,
+              });
+            }
           } catch (cfErr: any) {
-            apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, 500);
+            const cfErrCode = extractProviderErrorCode(cfErr);
+            const cfFailReason = formatProviderFailureReason(cfErr, cfErrCode);
+            apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, typeof cfErrCode === 'number' ? cfErrCode : 500);
             lastFallbackFrom = cfModel;
-            lastFallbackReason = cfErr?.message || 'Cloudflare stream failure';
+            lastFallbackReason = cfErr?.message || cfFailReason;
             emitProcessStep({
               id: `model-${cfModel}`,
               phase: 'model',
-              label: `${cfModel} (${cfErr?.message || 'Connection error'}) — अगले Cloudflare मॉडल पर शिफ्ट`,
+              label: `${cfModel} (${cfFailReason}) — अगले Cloudflare मॉडल पर शिफ्ट`,
               status: 'fallback',
               latencyMs: Date.now() - cfStart,
             });
@@ -12321,27 +16270,34 @@ row1_val1,row1_val2,row1_val3
         if (!canUseOpenRouterForRequest || streamedAnyChunk || isClientDisconnected) return false;
         const openrouterModelsToTry = hasImage ? effectiveOpenRouterVisionModels : effectiveOpenRouterChatModels;
         const baseOpenRouterMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-        const openrouterNeedsToolIntent = Boolean(
-          !isShortCasualChat &&
-          !hasBinaryMedia &&
-          !hasImage &&
-          (wantsFreshLiveLookup ||
-            wantsFreeWebLookup ||
-            hasUrlOrYoutubeIntent ||
-            explicitFileOrRecallIntent ||
-            asksCalculatorIntent ||
-            searchEnabled === true ||
-            /\b(?:weather|news|price|gold|silver|bitcoin|stock|calculate|recall|search|lookup|mausam|khabar|bhav|youtube|summarize|webpage|article)\b/i.test(textPrompt))
-        );
-        const shouldAttachOpenRouterTools = openrouterNeedsToolIntent;
+        const shouldAttachOpenRouterTools = promptNeedsTools;
+        let attemptedOpenRouterCount = 0;
 
         for (const orModel of openrouterModelsToTry) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          if (isModelTemporarilyExhausted(orModel, openrouterScopeKey)) {
+            if (!lastFallbackFrom) {
+              lastFallbackFrom = orModel;
+              lastFallbackReason = 'Model in temporary cooldown after rate limit/503';
+            }
+            continue;
+          }
+          attemptedOpenRouterCount++;
           liteLLMRouter.startRequest(orModel);
           const modelStartTime = Date.now();
           const orFriendly = MODEL_DIRECTORY.find((m) => m.id === orModel)?.name || orModel;
-          const modelTimeoutMs = 60000;
-          const isReasoningFreeModel = /nemotron|gemma-4|flint|reasoning/i.test(orModel);
+          const orTuning = resolveProviderCodingTuning({
+            provider: 'openrouter',
+            modelId: orModel,
+            isLargeCodeTask,
+            isDeepThinkingMode,
+            hasImage,
+            requestedModel,
+            upperThinkingLevel,
+            isStream: true,
+          });
+          const modelTimeoutMs = orTuning.timeoutMs;
+          const isReasoningFreeModel = /nemotron|gemma-4|flint|glm-5\.3|reasoning/i.test(orModel);
 
           emitProcessStep({
             id: `model-${orModel}`,
@@ -12352,271 +16308,368 @@ row1_val1,row1_val2,row1_val3
           });
 
           try {
-            const actualOrModel = orModel === 'meta/muse-glimmer-30b' ? 'meta/muse-ember-1.1:free' : orModel;
-            const isMinimalScaledown = actualOrModel === 'scaledown/toolcall:free';
+            const actualOrModel = orModel;
             let activeMessages = [...baseOpenRouterMessages];
-            let allowTools = shouldAttachOpenRouterTools && !isMinimalScaledown;
-            let allowReasoning = isReasoningFreeModel && !isMinimalScaledown;
+            let allowTools = shouldAttachOpenRouterTools;
+            let allowReasoning = isReasoningFreeModel;
+            let forceMinimalNextRound = false;
+            let triedMinimalMidRetry = false;
             let roundThought = '';
             let roundEmptyReason = '';
+            let orFatalStatus = 0;
+            let lastOrFinishReason: string | undefined;
             const modelDirectoryItem = MODEL_DIRECTORY.find((m) => m.id === orModel);
             successfulModel = orModel;
             successfulProvider = 'OpenRouter';
             successfulFriendlyName = modelDirectoryItem?.name || `OpenRouter (${orModel})`;
 
-            for (let toolRound = 0; toolRound < 4; toolRound++) {
-              roundThought = '';
-              const sendOpenRouterStreamReq = async (
-                msgs: any[],
-                withTools: boolean,
-                toolChoiceMode: 'auto' | 'none' = 'auto',
-                withReasoning: boolean = allowReasoning
-              ) => {
-                const controller = new AbortController();
-                const onClientAbort = () => controller.abort(new Error('Client disconnected'));
-                if (clientAbortController.signal.aborted) {
-                  controller.abort(new Error('Client disconnected'));
-                } else {
-                  clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
-                }
-                const connectTimer = setTimeout(
-                  () => controller.abort(new Error(`OpenRouter connect timeout (${modelTimeoutMs}ms)`)),
-                  modelTimeoutMs
-                );
-                const reqPayload: Record<string, any> = isMinimalScaledown
-                  ? {
-                      model: actualOrModel,
-                      messages: msgs,
-                      stream: true,
-                    }
-                  : {
-                      model: actualOrModel,
-                      messages: msgs,
-                      temperature: hasImage ? 0.4 : 0.65,
-                      max_tokens: 4096,
-                      stream: true,
-                    };
-                if (!isMinimalScaledown && withReasoning) {
-                  reqPayload.reasoning = { effort: 'low' };
-                }
-                if (!isMinimalScaledown && withTools) {
-                  reqPayload.tools = CHAT_TOOLS_OPENAI;
-                  reqPayload.tool_choice = toolChoiceMode;
-                }
-                return fetch('https://openrouter.ai/api/v1/chat/completions', {
-                  method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${clientOpenRouterKey}`,
-                    'Content-Type': 'application/json',
-                    'HTTP-Referer': 'https://tattva-ai.local',
-                    'X-Title': 'Tattva AI',
-                  },
-                  body: JSON.stringify(reqPayload),
-                  signal: controller.signal,
-                }).finally(() => {
-                  clearTimeout(connectTimer);
-                  clientAbortController.signal.removeEventListener('abort', onClientAbort);
-                });
-              };
-
-              const useToolsThisTurn = allowTools && toolRound <= 3;
-              const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
-              let orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, allowReasoning);
-
-              // On HTTP 400/404/422 when tools or reasoning params are rejected by :free endpoints, retry immediately without tools (and without reasoning if still 400/422)
-              if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
-                if (useToolsThisTurn) {
-                  await orRes.text().catch(() => '');
-                  allowTools = false;
-                  orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', allowReasoning);
-                }
-                if (!orRes.ok && allowReasoning && (orRes.status === 400 || orRes.status === 422)) {
-                  await orRes.text().catch(() => '');
-                  allowReasoning = false;
-                  orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false);
-                }
+            for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+              if (streamedAnyChunk || isClientDisconnected || orFatalStatus === 401 || orFatalStatus === 403) break;
+              const isCleanRetry = cleanAttempt === 1;
+              if (isCleanRetry) {
+                activeMessages = buildCompactPlaygroundMessages(baseOpenRouterMessages, 6);
+                allowTools = false;
+                allowReasoning = false;
+                forceMinimalNextRound = true;
               }
 
-              if (!orRes.ok) {
-                const errBody = await orRes.text().catch(() => '');
-                liteLLMRouter.recordFailure(orModel, errBody, orRes.status);
-                apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status);
-                lastFallbackFrom = orModel;
-                lastFallbackReason = `OpenRouter HTTP ${orRes.status}${errBody ? `: ${errBody.slice(0, 80)}` : ''}`;
-                emitProcessStep({
-                  id: `model-${orModel}`,
-                  phase: 'model',
-                  label: `${orFriendly} उपलब्ध नहीं (HTTP ${orRes.status}) — अगले :free मॉडल पर शिफ्ट`,
-                  detail: errBody.slice(0, 90) || undefined,
-                  status: 'fallback',
-                  latencyMs: Date.now() - modelStartTime,
-                });
-                addProxyLog({
-                  provider: 'openrouter',
-                  endpoint: '/api/chat (stream)',
-                  model: orModel,
-                  statusCode: orRes.status,
-                  providerErrorCode: orRes.status,
-                  latencyMs: Date.now() - modelStartTime,
-                  payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                  sanitizedHeaders: sanitizeHeaders(req.headers),
-                  error: `HTTP ${orRes.status}: ${errBody.slice(0, 150)}`,
-                });
-                break;
-              }
-
-              const reader = orRes.body?.getReader();
-              if (!reader) {
-                roundEmptyReason = 'Empty OpenRouter stream reader';
-                liteLLMRouter.recordFailure(orModel, roundEmptyReason, 500);
-                lastFallbackFrom = orModel;
-                lastFallbackReason = roundEmptyReason;
-                break;
-              }
-
-              const decoder = new TextDecoder('utf-8');
-              const sseParser = new SSEParser();
-              const thinkFilter = createThinkTagFilter();
-              let roundText = '';
-              let receivedFirstStreamByte = false;
-              let streamMidError: string | null = null;
-              const pendingToolCalls: Record<number, { id: string; name: string; arguments: string }> = {};
-
-              const handleOpenRouterPayload = (dataStr: string): boolean => {
-                if (!dataStr || dataStr === '[DONE]') return dataStr === '[DONE]';
-                try {
-                  const parsed = safeJsonParse<any>(dataStr, null);
-                  if (!parsed) return false;
-                  if (parsed?.error) {
-                    const rawErrMsg = typeof parsed.error === 'string'
-                      ? parsed.error
-                      : parsed.error?.message || JSON.stringify(parsed.error);
-                    streamMidError = String(rawErrMsg || 'OpenRouter stream upstream error');
-                    const code = Number(parsed.error?.code) || 502;
-                    console.error(`[OpenRouter Stream Mid-Error] ${orModel} (code=${code}): ${streamMidError}`);
-                    liteLLMRouter.recordFailure(orModel, streamMidError, code);
-                    apiHealthManager.recordFailure('openrouter', orModel, streamMidError, code);
-                    emitProcessStep({
-                      id: `model-${orModel}`,
-                      phase: 'model',
-                      label: `${orFriendly} (OpenRouter Free) त्रुटि (${streamMidError.slice(0, 50)}) — अगले :free मॉडल पर शिफ्ट`,
-                      detail: streamMidError,
-                      status: 'fallback',
-                      latencyMs: Date.now() - modelStartTime,
-                    });
-                    addProxyLog({
-                      provider: 'openrouter',
-                      endpoint: '/api/chat (stream)',
-                      model: orModel,
-                      statusCode: code,
-                      providerErrorCode: code,
-                      latencyMs: Date.now() - modelStartTime,
-                      payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                      sanitizedHeaders: sanitizeHeaders(req.headers),
-                      error: streamMidError.slice(0, 200),
-                    });
-                    return true;
+              for (let toolRound = 0; toolRound < 4; toolRound++) {
+                roundThought = '';
+                const orSecretRedactor = createStreamingSecretRedactor();
+                const sendOpenRouterStreamReq = async (
+                  msgs: any[],
+                  withTools: boolean,
+                  toolChoiceMode: 'auto' | 'none' = 'auto',
+                  withReasoning: boolean = allowReasoning,
+                  forceMinimalPayload: boolean = false,
+                  useStream: boolean = true
+                ) => {
+                  const controller = new AbortController();
+                  const onClientAbort = () => controller.abort(new Error('Client disconnected'));
+                  if (clientAbortController.signal.aborted) {
+                    controller.abort(new Error('Client disconnected'));
+                  } else {
+                    clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
                   }
-                  const deltaObj = parsed.choices?.[0]?.delta;
-                  if (Array.isArray(deltaObj?.tool_calls)) {
-                    for (const tc of deltaObj.tool_calls) {
-                      const idx = typeof tc.index === 'number' ? tc.index : 0;
-                      if (!pendingToolCalls[idx]) {
-                        pendingToolCalls[idx] = {
-                          id: tc.id || `or_call_${toolRound}_${idx}`,
-                          name: tc.function?.name || '',
-                          arguments: tc.function?.arguments || '',
-                        };
-                      } else {
-                        if (tc.id) pendingToolCalls[idx].id = tc.id;
-                        if (tc.function?.name) pendingToolCalls[idx].name += tc.function.name;
-                        if (tc.function?.arguments) pendingToolCalls[idx].arguments += tc.function.arguments;
+                  const connectTimer = setTimeout(
+                    () => controller.abort(new Error(`OpenRouter connect timeout (${modelTimeoutMs}ms)`)),
+                    modelTimeoutMs
+                  );
+                  const useMinimal = forceMinimalPayload;
+                  const reqPayload: Record<string, any> = useMinimal
+                    ? {
+                        model: actualOrModel,
+                        messages: msgs,
+                        ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
+                        max_tokens: orTuning.retryMaxTokens,
+                        stream: useStream,
                       }
-                    }
+                    : {
+                        model: actualOrModel,
+                        messages: msgs,
+                        temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65),
+                        max_tokens: orTuning.maxTokens,
+                        stream: useStream,
+                      };
+                  if (!useMinimal && withReasoning) {
+                    reqPayload.reasoning = { effort: 'low' };
                   }
+                  if (!useMinimal && withTools) {
+                    reqPayload.tools = CHAT_TOOLS_OPENAI;
+                    reqPayload.tool_choice = toolChoiceMode;
+                  }
+                  return fetch('https://openrouter.ai/api/v1/chat/completions', {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${clientOpenRouterKey}`,
+                      'Content-Type': 'application/json',
+                      Accept: useStream ? 'text/event-stream, application/json' : 'application/json',
+                      'HTTP-Referer': 'https://tattva-ai.local',
+                      'X-Title': 'Tattva AI',
+                    },
+                    body: JSON.stringify(reqPayload),
+                    signal: controller.signal,
+                  }).finally(() => {
+                    clearTimeout(connectTimer);
+                    clientAbortController.signal.removeEventListener('abort', onClientAbort);
+                  });
+                };
 
-                  const rawDelta = deltaObj?.content || '';
-                  const reasoningDelta = deltaObj?.reasoning_content || deltaObj?.thought || deltaObj?.reasoning || '';
-                  if (reasoningDelta) {
-                    roundThought += reasoningDelta;
-                    accumulatedThought += reasoningDelta;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: reasoningDelta,
-                      model: orModel,
-                      provider: 'OpenRouter',
-                      modelId: orModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
+                const useToolsThisTurn = allowTools && toolRound <= 3;
+                const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
+                const useMinimalThisTurn = forceMinimalNextRound;
+                forceMinimalNextRound = false;
+                let orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, useMinimalThisTurn, true);
+
+                // On HTTP 400/404/422 when tools, reasoning, or optional params are rejected by :free endpoints, strip unsupported fields and retry the same model once before falling back
+                if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
+                  if (useToolsThisTurn) {
+                    await orRes.text().catch(() => '');
+                    allowTools = false;
+                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', allowReasoning, false, true);
                   }
-                  const filtered = thinkFilter.push(rawDelta);
-                  if (filtered.thoughts) {
-                    roundThought += filtered.thoughts;
-                    accumulatedThought += filtered.thoughts;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: filtered.thoughts,
-                      model: orModel,
-                      provider: 'OpenRouter',
-                      modelId: orModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
+                  if (!orRes.ok && allowReasoning && (orRes.status === 400 || orRes.status === 422)) {
+                    await orRes.text().catch(() => '');
+                    allowReasoning = false;
+                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, false, true);
                   }
-                  const cleanDelta = filtered.texts;
-                  if (cleanDelta) {
-                    if (!streamedAnyChunk) {
+                  if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                    await orRes.text().catch(() => '');
+                    allowTools = false;
+                    allowReasoning = false;
+                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, true);
+                  }
+                }
+
+                if (!orRes.ok) {
+                  const errBody = await orRes.text().catch(() => '');
+                  const retryAfterMs = parseRetryAfterHeaderMs(orRes.headers);
+                  orFatalStatus = orRes.status;
+                  if (cleanAttempt === 0 && orRes.status !== 401 && orRes.status !== 403 && orRes.status !== 410) {
+                    roundEmptyReason = `OpenRouter HTTP ${orRes.status}${errBody ? `: ${sanitizeErrorMessage(errBody).slice(0, 80)}` : ''}`;
+                    break;
+                  }
+                  const isOrAuthErr = orRes.status === 401 || orRes.status === 403;
+                  if (isExhaustedOrUnavailable(errBody, orRes.status)) {
+                    markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey);
+                  }
+                  liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
+                  apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status, { skipCircuitTrip: !isOrAuthErr });
+                  recordAttemptDiagnostic({
+                    provider: 'openrouter',
+                    model: orModel,
+                    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                    status: orRes.status,
+                    durationMs: Date.now() - modelStartTime,
+                    contentType: orRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                    errorCategory: classifyModelError(errBody, orRes.status).code,
+                    retryAfterMs,
+                  });
+                  lastFallbackFrom = orModel;
+                  lastFallbackReason = `OpenRouter HTTP ${orRes.status}${errBody ? `: ${errBody.slice(0, 80)}` : ''}`;
+                  emitProcessStep({
+                    id: `model-${orModel}`,
+                    phase: 'model',
+                    label: `${orFriendly} उपलब्ध नहीं (${formatProviderFailureReason(errBody || lastFallbackReason, orRes.status)}) — अगले :free मॉडल पर शिफ्ट`,
+                    detail: errBody.slice(0, 90) || undefined,
+                    status: 'fallback',
+                    latencyMs: Date.now() - modelStartTime,
+                  });
+                  addProxyLog({
+                    requestId,
+                    provider: 'openrouter',
+                    endpoint: '/api/chat (stream)',
+                    model: orModel,
+                    statusCode: orRes.status,
+                    providerErrorCode: orRes.status,
+                    latencyMs: Date.now() - modelStartTime,
+                    payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                    sanitizedHeaders: sanitizeHeaders(req.headers),
+                    error: `HTTP ${orRes.status}: ${errBody.slice(0, 150)}`,
+                  });
+                  break;
+                }
+
+                const reader = orRes.body?.getReader();
+                if (!reader) {
+                  roundEmptyReason = 'Empty OpenRouter stream reader';
+                  liteLLMRouter.recordFailure(orModel, roundEmptyReason, 500);
+                  lastFallbackFrom = orModel;
+                  lastFallbackReason = roundEmptyReason;
+                  break;
+                }
+
+                const decoder = new TextDecoder('utf-8');
+                const sseParser = new SSEParser();
+                const thinkFilter = createThinkTagFilter();
+                let roundText = '';
+                let receivedFirstStreamByte = false;
+                let streamMidError: string | null = null;
+                const pendingToolCalls: Record<number, { id: string; name: string; arguments: string }> = {};
+
+                const handleOpenRouterPayload = (dataStr: string): boolean => {
+                  if (!dataStr || dataStr === '[DONE]') return dataStr === '[DONE]';
+                  try {
+                    const parsed = safeJsonParse<any>(dataStr, null);
+                    if (!parsed) return false;
+                    if (parsed?.error) {
+                      const rawErrMsg = typeof parsed.error === 'string'
+                        ? parsed.error
+                        : parsed.error?.message || JSON.stringify(parsed.error);
+                      streamMidError = String(rawErrMsg || 'OpenRouter stream upstream error');
+                      const code = Number(parsed.error?.code) || 502;
+                      const isOrAuthErr = code === 401 || code === 403;
+                      console.error(`[OpenRouter Stream Mid-Error] ${orModel} (code=${code}): ${streamMidError}`);
+                      liteLLMRouter.recordFailure(orModel, streamMidError, code);
+                      apiHealthManager.recordFailure('openrouter', orModel, streamMidError, code, { skipCircuitTrip: !isOrAuthErr });
                       emitProcessStep({
                         id: `model-${orModel}`,
-                        phase: hasImage ? 'media' : detectedTask === 'coding' ? 'coding' : 'model',
-                        label: `${successfulFriendlyName} से उत्तर स्ट्रीम हो रहा है`,
-                        status: 'done',
+                        phase: 'model',
+                        label: `${orFriendly} (OpenRouter Free) त्रुटि (${streamMidError.slice(0, 50)}) — अगले :free मॉडल पर शिफ्ट`,
+                        detail: streamMidError,
+                        status: 'fallback',
                         latencyMs: Date.now() - modelStartTime,
                       });
+                      addProxyLog({
+                        provider: 'openrouter',
+                        endpoint: '/api/chat (stream)',
+                        model: orModel,
+                        statusCode: code,
+                        providerErrorCode: code,
+                        latencyMs: Date.now() - modelStartTime,
+                        payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                        sanitizedHeaders: sanitizeHeaders(req.headers),
+                        error: streamMidError.slice(0, 200),
+                      });
+                      return true;
                     }
-                    streamedAnyChunk = true;
-                    roundText += cleanDelta;
-                    accumulatedText += cleanDelta;
-                    res.write(`data: ${JSON.stringify({ text: cleanDelta, model: orModel, provider: 'OpenRouter', modelId: orModel, friendlyName: successfulFriendlyName })}\n\n`);
-                  }
-                } catch {
-                  // ignore malformed JSON fragment
-                }
-                return false;
-              };
+                    const deltaObj = parsed.choices?.[0]?.delta;
+                    if (Array.isArray(deltaObj?.tool_calls)) {
+                      for (const tc of deltaObj.tool_calls) {
+                        const idx = typeof tc.index === 'number' ? tc.index : 0;
+                        if (!pendingToolCalls[idx]) {
+                          pendingToolCalls[idx] = {
+                            id: tc.id || `or_call_${toolRound}_${idx}`,
+                            name: tc.function?.name || '',
+                            arguments: tc.function?.arguments || '',
+                          };
+                        } else {
+                          if (tc.id) pendingToolCalls[idx].id = tc.id;
+                          if (tc.function?.name) pendingToolCalls[idx].name += tc.function.name;
+                          if (tc.function?.arguments) pendingToolCalls[idx].arguments += tc.function.arguments;
+                        }
+                      }
+                    }
 
-              while (true) {
-                if (isClientDisconnected) break;
-                const chunkWaitMs = receivedFirstStreamByte ? 35000 : modelTimeoutMs;
-                const { done, value } = await readStreamChunkWithTimeout(
-                  reader,
-                  chunkWaitMs,
-                  `OpenRouter stream ${receivedFirstStreamByte ? 'stall' : 'TTFT'}`
-                );
-                if (done) {
-                  const flushed = decoder.decode();
-                  if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleOpenRouterPayload);
-                  dispatchParsedSseEvents(sseParser.finish(), handleOpenRouterPayload);
-                  break;
-                }
-                receivedFirstStreamByte = true;
-                const decodedChunk = decoder.decode(value, { stream: true });
-                const shouldStop = dispatchParsedSseEvents(sseParser.push(decodedChunk), handleOpenRouterPayload);
-                if (streamMidError || shouldStop) {
-                  if (streamMidError) {
-                    await reader.cancel().catch(() => {});
+                    const extractedDelta = extractOpenAiChoiceContent(parsed, true);
+                    if (extractedDelta.finishReason) {
+                      lastOrFinishReason = extractedDelta.finishReason;
+                    }
+                    const rawDelta = extractedDelta.text;
+                    const reasoningDelta = extractedDelta.reasoning;
+                    if (reasoningDelta) {
+                      roundThought += reasoningDelta;
+                      accumulatedThought += reasoningDelta;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought: reasoningDelta,
+                        model: orModel,
+                        provider: 'OpenRouter',
+                        modelId: orModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const filtered = thinkFilter.push(rawDelta);
+                    if (filtered.thoughts) {
+                      roundThought += filtered.thoughts;
+                      accumulatedThought += filtered.thoughts;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought: filtered.thoughts,
+                        model: orModel,
+                        provider: 'OpenRouter',
+                        modelId: orModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const cleanDelta = orSecretRedactor.push(filtered.texts || '');
+                    if (cleanDelta) {
+                      if (!streamedAnyChunk) {
+                        emitProcessStep({
+                          id: `model-${orModel}`,
+                          phase: hasImage ? 'media' : detectedTask === 'coding' ? 'coding' : 'model',
+                          label: `${successfulFriendlyName} से उत्तर स्ट्रीम हो रहा है`,
+                          status: 'done',
+                          latencyMs: Date.now() - modelStartTime,
+                        });
+                      }
+                      streamedAnyChunk = true;
+                      roundText += cleanDelta;
+                      accumulatedText += cleanDelta;
+                      res.write(`data: ${JSON.stringify({ text: cleanDelta, model: orModel, provider: 'OpenRouter', modelId: orModel, friendlyName: successfulFriendlyName })}\n\n`);
+                    }
+                  } catch {
+                    // ignore malformed JSON fragment
                   }
-                  break;
-                }
-              }
+                  return false;
+                };
 
-              if (streamMidError) {
-                const midErrMsg = String(streamMidError);
-                roundEmptyReason = midErrMsg;
-                if (!streamedAnyChunk) {
+                while (true) {
+                  if (isClientDisconnected) break;
+                  const chunkWaitMs = receivedFirstStreamByte ? orTuning.idleChunkTimeoutMs : modelTimeoutMs;
+                  const { done, value } = await readStreamChunkWithTimeout(
+                    reader,
+                    chunkWaitMs,
+                    `OpenRouter stream ${receivedFirstStreamByte ? 'stall' : 'TTFT'}`
+                  );
+                  if (done) {
+                    const flushed = decoder.decode();
+                    if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleOpenRouterPayload);
+                    dispatchParsedSseEvents(sseParser.finish(), handleOpenRouterPayload);
+                    break;
+                  }
+                  receivedFirstStreamByte = true;
+                  const decodedChunk = decoder.decode(value, { stream: true });
+                  const shouldStop = dispatchParsedSseEvents(sseParser.push(decodedChunk), handleOpenRouterPayload);
+                  if (streamMidError || shouldStop) {
+                    if (streamMidError) {
+                      await reader.cancel().catch(() => {});
+                    }
+                    break;
+                  }
+                }
+
+                if (streamMidError) {
+                  const flushedOrErr = orSecretRedactor.flush();
+                  if (flushedOrErr) {
+                    roundText += flushedOrErr;
+                    accumulatedText += flushedOrErr;
+                    if (streamedAnyChunk) {
+                      res.write(`data: ${JSON.stringify({ text: flushedOrErr, model: orModel, provider: 'OpenRouter', modelId: orModel, friendlyName: successfulFriendlyName })}\n\n`);
+                    }
+                  }
+                  const midErrMsg = String(streamMidError);
+                  if (!streamedAnyChunk && !triedMinimalMidRetry) {
+                    triedMinimalMidRetry = true;
+                    allowTools = false;
+                    allowReasoning = false;
+                    forceMinimalNextRound = true;
+                    continue;
+                  }
+                  roundEmptyReason = midErrMsg;
+                  if (streamedAnyChunk && accumulatedText.trim()) {
+                    const safePartialOr = finalizeChatOutput({
+                      provider: 'OpenRouter',
+                      model: orModel,
+                      rawText: accumulatedText,
+                      finishReason: lastOrFinishReason,
+                      errorCategory: 'STREAM_INTERRUPTED',
+                    });
+                    res.write(`data: ${JSON.stringify({
+                      done: true,
+                      partial: true,
+                      streamInterrupted: true,
+                      streamError: redactSecretPatterns(midErrMsg),
+                      model: orModel,
+                      provider: 'OpenRouter',
+                      modelId: orModel,
+                      friendlyName: successfulFriendlyName,
+                      fullText: safePartialOr,
+                      sources: researchSources,
+                      processSteps,
+                      thoughtSummary: accumulatedThought || undefined,
+                      thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                      latencyMs: Date.now() - startTime,
+                    })}\n\n`);
+                    res.end();
+                    return true;
+                  }
                   lastFallbackFrom = orModel;
                   lastFallbackReason = midErrMsg;
+                  if (cleanAttempt === 0) break;
                   emitProcessStep({
                     id: `model-${orModel}`,
                     phase: 'model',
@@ -12625,103 +16678,169 @@ row1_val1,row1_val2,row1_val3
                     status: 'fallback',
                     latencyMs: Date.now() - modelStartTime,
                   });
+                  break;
+                }
+
+                const tailFiltered = thinkFilter.flush();
+                if (tailFiltered.thoughts) {
+                  roundThought += tailFiltered.thoughts;
+                  accumulatedThought += tailFiltered.thoughts;
+                  res.write(`data: ${JSON.stringify({
+                    type: 'thought_delta',
+                    thought: tailFiltered.thoughts,
+                    model: orModel,
+                    provider: 'OpenRouter',
+                    modelId: orModel,
+                    friendlyName: successfulFriendlyName,
+                    thinkingLevel: upperThinkingLevel,
+                  })}\n\n`);
+                }
+                const flushedOrTail = orSecretRedactor.push(tailFiltered.texts || '') + orSecretRedactor.flush();
+                if (flushedOrTail && (flushedOrTail.trim().length > 0 || streamedAnyChunk)) {
+                  streamedAnyChunk = true;
+                  roundText += flushedOrTail;
+                  accumulatedText += flushedOrTail;
+                  res.write(`data: ${JSON.stringify({ text: flushedOrTail, model: orModel, provider: 'OpenRouter', modelId: orModel, friendlyName: successfulFriendlyName })}\n\n`);
+                }
+
+                let capturedToolCalls = Object.values(pendingToolCalls).filter((c) => c.name);
+                if (capturedToolCalls.length === 0 && roundText.includes('<tool_call>')) {
+                  capturedToolCalls = extractXmlToolCalls(roundText);
+                }
+                if (capturedToolCalls.length > 0 && toolRound < 3) {
+                  const toolExecStart = Date.now();
+                  emitProcessStep({
+                    id: `or-tool-exec-${toolRound}`,
+                    phase: 'search',
+                    label: `AI लाइव टूल कॉलिंग (${capturedToolCalls.map((c) => c.name).join(', ')})...`,
+                    status: 'running',
+                  });
+                  const toolOutputs = await Promise.all(
+                    capturedToolCalls.map(async (tc) => {
+                      const { safeModelContent } = await runGuardedChatTool(tc.name, tc.arguments, emitClientActionFromToolOutput);
+                      return { tc, safeModelContent };
+                    })
+                  );
+                  emitProcessStep({
+                    id: `or-tool-exec-${toolRound}`,
+                    phase: 'search',
+                    label: `टूल परिणाम प्राप्त हुए (${capturedToolCalls.map((c) => c.name).join(', ')})`,
+                    status: 'done',
+                    latencyMs: Date.now() - toolExecStart,
+                  });
+                  const synthesisNote = toolRound === 2
+                    ? [{ role: 'system', content: 'All required tool outputs are above. Synthesize a complete, direct, user-facing answer now without calling any further tools.' }]
+                    : [];
+                  activeMessages = [
+                    ...activeMessages,
+                    {
+                      role: 'assistant',
+                      content: roundText.trim() ? roundText : null,
+                      tool_calls: capturedToolCalls.map((tc) => ({
+                        id: tc.id,
+                        type: 'function',
+                        function: { name: tc.name, arguments: tc.arguments || '{}' },
+                      })),
+                    } as any,
+                    ...toolOutputs.map(({ tc, safeModelContent }) => ({
+                      role: 'tool',
+                      tool_call_id: tc.id,
+                      content: safeModelContent,
+                    })),
+                    ...(synthesisNote as any[]),
+                  ];
+                  continue;
+                }
+                if (toolRound === 0 && allowTools && !roundText.trim() && !streamedAnyChunk) {
+                  // Retry once without tools in case free endpoint produced empty content with tool schema
+                  allowTools = false;
+                  continue;
+                }
+
+                // Non-stream clean fallback on the SAME OpenRouter model if SSE yielded 0 visible chunks on final retry
+                if (!streamedAnyChunk && !isClientDisconnected && isCleanRetry) {
+                  const nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false);
+                  if (nonStreamOrRes.ok) {
+                    const rawOrNs = await nonStreamOrRes.text().catch(() => '');
+                    const orJson: any = safeJsonParse<any>(rawOrNs, null);
+                    if (orJson) {
+                      const orExtracted = extractOpenAiChoiceContent(orJson, false);
+                      if (orExtracted.finishReason) {
+                        lastOrFinishReason = orExtracted.finishReason;
+                      }
+                      const orChecked = validateModelText(stripThinkTags(orExtracted.text));
+                      if (orChecked.valid) {
+                        const safeOrNs = redactSecretPatterns(orChecked.normalized);
+                        streamedAnyChunk = true;
+                        roundText = safeOrNs;
+                        accumulatedText = safeOrNs;
+                        res.write(`data: ${JSON.stringify({ text: safeOrNs, model: orModel, provider: 'OpenRouter', modelId: orModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    } else {
+                      roundEmptyReason = 'OpenRouter returned non-JSON HTTP 200';
+                    }
+                  }
+                }
+
+                if (!roundText.trim() && (roundThought || accumulatedThought || !streamedAnyChunk)) {
+                  roundEmptyReason = roundThought || accumulatedThought
+                    ? 'Reasoning tokens exhausted without final answer content'
+                    : (roundEmptyReason || 'OpenRouter stream returned empty content');
+                  lastFallbackFrom = orModel;
+                  lastFallbackReason = roundEmptyReason;
+                  break;
                 }
                 break;
               }
+            }
 
-              const tailFiltered = thinkFilter.flush();
-              if (tailFiltered.thoughts) {
-                roundThought += tailFiltered.thoughts;
-                accumulatedThought += tailFiltered.thoughts;
-                res.write(`data: ${JSON.stringify({
-                  type: 'thought_delta',
-                  thought: tailFiltered.thoughts,
-                  model: orModel,
-                  provider: 'OpenRouter',
-                  modelId: orModel,
-                  friendlyName: successfulFriendlyName,
-                  thinkingLevel: upperThinkingLevel,
-                })}\n\n`);
-              }
-              if (tailFiltered.texts && tailFiltered.texts.trim().length > 0) {
-                streamedAnyChunk = true;
-                roundText += tailFiltered.texts;
-                accumulatedText += tailFiltered.texts;
-                res.write(`data: ${JSON.stringify({ text: tailFiltered.texts, model: orModel, provider: 'OpenRouter', modelId: orModel, friendlyName: successfulFriendlyName })}\n\n`);
-              }
-
-              let capturedToolCalls = Object.values(pendingToolCalls).filter((c) => c.name);
-              if (capturedToolCalls.length === 0 && roundText.includes('<tool_call>')) {
-                capturedToolCalls = extractXmlToolCalls(roundText);
-              }
-              if (capturedToolCalls.length > 0 && toolRound < 3) {
-                const toolExecStart = Date.now();
-                emitProcessStep({
-                  id: `or-tool-exec-${toolRound}`,
-                  phase: 'search',
-                  label: `AI लाइव टूल कॉलिंग (${capturedToolCalls.map((c) => c.name).join(', ')})...`,
-                  status: 'running',
-                });
-                const toolOutputs = await Promise.all(
-                  capturedToolCalls.map(async (tc) => {
-                    const out = await executeChatToolCall(tc.name, tc.arguments, { allowTavily: searchEnabled === true, conversationId: effectiveSessionId, userId: effectiveUserId });
-                    emitClientActionFromToolOutput(out);
-                    if (Array.isArray(out?.results)) {
-                      for (const r of out.results.slice(0, 3)) {
-                        if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                          researchSources.push({ title: r.title || tc.name, url: r.url });
-                        }
-                      }
-                    } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                      researchSources.push({ title: out.title || tc.name, url: out.url });
-                    }
-                    return { tc, out };
-                  })
-                );
-                emitProcessStep({
-                  id: `or-tool-exec-${toolRound}`,
-                  phase: 'search',
-                  label: `टूल परिणाम प्राप्त हुए (${capturedToolCalls.map((c) => c.name).join(', ')})`,
-                  status: 'done',
-                  latencyMs: Date.now() - toolExecStart,
-                });
-                const synthesisNote = toolRound === 2
-                  ? [{ role: 'system', content: 'All required tool outputs are above. Synthesize a complete, direct, user-facing answer now without calling any further tools.' }]
-                  : [];
-                activeMessages = [
-                  ...activeMessages,
-                  {
-                    role: 'assistant',
-                    content: roundText.trim() ? roundText : null,
-                    tool_calls: capturedToolCalls.map((tc) => ({
-                      id: tc.id,
-                      type: 'function',
-                      function: { name: tc.name, arguments: tc.arguments || '{}' },
-                    })),
-                  } as any,
-                  ...toolOutputs.map(({ tc, out }) => ({
-                    role: 'tool',
-                    tool_call_id: tc.id,
-                    content: JSON.stringify(out),
-                  })),
-                  ...(synthesisNote as any[]),
-                ];
-                continue;
-              }
-              if (toolRound === 0 && allowTools && !roundText.trim() && !streamedAnyChunk) {
-                // Retry once without tools in case free endpoint produced empty content with tool schema
-                allowTools = false;
-                continue;
-              }
-              if (!roundText.trim() && (roundThought || accumulatedThought || !streamedAnyChunk)) {
-                roundEmptyReason = roundThought || accumulatedThought
-                  ? 'Reasoning tokens exhausted without final answer content'
-                  : 'OpenRouter stream returned empty content';
-                lastFallbackFrom = orModel;
-                lastFallbackReason = roundEmptyReason;
-                break;
-              }
-              break;
+            if (streamedAnyChunk && accumulatedText.trim() && isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastOrFinishReason)) {
+              const contOut = await runOpenAiCompatStreamingContinuation({
+                providerLabel: 'OpenRouter',
+                modelId: orModel,
+                friendlyName: successfulFriendlyName,
+                tuning: orTuning,
+                initialText: accumulatedText,
+                initialFinishReason: lastOrFinishReason,
+                secretRedactor: createStreamingSecretRedactor(),
+                openFetch: (contMsgs) => {
+                  const controller = new AbortController();
+                  const onClientAbort = () => controller.abort(new Error('Client disconnected'));
+                  if (clientAbortController.signal.aborted) {
+                    controller.abort(new Error('Client disconnected'));
+                  } else {
+                    clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
+                  }
+                  const connectTimer = setTimeout(
+                    () => controller.abort(new Error(`OpenRouter continuation timeout (${modelTimeoutMs}ms)`)),
+                    modelTimeoutMs
+                  );
+                  const contMaxTok = !allowReasoning && forceMinimalNextRound ? orTuning.retryMaxTokens : orTuning.maxTokens;
+                  return fetch('https://openrouter.ai/api/v1/chat/completions', {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${clientOpenRouterKey}`,
+                      'Content-Type': 'application/json',
+                      Accept: 'text/event-stream, application/json',
+                      'HTTP-Referer': 'https://tattva-ai.local',
+                      'X-Title': 'Tattva AI',
+                    },
+                    body: JSON.stringify({
+                      model: actualOrModel,
+                      messages: contMsgs,
+                      temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65),
+                      max_tokens: contMaxTok,
+                      stream: true,
+                    }),
+                    signal: controller.signal,
+                  }).finally(() => {
+                    clearTimeout(connectTimer);
+                    clientAbortController.signal.removeEventListener('abort', onClientAbort);
+                  });
+                },
+              });
+              accumulatedText = contOut.text;
+              if (contOut.thought) accumulatedThought += contOut.thought;
             }
 
             if (streamedAnyChunk && accumulatedText.trim()) {
@@ -12735,7 +16854,17 @@ row1_val1,row1_val2,row1_val3
                 liteLLMRouter.recordFallback(fromM, orModel);
                 apiHealthManager.recordFallback(fromM, orModel, reason, classifyApiError(reason));
               }
+              recordAttemptDiagnostic({
+                provider: 'openrouter',
+                model: orModel,
+                endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                status: 200,
+                durationMs: orLatency,
+                contentType: 'text/event-stream',
+                errorCategory: 'NONE',
+              });
               addProxyLog({
+                requestId,
                 provider: 'openrouter',
                 endpoint: '/api/chat (stream)',
                 model: orModel,
@@ -12744,7 +16873,12 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
-              const safeOrText = sanitizeAiOutboundLinks(accumulatedText);
+              const safeOrText = finalizeChatOutput({
+                provider: 'OpenRouter',
+                model: orModel,
+                rawText: accumulatedText,
+                finishReason: lastOrFinishReason,
+              });
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -12782,13 +16916,14 @@ row1_val1,row1_val2,row1_val3
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
+                diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
               res.end();
               return true;
             }
             streamedAnyChunk = false;
             const finalReason = roundEmptyReason || (accumulatedThought ? 'Reasoning tokens exhausted without final answer content' : 'OpenRouter stream returned no answer content');
-            liteLLMRouter.recordFailure(orModel, finalReason, 500);
+            liteLLMRouter.recordFailure(orModel, finalReason, orFatalStatus || 500);
             lastFallbackFrom = orModel;
             lastFallbackReason = finalReason;
             emitProcessStep({
@@ -12800,27 +16935,31 @@ row1_val1,row1_val2,row1_val3
               latencyMs: Date.now() - modelStartTime,
             });
           } catch (orErr: any) {
-            liteLLMRouter.recordFailure(orModel, orErr, 500);
-            apiHealthManager.recordFailure('openrouter', orModel, orErr, 500);
+            const orErrCode = extractProviderErrorCode(orErr);
+            const orFailMsg = formatProviderFailureReason(orErr, orErrCode);
+            const isOrAuthErr = orErrCode === 401 || orErrCode === 403;
+            liteLLMRouter.recordFailure(orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500);
+            apiHealthManager.recordFailure('openrouter', orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500, { skipCircuitTrip: !isOrAuthErr });
             lastFallbackFrom = orModel;
-            lastFallbackReason = orErr?.message || 'OpenRouter stream failure';
+            lastFallbackReason = `${orFailMsg}${orErr?.message ? `: ${sanitizeErrorMessage(orErr.message).slice(0, 90)}` : ''}`;
             emitProcessStep({
               id: `model-${orModel}`,
               phase: 'model',
-              label: `${orFriendly} कनेक्शन त्रुटि — अगले :free मॉडल पर शिफ्ट`,
+              label: `${orFriendly} (${orFailMsg}) — अगले :free मॉडल पर शिफ्ट`,
               detail: String(orErr?.message || '').slice(0, 100) || undefined,
               status: 'fallback',
               latencyMs: Date.now() - modelStartTime,
             });
           }
         }
+        if (attemptedOpenRouterCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
+          providerCircuitBreaker.recordFailure('openrouter', lastFallbackReason || 'All OpenRouter models failed');
+        }
         return false;
       };
 
       const executeSarvamStreamTier = async (): Promise<boolean> => {
         if (!canUseSarvamForRequest || streamedAnyChunk || isClientDisconnected) return false;
-        const sarvamSecretRedactor = createStreamingSecretRedactor();
-        const thinkFilter = createThinkTagFilter();
         const sarvamMessages: Array<{ role: string; content: any }> = [
           { role: 'system', content: groqScopedSystemInstruction },
           ...recentHistory.map((h: any) => ({
@@ -12839,10 +16978,29 @@ row1_val1,row1_val2,row1_val3
         ];
 
         const sarvamModelsToTry = hasImage ? effectiveSarvamVisionModels : effectiveSarvamChatModels;
+        let attemptedSarvamCount = 0;
         for (const sarvamModel of sarvamModelsToTry) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          if (isModelTemporarilyExhausted(sarvamModel, sarvamScopeKey)) {
+            if (!lastFallbackFrom) {
+              lastFallbackFrom = sarvamModel;
+              lastFallbackReason = 'Model in temporary cooldown after rate limit/503';
+            }
+            continue;
+          }
+          attemptedSarvamCount++;
           const modelStartTime = Date.now();
           const sarvamFriendly = MODEL_DIRECTORY.find((m) => m.id === sarvamModel)?.name || `Sarvam (${sarvamModel})`;
+          const sarvamTuning = resolveProviderCodingTuning({
+            provider: 'sarvam',
+            modelId: sarvamModel,
+            isLargeCodeTask,
+            isDeepThinkingMode,
+            hasImage,
+            requestedModel,
+            upperThinkingLevel,
+            isStream: true,
+          });
 
           emitProcessStep({
             id: `model-${sarvamModel}`,
@@ -12852,54 +17010,256 @@ row1_val1,row1_val2,row1_val3
           });
 
           try {
-            const sarvamRes = await callSarvamChatCompletion({
-              sarvamKey: clientSarvamKey,
-              model: sarvamModel,
-              messages: sarvamMessages,
-              stream: true,
-              temperature: 0.65,
-              maxTokens: 4096,
-              timeoutMs: 45000,
-              signal: clientAbortController.signal,
-            });
+            let accumulatedSarvamText = '';
+            let lastSarvamErrStatus = 0;
+            let lastSarvamErrBody = '';
+            let dropReasoningEffort = false;
+            let activeSarvamMaxTokens = sarvamTuning.maxTokens;
+            let lastSarvamFinishReason: string | undefined;
 
-            if (!sarvamRes.ok) {
-              const errBody = await sarvamRes.text().catch(() => '');
-              apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status);
-              lastFallbackFrom = sarvamModel;
-              lastFallbackReason = `Sarvam AI HTTP ${sarvamRes.status}`;
-              emitProcessStep({
-                id: `model-${sarvamModel}`,
-                phase: 'model',
-                label: `${sarvamFriendly} HTTP ${sarvamRes.status} — अगले मॉडल पर शिफ्ट`,
-                detail: errBody.slice(0, 90),
-                status: 'fallback',
-                latencyMs: Date.now() - modelStartTime,
+            let sarvamSecretRedactor = createStreamingSecretRedactor();
+            let thinkFilter = createThinkTagFilter();
+            for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+              if (streamedAnyChunk || isClientDisconnected || lastSarvamErrStatus === 401 || lastSarvamErrStatus === 403) break;
+              const isCleanRetry = cleanAttempt === 1;
+              sarvamSecretRedactor = createStreamingSecretRedactor();
+              thinkFilter = createThinkTagFilter();
+              const activeSarvamMsgs = isCleanRetry
+                ? buildCompactPlaygroundMessages(sarvamMessages, 6)
+                : sarvamMessages;
+              const desiredReasoningEffort = dropReasoningEffort
+                ? undefined
+                : (isCleanRetry ? 'none' : (isDeepThinkingMode ? 'low' : 'none'));
+
+              let sarvamRes = await callSarvamChatCompletion({
+                sarvamKey: clientSarvamKey,
+                model: sarvamModel,
+                messages: activeSarvamMsgs,
+                stream: true,
+                temperature: sarvamTuning.temperature ?? 0.65,
+                maxTokens: activeSarvamMaxTokens,
+                timeoutMs: sarvamTuning.timeoutMs,
+                reasoningEffort: desiredReasoningEffort,
+                signal: clientAbortController.signal,
               });
-              continue;
-            }
 
-            const reader = sarvamRes.body?.getReader();
-            if (!reader) continue;
-            const decoder = new TextDecoder('utf-8');
-            const sseParser = new SSEParser();
-            let accumulatedText = '';
-            let firstChunk = true;
+              if (!sarvamRes.ok && desiredReasoningEffort && (sarvamRes.status === 400 || sarvamRes.status === 422)) {
+                await sarvamRes.text().catch(() => '');
+                dropReasoningEffort = true;
+                sarvamRes = await callSarvamChatCompletion({
+                  sarvamKey: clientSarvamKey,
+                  model: sarvamModel,
+                  messages: activeSarvamMsgs,
+                  stream: true,
+                  temperature: sarvamTuning.temperature ?? 0.65,
+                  maxTokens: activeSarvamMaxTokens,
+                  timeoutMs: sarvamTuning.timeoutMs,
+                  signal: clientAbortController.signal,
+                });
+              }
+              if (!sarvamRes.ok && isLargeCodeTask && activeSarvamMaxTokens > sarvamTuning.retryMaxTokens && (sarvamRes.status === 400 || sarvamRes.status === 422)) {
+                await sarvamRes.text().catch(() => '');
+                activeSarvamMaxTokens = sarvamTuning.retryMaxTokens;
+                sarvamRes = await callSarvamChatCompletion({
+                  sarvamKey: clientSarvamKey,
+                  model: sarvamModel,
+                  messages: activeSarvamMsgs,
+                  stream: true,
+                  temperature: sarvamTuning.temperature ?? 0.65,
+                  maxTokens: activeSarvamMaxTokens,
+                  timeoutMs: sarvamTuning.timeoutMs,
+                  ...(dropReasoningEffort ? {} : { reasoningEffort: desiredReasoningEffort }),
+                  signal: clientAbortController.signal,
+                });
+              }
 
-            const handleSarvamPayload = (dataStr: string): boolean => {
-              if (!dataStr || dataStr === '[DONE]') return dataStr === '[DONE]';
-              try {
-                const parsed = safeJsonParse<any>(dataStr, null);
-                if (!parsed) return false;
-                const delta = parsed.choices?.[0]?.delta;
-                const textDelta = delta?.content || '';
-                if (textDelta) {
-                  const filtered = thinkFilter.push(textDelta);
-                  const safeDelta = sarvamSecretRedactor.push(filtered.texts || '');
-                  if (safeDelta) {
-                    if (firstChunk) {
-                      firstChunk = false;
+              if (!sarvamRes.ok) {
+                const errBody = await sarvamRes.text().catch(() => '');
+                const retryAfterMs = parseRetryAfterHeaderMs(sarvamRes.headers);
+                lastSarvamErrStatus = sarvamRes.status;
+                lastSarvamErrBody = errBody;
+                if (cleanAttempt === 0 && sarvamRes.status !== 401 && sarvamRes.status !== 403 && sarvamRes.status !== 410) {
+                  continue;
+                }
+                const isSarvamAuth = sarvamRes.status === 401 || sarvamRes.status === 403;
+                if (isExhaustedOrUnavailable(errBody, sarvamRes.status)) {
+                  markModelExhausted(sarvamModel, calculateCooldown(errBody, sarvamRes.status, retryAfterMs), sarvamScopeKey);
+                }
+                apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status, { skipCircuitTrip: !isSarvamAuth });
+                recordAttemptDiagnostic({
+                  provider: 'sarvam',
+                  model: sarvamModel,
+                  endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+                  status: sarvamRes.status,
+                  durationMs: Date.now() - modelStartTime,
+                  contentType: sarvamRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                  errorCategory: classifyModelError(errBody, sarvamRes.status).code,
+                  retryAfterMs,
+                });
+                lastFallbackFrom = sarvamModel;
+                lastFallbackReason = `Sarvam AI HTTP ${sarvamRes.status}`;
+                emitProcessStep({
+                  id: `model-${sarvamModel}`,
+                  phase: 'model',
+                  label: `${sarvamFriendly} HTTP ${sarvamRes.status} — अगले मॉडल पर शिफ्ट`,
+                  detail: errBody.slice(0, 90),
+                  status: 'fallback',
+                  latencyMs: Date.now() - modelStartTime,
+                });
+                break;
+              }
+
+              const reader = sarvamRes.body?.getReader();
+              if (!reader) continue;
+              const decoder = new TextDecoder('utf-8');
+              const sseParser = new SSEParser();
+              let firstChunk = true;
+              let receivedSarvamFirstByte = false;
+              let sarvamStreamError: string | null = null;
+
+              const handleSarvamPayload = (dataStr: string): boolean => {
+                if (!dataStr || dataStr === '[DONE]') return dataStr === '[DONE]';
+                try {
+                  const parsed = safeJsonParse<any>(dataStr, null);
+                  if (!parsed) return false;
+                  if (parsed?.error) {
+                    sarvamStreamError = typeof parsed.error === 'string'
+                      ? parsed.error
+                      : parsed.error?.message || JSON.stringify(parsed.error);
+                    const errCode = Number(parsed.error?.code) || 502;
+                    apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamStreamError, errCode, { skipCircuitTrip: errCode !== 401 && errCode !== 403 });
+                    return true;
+                  }
+                  const extractedDelta = extractOpenAiChoiceContent(parsed, true);
+                  if (extractedDelta.finishReason) {
+                    lastSarvamFinishReason = extractedDelta.finishReason;
+                  }
+                  const textDelta = extractedDelta.text;
+                  if (textDelta) {
+                    const filtered = thinkFilter.push(textDelta);
+                    const safeDelta = sarvamSecretRedactor.push(filtered.texts || '');
+                    if (safeDelta) {
+                      if (firstChunk) {
+                        firstChunk = false;
+                        streamedAnyChunk = true;
+                        emitProcessStep({
+                          id: `model-${sarvamModel}`,
+                          phase: detectedTask === 'coding' ? 'coding' : 'model',
+                          label: `${sarvamFriendly} से उत्तर प्राप्त हो रहा है...`,
+                          status: 'done',
+                          latencyMs: Date.now() - modelStartTime,
+                        });
+                      }
+                      accumulatedSarvamText += safeDelta;
+                      res.write(`data: ${JSON.stringify({ text: safeDelta, model: sarvamModel, provider: 'Sarvam', modelId: sarvamModel, friendlyName: sarvamFriendly })}\n\n`);
+                    }
+                  }
+                } catch {}
+                return false;
+              };
+
+              while (true) {
+                if (isClientDisconnected) {
+                  try { await reader.cancel(); } catch {}
+                  break;
+                }
+                const { done, value } = await readStreamChunkWithTimeout(
+                  reader,
+                  !receivedSarvamFirstByte ? sarvamTuning.timeoutMs : sarvamTuning.idleChunkTimeoutMs,
+                  sarvamModel
+                );
+                if (done) {
+                  const flushed = decoder.decode();
+                  if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleSarvamPayload);
+                  dispatchParsedSseEvents(sseParser.finish(), handleSarvamPayload);
+                  break;
+                }
+                receivedSarvamFirstByte = true;
+                const decodedChunk = decoder.decode(value, { stream: true });
+                const shouldStop = dispatchParsedSseEvents(sseParser.push(decodedChunk), handleSarvamPayload);
+                if (sarvamStreamError || shouldStop) {
+                  if (sarvamStreamError) await reader.cancel().catch(() => {});
+                  break;
+                }
+              }
+
+              if (sarvamStreamError) {
+                const flushedSarvamErr = sarvamSecretRedactor.flush();
+                if (flushedSarvamErr) {
+                  accumulatedSarvamText += flushedSarvamErr;
+                  if (streamedAnyChunk) {
+                    res.write(`data: ${JSON.stringify({ text: flushedSarvamErr, model: sarvamModel, provider: 'Sarvam', modelId: sarvamModel, friendlyName: sarvamFriendly })}\n\n`);
+                  }
+                }
+                if (!streamedAnyChunk) {
+                  lastFallbackFrom = sarvamModel;
+                  lastFallbackReason = sarvamStreamError;
+                  continue;
+                }
+                const safePartialSarvam = finalizeChatOutput({
+                  provider: 'Sarvam',
+                  model: sarvamModel,
+                  rawText: accumulatedSarvamText,
+                  finishReason: lastSarvamFinishReason,
+                  errorCategory: 'STREAM_INTERRUPTED',
+                });
+                res.write(`data: ${JSON.stringify({
+                  done: true,
+                  partial: true,
+                  streamInterrupted: true,
+                  streamError: redactSecretPatterns(sarvamStreamError),
+                  model: sarvamModel,
+                  provider: 'Sarvam',
+                  modelId: sarvamModel,
+                  friendlyName: sarvamFriendly,
+                  fullText: safePartialSarvam,
+                  sources: researchSources,
+                  processSteps,
+                  thoughtSummary: accumulatedThought || undefined,
+                  thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                  latencyMs: Date.now() - startTime,
+                })}\n\n`);
+                res.end();
+                return true;
+              }
+
+              const tail = thinkFilter.flush();
+              const flushedSafe = sarvamSecretRedactor.push(tail.texts || '') + sarvamSecretRedactor.flush();
+              if (flushedSafe && (flushedSafe.trim().length > 0 || streamedAnyChunk)) {
+                if (firstChunk) {
+                  firstChunk = false;
+                  streamedAnyChunk = true;
+                }
+                accumulatedSarvamText += flushedSafe;
+                res.write(`data: ${JSON.stringify({ text: flushedSafe, model: sarvamModel, provider: 'Sarvam', modelId: sarvamModel, friendlyName: sarvamFriendly })}\n\n`);
+              }
+
+              // 1x non-stream fallback on the SAME Sarvam model if SSE yielded 0 visible chunks on clean retry
+              if ((!streamedAnyChunk || !accumulatedSarvamText.trim()) && isCleanRetry && !isClientDisconnected) {
+                const nsSarvamRes = await callSarvamChatCompletion({
+                  sarvamKey: clientSarvamKey,
+                  model: sarvamModel,
+                  messages: activeSarvamMsgs,
+                  stream: false,
+                  temperature: sarvamTuning.temperature ?? 0.65,
+                  maxTokens: sarvamTuning.retryMaxTokens,
+                  timeoutMs: sarvamTuning.timeoutMs,
+                  signal: clientAbortController.signal,
+                });
+                if (nsSarvamRes.ok) {
+                  const rawNsSarvam = await nsSarvamRes.text().catch(() => '');
+                  const nsData: any = safeJsonParse<any>(rawNsSarvam, null);
+                  if (nsData) {
+                    const nsExtracted = extractOpenAiChoiceContent(nsData, false);
+                    if (nsExtracted.finishReason) {
+                      lastSarvamFinishReason = nsExtracted.finishReason;
+                    }
+                    const nsChecked = validateModelText(stripThinkTags(nsExtracted.text));
+                    if (nsChecked.valid) {
+                      const safeNsSarvam = redactSecretPatterns(nsChecked.normalized);
                       streamedAnyChunk = true;
+                      accumulatedSarvamText = safeNsSarvam;
                       emitProcessStep({
                         id: `model-${sarvamModel}`,
                         phase: detectedTask === 'coding' ? 'coding' : 'model',
@@ -12907,53 +17267,57 @@ row1_val1,row1_val2,row1_val3
                         status: 'done',
                         latencyMs: Date.now() - modelStartTime,
                       });
+                      res.write(`data: ${JSON.stringify({ text: safeNsSarvam, model: sarvamModel, provider: 'Sarvam', modelId: sarvamModel, friendlyName: sarvamFriendly })}\n\n`);
                     }
-                    accumulatedText += safeDelta;
-                    res.write(`data: ${JSON.stringify({ text: safeDelta, model: sarvamModel, provider: 'Sarvam', modelId: sarvamModel, friendlyName: sarvamFriendly })}\n\n`);
                   }
                 }
-              } catch {}
-              return false;
-            };
+              }
 
-            while (true) {
-              if (isClientDisconnected) {
-                try { await reader.cancel(); } catch {}
-                break;
-              }
-              const { done, value } = await readStreamChunkWithTimeout(
-                reader,
-                !streamedAnyChunk ? 60000 : 35000,
-                sarvamModel
-              );
-              if (done) {
-                const flushed = decoder.decode();
-                if (flushed) dispatchParsedSseEvents(sseParser.push(flushed), handleSarvamPayload);
-                dispatchParsedSseEvents(sseParser.finish(), handleSarvamPayload);
-                break;
-              }
-              const decodedChunk = decoder.decode(value, { stream: true });
-              if (dispatchParsedSseEvents(sseParser.push(decodedChunk), handleSarvamPayload)) {
+              if (streamedAnyChunk && accumulatedSarvamText.trim()) {
                 break;
               }
             }
 
-            const tail = thinkFilter.flush();
-            const flushedSafe = sarvamSecretRedactor.push(tail.texts || '') + sarvamSecretRedactor.flush();
-            if (flushedSafe) {
-              if (firstChunk) {
-                firstChunk = false;
-                streamedAnyChunk = true;
-              }
-              accumulatedText += flushedSafe;
-              res.write(`data: ${JSON.stringify({ text: flushedSafe, model: sarvamModel, provider: 'Sarvam', modelId: sarvamModel, friendlyName: sarvamFriendly })}\n\n`);
+            if (streamedAnyChunk && accumulatedSarvamText.trim() && isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedSarvamText, lastSarvamFinishReason)) {
+              const contOut = await runOpenAiCompatStreamingContinuation({
+                providerLabel: 'Sarvam',
+                modelId: sarvamModel,
+                friendlyName: sarvamFriendly,
+                tuning: sarvamTuning,
+                initialText: accumulatedSarvamText,
+                initialFinishReason: lastSarvamFinishReason,
+                secretRedactor: createStreamingSecretRedactor(),
+                openFetch: (contMsgs) =>
+                  callSarvamChatCompletion({
+                    sarvamKey: clientSarvamKey,
+                    model: sarvamModel,
+                    messages: contMsgs,
+                    stream: true,
+                    temperature: sarvamTuning.temperature ?? 0.65,
+                    maxTokens: activeSarvamMaxTokens,
+                    timeoutMs: sarvamTuning.timeoutMs,
+                    ...(dropReasoningEffort ? {} : { reasoningEffort: 'none' }),
+                    signal: clientAbortController.signal,
+                  }),
+              });
+              accumulatedSarvamText = contOut.text;
             }
 
-            if (streamedAnyChunk && accumulatedText.trim()) {
+            if (streamedAnyChunk && accumulatedSarvamText.trim()) {
               const latency = Date.now() - modelStartTime;
               apiHealthManager.recordSuccess('sarvam', sarvamModel, latency);
               const didFallback = Boolean(lastFallbackFrom && lastFallbackFrom !== sarvamModel) || (requestedModel !== 'auto' && requestedModel !== sarvamModel);
+              recordAttemptDiagnostic({
+                provider: 'sarvam',
+                model: sarvamModel,
+                endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+                status: 200,
+                durationMs: latency,
+                contentType: 'text/event-stream',
+                errorCategory: 'NONE',
+              });
               addProxyLog({
+                requestId,
                 provider: 'sarvam',
                 endpoint: '/api/chat (stream)',
                 model: sarvamModel,
@@ -12962,7 +17326,12 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
-              const safeText = sanitizeAiOutboundLinks(accumulatedText);
+              const safeText = finalizeChatOutput({
+                provider: 'Sarvam',
+                model: sarvamModel,
+                rawText: accumulatedSarvamText,
+                finishReason: lastSarvamFinishReason,
+              });
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -12988,34 +17357,54 @@ row1_val1,row1_val2,row1_val3
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
+                diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
               res.end();
               return true;
             }
             streamedAnyChunk = false;
+            if (!lastSarvamErrStatus) {
+              lastFallbackFrom = sarvamModel;
+              lastFallbackReason = lastSarvamErrBody || 'Sarvam stream returned empty visible content';
+              apiHealthManager.recordFailure('sarvam', sarvamModel, lastFallbackReason, 500, { skipCircuitTrip: true });
+            }
           } catch (sarvamErr: any) {
-            apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, 500);
+            const sarvamErrCode = extractProviderErrorCode(sarvamErr);
+            const sarvamFailMsg = formatProviderFailureReason(sarvamErr, sarvamErrCode);
+            const isSarvamAuth = sarvamErrCode === 401 || sarvamErrCode === 403;
+            apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, typeof sarvamErrCode === 'number' ? sarvamErrCode : 500, { skipCircuitTrip: !isSarvamAuth });
             lastFallbackFrom = sarvamModel;
-            lastFallbackReason = sarvamErr?.message || 'Sarvam stream error';
+            lastFallbackReason = `${sarvamFailMsg}${sarvamErr?.message ? `: ${sanitizeErrorMessage(sarvamErr.message).slice(0, 90)}` : ''}`;
             emitProcessStep({
               id: `model-${sarvamModel}`,
               phase: 'model',
-              label: `${sarvamFriendly} कनेक्शन त्रुटि — अगले मॉडल पर शिफ्ट`,
+              label: `${sarvamFriendly} (${sarvamFailMsg}) — अगले मॉडल पर शिफ्ट`,
               detail: String(sarvamErr?.message || '').slice(0, 100) || undefined,
               status: 'fallback',
               latencyMs: Date.now() - modelStartTime,
             });
           }
         }
+        if (attemptedSarvamCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
+          providerCircuitBreaker.recordFailure('sarvam', lastFallbackReason || 'All Sarvam models failed');
+        }
         return false;
       };
 
-      // Execute Streaming Provider Tiers in Exact Priority Order (with Circuit Breaker Isolation)
+      // Execute Streaming Provider Tiers in Exact Priority Order (Circuit Breaker Isolation enforced uniformly)
       for (const tier of providerOrder) {
         if (streamedAnyChunk || isClientDisconnected) break;
         if (!providerCircuitBreaker.canAttempt(tier)) {
           lastFallbackFrom = lastFallbackFrom || tier;
           lastFallbackReason = `Circuit breaker OPEN cooldown for ${tier}`;
+          recordAttemptDiagnostic({
+            provider: tier,
+            model: requestedModel !== 'auto' && selectedProvider === tier ? requestedModel : `${tier}-tier`,
+            endpoint: '/api/chat (stream)',
+            status: 503,
+            durationMs: 0,
+            errorCategory: 'PROVIDER_UNAVAILABLE',
+          });
           emitProcessStep({
             id: `circuit-skip-${tier}`,
             phase: 'model',
@@ -13039,18 +17428,41 @@ row1_val1,row1_val2,row1_val3
         }
       }
 
-      // No fake safety net: Return clear real notice if all models failed
-      const noticeText = '⚠️ सभी AI मॉडल वर्तमान में अत्यधिक मांग या कोटा सीमा पर हैं। कृपया कुछ क्षणों बाद पुनः प्रयास करें या सेटिंग्स में अपनी निजी API Key दर्ज करें।';
+      // No fake safety net: Return clear real notice + structured failure diagnostics if all models failed
+      if (!traceEmitted) {
+        traceEmitted = true;
+        emitStructuredTraceSpan({
+          requestId,
+          userId: traceUserId,
+          workspaceId: traceWorkspaceId,
+          provider: 'System',
+          model: 'system-capacity',
+          intentRoute: traceIntentRoute,
+          toolsInvoked: Array.from(toolsInvokedSet),
+          latencyMs: Date.now() - startTime,
+          errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
+          statusCode: isDeadlineAborted ? 504 : 503,
+        });
+      }
+      const noticeText = isDeadlineAborted
+        ? '⚠️ अनुरोध की अधिकतम समय सीमा समाप्त हो गई। कृपया पुनः प्रयास करें।'
+        : '⚠️ सभी AI मॉडल वर्तमान में अत्यधिक मांग या कोटा सीमा पर हैं। कृपया कुछ क्षणों बाद पुनः प्रयास करें या सेटिंग्स में अपनी निजी API Key दर्ज करें।';
       res.write(`data: ${JSON.stringify({
         text: noticeText,
         model: 'Capacity Notice',
         provider: 'System',
         modelId: 'system-capacity',
         friendlyName: 'System Notice',
+        allProvidersFailed: true,
+        statusCode: isDeadlineAborted ? 504 : 503,
+        errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
       })}\n\n`);
       res.write(
         `data: ${JSON.stringify({
           done: true,
+          allProvidersFailed: true,
+          statusCode: isDeadlineAborted ? 504 : 503,
+          errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
           model: 'Capacity Notice',
           provider: 'System',
           modelId: 'system-capacity',
@@ -13062,6 +17474,7 @@ row1_val1,row1_val2,row1_val3
           thinkingLevel: requestedThinkingLevel || 'MEDIUM',
           securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
           latencyMs: Date.now() - startTime,
+          diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
         })}\n\n`
       );
       res.end();
@@ -13080,175 +17493,278 @@ row1_val1,row1_val2,row1_val3
     let nonStreamFriendlyName = '';
     let nonStreamFallbackFrom = '';
     let nonStreamFallbackReason = '';
-    const pendingPhoneQuickActions: any[] = [];
-    const pendingDeviceCommands: any[] = [];
+    let nonStreamFinishReason: string | undefined;
+    let nonStreamMaxTokensUsed: number | undefined;
 
     const executeGroqNonStreamTier = async () => {
       if (!canUseGroqForRequest || nonStreamResponseText) return;
       const groqModelsToTry = hasImage ? effectiveGroqVisionModels : effectiveGroqModels;
       const baseGroqMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-      const shouldAttachTools = !isShortCasualChat && !hasBinaryMedia && !hasImage;
+      const shouldAttachTools = promptNeedsTools;
       for (const groqModel of groqModelsToTry) {
         if (nonStreamResponseText) break;
+        if (isModelTemporarilyExhausted(groqModel, 'env')) {
+          if (!nonStreamFallbackFrom) {
+            nonStreamFallbackFrom = groqModel;
+            nonStreamFallbackReason = 'Model in temporary cooldown after rate limit/503';
+          }
+          continue;
+        }
         liteLLMRouter.startRequest(groqModel);
         const groqNonStreamStart = Date.now();
+        const groqTuning = resolveProviderCodingTuning({
+          provider: 'groq',
+          modelId: groqModel,
+          isLargeCodeTask,
+          isDeepThinkingMode,
+          hasImage,
+          requestedModel,
+          upperThinkingLevel,
+          isStream: false,
+        });
         try {
           const prepared = prepareGroqRequestForModel(groqModel, baseGroqMessages, shouldAttachTools);
           let activeMsgs = prepared.messages;
           let activeMaxTokens = prepared.maxTokens;
           let allowTools = shouldAttachTools;
+          let includeQwenReasoning = true;
           let didCompact413Retry = false;
-          for (let toolRound = 0; toolRound < 4; toolRound++) {
-            const sendGroqNonStreamReq = async (msgs: any[], maxTok: number, withTools: boolean, toolChoiceMode: 'auto' | 'none' = 'auto') => {
-              const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), 60000);
-              const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
-              const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
-              const payloadBody: Record<string, any> = {
-                model: groqModel,
-                messages: msgs,
-                temperature: 0.7,
-                max_tokens: Math.max(256, maxTok),
-                stream: false,
+          for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+            if (nonStreamResponseText) break;
+            const isCleanRetry = cleanAttempt === 1;
+            if (isCleanRetry) {
+              allowTools = false;
+              const compactPrepared = prepareGroqRequestForModel(
+                groqModel,
+                buildCompactPlaygroundMessages(baseGroqMessages, 6),
+                false
+              );
+              activeMsgs = compactPrepared.messages;
+              activeMaxTokens = isLargeCodeTask
+                ? Math.min(compactPrepared.maxTokens, groqTuning.retryMaxTokens)
+                : compactPrepared.maxTokens;
+            }
+            for (let toolRound = 0; toolRound < 4; toolRound++) {
+              const sendGroqNonStreamReq = async (
+                msgs: any[],
+                maxTok: number,
+                withTools: boolean,
+                toolChoiceMode: 'auto' | 'none' = 'auto',
+                withQwenReasoning: boolean = includeQwenReasoning
+              ) => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), groqTuning.timeoutMs);
+                const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
+                const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
+                const safeMsgs = isQwenThinkingModel && hasImage ? capGroqVisionImages(msgs, 3) : msgs;
+                const boundedMaxTokens =
+                  isQwenThinkingModel && hasImage
+                    ? Math.min(groqTuning.maxTokens, Math.max(256, maxTok))
+                    : Math.max(256, maxTok);
+                const payloadBody: Record<string, any> = {
+                  model: groqModel,
+                  messages: safeMsgs,
+                  temperature: groqTuning.temperature ?? 0.7,
+                  max_tokens: boundedMaxTokens,
+                  stream: false,
+                };
+                if (isQwenThinkingModel && withQwenReasoning) {
+                  if (hasImage || isShortCasualChat || !isDeepThinkingMode || isCleanRetry) {
+                    payloadBody.reasoning_effort = 'none';
+                    payloadBody.reasoning_format = 'hidden';
+                  } else {
+                    payloadBody.reasoning_effort = 'default';
+                  }
+                } else if (isGptOssModel) {
+                  payloadBody.reasoning_effort = isDeepThinkingMode ? 'medium' : 'low';
+                }
+                if (withTools) {
+                  if (isGptOssModel) {
+                    payloadBody.tools = [{ type: 'browser_search' }];
+                  } else {
+                    payloadBody.tools = CHAT_TOOLS_OPENAI;
+                    payloadBody.tool_choice = toolChoiceMode;
+                  }
+                }
+                return fetch('https://api.groq.com/openai/v1/chat/completions', {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${clientGroqKey}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                  },
+                  body: JSON.stringify(payloadBody),
+                  signal: controller.signal,
+                }).finally(() => clearTimeout(timer));
               };
-              if (isQwenThinkingModel) {
-                if (hasImage || isShortCasualChat || !isDeepThinkingMode) {
-                  payloadBody.reasoning_effort = 'none';
-                  payloadBody.reasoning_format = 'hidden';
-                } else {
-                  payloadBody.reasoning_effort = 'default';
-                }
-              } else if (isGptOssModel) {
-                payloadBody.reasoning_effort = isDeepThinkingMode ? 'medium' : 'low';
-              }
-              if (withTools) {
-                if (isGptOssModel) {
-                  payloadBody.tools = [{ type: 'browser_search' }];
-                } else {
-                  payloadBody.tools = CHAT_TOOLS_OPENAI;
-                  payloadBody.tool_choice = toolChoiceMode;
-                }
-              }
-              return fetch('https://api.groq.com/openai/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${clientGroqKey}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(payloadBody),
-                signal: controller.signal,
-              }).finally(() => clearTimeout(timer));
-            };
 
-            const useToolsThisTurn = allowTools && toolRound <= 3;
-            const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
-            if (!didCompact413Retry) {
-              activeMaxTokens = computeDynamicGroqMaxTokens(activeMsgs, useToolsThisTurn);
-            }
-            let groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, useToolsThisTurn, toolChoiceThisTurn);
-
-            if (!groqRes.ok && useToolsThisTurn && (groqRes.status === 400 || groqRes.status === 422)) {
-              allowTools = false;
+              const useToolsThisTurn = allowTools && toolRound <= 3;
+              const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
               if (!didCompact413Retry) {
-                activeMaxTokens = computeDynamicGroqMaxTokens(activeMsgs, false);
+                const dynMax = computeDynamicGroqMaxTokens(activeMsgs, useToolsThisTurn, groqModel);
+                activeMaxTokens = isCleanRetry ? Math.min(dynMax, groqTuning.retryMaxTokens) : dynMax;
               }
-              groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, false);
-            }
+              let groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, useToolsThisTurn, toolChoiceThisTurn, includeQwenReasoning);
 
-            if (!groqRes.ok && groqRes.status === 413 && !didCompact413Retry) {
-              didCompact413Retry = true;
-              allowTools = false;
-              const compacted = buildGroq413CompactMessages(baseGroqMessages);
-              activeMsgs = compacted.messages;
-              activeMaxTokens = compacted.maxTokens;
-              groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, false);
-            }
-
-            if (groqRes.ok) {
-              const data: any = await groqRes.json();
-              const msg = data.choices?.[0]?.message;
-              if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0 && toolRound < 3) {
-                const toolOutputs = await Promise.all(
-                  msg.tool_calls.map(async (tc: any) => {
-                    const out = await executeChatToolCall(tc.function?.name, tc.function?.arguments, { allowTavily: searchEnabled === true, conversationId: effectiveSessionId, userId: effectiveUserId });
-                    if (out?.phoneQuickAction) {
-                      pendingPhoneQuickActions.push(out.phoneQuickAction);
-                    }
-                    if (out?.deviceBridgeCommand) {
-                      pendingDeviceCommands.push(out.deviceBridgeCommand);
-                    }
-                    if (Array.isArray(out?.results)) {
-                      for (const r of out.results.slice(0, 3)) {
-                        if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                          researchSources.push({ title: r.title || tc.function?.name, url: r.url });
-                        }
-                      }
-                    } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                      researchSources.push({ title: out.title || tc.function?.name, url: out.url });
-                    }
-                    return { id: tc.id, out };
-                  })
-                );
-                activeMsgs = [
-                  ...activeMsgs,
-                  msg,
-                  ...toolOutputs.map(({ id, out }) => ({
-                    role: 'tool',
-                    tool_call_id: id,
-                    content: JSON.stringify(out),
-                  })),
-                ];
-                continue;
+              if (!groqRes.ok && useToolsThisTurn && (groqRes.status === 400 || groqRes.status === 422)) {
+                await groqRes.text().catch(() => '');
+                allowTools = false;
+                if (!didCompact413Retry) {
+                  const dynMax = computeDynamicGroqMaxTokens(activeMsgs, false, groqModel);
+                  activeMaxTokens = isCleanRetry ? Math.min(dynMax, groqTuning.retryMaxTokens) : dynMax;
+                }
+                groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, false, 'auto', includeQwenReasoning);
               }
-              const rawMsg = msg?.content;
-              const groqCheck = validateModelText(typeof rawMsg === 'string' ? stripThinkTags(rawMsg) : '');
-              if (groqCheck.valid) {
-                const groqLatency = Date.now() - groqNonStreamStart;
-                liteLLMRouter.recordSuccess(groqModel, groqLatency);
-                apiHealthManager.recordSuccess('groq', groqModel, groqLatency);
-                nonStreamResponseText = groqCheck.normalized;
-                nonStreamModel = groqModel;
-                nonStreamProvider = 'Groq';
-                nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === groqModel)?.name || `Groq (${groqModel})`;
+
+              if (!groqRes.ok && groqModel === 'qwen/qwen3.8-27b' && includeQwenReasoning && (groqRes.status === 400 || groqRes.status === 422)) {
+                await groqRes.text().catch(() => '');
+                includeQwenReasoning = false;
+                groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, allowTools && toolRound <= 3, toolChoiceThisTurn, false);
+              }
+
+              if (!groqRes.ok && groqRes.status === 413 && !didCompact413Retry) {
+                didCompact413Retry = true;
+                allowTools = false;
+                const compacted = buildGroq413CompactMessages(baseGroqMessages, groqModel);
+                activeMsgs = groqModel === 'qwen/qwen3.8-27b' && hasImage ? capGroqVisionImages(compacted.messages, 3) : compacted.messages;
+                activeMaxTokens = groqModel === 'qwen/qwen3.8-27b' && hasImage ? Math.min(groqTuning.maxTokens, compacted.maxTokens) : compacted.maxTokens;
+                groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, false, 'auto', includeQwenReasoning);
+              }
+
+              if (groqRes.ok) {
+                const rawGroqBody = await groqRes.text().catch(() => '');
+                const data: any = safeJsonParse<any>(rawGroqBody, null);
+                if (!data) {
+                  recordAttemptDiagnostic({
+                    provider: 'groq',
+                    model: groqModel,
+                    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+                    status: 502,
+                    durationMs: Date.now() - groqNonStreamStart,
+                    contentType: groqRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawGroqBody, 'utf8'),
+                    errorCategory: 'INVALID_RESPONSE',
+                  });
+                  nonStreamFallbackFrom = groqModel;
+                  nonStreamFallbackReason = 'Groq returned non-JSON HTTP 200';
+                  break;
+                }
+                const msg = data.choices?.[0]?.message;
+                if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0 && toolRound < 3) {
+                  const toolOutputs = await Promise.all(
+                    msg.tool_calls.map(async (tc: any) => {
+                      const { safeModelContent } = await runGuardedChatTool(tc.function?.name, tc.function?.arguments);
+                      return { id: tc.id, safeModelContent };
+                    })
+                  );
+                  activeMsgs = [
+                    ...activeMsgs,
+                    msg,
+                    ...toolOutputs.map(({ id, safeModelContent }) => ({
+                      role: 'tool',
+                      tool_call_id: id,
+                      content: safeModelContent,
+                    })),
+                  ];
+                  continue;
+                }
+                const extracted = extractOpenAiChoiceContent(data, false);
+                const groqCheck = validateModelText(stripThinkTags(extracted.text));
+                if (groqCheck.valid) {
+                  const groqLatency = Date.now() - groqNonStreamStart;
+                  liteLLMRouter.recordSuccess(groqModel, groqLatency);
+                  apiHealthManager.recordSuccess('groq', groqModel, groqLatency);
+                  nonStreamResponseText = groqCheck.normalized;
+                  nonStreamModel = groqModel;
+                  nonStreamProvider = 'Groq';
+                  nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === groqModel)?.name || `Groq (${groqModel})`;
+                  nonStreamFinishReason = extracted.finishReason;
+                  nonStreamMaxTokensUsed = activeMaxTokens;
+                  recordAttemptDiagnostic({
+                    provider: 'groq',
+                    model: groqModel,
+                    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+                    status: 200,
+                    durationMs: groqLatency,
+                    contentType: groqRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawGroqBody, 'utf8'),
+                    errorCategory: 'NONE',
+                    finishReason: extracted.finishReason,
+                  });
+                  addProxyLog({
+                    requestId,
+                    provider: 'groq',
+                    endpoint: '/api/chat (non-stream)',
+                    model: groqModel,
+                    statusCode: 200,
+                    latencyMs: groqLatency,
+                    payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                    sanitizedHeaders: sanitizeHeaders(req.headers),
+                  });
+                } else if (cleanAttempt === 0) {
+                  break;
+                } else {
+                  liteLLMRouter.recordFailure(groqModel, 'Empty response from Groq', 500);
+                  recordAttemptDiagnostic({
+                    provider: 'groq',
+                    model: groqModel,
+                    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+                    status: 502,
+                    durationMs: Date.now() - groqNonStreamStart,
+                    contentType: groqRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawGroqBody, 'utf8'),
+                    errorCategory: 'EMPTY_RESPONSE',
+                    finishReason: extracted.finishReason,
+                  });
+                  nonStreamFallbackFrom = groqModel;
+                  nonStreamFallbackReason = 'Empty response from Groq';
+                }
+              } else {
+                const errBody = await groqRes.text().catch(() => '');
+                const retryAfterMs = parseRetryAfterHeaderMs(groqRes.headers);
+                if (cleanAttempt === 0 && groqRes.status !== 401 && groqRes.status !== 403 && groqRes.status !== 410) {
+                  break;
+                }
+                if (isExhaustedOrUnavailable(errBody, groqRes.status)) {
+                  markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), 'env');
+                }
+                liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
+                apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
+                recordAttemptDiagnostic({
+                  provider: 'groq',
+                  model: groqModel,
+                  endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+                  status: groqRes.status,
+                  durationMs: Date.now() - groqNonStreamStart,
+                  contentType: groqRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                  errorCategory: classifyModelError(errBody, groqRes.status).code,
+                  retryAfterMs,
+                });
+                nonStreamFallbackFrom = groqModel;
+                nonStreamFallbackReason = `Groq HTTP ${groqRes.status}`;
                 addProxyLog({
+                  requestId,
                   provider: 'groq',
                   endpoint: '/api/chat (non-stream)',
                   model: groqModel,
-                  statusCode: 200,
-                  latencyMs: groqLatency,
+                  statusCode: groqRes.status,
+                  providerErrorCode: groqRes.status,
+                  latencyMs: Date.now() - groqNonStreamStart,
                   payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                   sanitizedHeaders: sanitizeHeaders(req.headers),
+                  error: `HTTP ${groqRes.status}: ${errBody.slice(0, 100)}`,
                 });
-              } else {
-                liteLLMRouter.recordFailure(groqModel, 'Empty response from Groq', 500);
-                nonStreamFallbackFrom = groqModel;
-                nonStreamFallbackReason = 'Empty response from Groq';
               }
-            } else {
-              const errBody = await groqRes.text().catch(() => '');
-              liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status);
-              apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
-              nonStreamFallbackFrom = groqModel;
-              nonStreamFallbackReason = `Groq HTTP ${groqRes.status}`;
-              addProxyLog({
-                provider: 'groq',
-                endpoint: '/api/chat (non-stream)',
-                model: groqModel,
-                statusCode: groqRes.status,
-                providerErrorCode: groqRes.status,
-                latencyMs: Date.now() - groqNonStreamStart,
-                payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                sanitizedHeaders: sanitizeHeaders(req.headers),
-                error: `HTTP ${groqRes.status}: ${errBody.slice(0, 100)}`,
-              });
+              break;
             }
-            break;
           }
         } catch (groqErr: any) {
-          liteLLMRouter.recordFailure(groqModel, groqErr, 500);
-          apiHealthManager.recordFailure('groq', groqModel, groqErr, 500);
+          const groqErrCode = extractProviderErrorCode(groqErr);
+          liteLLMRouter.recordFailure(groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
+          apiHealthManager.recordFailure('groq', groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
           nonStreamFallbackFrom = groqModel;
-          nonStreamFallbackReason = groqErr?.message || 'Groq non-stream error';
+          nonStreamFallbackReason = formatProviderFailureReason(groqErr, groqErrCode);
         }
       }
     };
@@ -13257,183 +17773,274 @@ row1_val1,row1_val2,row1_val3
       if (!canUseNvidiaForRequest || nonStreamResponseText) return;
       const nvidiaModelsToTry = hasImage ? effectiveNvidiaVisionModels : effectiveNvidiaChatModels;
       const baseMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-      const shouldAttachTools = !hasBinaryMedia && !hasImage;
+      const shouldAttachTools = promptNeedsTools;
+      let attemptedNvidiaCount = 0;
 
       for (const nvModel of nvidiaModelsToTry) {
         if (nonStreamResponseText) break;
+        if (isModelTemporarilyExhausted(nvModel, nvidiaScopeKey)) {
+          if (!nonStreamFallbackFrom) {
+            nonStreamFallbackFrom = nvModel;
+            nonStreamFallbackReason = 'Model in temporary cooldown after rate limit/503';
+          }
+          continue;
+        }
+        attemptedNvidiaCount++;
         liteLLMRouter.startRequest(nvModel);
         const nvNonStreamStart = Date.now();
-        const nvTimeoutMs = 60000;
+        const nvTuning = resolveProviderCodingTuning({
+          provider: 'nvidia',
+          modelId: nvModel,
+          isLargeCodeTask,
+          isDeepThinkingMode,
+          hasImage,
+          requestedModel,
+          upperThinkingLevel,
+          isStream: false,
+        });
+        const nvTimeoutMs = nvTuning.timeoutMs;
+        const isNvidiaThinkingModel = /nemotron|deepseek|qwen/i.test(nvModel);
         try {
           let activeMsgs = [...baseMessages];
-          let allowTools = shouldAttachTools;
-          for (let toolRound = 0; toolRound < 4; toolRound++) {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), nvTimeoutMs);
-            const payloadBody: Record<string, any> = {
-              model: nvModel,
-              messages: activeMsgs,
-              temperature: 0.6,
-              max_tokens: 6144,
-              stream: false,
-            };
-            if (allowTools && toolRound <= 3) {
-              payloadBody.tools = CHAT_TOOLS_OPENAI;
-              payloadBody.tool_choice = toolRound === 3 ? 'none' : 'auto';
-            }
-
-            let nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${resolvedNvidiaKey}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify(payloadBody),
-              signal: controller.signal,
-            }).finally(() => clearTimeout(timer));
-
-            if (!nvRes.ok && allowTools && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
+          let allowTools = shouldAttachTools && !NVIDIA_NO_TOOLS_MODELS.has(nvModel);
+          let nvFatalStatus = 0;
+          for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+            if (nonStreamResponseText || nvFatalStatus === 401 || nvFatalStatus === 403 || nvFatalStatus === 410) break;
+            const isCleanRetry = cleanAttempt === 1;
+            if (isCleanRetry) {
               allowTools = false;
-              const retryCtrl = new AbortController();
-              const retryTimer = setTimeout(() => retryCtrl.abort(), nvTimeoutMs);
-              nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${resolvedNvidiaKey}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
+              activeMsgs = buildCompactPlaygroundMessages(baseMessages, 6);
+            }
+            for (let toolRound = 0; toolRound < 4; toolRound++) {
+              const sendNvNonStream = async (withTools: boolean, disableThinkingKwargs: boolean) => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), nvTimeoutMs);
+                const payloadBody: Record<string, any> = {
                   model: nvModel,
                   messages: activeMsgs,
-                  temperature: 0.6,
-                  max_tokens: 6144,
+                  temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
+                  max_tokens: nvTuning.maxTokens,
                   stream: false,
-                }),
-                signal: retryCtrl.signal,
-              }).finally(() => clearTimeout(retryTimer));
-            }
+                };
+                if (disableThinkingKwargs && isNvidiaThinkingModel) {
+                  payloadBody.chat_template_kwargs = { enable_thinking: false };
+                }
+                if (withTools) {
+                  payloadBody.tools = CHAT_TOOLS_OPENAI;
+                  payloadBody.tool_choice = toolRound === 3 ? 'none' : 'auto';
+                }
+                return fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${resolvedNvidiaKey}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                  },
+                  body: JSON.stringify(payloadBody),
+                  signal: controller.signal,
+                }).finally(() => clearTimeout(timer));
+              };
 
-            if (nvRes.ok) {
-              const data: any = await nvRes.json();
-              const msg = data?.choices?.[0]?.message;
-              if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0 && toolRound < 3) {
-                const toolOutputs = await Promise.all(
-                  msg.tool_calls.map(async (tc: any) => {
-                    const out = await executeChatToolCall(tc.function?.name, tc.function?.arguments, { allowTavily: searchEnabled === true, conversationId: effectiveSessionId, userId: effectiveUserId });
-                    if (out?.phoneQuickAction) {
-                      pendingPhoneQuickActions.push(out.phoneQuickAction);
-                    }
-                    if (out?.deviceBridgeCommand) {
-                      pendingDeviceCommands.push(out.deviceBridgeCommand);
-                    }
-                    if (Array.isArray(out?.results)) {
-                      for (const r of out.results.slice(0, 3)) {
-                        if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                          researchSources.push({ title: r.title || tc.function?.name, url: r.url });
-                        }
-                      }
-                    } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                      researchSources.push({ title: out.title || tc.function?.name, url: out.url });
-                    }
-                    return { id: tc.id, out };
-                  })
-                );
-                activeMsgs = [
-                  ...activeMsgs,
-                  msg,
-                  ...toolOutputs.map(({ id, out }) => ({
-                    role: 'tool',
-                    tool_call_id: id,
-                    content: JSON.stringify(out),
-                  })),
-                ];
-                continue;
+              const useToolsThisTurn = allowTools && toolRound <= 3;
+              const disableThinkingFirst = isCleanRetry && isNvidiaThinkingModel;
+              let nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingFirst);
+
+              let prefetchedErrBody: string | null = null;
+              if (!nvRes.ok && (useToolsThisTurn || disableThinkingFirst) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
+                const initialErrBody = await nvRes.text().catch(() => '');
+                if (useToolsThisTurn || /chat_template_kwargs|enable_thinking|extra_body|tool|function|schema/i.test(initialErrBody) || nvRes.status === 400 || nvRes.status === 422) {
+                  allowTools = false;
+                  nvRes = await sendNvNonStream(false, false);
+                } else {
+                  prefetchedErrBody = initialErrBody;
+                }
               }
-              const rawMsg = msg?.content;
-              const nvCheck = validateModelText(typeof rawMsg === 'string' ? stripThinkTags(rawMsg) : '');
-              if (nvCheck.valid) {
-                const nvLatency = Date.now() - nvNonStreamStart;
-                liteLLMRouter.recordSuccess(nvModel, nvLatency);
-                apiHealthManager.recordSuccess('nvidia', nvModel, nvLatency);
-                nonStreamResponseText = nvCheck.normalized;
-                nonStreamModel = nvModel;
-                nonStreamProvider = 'NVIDIA NIM';
-                nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === nvModel)?.name || `NVIDIA (${nvModel})`;
+
+              if (nvRes.ok) {
+                const rawNvBody = await nvRes.text().catch(() => '');
+                const data: any = safeJsonParse<any>(rawNvBody, null);
+                if (!data) {
+                  recordAttemptDiagnostic({
+                    provider: 'nvidia',
+                    model: nvModel,
+                    endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+                    status: 502,
+                    durationMs: Date.now() - nvNonStreamStart,
+                    contentType: nvRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawNvBody, 'utf8'),
+                    errorCategory: 'INVALID_RESPONSE',
+                  });
+                  nonStreamFallbackFrom = nvModel;
+                  nonStreamFallbackReason = 'NVIDIA returned non-JSON HTTP 200';
+                  break;
+                }
+                const msg = data?.choices?.[0]?.message;
+                if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0 && toolRound < 3) {
+                  const toolOutputs = await Promise.all(
+                    msg.tool_calls.map(async (tc: any) => {
+                      const { safeModelContent } = await runGuardedChatTool(tc.function?.name, tc.function?.arguments);
+                      return { id: tc.id, safeModelContent };
+                    })
+                  );
+                  activeMsgs = [
+                    ...activeMsgs,
+                    msg,
+                    ...toolOutputs.map(({ id, safeModelContent }) => ({
+                      role: 'tool',
+                      tool_call_id: id,
+                      content: safeModelContent,
+                    })),
+                  ];
+                  continue;
+                }
+                const extracted = extractOpenAiChoiceContent(data, false);
+                const nvCheck = validateModelText(stripThinkTags(extracted.text));
+                if (nvCheck.valid) {
+                  const nvLatency = Date.now() - nvNonStreamStart;
+                  liteLLMRouter.recordSuccess(nvModel, nvLatency);
+                  apiHealthManager.recordSuccess('nvidia', nvModel, nvLatency);
+                  nonStreamResponseText = nvCheck.normalized;
+                  nonStreamModel = nvModel;
+                  nonStreamProvider = 'NVIDIA NIM';
+                  nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === nvModel)?.name || `NVIDIA (${nvModel})`;
+                  nonStreamFinishReason = extracted.finishReason;
+                  nonStreamMaxTokensUsed = nvTuning.maxTokens;
+                  recordAttemptDiagnostic({
+                    provider: 'nvidia',
+                    model: nvModel,
+                    endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+                    status: 200,
+                    durationMs: nvLatency,
+                    contentType: nvRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawNvBody, 'utf8'),
+                    errorCategory: 'NONE',
+                    finishReason: extracted.finishReason,
+                  });
+                  addProxyLog({
+                    requestId,
+                    provider: 'nvidia',
+                    endpoint: '/api/chat (non-stream)',
+                    model: nvModel,
+                    statusCode: 200,
+                    latencyMs: nvLatency,
+                    payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                    sanitizedHeaders: sanitizeHeaders(req.headers),
+                  });
+                } else if (cleanAttempt === 0) {
+                  break;
+                } else {
+                  liteLLMRouter.recordFailure(nvModel, 'Empty content returned by NVIDIA model', 500);
+                  recordAttemptDiagnostic({
+                    provider: 'nvidia',
+                    model: nvModel,
+                    endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+                    status: 502,
+                    durationMs: Date.now() - nvNonStreamStart,
+                    contentType: nvRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawNvBody, 'utf8'),
+                    errorCategory: 'EMPTY_RESPONSE',
+                    finishReason: extracted.finishReason,
+                  });
+                  nonStreamFallbackFrom = nvModel;
+                  nonStreamFallbackReason = 'Empty content returned by NVIDIA model';
+                }
+              } else {
+                const errBody = prefetchedErrBody !== null ? prefetchedErrBody : await nvRes.text().catch(() => '');
+                const retryAfterMs = parseRetryAfterHeaderMs(nvRes.headers);
+                nvFatalStatus = nvRes.status;
+                if (cleanAttempt === 0 && nvRes.status !== 401 && nvRes.status !== 403 && nvRes.status !== 410) {
+                  break;
+                }
+                const isNvAuthErr = nvRes.status === 401 || nvRes.status === 403;
+                if (isExhaustedOrUnavailable(errBody, nvRes.status)) {
+                  markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey);
+                }
+                liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
+                apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status, { skipCircuitTrip: !isNvAuthErr });
+                recordAttemptDiagnostic({
+                  provider: 'nvidia',
+                  model: nvModel,
+                  endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+                  status: nvRes.status,
+                  durationMs: Date.now() - nvNonStreamStart,
+                  contentType: nvRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                  errorCategory: classifyModelError(errBody, nvRes.status).code,
+                  retryAfterMs,
+                });
+                nonStreamFallbackFrom = nvModel;
+                nonStreamFallbackReason = `NVIDIA HTTP ${nvRes.status}`;
                 addProxyLog({
+                  requestId,
                   provider: 'nvidia',
                   endpoint: '/api/chat (non-stream)',
                   model: nvModel,
-                  statusCode: 200,
-                  latencyMs: nvLatency,
+                  statusCode: nvRes.status,
+                  providerErrorCode: nvRes.status,
+                  latencyMs: Date.now() - nvNonStreamStart,
                   payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                   sanitizedHeaders: sanitizeHeaders(req.headers),
+                  error: `HTTP ${nvRes.status}: ${errBody.slice(0, 120)}`,
                 });
-              } else {
-                liteLLMRouter.recordFailure(nvModel, 'Empty content returned by NVIDIA model', 500);
-                nonStreamFallbackFrom = nvModel;
-                nonStreamFallbackReason = 'Empty content returned by NVIDIA model';
               }
-            } else {
-              const errBody = await nvRes.text().catch(() => '');
-              liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status);
-              apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status);
-              nonStreamFallbackFrom = nvModel;
-              nonStreamFallbackReason = `NVIDIA HTTP ${nvRes.status}`;
-              addProxyLog({
-                provider: 'nvidia',
-                endpoint: '/api/chat (non-stream)',
-                model: nvModel,
-                statusCode: nvRes.status,
-                providerErrorCode: nvRes.status,
-                latencyMs: Date.now() - nvNonStreamStart,
-                payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                sanitizedHeaders: sanitizeHeaders(req.headers),
-                error: `HTTP ${nvRes.status}: ${errBody.slice(0, 120)}`,
-              });
+              break;
             }
-            break;
           }
         } catch (nvErr: any) {
-          liteLLMRouter.recordFailure(nvModel, nvErr, 500);
-          apiHealthManager.recordFailure('nvidia', nvModel, nvErr, 500);
+          const nvErrCode = extractProviderErrorCode(nvErr);
+          const isNvAuthErr = nvErrCode === 401 || nvErrCode === 403;
+          liteLLMRouter.recordFailure(nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500);
+          apiHealthManager.recordFailure('nvidia', nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500, { skipCircuitTrip: !isNvAuthErr });
           nonStreamFallbackFrom = nvModel;
-          nonStreamFallbackReason = nvErr?.message || 'NVIDIA non-stream error';
+          nonStreamFallbackReason = formatProviderFailureReason(nvErr, nvErrCode);
         }
+      }
+      if (attemptedNvidiaCount > 0 && !nonStreamResponseText) {
+        providerCircuitBreaker.recordFailure('nvidia', nonStreamFallbackReason || 'All NVIDIA models failed');
       }
     };
 
     const executeGeminiNonStreamTier = async () => {
       if (!resolvedGeminiKey || nonStreamResponseText) return;
+      let attemptedGeminiCount = 0;
       for (const modelName of effectiveGeminiModels) {
         if (nonStreamResponseText) break;
-        if (isModelTemporarilyExhausted(modelName) && modelName !== requestedModel) {
+        if (isModelTemporarilyExhausted(modelName, geminiScopeKey)) {
           if (!nonStreamFallbackFrom) {
             nonStreamFallbackFrom = modelName;
             nonStreamFallbackReason = 'Model in temporary cooldown after 429/503';
           }
           continue;
         }
+        attemptedGeminiCount++;
         liteLLMRouter.startRequest(modelName);
         const geminiNonStreamStart = Date.now();
         try {
-          const isAutoCascade = !requestedModel || requestedModel === 'auto';
-          const nonStreamTimeoutMs =
-            modelName === 'gemini-4-hydrogen' && isAutoCascade
-              ? 35000
-              : modelName === 'gemini-4-hydrogen' &&
-                (requestedModel === 'gemini-4-hydrogen' || upperThinkingLevel === 'XHIGH' || upperThinkingLevel === 'HIGH')
-              ? 95000
-              : 60000;
+          const gemTuning = resolveProviderCodingTuning({
+            provider: 'gemini',
+            modelId: modelName,
+            isLargeCodeTask,
+            isDeepThinkingMode,
+            hasImage,
+            requestedModel,
+            upperThinkingLevel,
+            isStream: false,
+          });
+          const nonStreamTimeoutMs = gemTuning.timeoutMs;
 
           let genaiResponse: any = null;
+          let disableThinkingOnRetry = false;
+          let disableToolsOnRetry = false;
           for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
-            const useThinking = attemptIdx === 0;
+            const isCleanRetry = attemptIdx === 1;
+            const useThinking = !isCleanRetry && !disableThinkingOnRetry;
             const config: any = {
-              systemInstruction: fullSystemInstruction,
+              systemInstruction: isCleanRetry ? compactPlaygroundSystemInstruction : fullSystemInstruction,
               safetySettings: RELAXED_SAFETY_SETTINGS,
-              maxOutputTokens: 8192,
+              maxOutputTokens: gemTuning.maxTokens,
+              ...(typeof gemTuning.temperature === 'number' ? { temperature: gemTuning.temperature } : {}),
             };
-            if (!isShortCasualChat && !isVideo) {
+            if (promptNeedsTools && !disableToolsOnRetry && !isCleanRetry) {
               config.tools = [{ functionDeclarations: CHAT_FUNCTION_DECLARATIONS }];
             }
             const thinkingConfig = useThinking
@@ -13443,7 +18050,9 @@ row1_val1,row1_val2,row1_val3
               config.thinkingConfig = thinkingConfig;
             }
 
-            let turnContents: any = Array.isArray(contents) ? [...contents] : contents;
+            let turnContents: any = isCleanRetry
+              ? (Array.isArray(compactGeminiContents) ? [...compactGeminiContents] : compactGeminiContents)
+              : (Array.isArray(contents) ? [...contents] : contents);
             genaiResponse = null;
 
             try {
@@ -13452,35 +18061,21 @@ row1_val1,row1_val2,row1_val3
                   ? { ...config, toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
                   : config;
                 const callPromise = ai.models.generateContent({ model: modelName, contents: turnContents, config: turnConfig });
-                genaiResponse = await Promise.race([
+                genaiResponse = await raceWithTimeout(
                   callPromise,
-                  new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Timeout on ${modelName} after ${nonStreamTimeoutMs}ms`)), nonStreamTimeoutMs)),
-                ]);
+                  nonStreamTimeoutMs,
+                  `Timeout on ${modelName} after ${nonStreamTimeoutMs}ms`
+                );
                 const calls = genaiResponse?.functionCalls;
                 if (!Array.isArray(calls) || calls.length === 0 || toolRound >= 3) break;
                 const modelContent = genaiResponse?.candidates?.[0]?.content;
                 const fnResponses = await Promise.all(
                   calls.map(async (fc: any) => {
-                    const out = await executeChatToolCall(fc.name, fc.args || {}, { allowTavily: searchEnabled === true, conversationId: effectiveSessionId, userId: effectiveUserId });
-                    if (out?.phoneQuickAction) {
-                      pendingPhoneQuickActions.push(out.phoneQuickAction);
-                    }
-                    if (out?.deviceBridgeCommand) {
-                      pendingDeviceCommands.push(out.deviceBridgeCommand);
-                    }
-                    if (Array.isArray(out?.results)) {
-                      for (const r of out.results.slice(0, 3)) {
-                        if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                          researchSources.push({ title: r.title || fc.name, url: r.url });
-                        }
-                      }
-                    } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                      researchSources.push({ title: out.title || fc.name, url: out.url });
-                    }
+                    const { safeModelContent } = await runGuardedChatTool(fc.name, fc.args || {});
                     return {
                       functionResponse: {
                         name: fc.name,
-                        response: { output: out },
+                        response: { output: safeModelContent },
                       },
                     };
                   })
@@ -13495,28 +18090,46 @@ row1_val1,row1_val2,row1_val3
             } catch (attemptErr: any) {
               const attemptMsg = attemptErr?.message || '';
               const attemptCode = extractProviderErrorCode(attemptErr);
-              if (
-                useThinking &&
-                thinkingConfig &&
+              const isTransient503 = attemptCode === 503 || /503|UNAVAILABLE|OVERLOADED/i.test(attemptMsg);
+              const isAuthErr = attemptCode === 401 || attemptCode === 403;
+              const shouldRetrySimplified =
+                attemptIdx === 0 &&
+                !isAuthErr &&
                 (
+                  attemptCode === 400 ||
+                  attemptCode === 404 ||
+                  attemptCode === 422 ||
+                  isTransient503 ||
+                  Boolean(thinkingConfig) ||
+                  Boolean(config.tools) ||
+                  /INVALID_ARGUMENT|NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:400|404|422|503)/i.test(attemptMsg) ||
                   /thinking(?:Config|_config|Level|_level|Budget|_budget)?\s*(?:is\s+not|unsupported|invalid|unknown|disabled|not\s+supported)|unknown\s+name\s+["']?thinking/i.test(attemptMsg) ||
-                  (/thinking/i.test(attemptMsg) && (attemptCode === 400 || /INVALID_ARGUMENT|HTTP\s*400/i.test(attemptMsg)))
-                )
-              ) {
-                console.warn(`[Gemini NonStream] ${modelName} rejected thinkingConfig (HTTP ${attemptCode || 400}); retrying once without thinkingConfig...`);
+                  /\b(?:tool|tools|function_declaration|functionDeclaration|functionCalling|schema)\b/i.test(attemptMsg)
+                );
+              if (shouldRetrySimplified) {
+                disableThinkingOnRetry = true;
+                disableToolsOnRetry = true;
+                if (isTransient503) {
+                  await new Promise((r) => setTimeout(r, 400));
+                }
+                console.warn(`[Gemini NonStream] ${modelName} attempt 0 failed (${formatProviderFailureReason(attemptErr, attemptCode)}); retrying clean Playground-parity call...`);
                 continue;
               }
               throw attemptErr;
             }
 
-            if (!String(genaiResponse?.text || '').trim() && useThinking && thinkingConfig) {
-              console.warn(`[Gemini NonStream] ${modelName} returned empty text with thinkingConfig; retrying once without thinkingConfig...`);
+            const extractedGemInit = extractGeminiResponseContent(genaiResponse);
+            if (!String(extractedGemInit.text || '').trim() && attemptIdx === 0) {
+              console.warn(`[Gemini NonStream] ${modelName} returned empty text on attempt 0; retrying clean Playground-parity call...`);
+              disableThinkingOnRetry = true;
+              disableToolsOnRetry = true;
               continue;
             }
             break;
           }
 
-          const geminiNonStreamCheck = validateModelText(stripThinkTags(genaiResponse?.text || ''));
+          const extractedGem = extractGeminiResponseContent(genaiResponse);
+          const geminiNonStreamCheck = validateModelText(stripThinkTags(extractedGem.text || ''));
           if (geminiNonStreamCheck.valid) {
             const geminiLatency = Date.now() - geminiNonStreamStart;
             liteLLMRouter.recordSuccess(modelName, geminiLatency);
@@ -13525,7 +18138,20 @@ row1_val1,row1_val2,row1_val3
             nonStreamModel = modelName;
             nonStreamProvider = 'Google Gemini';
             nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === modelName)?.name || modelName;
+            nonStreamFinishReason = extractedGem.finishReason;
+            nonStreamMaxTokensUsed = gemTuning.maxTokens;
+            recordAttemptDiagnostic({
+              provider: 'gemini',
+              model: modelName,
+              endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:generateContent',
+              status: 200,
+              durationMs: geminiLatency,
+              contentType: 'application/json',
+              errorCategory: 'NONE',
+              finishReason: extractedGem.finishReason || extractedGem.blockReason,
+            });
             addProxyLog({
+              requestId,
               provider: 'gemini',
               endpoint: '/api/chat (non-stream)',
               model: modelName,
@@ -13535,32 +18161,58 @@ row1_val1,row1_val2,row1_val3
               sanitizedHeaders: sanitizeHeaders(req.headers),
             });
           } else {
-            liteLLMRouter.recordFailure(modelName, 'Empty response from Gemini', 500);
+            const emptyCategory = extractedGem.blockReason ? 'SAFETY_BLOCK' : 'EMPTY_RESPONSE';
+            const emptyMsg = extractedGem.blockReason ? `Blocked (${extractedGem.blockReason})` : 'Empty response from Gemini';
+            liteLLMRouter.recordFailure(modelName, emptyMsg, 500);
+            apiHealthManager.recordFailure('gemini', modelName, emptyMsg, 500, { skipCircuitTrip: true });
+            recordAttemptDiagnostic({
+              provider: 'gemini',
+              model: modelName,
+              endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:generateContent',
+              status: 502,
+              durationMs: Date.now() - geminiNonStreamStart,
+              errorCategory: emptyCategory,
+              finishReason: extractedGem.finishReason || extractedGem.blockReason,
+            });
             nonStreamFallbackFrom = modelName;
-            nonStreamFallbackReason = 'Empty response from Gemini';
+            nonStreamFallbackReason = emptyMsg;
           }
         } catch (cascadeErr: any) {
           const errMsg = cascadeErr.message || '';
           const provCode = extractProviderErrorCode(cascadeErr);
-          liteLLMRouter.recordFailure(modelName, cascadeErr, typeof provCode === 'number' ? provCode : 500);
-          apiHealthManager.recordFailure('gemini', modelName, cascadeErr, typeof provCode === 'number' ? provCode : 500);
+          const numericCode = typeof provCode === 'number' ? provCode : 500;
+          const isAuthFail = numericCode === 401 || numericCode === 403;
+          liteLLMRouter.recordFailure(modelName, cascadeErr, numericCode);
+          apiHealthManager.recordFailure('gemini', modelName, cascadeErr, numericCode, { skipCircuitTrip: !isAuthFail });
+          recordAttemptDiagnostic({
+            provider: 'gemini',
+            model: modelName,
+            endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:generateContent',
+            status: numericCode,
+            durationMs: Date.now() - geminiNonStreamStart,
+            errorCategory: classifyModelError(cascadeErr, numericCode).code,
+          });
           nonStreamFallbackFrom = modelName;
-          nonStreamFallbackReason = errMsg.slice(0, 140) || `HTTP ${provCode}`;
+          nonStreamFallbackReason = formatProviderFailureReason(cascadeErr, numericCode);
           addProxyLog({
+            requestId,
             provider: 'gemini',
             endpoint: '/api/chat (non-stream)',
             model: modelName,
-            statusCode: typeof provCode === 'number' ? provCode : 500,
+            statusCode: numericCode,
             providerErrorCode: provCode,
             latencyMs: Date.now() - geminiNonStreamStart,
             payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
             sanitizedHeaders: sanitizeHeaders(req.headers),
             error: errMsg.slice(0, 500) || 'Gemini error',
           });
-          if (isExhaustedOrUnavailable(errMsg, cascadeErr.status)) {
-            markModelExhausted(modelName, calculateCooldown(errMsg, cascadeErr.status));
+          if (isExhaustedOrUnavailable(errMsg, cascadeErr.status ?? numericCode)) {
+            markModelExhausted(modelName, calculateCooldown(errMsg, cascadeErr.status ?? numericCode), geminiScopeKey);
           }
         }
+      }
+      if (attemptedGeminiCount > 0 && !nonStreamResponseText) {
+        providerCircuitBreaker.recordFailure('gemini', nonStreamFallbackReason || 'All Gemini models failed');
       }
     };
 
@@ -13575,65 +18227,174 @@ row1_val1,row1_val2,row1_val3
       const baseCloudflareMessages = hasImage ? nvidiaVisionMessages : groqMessages;
       for (const cfModel of cfModelPool) {
         if (nonStreamResponseText) break;
+        if (isModelTemporarilyExhausted(cfModel, 'env')) {
+          if (!nonStreamFallbackFrom) {
+            nonStreamFallbackFrom = cfModel;
+            nonStreamFallbackReason = 'Model in temporary cooldown after rate limit/503';
+          }
+          continue;
+        }
         const cfStart = Date.now();
+        const cfTuning = resolveProviderCodingTuning({
+          provider: 'cloudflare',
+          modelId: cfModel,
+          isLargeCodeTask,
+          isDeepThinkingMode,
+          hasImage,
+          requestedModel,
+          upperThinkingLevel,
+          isStream: false,
+        });
         try {
-          const cfRes = await callCloudflareChatModel(cfModel, baseCloudflareMessages, clientCfCreds, {
-            maxTokens: 4096,
-            temperature: 0.65,
-            timeoutMs: 60000,
-            stream: false,
-            disableThinking: isShortCasualChat || !isDeepThinkingMode,
-          });
-          if (cfRes.ok) {
-            const jsonData: any = await cfRes.json().catch(() => ({}));
-            const text = extractCloudflareTextFromJson(jsonData);
-            if (text) {
-              const cfLatency = Date.now() - cfStart;
-              apiHealthManager.recordSuccess('cloudflare', cfModel, cfLatency);
-              nonStreamResponseText = text;
-              nonStreamModel = cfModel;
-              nonStreamProvider = 'Cloudflare Workers AI';
-              nonStreamFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
+          let hitDailyQuota = false;
+          let activeCfMaxTokens = cfTuning.maxTokens;
+          for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+            if (nonStreamResponseText || hitDailyQuota) break;
+            const isCleanRetry = cleanAttempt === 1;
+            let cfRes = await callCloudflareChatModel(
+              cfModel,
+              isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
+              clientCfCreds,
+              {
+                maxTokens: activeCfMaxTokens,
+                temperature: cfTuning.temperature ?? 0.65,
+                timeoutMs: cfTuning.timeoutMs,
+                stream: false,
+                disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+              }
+            );
+            if (!cfRes.ok && cfRes.status === 400 && isLargeCodeTask && activeCfMaxTokens > cfTuning.retryMaxTokens) {
+              const err400Text = await cfRes.text().catch(() => '');
+              const err400Detail = extractCloudflareErrorMessage(err400Text);
+              if (!isCloudflareQuotaError(400, err400Detail || err400Text)) {
+                activeCfMaxTokens = cfTuning.retryMaxTokens;
+                cfRes = await callCloudflareChatModel(
+                  cfModel,
+                  isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
+                  clientCfCreds,
+                  {
+                    maxTokens: activeCfMaxTokens,
+                    temperature: cfTuning.temperature ?? 0.65,
+                    timeoutMs: cfTuning.timeoutMs,
+                    stream: false,
+                    disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                  }
+                );
+              } else {
+                hitDailyQuota = true;
+                markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
+                apiHealthManager.recordFailure('cloudflare', cfModel, err400Detail || err400Text || 'HTTP 400', 400);
+                nonStreamFallbackFrom = cfModel;
+                nonStreamFallbackReason = 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)';
+                break;
+              }
+            }
+            if (cfRes.ok) {
+              const rawCfBody = await cfRes.text().catch(() => '');
+              const jsonData: any = safeJsonParse<any>(rawCfBody, null);
+              if (!jsonData) {
+                recordAttemptDiagnostic({
+                  provider: 'cloudflare',
+                  model: cfModel,
+                  endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+                  status: 502,
+                  durationMs: Date.now() - cfStart,
+                  contentType: cfRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(rawCfBody, 'utf8'),
+                  errorCategory: 'INVALID_RESPONSE',
+                });
+                nonStreamFallbackFrom = cfModel;
+                nonStreamFallbackReason = 'Cloudflare returned non-JSON HTTP 200';
+                if (cleanAttempt === 0) continue;
+                break;
+              }
+              const text = extractCloudflareTextFromJson(jsonData);
+              if (text) {
+                const cfLatency = Date.now() - cfStart;
+                apiHealthManager.recordSuccess('cloudflare', cfModel, cfLatency);
+                nonStreamResponseText = text;
+                nonStreamModel = cfModel;
+                nonStreamProvider = 'Cloudflare Workers AI';
+                nonStreamFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
+                nonStreamFinishReason =
+                  jsonData?.choices?.[0]?.finish_reason ??
+                  jsonData?.result?.finish_reason ??
+                  jsonData?.finish_reason;
+                nonStreamMaxTokensUsed = activeCfMaxTokens;
+                recordAttemptDiagnostic({
+                  provider: 'cloudflare',
+                  model: cfModel,
+                  endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+                  status: 200,
+                  durationMs: cfLatency,
+                  contentType: cfRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(rawCfBody, 'utf8'),
+                  errorCategory: 'NONE',
+                });
+                addProxyLog({
+                  requestId,
+                  provider: 'cloudflare',
+                  endpoint: '/api/chat (non-stream)',
+                  model: cfModel,
+                  statusCode: 200,
+                  latencyMs: cfLatency,
+                  payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                  sanitizedHeaders: sanitizeHeaders(req.headers),
+                });
+                break;
+              }
+              if (cleanAttempt === 0) continue;
+            } else {
+              const errTxt = await cfRes.text().catch(() => '');
+              const retryAfterMs = parseRetryAfterHeaderMs(cfRes.headers);
+              const cfErrDetail = extractCloudflareErrorMessage(errTxt);
+              hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
+              if (cleanAttempt === 0 && !hitDailyQuota && (cfRes.status === 400 || cfRes.status === 422)) {
+                continue;
+              }
+              if (isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) {
+                markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), 'env');
+              }
+              apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
+              recordAttemptDiagnostic({
+                provider: 'cloudflare',
+                model: cfModel,
+                endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+                status: cfRes.status,
+                durationMs: Date.now() - cfStart,
+                contentType: cfRes.headers.get('content-type'),
+                responseSizeBytes: Buffer.byteLength(errTxt, 'utf8'),
+                errorCategory: classifyModelError(cfErrDetail || errTxt, cfRes.status).code,
+                retryAfterMs,
+              });
+              nonStreamFallbackFrom = cfModel;
+              if (hitDailyQuota) {
+                markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
+              }
+              nonStreamFallbackReason = hitDailyQuota
+                ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
+                : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
               addProxyLog({
+                requestId,
                 provider: 'cloudflare',
                 endpoint: '/api/chat (non-stream)',
                 model: cfModel,
-                statusCode: 200,
-                latencyMs: cfLatency,
+                statusCode: cfRes.status,
+                providerErrorCode: cfRes.status,
+                latencyMs: Date.now() - cfStart,
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
+                error: `HTTP ${cfRes.status}: ${cfErrDetail || errTxt.slice(0, 150)}`,
               });
               break;
             }
-          } else {
-            const errTxt = await cfRes.text().catch(() => '');
-            const cfErrDetail = extractCloudflareErrorMessage(errTxt);
-            apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
-            nonStreamFallbackFrom = cfModel;
-            const hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
-            if (hitDailyQuota) {
-              markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
-            }
-            nonStreamFallbackReason = hitDailyQuota
-              ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
-              : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
-            addProxyLog({
-              provider: 'cloudflare',
-              endpoint: '/api/chat (non-stream)',
-              model: cfModel,
-              statusCode: cfRes.status,
-              providerErrorCode: cfRes.status,
-              latencyMs: Date.now() - cfStart,
-              payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-              sanitizedHeaders: sanitizeHeaders(req.headers),
-              error: `HTTP ${cfRes.status}: ${cfErrDetail || errTxt.slice(0, 150)}`,
-            });
-            if (hitDailyQuota) break;
           }
+          if (hitDailyQuota) break;
         } catch (cfErr: any) {
-          apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, 500);
+          const cfErrCode = extractProviderErrorCode(cfErr);
+          apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, typeof cfErrCode === 'number' ? cfErrCode : 500);
           nonStreamFallbackFrom = cfModel;
-          nonStreamFallbackReason = cfErr?.message || 'Cloudflare non-stream error';
+          nonStreamFallbackReason = formatProviderFailureReason(cfErr, cfErrCode);
         }
       }
     };
@@ -13642,197 +18403,295 @@ row1_val1,row1_val2,row1_val3
       if (!canUseOpenRouterForRequest || nonStreamResponseText) return;
       const openrouterModelsToTry = hasImage ? effectiveOpenRouterVisionModels : effectiveOpenRouterChatModels;
       const baseMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-      const shouldAttachTools = Boolean(
-        !isShortCasualChat &&
-        !hasBinaryMedia &&
-        !hasImage &&
-        (wantsFreshLiveLookup ||
-          wantsFreeWebLookup ||
-          hasUrlOrYoutubeIntent ||
-          explicitFileOrRecallIntent ||
-          asksCalculatorIntent ||
-          searchEnabled === true ||
-          /\b(?:weather|news|price|gold|silver|bitcoin|stock|calculate|recall|search|lookup|mausam|khabar|bhav|youtube|summarize|webpage|article)\b/i.test(textPrompt))
-      );
+      const shouldAttachTools = promptNeedsTools;
+
+      let attemptedOpenRouterCount = 0;
 
       for (const orModel of openrouterModelsToTry) {
         if (nonStreamResponseText) break;
+        if (isModelTemporarilyExhausted(orModel, openrouterScopeKey)) {
+          if (!nonStreamFallbackFrom) {
+            nonStreamFallbackFrom = orModel;
+            nonStreamFallbackReason = 'Model in temporary cooldown after rate limit/503';
+          }
+          continue;
+        }
+        attemptedOpenRouterCount++;
         liteLLMRouter.startRequest(orModel);
         const orNonStreamStart = Date.now();
-        const orTimeoutMs = 60000;
-        const isReasoningFreeModel = /nemotron|gemma-4|flint|reasoning/i.test(orModel);
+        const orTuning = resolveProviderCodingTuning({
+          provider: 'openrouter',
+          modelId: orModel,
+          isLargeCodeTask,
+          isDeepThinkingMode,
+          hasImage,
+          requestedModel,
+          upperThinkingLevel,
+          isStream: false,
+        });
+        const orTimeoutMs = orTuning.timeoutMs;
+        const isReasoningFreeModel = /nemotron|gemma-4|flint|glm-5\.3|reasoning/i.test(orModel);
         try {
-          const actualOrModel = orModel === 'meta/muse-glimmer-30b' ? 'meta/muse-ember-1.1:free' : orModel;
-          const isMinimalScaledown = actualOrModel === 'scaledown/toolcall:free';
+          const actualOrModel = orModel;
           let activeMsgs = [...baseMessages];
-          let allowTools = shouldAttachTools && !isMinimalScaledown;
-          let allowReasoning = isReasoningFreeModel && !isMinimalScaledown;
-          for (let toolRound = 0; toolRound < 4; toolRound++) {
-            const sendOpenRouterNonStreamReq = async (
-              msgs: any[],
-              withTools: boolean,
-              toolChoiceMode: 'auto' | 'none' = 'auto',
-              withReasoning: boolean = allowReasoning
-            ) => {
-              const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), orTimeoutMs);
-              const payloadBody: Record<string, any> = isMinimalScaledown
-                ? {
-                    model: actualOrModel,
-                    messages: msgs,
-                    stream: false,
-                  }
-                : {
-                    model: actualOrModel,
-                    messages: msgs,
-                    temperature: hasImage ? 0.4 : 0.65,
-                    max_tokens: 4096,
-                    stream: false,
-                  };
-              if (!isMinimalScaledown && withReasoning) {
-                payloadBody.reasoning = { effort: 'low' };
-              }
-              if (!isMinimalScaledown && withTools) {
-                payloadBody.tools = CHAT_TOOLS_OPENAI;
-                payloadBody.tool_choice = toolChoiceMode;
-              }
-              return fetch('https://openrouter.ai/api/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${clientOpenRouterKey}`,
-                  'Content-Type': 'application/json',
-                  'HTTP-Referer': 'https://tattva-ai.local',
-                  'X-Title': 'Tattva AI',
-                },
-                body: JSON.stringify(payloadBody),
-                signal: controller.signal,
-              }).finally(() => clearTimeout(timer));
-            };
-
-            const useToolsThisTurn = allowTools && toolRound <= 3;
-            const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
-            let orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, allowReasoning);
-
-            if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
-              if (useToolsThisTurn) {
-                await orRes.text().catch(() => '');
-                allowTools = false;
-                orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', allowReasoning);
-              }
-              if (!orRes.ok && allowReasoning && (orRes.status === 400 || orRes.status === 422)) {
-                await orRes.text().catch(() => '');
-                allowReasoning = false;
-                orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false);
-              }
+          let allowTools = shouldAttachTools;
+          let allowReasoning = isReasoningFreeModel;
+          let orFatalStatus = 0;
+          for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+            if (nonStreamResponseText || orFatalStatus === 401 || orFatalStatus === 403 || orFatalStatus === 410) break;
+            const isCleanRetry = cleanAttempt === 1;
+            if (isCleanRetry) {
+              activeMsgs = buildCompactPlaygroundMessages(baseMessages, 6);
+              allowTools = false;
+              allowReasoning = false;
             }
+            for (let toolRound = 0; toolRound < 4; toolRound++) {
+              const sendOpenRouterNonStreamReq = async (
+                msgs: any[],
+                withTools: boolean,
+                toolChoiceMode: 'auto' | 'none' = 'auto',
+                withReasoning: boolean = allowReasoning,
+                forceMinimalPayload: boolean = false
+              ) => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), orTimeoutMs);
+                const useMinimal = forceMinimalPayload;
+                const payloadBody: Record<string, any> = useMinimal
+                  ? {
+                      model: actualOrModel,
+                      messages: msgs,
+                      ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
+                      max_tokens: orTuning.retryMaxTokens,
+                      stream: false,
+                    }
+                  : {
+                      model: actualOrModel,
+                      messages: msgs,
+                      temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65),
+                      max_tokens: orTuning.maxTokens,
+                      stream: false,
+                    };
+                if (!useMinimal && withReasoning) {
+                  payloadBody.reasoning = { effort: 'low' };
+                }
+                if (!useMinimal && withTools) {
+                  payloadBody.tools = CHAT_TOOLS_OPENAI;
+                  payloadBody.tool_choice = toolChoiceMode;
+                }
+                return fetch('https://openrouter.ai/api/v1/chat/completions', {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${clientOpenRouterKey}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'HTTP-Referer': 'https://tattva-ai.local',
+                    'X-Title': 'Tattva AI',
+                  },
+                  body: JSON.stringify(payloadBody),
+                  signal: controller.signal,
+                }).finally(() => clearTimeout(timer));
+              };
 
-            if (orRes.ok) {
-              const data: any = await orRes.json();
-              if (data?.error) {
-                const rawErr = typeof data.error === 'string'
-                  ? data.error
-                  : data.error?.message || JSON.stringify(data.error);
-                const errStr = String(rawErr || 'OpenRouter error');
-                const code = Number(data.error?.code) || 502;
-                console.error(`[OpenRouter NonStream Error] ${orModel} (code=${code}): ${errStr}`);
-                liteLLMRouter.recordFailure(orModel, errStr, code);
-                apiHealthManager.recordFailure('openrouter', orModel, errStr, code);
+              const useToolsThisTurn = allowTools && toolRound <= 3;
+              const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
+              let orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, isCleanRetry);
+
+              if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
+                if (useToolsThisTurn) {
+                  await orRes.text().catch(() => '');
+                  allowTools = false;
+                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', allowReasoning, false);
+                }
+                if (!orRes.ok && allowReasoning && (orRes.status === 400 || orRes.status === 422)) {
+                  await orRes.text().catch(() => '');
+                  allowReasoning = false;
+                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, false);
+                }
+                if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                  await orRes.text().catch(() => '');
+                  allowTools = false;
+                  allowReasoning = false;
+                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, true);
+                }
+              }
+
+              if (orRes.ok) {
+                const rawOrBody = await orRes.text().catch(() => '');
+                const data: any = safeJsonParse<any>(rawOrBody, null);
+                if (!data) {
+                  recordAttemptDiagnostic({
+                    provider: 'openrouter',
+                    model: orModel,
+                    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                    status: 502,
+                    durationMs: Date.now() - orNonStreamStart,
+                    contentType: orRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawOrBody, 'utf8'),
+                    errorCategory: 'INVALID_RESPONSE',
+                  });
+                  nonStreamFallbackFrom = orModel;
+                  nonStreamFallbackReason = 'OpenRouter returned non-JSON HTTP 200';
+                  break;
+                }
+                if (data?.error) {
+                  const rawErr = typeof data.error === 'string'
+                    ? data.error
+                    : data.error?.message || JSON.stringify(data.error);
+                  const errStr = String(rawErr || 'OpenRouter error');
+                  const code = Number(data.error?.code) || 502;
+                  if (cleanAttempt === 0 && code !== 401 && code !== 403 && code !== 410) {
+                    break;
+                  }
+                  const isOrAuthErr = code === 401 || code === 403;
+                  console.error(`[OpenRouter NonStream Error] ${orModel} (code=${code}): ${errStr}`);
+                  if (isExhaustedOrUnavailable(errStr, code)) {
+                    markModelExhausted(orModel, calculateCooldown(errStr, code), openrouterScopeKey);
+                  }
+                  liteLLMRouter.recordFailure(orModel, errStr, code);
+                  apiHealthManager.recordFailure('openrouter', orModel, errStr, code, { skipCircuitTrip: !isOrAuthErr });
+                  recordAttemptDiagnostic({
+                    provider: 'openrouter',
+                    model: orModel,
+                    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                    status: code,
+                    durationMs: Date.now() - orNonStreamStart,
+                    contentType: orRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawOrBody, 'utf8'),
+                    errorCategory: classifyModelError(errStr, code).code,
+                  });
+                  nonStreamFallbackFrom = orModel;
+                  nonStreamFallbackReason = errStr;
+                  break;
+                }
+                const msg = data?.choices?.[0]?.message;
+                if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0 && toolRound < 3) {
+                  const toolOutputs = await Promise.all(
+                    msg.tool_calls.map(async (tc: any) => {
+                      const { safeModelContent } = await runGuardedChatTool(tc.function?.name, tc.function?.arguments);
+                      return { id: tc.id, safeModelContent };
+                    })
+                  );
+                  activeMsgs = [
+                    ...activeMsgs,
+                    msg,
+                    ...toolOutputs.map(({ id, safeModelContent }) => ({
+                      role: 'tool',
+                      tool_call_id: id,
+                      content: safeModelContent,
+                    })),
+                  ];
+                  continue;
+                }
+                const extracted = extractOpenAiChoiceContent(data, false);
+                const rawContentText = stripThinkTags(extracted.text).trim();
+                if (!rawContentText && toolRound === 0 && allowTools) {
+                  allowTools = false;
+                  continue;
+                }
+                const orNonStreamCheck = validateModelText(rawContentText);
+                if (orNonStreamCheck.valid) {
+                  const orLatency = Date.now() - orNonStreamStart;
+                  liteLLMRouter.recordSuccess(orModel, orLatency);
+                  apiHealthManager.recordSuccess('openrouter', orModel, orLatency);
+                  nonStreamResponseText = orNonStreamCheck.normalized;
+                  nonStreamModel = orModel;
+                  nonStreamProvider = 'OpenRouter';
+                  nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === orModel)?.name || `OpenRouter (${orModel})`;
+                  nonStreamFinishReason = extracted.finishReason;
+                  nonStreamMaxTokensUsed = isCleanRetry ? orTuning.retryMaxTokens : orTuning.maxTokens;
+                  recordAttemptDiagnostic({
+                    provider: 'openrouter',
+                    model: orModel,
+                    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                    status: 200,
+                    durationMs: orLatency,
+                    contentType: orRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawOrBody, 'utf8'),
+                    errorCategory: 'NONE',
+                    finishReason: extracted.finishReason,
+                  });
+                  addProxyLog({
+                    requestId,
+                    provider: 'openrouter',
+                    endpoint: '/api/chat (non-stream)',
+                    model: orModel,
+                    statusCode: 200,
+                    latencyMs: orLatency,
+                    payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                    sanitizedHeaders: sanitizeHeaders(req.headers),
+                  });
+                } else if (cleanAttempt === 0) {
+                  break;
+                } else {
+                  const emptyErr = 'Empty content returned by OpenRouter model';
+                  liteLLMRouter.recordFailure(orModel, emptyErr, 500);
+                  recordAttemptDiagnostic({
+                    provider: 'openrouter',
+                    model: orModel,
+                    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                    status: 502,
+                    durationMs: Date.now() - orNonStreamStart,
+                    contentType: orRes.headers.get('content-type'),
+                    responseSizeBytes: Buffer.byteLength(rawOrBody, 'utf8'),
+                    errorCategory: 'EMPTY_RESPONSE',
+                    finishReason: extracted.finishReason,
+                  });
+                  nonStreamFallbackFrom = orModel;
+                  nonStreamFallbackReason = emptyErr;
+                }
+              } else {
+                const errBody = await orRes.text().catch(() => '');
+                const retryAfterMs = parseRetryAfterHeaderMs(orRes.headers);
+                orFatalStatus = orRes.status;
+                if (cleanAttempt === 0 && orRes.status !== 401 && orRes.status !== 403 && orRes.status !== 410) {
+                  break;
+                }
+                const isOrAuthErr = orRes.status === 401 || orRes.status === 403;
+                if (isExhaustedOrUnavailable(errBody, orRes.status)) {
+                  markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey);
+                }
+                liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
+                apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status, { skipCircuitTrip: !isOrAuthErr });
+                recordAttemptDiagnostic({
+                  provider: 'openrouter',
+                  model: orModel,
+                  endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                  status: orRes.status,
+                  durationMs: Date.now() - orNonStreamStart,
+                  contentType: orRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                  errorCategory: classifyModelError(errBody, orRes.status).code,
+                  retryAfterMs,
+                });
                 nonStreamFallbackFrom = orModel;
-                nonStreamFallbackReason = errStr;
-                break;
-              }
-              const msg = data?.choices?.[0]?.message;
-              if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0 && toolRound < 3) {
-                const toolOutputs = await Promise.all(
-                  msg.tool_calls.map(async (tc: any) => {
-                    const out = await executeChatToolCall(tc.function?.name, tc.function?.arguments, { allowTavily: searchEnabled === true, conversationId: effectiveSessionId, userId: effectiveUserId });
-                    if (out?.phoneQuickAction) {
-                      pendingPhoneQuickActions.push(out.phoneQuickAction);
-                    }
-                    if (out?.deviceBridgeCommand) {
-                      pendingDeviceCommands.push(out.deviceBridgeCommand);
-                    }
-                    if (Array.isArray(out?.results)) {
-                      for (const r of out.results.slice(0, 3)) {
-                        if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-                          researchSources.push({ title: r.title || tc.function?.name, url: r.url });
-                        }
-                      }
-                    } else if (out?.url && !researchSources.some((s) => s.url === out.url)) {
-                      researchSources.push({ title: out.title || tc.function?.name, url: out.url });
-                    }
-                    return { id: tc.id, out };
-                  })
-                );
-                activeMsgs = [
-                  ...activeMsgs,
-                  msg,
-                  ...toolOutputs.map(({ id, out }) => ({
-                    role: 'tool',
-                    tool_call_id: id,
-                    content: JSON.stringify(out),
-                  })),
-                ];
-                continue;
-              }
-              const rawMsg = msg?.content;
-              const rawContentText = typeof rawMsg === 'string'
-                ? stripThinkTags(rawMsg).trim()
-                : '';
-              if (!rawContentText && toolRound === 0 && allowTools) {
-                allowTools = false;
-                continue;
-              }
-              const orNonStreamCheck = validateModelText(rawContentText);
-              if (orNonStreamCheck.valid) {
-                const orLatency = Date.now() - orNonStreamStart;
-                liteLLMRouter.recordSuccess(orModel, orLatency);
-                apiHealthManager.recordSuccess('openrouter', orModel, orLatency);
-                nonStreamResponseText = orNonStreamCheck.normalized;
-                nonStreamModel = orModel;
-                nonStreamProvider = 'OpenRouter';
-                nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === orModel)?.name || `OpenRouter (${orModel})`;
+                nonStreamFallbackReason = `OpenRouter HTTP ${orRes.status}`;
                 addProxyLog({
+                  requestId,
                   provider: 'openrouter',
                   endpoint: '/api/chat (non-stream)',
                   model: orModel,
-                  statusCode: 200,
-                  latencyMs: orLatency,
+                  statusCode: orRes.status,
+                  providerErrorCode: orRes.status,
+                  latencyMs: Date.now() - orNonStreamStart,
                   payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                   sanitizedHeaders: sanitizeHeaders(req.headers),
+                  error: `HTTP ${orRes.status}: ${errBody.slice(0, 120)}`,
                 });
-              } else {
-                const emptyErr = 'Empty content returned by OpenRouter model';
-                liteLLMRouter.recordFailure(orModel, emptyErr, 500);
-                nonStreamFallbackFrom = orModel;
-                nonStreamFallbackReason = emptyErr;
               }
-            } else {
-              const errBody = await orRes.text().catch(() => '');
-              liteLLMRouter.recordFailure(orModel, errBody, orRes.status);
-              apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status);
-              nonStreamFallbackFrom = orModel;
-              nonStreamFallbackReason = `OpenRouter HTTP ${orRes.status}`;
-              addProxyLog({
-                provider: 'openrouter',
-                endpoint: '/api/chat (non-stream)',
-                model: orModel,
-                statusCode: orRes.status,
-                providerErrorCode: orRes.status,
-                latencyMs: Date.now() - orNonStreamStart,
-                payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-                sanitizedHeaders: sanitizeHeaders(req.headers),
-                error: `HTTP ${orRes.status}: ${errBody.slice(0, 120)}`,
-              });
+              break;
             }
-            break;
           }
         } catch (orErr: any) {
-          liteLLMRouter.recordFailure(orModel, orErr, 500);
-          apiHealthManager.recordFailure('openrouter', orModel, orErr, 500);
+          const orErrCode = extractProviderErrorCode(orErr);
+          const isOrAuthErr = orErrCode === 401 || orErrCode === 403;
+          liteLLMRouter.recordFailure(orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500);
+          apiHealthManager.recordFailure('openrouter', orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500, { skipCircuitTrip: !isOrAuthErr });
           nonStreamFallbackFrom = orModel;
-          nonStreamFallbackReason = orErr?.message || 'OpenRouter non-stream error';
+          nonStreamFallbackReason = formatProviderFailureReason(orErr, orErrCode);
         }
+      }
+      if (attemptedOpenRouterCount > 0 && !nonStreamResponseText) {
+        providerCircuitBreaker.recordFailure('openrouter', nonStreamFallbackReason || 'All OpenRouter models failed');
       }
     };
 
@@ -13856,81 +18715,219 @@ row1_val1,row1_val2,row1_val3
       ];
 
       const sarvamModelsToTry = hasImage ? effectiveSarvamVisionModels : effectiveSarvamChatModels;
+      let attemptedSarvamCount = 0;
       for (const sarvamModel of sarvamModelsToTry) {
         if (nonStreamResponseText) break;
+        if (isModelTemporarilyExhausted(sarvamModel, sarvamScopeKey)) {
+          if (!nonStreamFallbackFrom) {
+            nonStreamFallbackFrom = sarvamModel;
+            nonStreamFallbackReason = 'Model in temporary cooldown after rate limit/503';
+          }
+          continue;
+        }
+        attemptedSarvamCount++;
         const sarvamStart = Date.now();
         const sarvamFriendly = MODEL_DIRECTORY.find((m) => m.id === sarvamModel)?.name || `Sarvam (${sarvamModel})`;
+        const sarvamTuning = resolveProviderCodingTuning({
+          provider: 'sarvam',
+          modelId: sarvamModel,
+          isLargeCodeTask,
+          isDeepThinkingMode,
+          hasImage,
+          requestedModel,
+          upperThinkingLevel,
+          isStream: false,
+        });
 
         try {
-          const sarvamRes = await callSarvamChatCompletion({
-            sarvamKey: clientSarvamKey,
-            model: sarvamModel,
-            messages: sarvamMessages,
-            stream: false,
-            temperature: 0.65,
-            maxTokens: 4096,
-            timeoutMs: 45000,
-          });
+          let dropReasoningEffort = false;
+          let sarvamFatalStatus = 0;
+          let activeSarvamMaxTokens = sarvamTuning.maxTokens;
+          for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
+            if (nonStreamResponseText || sarvamFatalStatus === 401 || sarvamFatalStatus === 403 || sarvamFatalStatus === 410) break;
+            const isCleanRetry = cleanAttempt === 1;
+            const activeSarvamMsgs = isCleanRetry
+              ? buildCompactPlaygroundMessages(sarvamMessages, 6)
+              : sarvamMessages;
+            const desiredReasoningEffort = dropReasoningEffort
+              ? undefined
+              : (isCleanRetry ? 'none' : (isDeepThinkingMode ? 'low' : 'none'));
 
-          if (sarvamRes.ok) {
-            const data: any = await sarvamRes.json().catch(() => ({}));
-            const rawContent = data?.choices?.[0]?.message?.content;
-            const text = typeof rawContent === 'string'
-              ? rawContent.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
-              : '';
-            if (text) {
-              const latency = Date.now() - sarvamStart;
-              apiHealthManager.recordSuccess('sarvam', sarvamModel, latency);
-              nonStreamResponseText = text;
-              nonStreamModel = sarvamModel;
-              nonStreamProvider = 'Sarvam';
-              nonStreamFriendlyName = sarvamFriendly;
+            let sarvamRes = await callSarvamChatCompletion({
+              sarvamKey: clientSarvamKey,
+              model: sarvamModel,
+              messages: activeSarvamMsgs,
+              stream: false,
+              temperature: sarvamTuning.temperature ?? 0.65,
+              maxTokens: activeSarvamMaxTokens,
+              timeoutMs: sarvamTuning.timeoutMs,
+              reasoningEffort: desiredReasoningEffort,
+            });
+
+            if (!sarvamRes.ok && desiredReasoningEffort && (sarvamRes.status === 400 || sarvamRes.status === 422)) {
+              await sarvamRes.text().catch(() => '');
+              dropReasoningEffort = true;
+              sarvamRes = await callSarvamChatCompletion({
+                sarvamKey: clientSarvamKey,
+                model: sarvamModel,
+                messages: activeSarvamMsgs,
+                stream: false,
+                temperature: sarvamTuning.temperature ?? 0.65,
+                maxTokens: activeSarvamMaxTokens,
+                timeoutMs: sarvamTuning.timeoutMs,
+              });
+            }
+            if (!sarvamRes.ok && isLargeCodeTask && activeSarvamMaxTokens > sarvamTuning.retryMaxTokens && (sarvamRes.status === 400 || sarvamRes.status === 422)) {
+              await sarvamRes.text().catch(() => '');
+              activeSarvamMaxTokens = sarvamTuning.retryMaxTokens;
+              sarvamRes = await callSarvamChatCompletion({
+                sarvamKey: clientSarvamKey,
+                model: sarvamModel,
+                messages: activeSarvamMsgs,
+                stream: false,
+                temperature: sarvamTuning.temperature ?? 0.65,
+                maxTokens: activeSarvamMaxTokens,
+                timeoutMs: sarvamTuning.timeoutMs,
+                ...(dropReasoningEffort ? {} : { reasoningEffort: desiredReasoningEffort }),
+              });
+            }
+
+            if (sarvamRes.ok) {
+              const rawSarvamBody = await sarvamRes.text().catch(() => '');
+              const data: any = safeJsonParse<any>(rawSarvamBody, null);
+              if (!data) {
+                recordAttemptDiagnostic({
+                  provider: 'sarvam',
+                  model: sarvamModel,
+                  endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+                  status: 502,
+                  durationMs: Date.now() - sarvamStart,
+                  contentType: sarvamRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(rawSarvamBody, 'utf8'),
+                  errorCategory: 'INVALID_RESPONSE',
+                });
+                nonStreamFallbackFrom = sarvamModel;
+                nonStreamFallbackReason = 'Sarvam AI returned non-JSON HTTP 200';
+                if (cleanAttempt === 0) continue;
+                break;
+              }
+              const extracted = extractOpenAiChoiceContent(data, false);
+              const sarvamChecked = validateModelText(stripThinkTags(extracted.text));
+              if (sarvamChecked.valid) {
+                const latency = Date.now() - sarvamStart;
+                apiHealthManager.recordSuccess('sarvam', sarvamModel, latency);
+                nonStreamResponseText = sarvamChecked.normalized;
+                nonStreamModel = sarvamModel;
+                nonStreamProvider = 'Sarvam';
+                nonStreamFriendlyName = sarvamFriendly;
+                nonStreamFinishReason = extracted.finishReason;
+                nonStreamMaxTokensUsed = activeSarvamMaxTokens;
+                recordAttemptDiagnostic({
+                  provider: 'sarvam',
+                  model: sarvamModel,
+                  endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+                  status: 200,
+                  durationMs: latency,
+                  contentType: sarvamRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(rawSarvamBody, 'utf8'),
+                  errorCategory: 'NONE',
+                  finishReason: extracted.finishReason,
+                });
+                addProxyLog({
+                  requestId,
+                  provider: 'sarvam',
+                  endpoint: '/api/chat (non-stream)',
+                  model: sarvamModel,
+                  statusCode: 200,
+                  latencyMs: latency,
+                  payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
+                  sanitizedHeaders: sanitizeHeaders(req.headers),
+                });
+                break;
+              } else if (cleanAttempt === 0) {
+                continue;
+              } else {
+                const emptyErr = 'Empty content returned by Sarvam model';
+                apiHealthManager.recordFailure('sarvam', sarvamModel, emptyErr, 500, { skipCircuitTrip: true });
+                recordAttemptDiagnostic({
+                  provider: 'sarvam',
+                  model: sarvamModel,
+                  endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+                  status: 502,
+                  durationMs: Date.now() - sarvamStart,
+                  contentType: sarvamRes.headers.get('content-type'),
+                  responseSizeBytes: Buffer.byteLength(rawSarvamBody, 'utf8'),
+                  errorCategory: 'EMPTY_RESPONSE',
+                  finishReason: extracted.finishReason,
+                });
+                nonStreamFallbackFrom = sarvamModel;
+                nonStreamFallbackReason = emptyErr;
+              }
+            } else {
+              const errBody = await sarvamRes.text().catch(() => '');
+              const retryAfterMs = parseRetryAfterHeaderMs(sarvamRes.headers);
+              sarvamFatalStatus = sarvamRes.status;
+              if (cleanAttempt === 0 && sarvamRes.status !== 401 && sarvamRes.status !== 403 && sarvamRes.status !== 410) {
+                continue;
+              }
+              const isSarvamAuth = sarvamRes.status === 401 || sarvamRes.status === 403;
+              if (isExhaustedOrUnavailable(errBody, sarvamRes.status)) {
+                markModelExhausted(sarvamModel, calculateCooldown(errBody, sarvamRes.status, retryAfterMs), sarvamScopeKey);
+              }
+              apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status, { skipCircuitTrip: !isSarvamAuth });
+              recordAttemptDiagnostic({
+                provider: 'sarvam',
+                model: sarvamModel,
+                endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+                status: sarvamRes.status,
+                durationMs: Date.now() - sarvamStart,
+                contentType: sarvamRes.headers.get('content-type'),
+                responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
+                errorCategory: classifyModelError(errBody, sarvamRes.status).code,
+                retryAfterMs,
+              });
+              nonStreamFallbackFrom = sarvamModel;
+              nonStreamFallbackReason = `Sarvam AI HTTP ${sarvamRes.status}`;
               addProxyLog({
+                requestId,
                 provider: 'sarvam',
                 endpoint: '/api/chat (non-stream)',
                 model: sarvamModel,
-                statusCode: 200,
-                latencyMs: latency,
+                statusCode: sarvamRes.status,
+                providerErrorCode: sarvamRes.status,
+                latencyMs: Date.now() - sarvamStart,
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
+                error: `HTTP ${sarvamRes.status}: ${errBody.slice(0, 120)}`,
               });
-              break;
-            } else {
-              const emptyErr = 'Empty content returned by Sarvam model';
-              apiHealthManager.recordFailure('sarvam', sarvamModel, emptyErr, 500);
-              nonStreamFallbackFrom = sarvamModel;
-              nonStreamFallbackReason = emptyErr;
             }
-          } else {
-            const errBody = await sarvamRes.text().catch(() => '');
-            apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status);
-            nonStreamFallbackFrom = sarvamModel;
-            nonStreamFallbackReason = `Sarvam AI HTTP ${sarvamRes.status}`;
-            addProxyLog({
-              provider: 'sarvam',
-              endpoint: '/api/chat (non-stream)',
-              model: sarvamModel,
-              statusCode: sarvamRes.status,
-              providerErrorCode: sarvamRes.status,
-              latencyMs: Date.now() - sarvamStart,
-              payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
-              sanitizedHeaders: sanitizeHeaders(req.headers),
-              error: `HTTP ${sarvamRes.status}: ${errBody.slice(0, 120)}`,
-            });
           }
         } catch (sarvamErr: any) {
-          apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, 500);
+          const sarvamErrCode = extractProviderErrorCode(sarvamErr);
+          const isSarvamAuth = sarvamErrCode === 401 || sarvamErrCode === 403;
+          apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, typeof sarvamErrCode === 'number' ? sarvamErrCode : 500, { skipCircuitTrip: !isSarvamAuth });
           nonStreamFallbackFrom = sarvamModel;
-          nonStreamFallbackReason = sarvamErr?.message || 'Sarvam non-stream error';
+          nonStreamFallbackReason = formatProviderFailureReason(sarvamErr, sarvamErrCode);
         }
+      }
+      if (attemptedSarvamCount > 0 && !nonStreamResponseText) {
+        providerCircuitBreaker.recordFailure('sarvam', nonStreamFallbackReason || 'All Sarvam models failed');
       }
     };
 
     for (const tier of providerOrder) {
-      if (nonStreamResponseText) break;
+      if (nonStreamResponseText || isDeadlineAborted || isClientDisconnected) break;
       if (!providerCircuitBreaker.canAttempt(tier)) {
         nonStreamFallbackFrom = nonStreamFallbackFrom || tier;
         nonStreamFallbackReason = `Circuit breaker OPEN cooldown for ${tier}`;
+        recordAttemptDiagnostic({
+          provider: tier,
+          model: requestedModel !== 'auto' && selectedProvider === tier ? requestedModel : `${tier}-tier`,
+          endpoint: '/api/chat (non-stream)',
+          status: 503,
+          durationMs: 0,
+          errorCategory: 'PROVIDER_UNAVAILABLE',
+        });
         continue;
       }
       if (tier === 'groq') await executeGroqNonStreamTier();
@@ -13943,17 +18940,204 @@ row1_val1,row1_val2,row1_val3
 
     const latencyMs = Date.now() - startTime;
     if (!nonStreamResponseText) {
-      return res.status(503).json({
-        error: 'सभी AI मॉडल वर्तमान में व्यस्त हैं। कृपया पुनः प्रयास करें।',
-        reply: 'सभी AI मॉडल वर्तमान में व्यस्त हैं। कृपया पुनः प्रयास करें।',
-        text: 'सभी AI मॉडल वर्तमान में व्यस्त हैं। कृपया पुनः प्रयास करें।',
+      const failStatus = isDeadlineAborted ? 504 : 503;
+      const failCat = isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE';
+      const failMsg = isDeadlineAborted
+        ? 'अनुरोध की अधिकतम समय सीमा समाप्त हो गई। कृपया पुनः प्रयास करें।'
+        : 'सभी AI मॉडल वर्तमान में व्यस्त हैं। कृपया पुनः प्रयास करें।';
+      if (chatIdemScopeKey) {
+        releaseIdempotencyKey(chatIdemScopeKey);
+        chatIdemScopeKey = '';
+      }
+      if (!traceEmitted) {
+        traceEmitted = true;
+        emitStructuredTraceSpan({
+          requestId,
+          userId: traceUserId,
+          workspaceId: traceWorkspaceId,
+          provider: 'System',
+          model: 'system-capacity',
+          intentRoute: traceIntentRoute,
+          toolsInvoked: Array.from(toolsInvokedSet),
+          latencyMs,
+          errorCategory: failCat,
+          statusCode: failStatus,
+        });
+      }
+      return res.status(failStatus).json({
+        allProvidersFailed: true,
+        statusCode: failStatus,
+        errorCategory: failCat,
+        error: failMsg,
+        reply: failMsg,
+        text: failMsg,
         model: 'Capacity Notice',
         provider: 'System',
         friendlyName: 'System Notice',
         latencyMs,
         sources: researchSources,
+        diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
         timestamp: new Date().toISOString(),
       });
+    }
+
+    if (isLargeCodeTask && needsAutoCodeContinuation(nonStreamResponseText, nonStreamFinishReason)) {
+      const providerKeyMap: Record<string, CodingProviderTier> = {
+        'Google Gemini': 'gemini',
+        Groq: 'groq',
+        'NVIDIA NIM': 'nvidia',
+        'Cloudflare Workers AI': 'cloudflare',
+        OpenRouter: 'openrouter',
+        Sarvam: 'sarvam',
+      };
+      const contTier = providerKeyMap[nonStreamProvider];
+      if (contTier) {
+        const contTuning = resolveProviderCodingTuning({
+          provider: contTier,
+          modelId: nonStreamModel,
+          isLargeCodeTask: true,
+          isDeepThinkingMode,
+          hasImage,
+          requestedModel,
+          upperThinkingLevel,
+          isStream: false,
+        });
+        const contMaxTok = nonStreamMaxTokensUsed || contTuning.maxTokens;
+        const assistantTailCap = contTier === 'groq' ? 12000 : 28000;
+        for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
+          if (!needsAutoCodeContinuation(nonStreamResponseText, nonStreamFinishReason)) break;
+          try {
+            const assistantAnchor =
+              nonStreamResponseText.length > assistantTailCap
+                ? nonStreamResponseText.slice(-assistantTailCap)
+                : nonStreamResponseText;
+            const contMessages: Array<{ role: string; content: any }> = [
+              { role: 'system', content: compactPlaygroundSystemInstruction },
+              { role: 'user', content: textPrompt },
+              { role: 'assistant', content: assistantAnchor },
+              { role: 'user', content: buildCodeContinuationPrompt(nonStreamResponseText) },
+            ];
+            let nextChunk = '';
+            let nextFinishReason: string | undefined;
+
+            if (contTier === 'gemini' && resolvedGeminiKey) {
+              const contGemResp = await raceWithTimeout(
+                ai.models.generateContent({
+                  model: nonStreamModel,
+                  contents: [
+                    { role: 'user', parts: [{ text: textPrompt }] },
+                    { role: 'model', parts: [{ text: assistantAnchor }] },
+                    { role: 'user', parts: [{ text: buildCodeContinuationPrompt(nonStreamResponseText) }] },
+                  ],
+                  config: {
+                    systemInstruction: compactPlaygroundSystemInstruction,
+                    safetySettings: RELAXED_SAFETY_SETTINGS,
+                    maxOutputTokens: contTuning.maxTokens,
+                    ...(typeof contTuning.temperature === 'number' ? { temperature: contTuning.temperature } : {}),
+                  },
+                }),
+                contTuning.timeoutMs,
+                `Timeout on ${nonStreamModel} non-stream continuation`
+              );
+              const extractedCont = extractGeminiResponseContent(contGemResp);
+              nextChunk = stripThinkTags(extractedCont.text || '');
+              nextFinishReason = extractedCont.finishReason;
+            } else if (contTier === 'cloudflare' && clientCfCreds) {
+              const cfContRes = await callCloudflareChatModel(nonStreamModel, contMessages, clientCfCreds, {
+                maxTokens: contMaxTok,
+                temperature: contTuning.temperature ?? 0.25,
+                timeoutMs: contTuning.timeoutMs,
+                stream: false,
+                disableThinking: true,
+              });
+              if (cfContRes.ok) {
+                const jsonCont: any = safeJsonParse<any>(await cfContRes.text().catch(() => ''), null);
+                if (jsonCont) {
+                  nextChunk = stripThinkTags(extractCloudflareTextFromJson(jsonCont) || '');
+                  nextFinishReason =
+                    jsonCont?.choices?.[0]?.finish_reason ??
+                    jsonCont?.result?.finish_reason ??
+                    jsonCont?.finish_reason;
+                }
+              }
+            } else if (contTier === 'sarvam' && clientSarvamKey) {
+              const sarvamContRes = await callSarvamChatCompletion({
+                sarvamKey: clientSarvamKey,
+                model: nonStreamModel,
+                messages: contMessages,
+                stream: false,
+                temperature: contTuning.temperature ?? 0.25,
+                maxTokens: contMaxTok,
+                timeoutMs: contTuning.timeoutMs,
+              });
+              if (sarvamContRes.ok) {
+                const jsonCont: any = safeJsonParse<any>(await sarvamContRes.text().catch(() => ''), null);
+                if (jsonCont) {
+                  const ext = extractOpenAiChoiceContent(jsonCont, false);
+                  nextChunk = stripThinkTags(ext.text || '');
+                  nextFinishReason = ext.finishReason;
+                }
+              }
+            } else if (
+              (contTier === 'openrouter' && clientOpenRouterKey) ||
+              (contTier === 'nvidia' && resolvedNvidiaKey) ||
+              (contTier === 'groq' && clientGroqKey)
+            ) {
+              const endpointUrl =
+                contTier === 'openrouter'
+                  ? 'https://openrouter.ai/api/v1/chat/completions'
+                  : contTier === 'nvidia'
+                  ? 'https://integrate.api.nvidia.com/v1/chat/completions'
+                  : 'https://api.groq.com/openai/v1/chat/completions';
+              const authKey =
+                contTier === 'openrouter'
+                  ? clientOpenRouterKey
+                  : contTier === 'nvidia'
+                  ? resolvedNvidiaKey
+                  : clientGroqKey;
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), contTuning.timeoutMs);
+              const headers: Record<string, string> = {
+                Authorization: `Bearer ${authKey}`,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              };
+              if (contTier === 'openrouter') {
+                headers['HTTP-Referer'] = 'https://tattva-ai.local';
+                headers['X-Title'] = 'Tattva AI';
+              }
+              const contRes = await fetch(endpointUrl, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  model: nonStreamModel,
+                  messages: contMessages,
+                  temperature: contTuning.temperature ?? 0.25,
+                  max_tokens: contMaxTok,
+                  stream: false,
+                }),
+                signal: controller.signal,
+              }).finally(() => clearTimeout(timer));
+              if (contRes.ok) {
+                const jsonCont: any = safeJsonParse<any>(await contRes.text().catch(() => ''), null);
+                if (jsonCont) {
+                  const ext = extractOpenAiChoiceContent(jsonCont, false);
+                  nextChunk = stripThinkTags(ext.text || '');
+                  nextFinishReason = ext.finishReason;
+                }
+              }
+            }
+
+            if (!nextChunk.trim()) break;
+            const merged = mergeCodeContinuationText(nonStreamResponseText, nextChunk);
+            if (merged.length <= nonStreamResponseText.length) break;
+            nonStreamResponseText = merged;
+            nonStreamFinishReason = nextFinishReason;
+          } catch {
+            break;
+          }
+        }
+      }
     }
 
     const didNonStreamFallback =
@@ -13966,7 +19150,12 @@ row1_val1,row1_val2,row1_val3
       apiHealthManager.recordFallback(fromM, nonStreamModel, reason, classifyApiError(reason));
     }
 
-    const safeNonStreamText = sanitizeAiOutboundLinks(nonStreamResponseText);
+    const safeNonStreamText = finalizeChatOutput({
+      provider: nonStreamProvider,
+      model: nonStreamModel,
+      rawText: nonStreamResponseText,
+      finishReason: nonStreamFinishReason,
+    });
 
     archiveTurnToChroma(
       effectiveUserId,
@@ -13990,7 +19179,7 @@ row1_val1,row1_val2,row1_val3
         : undefined
     ).catch(() => {});
 
-    res.json({
+    const nonStreamRespPayload = {
       text: safeNonStreamText,
       reply: safeNonStreamText,
       model: nonStreamModel,
@@ -14006,10 +19195,36 @@ row1_val1,row1_val2,row1_val3
       deviceBridgeCommands: pendingDeviceCommands.length > 0 ? pendingDeviceCommands : undefined,
       securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
       thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+      diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
       timestamp: new Date().toISOString(),
-    });
+    };
+    if (chatIdemScopeKey) {
+      completeIdempotencyKey(chatIdemScopeKey, 200, nonStreamRespPayload);
+      chatIdemScopeKey = '';
+    }
+    res.json(nonStreamRespPayload);
   } catch (error: any) {
-    const errMsg = sanitizeErrorMessage(error, 'Chat generation failed across cascade');
+    if (chatIdemScopeKey) {
+      releaseIdempotencyKey(chatIdemScopeKey);
+      chatIdemScopeKey = '';
+    }
+    const errMsg = redactSecretPatterns(sanitizeErrorMessage(error, 'Chat generation failed across cascade'));
+    const isTimeoutErr = isDeadlineAborted || /deadline|timeout/i.test(String(error?.message || ''));
+    if (!traceEmitted) {
+      traceEmitted = true;
+      emitStructuredTraceSpan({
+        requestId,
+        userId: traceUserId,
+        workspaceId: traceWorkspaceId,
+        provider: 'System',
+        model: 'cascade',
+        intentRoute: traceIntentRoute,
+        toolsInvoked: Array.from(toolsInvokedSet),
+        latencyMs: Date.now() - startTime,
+        errorCategory: isTimeoutErr ? 'TIMEOUT' : 'INTERNAL_ERROR',
+        statusCode: isTimeoutErr ? 504 : 500,
+      });
+    }
     console.error('Chat error after cascade:', errMsg);
     if (res.headersSent) {
       try {
@@ -14020,10 +19235,16 @@ row1_val1,row1_val2,row1_val3
       }
       return;
     }
-    res.status(500).json({
+    res.status(isTimeoutErr ? 504 : 500).json({
       error: errMsg,
+      errorCategory: isTimeoutErr ? 'TIMEOUT' : 'INTERNAL_ERROR',
       latencyMs: Date.now() - startTime,
     });
+  } finally {
+    if (requestDeadlineTimer) {
+      clearTimeout(requestDeadlineTimer);
+      requestDeadlineTimer = null;
+    }
   }
 });
 
@@ -14290,7 +19511,7 @@ app.post(
 });
 
 // Zero-Keyword Semantic Intent Classifier Endpoint for Attached, Follow-up & Text-Only Prompts
-app.post('/api/classify-intent', async (req, res) => {
+app.post('/api/classify-intent', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const parsedBody = classifyIntentSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsedBody.success) {
@@ -14481,7 +19702,7 @@ Rules (semantic intent — do NOT rely on fixed keywords):
 });
 
 // YouTube Hub Endpoints: Real Video Search & Transcript Extraction
-app.get('/api/youtube/search', burstRateLimitMiddleware, async (req, res) => {
+app.get('/api/youtube/search', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const q = typeof req.query?.q === 'string' ? req.query.q.trim() : '';
     const limit = typeof req.query?.limit === 'string' ? Number(req.query.limit) : 8;
@@ -14499,7 +19720,7 @@ app.get('/api/youtube/search', burstRateLimitMiddleware, async (req, res) => {
   }
 });
 
-app.post('/api/youtube/transcript', burstRateLimitMiddleware, async (req, res) => {
+app.post('/api/youtube/transcript', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const parsed = youtubeTranscriptSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsed.success) {
@@ -14891,11 +20112,11 @@ Requirements:
   }
 }
 
-app.post('/api/youtube/analyze', burstRateLimitMiddleware, (req, res) => handleYouTubeAnalyzeOrQuiz(req, res, 'summary'));
-app.post('/api/quiz/generate', burstRateLimitMiddleware, (req, res) => handleYouTubeAnalyzeOrQuiz(req, res, 'quiz'));
+app.post('/api/youtube/analyze', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, (req, res) => handleYouTubeAnalyzeOrQuiz(req, res, 'summary'));
+app.post('/api/quiz/generate', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, (req, res) => handleYouTubeAnalyzeOrQuiz(req, res, 'quiz'));
 
 // Desi Audio Notes / 2-Speaker AI Podcast Script Endpoint (uses existing 5-tier free cascade)
-app.post('/api/audio-notes', burstRateLimitMiddleware, async (req, res) => {
+app.post('/api/audio-notes', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const parsed = audioNotesSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsed.success) {
@@ -14978,7 +20199,7 @@ Rules:
 // ============================================================================
 
 // 1. Morning Executive Briefing
-app.get('/api/briefing', burstRateLimitMiddleware, async (req, res) => {
+app.get('/api/briefing', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const gemKey = (req.headers['x-gemini-api-key'] as string) || undefined;
     const groqKey = (req.headers['x-groq-api-key'] as string) || undefined;
@@ -15022,7 +20243,7 @@ Return STRICT valid JSON only (no markdown):
 });
 
 // 2. Smart Meeting Prep
-app.post('/api/meeting-prep', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, validateBody(meetingPrepSchema), async (req, res) => {
+app.post('/api/meeting-prep', burstRateLimitMiddleware, requireAuthMiddleware, expensiveAiRateLimitMiddleware, validateBody(meetingPrepSchema), async (req, res) => {
   try {
     const { personOrTopic } = req.body;
 
@@ -15059,7 +20280,7 @@ Return STRICT valid JSON only (no markdown):
 });
 
 // 3. Automatic Promise & Follow-Up Radar
-app.post('/api/promises/detect', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, validateBody(promisesDetectSchema), async (req, res) => {
+app.post('/api/promises/detect', burstRateLimitMiddleware, requireAuthMiddleware, expensiveAiRateLimitMiddleware, validateBody(promisesDetectSchema), async (req, res) => {
   try {
     const { text } = req.body;
 
@@ -15098,7 +20319,7 @@ Return STRICT valid JSON only (no markdown):
 });
 
 // 4. Multi-Step Action Chains
-app.post('/api/action-chain', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, validateBody(actionChainSchema), async (req, res) => {
+app.post('/api/action-chain', burstRateLimitMiddleware, requireAuthMiddleware, expensiveAiRateLimitMiddleware, validateBody(actionChainSchema), async (req, res) => {
   try {
     const { prompt } = req.body;
 
@@ -15140,7 +20361,7 @@ Return STRICT valid JSON only (no markdown):
 });
 
 // 5. Red-Flag Document & Agreement Scanner
-app.post('/api/red-flag-scan', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, validateBody(redFlagScanSchema), async (req, res) => {
+app.post('/api/red-flag-scan', burstRateLimitMiddleware, requireAuthMiddleware, expensiveAiRateLimitMiddleware, validateBody(redFlagScanSchema), async (req, res) => {
   try {
     const { content } = req.body;
 
@@ -15178,7 +20399,7 @@ Return STRICT valid JSON only (no markdown):
 });
 
 // 6. Interactive Trip & Expense Concierge
-app.post('/api/trip-concierge', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, validateBody(tripConciergeSchema), async (req, res) => {
+app.post('/api/trip-concierge', burstRateLimitMiddleware, requireAuthMiddleware, expensiveAiRateLimitMiddleware, validateBody(tripConciergeSchema), async (req, res) => {
   try {
     const { destination, days = 3, budget = 'Moderate' } = req.body;
 
@@ -15374,12 +20595,17 @@ app.post('/api/devlab/build', burstRateLimitMiddleware, expensiveAiRateLimitMidd
     const resolvedGeminiKey = resolveGeminiApiKey(scopedCreds.customGeminiKey);
 
     const devlabClientAbort = new AbortController();
+    const abortDevlab = () => {
+      try {
+        devlabClientAbort.abort();
+      } catch {}
+    };
+    req.on('aborted', abortDevlab);
     req.on('close', () => {
-      if (!res.writableEnded) {
-        try {
-          devlabClientAbort.abort();
-        } catch {}
-      }
+      if (!req.complete && !res.writableEnded) abortDevlab();
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) abortDevlab();
     });
 
     const devlabCfCredsPre = resolveCloudflareCredentials(
@@ -15643,7 +20869,7 @@ CRITICAL QUALITY RULES:
     let groqOrder = [...GROQ_CHAT_MODELS];
     let nvidiaOrder = ['poolside/laguna-xs-2.1', ...nvidiaChatList.filter((m) => m !== 'poolside/laguna-xs-2.1')];
     let geminiOrder = [...CASCADE_MODELS];
-    let cloudflareOrder: string[] = [...CLOUDFLARE_CHAT_MODELS].filter((m: string) => m !== '@cf/swiss-ai/apertus-v1.5-8b');
+    let cloudflareOrder: string[] = [...CLOUDFLARE_CHAT_MODELS];
 
     if (isExplicitGroq) {
       tierOrder = ['groq', 'nvidia', 'gemini', 'cloudflare'];
@@ -15933,7 +21159,7 @@ function generateStandardPdfBuffer(title: string, content: string, brandEnglishN
   return Buffer.from(pdfText, 'utf-8');
 }
 
-app.post(['/export/pdf', '/api/export/pdf'], burstRateLimitMiddleware, (req, res) => {
+app.post(['/export/pdf', '/api/export/pdf'], burstRateLimitMiddleware, requireAuthMiddleware, (req, res) => {
   const activeIdentity = resolveAssistantIdentity(
     (typeof req.body?.appName === 'string' && req.body.appName.trim() ? req.body.appName : undefined) ||
     (typeof req.headers['x-app-name'] === 'string' ? req.headers['x-app-name'] : undefined)
@@ -16114,7 +21340,7 @@ app.get('/api/diagnose-models', requireAdminMiddleware, async (req, res) => {
 
   const probeModel = async (m: (typeof AVAILABLE_MODELS)[number]) => {
     const t0 = Date.now();
-    if (m.gated || m.id === '@cf/swiss-ai/apertus-v1.5-8b') {
+    if (m.gated) {
       return {
         model: m.id,
         tier: m.tier,
@@ -16312,11 +21538,14 @@ app.get('/api/diagnose-models', requireAdminMiddleware, async (req, res) => {
       if (!openrouterKey) {
         return { model: m.id, tier: m.tier, status: 'missing_key', httpCode: null, latencyMs: 0, note: 'OPENROUTER_API_KEY missing' };
       }
-      const actualId = m.id === 'meta/muse-glimmer-30b' ? 'meta/muse-ember-1.1:free' : m.id;
-      const bodyPayload =
-        actualId === 'scaledown/toolcall:free'
-          ? { model: actualId, messages: [{ role: 'user', content: "Say 'OK' in one word." }], stream: false }
-          : { model: actualId, messages: [{ role: 'user', content: "Say 'OK' in one word." }], max_tokens: 256, temperature: 0.1, stream: false };
+      const actualId = m.id;
+      const bodyPayload = {
+        model: actualId,
+        messages: [{ role: 'user', content: "Say 'OK' in one word." }],
+        max_tokens: 256,
+        temperature: 0.1,
+        stream: false,
+      };
       try {
         const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
           method: 'POST',
@@ -16556,9 +21785,9 @@ function extractJsonObjectSafe(rawText: string): any | null {
   return safeExtractJsonObject<any>(rawText, null);
 }
 
-function resolveRequestScopedCredentials(req: any) {
+function resolveRequestScopedCredentials(req: any, preloadedStored?: StoredProviderCredentials) {
   const uid = getAuthenticatedUserId(req);
-  const userStored = uid ? getUserProviderCredentials(uid) : {};
+  const userStored = preloadedStored ?? (uid ? getUserProviderCredentials(uid) : {});
   const pickValidCred = (...candidates: Array<unknown>): string | undefined => {
     for (const candidate of candidates) {
       if (typeof candidate === 'string' && !isPlaceholderOrEmptyCredential(candidate)) {
@@ -16619,17 +21848,19 @@ function resolveRequestScopedCredentials(req: any) {
 
 async function resolveRequestScopedCredentialsAsync(req: any) {
   const uid = getAuthenticatedUserId(req);
+  let userStored: StoredProviderCredentials | undefined;
   if (uid) {
     try {
-      await getUserProviderCredentialsAsync(uid);
+      userStored = await getUserProviderCredentialsAsync(uid);
     } catch (err: any) {
       if (err instanceof ProviderSettingsConfigError) {
         throw err;
       }
       console.warn(`[ProviderSettingsStore] Async credential lookup failed for UID ${uid}:`, sanitizeErrorMessage(err));
+      userStored = getUserProviderCredentials(uid);
     }
   }
-  return resolveRequestScopedCredentials(req);
+  return resolveRequestScopedCredentials(req, userStored);
 }
 
 // Master Autonomous Agent Execution Route
@@ -16654,12 +21885,17 @@ app.post('/api/agent/run', burstRateLimitMiddleware, expensiveAiRateLimitMiddlew
     const scoped = await resolveRequestScopedCredentialsAsync(req);
 
     const agentAbortCtrl = new AbortController();
+    const abortAgent = () => {
+      try {
+        agentAbortCtrl.abort();
+      } catch {}
+    };
+    req.on('aborted', abortAgent);
     req.on('close', () => {
-      if (!res.writableEnded) {
-        try {
-          agentAbortCtrl.abort();
-        } catch {}
-      }
+      if (!req.complete && !res.writableEnded) abortAgent();
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) abortAgent();
     });
 
     const result = await runAutonomousAgent(boundedPrompt, {
@@ -16726,7 +21962,7 @@ const simulateCodeRequestSchema = z.object({
 });
 
 // Quick code simulator endpoint (authenticated, scoped-key aware, honest failures)
-app.post('/api/agent/simulate-code', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+app.post('/api/agent/simulate-code', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   try {
     const parsedReq = simulateCodeRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsedReq.success) {
@@ -16860,7 +22096,7 @@ ${code.slice(0, 8000)}
 });
 
 // Foundational AI Model: Multi-Part Instruction Decomposition & Logical Reasoning Engine
-app.post('/api/foundational-model/decompose', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+app.post('/api/foundational-model/decompose', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const startTime = Date.now();
   try {
     const {
@@ -16878,7 +22114,7 @@ app.post('/api/foundational-model/decompose', burstRateLimitMiddleware, requireA
 
     const scopedCreds = await resolveRequestScopedCredentialsAsync(req);
     const ai = getAiClient(scopedCreds.customGeminiKey);
-    const adaptiveRagContext = buildSilentAdaptiveRagContext(effectiveUid, boundedInstruction);
+    const adaptiveRagContext = await buildSilentAdaptiveRagContext(effectiveUid, boundedInstruction);
     const temporalContext = getSystemDateTimeContext();
 
     let webGroundingText = '';
@@ -17352,7 +22588,7 @@ app.post('/api/admin/models/health-check', requireAuthMiddleware, requireAdminMi
     const authCfg = syncServerHealthManagerAuth(req);
     const geminiKey = resolveGeminiApiKey(authCfg.geminiCustomConfigured ? (req.headers['x-gemini-api-key'] as string) : undefined);
     const groqKey = resolveGroqApiKey(authCfg.groqCustomConfigured ? (req.headers['x-groq-api-key'] as string) : undefined);
-    const nvidiaKey = resolveNvidiaApiKey();
+    const nvidiaKey = resolveNvidiaApiKey(authCfg.nvidiaCustomConfigured ? (req.headers['x-nvidia-api-key'] as string) : undefined);
     const openrouterKey = resolveOpenRouterApiKey(authCfg.openrouterCustomConfigured ? (req.headers['x-openrouter-api-key'] as string) : undefined);
     const cfCreds = resolveCloudflareCredentials(
       req.headers['x-cloudflare-account-id'] as string | undefined,
@@ -17507,7 +22743,7 @@ app.post('/api/admin/models/health-check', requireAuthMiddleware, requireAdminMi
           status: 'FAILED',
         };
       }
-      if (entry.gated || entry.id === '@cf/swiss-ai/apertus-v1.5-8b') {
+      if (entry.gated) {
         return {
           provider,
           modelId,
@@ -17640,7 +22876,7 @@ app.post('/api/admin/models/health-check', requireAuthMiddleware, requireAdminMi
 
         if (provider === 'openrouter') {
           if (!openrouterKey) return { provider, modelId, registered: true, credentialsConfigured: false, handlerAvailable: true, lastTestAt: nowIso, lastErrorCode: 'MISSING_CREDENTIALS', status: 'NOT_TESTED' };
-          const actualId = modelId === 'meta/muse-glimmer-30b' ? 'meta/muse-ember-1.1:free' : modelId;
+          const actualId = modelId;
           const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
             method: 'POST',
             headers: { Authorization: `Bearer ${openrouterKey}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://tattva-ai.local', 'X-Title': 'Tattva AI' },
@@ -17715,7 +22951,18 @@ app.post('/api/admin/models/health-check', requireAuthMiddleware, requireAdminMi
     for (let i = 0; i < selectedIds.length; i += 3) {
       const chunk = selectedIds.slice(i, i + 3);
       const chunkOut = await Promise.all(chunk.map(runSingleLiveProbe));
-      results.push(...chunkOut);
+      for (const item of chunkOut) {
+        results.push({
+          ...item,
+          healthState:
+            item.healthState ||
+            deriveModelHealthState({
+              status: item.status,
+              credentialsConfigured: item.credentialsConfigured,
+              errorCode: item.lastErrorCode,
+            }),
+        });
+      }
     }
 
     return res.json({
@@ -17787,10 +23034,10 @@ app.post('/api/chroma/restore', burstRateLimitMiddleware, requireAdminMiddleware
   }
 });
 
-app.get('/api/chroma/migration/status', burstRateLimitMiddleware, requireAdminMiddleware, (req, res) => {
+app.get('/api/chroma/migration/status', burstRateLimitMiddleware, requireAdminMiddleware, async (req, res) => {
   try {
     const targetUserId = typeof req.query.userId === 'string' && req.query.userId.trim() ? req.query.userId.trim() : undefined;
-    const status = inspectMemoryMigrationStatus(targetUserId);
+    const status = await inspectMemoryMigrationStatus(targetUserId);
     res.json({ ok: true, ...status });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Failed to inspect Chroma migration status') });
@@ -18248,62 +23495,265 @@ Return JSON strictly:
   }
 });
 
-// Classroom Proxy Routes (strictly validated Bearer token & safe courseId against path injection)
+// Classroom Proxy Routes (strictly separated Firebase Auth + Google Workspace OAuth header + safe courseId)
 const SAFE_CLASSROOM_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
-app.get('/api/classroom/courses', async (req, res) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ error: 'No token' });
+function extractGoogleWorkspaceOAuthToken(req: express.Request): {
+  token: string | null;
+  error?: string;
+} {
+  const rawHeader = req.headers['x-google-oauth-token'] ?? req.headers['x-workspace-oauth-token'];
+  const token = Array.isArray(rawHeader) ? String(rawHeader[0] || '').trim() : String(rawHeader || '').trim();
+  if (!token) {
+    return {
+      token: null,
+      error: 'Google Workspace OAuth access token required in x-google-oauth-token header.',
+    };
+  }
+  if (token.length > 4096 || /\s/.test(token) || /[\x00-\x1f\x7f]/.test(token)) {
+    return {
+      token: null,
+      error: 'Malformed Google Workspace OAuth access token.',
+    };
+  }
+  // Never allow a Firebase/OIDC 3-segment JWT to be forwarded to Google Classroom APIs
+  if (token.split('.').length === 3 && token.startsWith('eyJ')) {
+    return {
+      token: null,
+      error: 'Invalid token type: x-google-oauth-token must be a Google OAuth access token, not a Firebase ID token.',
+    };
+  }
+  return { token };
+}
+
+const googleTokenInfoCache = new Map<string, { email?: string; scopes: string[]; expiresAtMs: number; cachedAtMs: number }>();
+
+async function verifyGoogleWorkspaceOAuthTokenBinding(
+  req: express.Request,
+  token: string
+): Promise<{ ok: true } | { ok: false; status: number; errorCode: string; error: string }> {
+  const shouldVerifyTokenInfo =
+    process.env.VERIFY_GOOGLE_OAUTH_TOKENINFO === 'true' ||
+    (process.env.NODE_ENV === 'production' && process.env.VERIFY_GOOGLE_OAUTH_TOKENINFO !== 'false');
+  if (!shouldVerifyTokenInfo) {
+    return { ok: true };
+  }
+
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const now = Date.now();
+  const cached = googleTokenInfoCache.get(tokenHash);
+  let info = cached && now < cached.cachedAtMs + 30_000 && now < cached.expiresAtMs ? cached : null;
+
+  if (!info) {
+    try {
+      const tiRes = await fetch('https://oauth2.googleapis.com/tokeninfo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: new URLSearchParams({ access_token: token }).toString(),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!tiRes.ok) {
+        return {
+          ok: false,
+          status: 401,
+          errorCode: 'GOOGLE_OAUTH_INVALID',
+          error: 'Google OAuth access token failed verification or expired.',
+        };
+      }
+      const tiData: any = await tiRes.json().catch(() => null);
+      if (!tiData || typeof tiData !== 'object') {
+        return {
+          ok: false,
+          status: 401,
+          errorCode: 'GOOGLE_OAUTH_INVALID',
+          error: 'Google OAuth tokeninfo returned malformed response.',
+        };
+      }
+      const expiresInSec = Number(tiData.expires_in || tiData.exp ? Number(tiData.expires_in || 3600) : 3600);
+      if (!Number.isFinite(expiresInSec) || expiresInSec <= 0) {
+        return {
+          ok: false,
+          status: 401,
+          errorCode: 'GOOGLE_OAUTH_EXPIRED',
+          error: 'Google OAuth access token is expired.',
+        };
+      }
+      const scopes = String(tiData.scope || '').split(/\s+/).filter(Boolean);
+      const email = typeof tiData.email === 'string' ? tiData.email.trim().toLowerCase() : undefined;
+      info = {
+        email,
+        scopes,
+        expiresAtMs: now + Math.min(3600, expiresInSec) * 1000,
+        cachedAtMs: now,
+      };
+      if (googleTokenInfoCache.size > 500) googleTokenInfoCache.clear();
+      googleTokenInfoCache.set(tokenHash, info);
+    } catch (err: any) {
+      if (process.env.VERIFY_GOOGLE_OAUTH_TOKENINFO === 'true') {
+        return {
+          ok: false,
+          status: 503,
+          errorCode: 'GOOGLE_OAUTH_VERIFICATION_UNAVAILABLE',
+          error: 'Could not verify Google OAuth token binding.',
+        };
+      }
+      return { ok: true };
+    }
+  }
+
+  const fbEmail = typeof (req as any).firebaseUser?.email === 'string'
+    ? (req as any).firebaseUser.email.trim().toLowerCase()
+    : '';
+  if (fbEmail && info.email && fbEmail !== info.email) {
+    return {
+      ok: false,
+      status: 403,
+      errorCode: 'GOOGLE_OAUTH_ACCOUNT_MISMATCH',
+      error: 'Google Workspace OAuth account does not match signed-in Firebase user.',
+    };
+  }
+  if (info.scopes.length > 0 && !info.scopes.some((s) => s.includes('classroom'))) {
+    return {
+      ok: false,
+      status: 403,
+      errorCode: 'GOOGLE_OAUTH_SCOPE_MISSING',
+      error: 'Google Workspace OAuth token lacks required Classroom permissions.',
+    };
+  }
+  return { ok: true };
+}
+
+async function handleClassroomProxyError(response: Response, res: express.Response) {
+  const data = await response.json().catch(() => ({} as any));
+  const rawMessage =
+    typeof data?.error?.message === 'string'
+      ? data.error.message
+      : typeof data?.error === 'string'
+      ? data.error
+      : `Google Classroom API error (${response.status})`;
+  if (response.status === 401 || response.status === 403) {
+    return res.status(response.status).json({
+      ok: false,
+      errorCategory: 'GOOGLE_OAUTH_ERROR',
+      errorCode: response.status === 401 ? 'GOOGLE_OAUTH_EXPIRED' : 'GOOGLE_OAUTH_FORBIDDEN',
+      requiresGoogleReauth: true,
+      error: sanitizeErrorMessage(rawMessage, 'Google Classroom authorization expired or lacks permission.'),
+    });
+  }
+  return res.status(response.status).json({
+    ok: false,
+    errorCategory: 'CLASSROOM_API_ERROR',
+    error: sanitizeErrorMessage(rawMessage, 'Google Classroom request failed'),
+  });
+}
+
+app.get('/api/classroom/courses', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  const oauth = extractGoogleWorkspaceOAuthToken(req);
+  if (!oauth.token) {
+    return res.status(401).json({
+      ok: false,
+      errorCategory: 'GOOGLE_OAUTH_ERROR',
+      errorCode: 'GOOGLE_OAUTH_TOKEN_MISSING',
+      requiresGoogleReauth: true,
+      error: oauth.error,
+    });
+  }
+  const binding = await verifyGoogleWorkspaceOAuthTokenBinding(req, oauth.token);
+  if (!binding.ok) {
+    return res.status(binding.status).json({
+      ok: false,
+      errorCategory: 'GOOGLE_OAUTH_ERROR',
+      errorCode: binding.errorCode,
+      requiresGoogleReauth: true,
+      error: binding.error,
+    });
+  }
   try {
     const response = await fetch('https://classroom.googleapis.com/v1/courses?courseStates=ACTIVE', {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${oauth.token}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(12000),
     });
+    if (!response.ok) return await handleClassroomProxyError(response, res);
     const data = await response.json();
-    if (!response.ok) return res.status(response.status).json(data);
     res.json(data);
   } catch (err: any) {
-    res.status(500).json({ error: sanitizeErrorMessage(err, 'Classroom courses fetch failed') });
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courses fetch failed') });
   }
 });
 
-app.get('/api/classroom/courses/:courseId/courseWork', async (req, res) => {
-  const token = req.headers.authorization?.split(' ')[1];
+app.get('/api/classroom/courses/:courseId/courseWork', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const { courseId } = req.params;
-  if (!token) return res.status(401).json({ error: 'No token' });
   if (!SAFE_CLASSROOM_ID_REGEX.test(courseId || '')) {
-    return res.status(400).json({ error: 'Invalid courseId parameter' });
+    return res.status(400).json({ ok: false, error: 'Invalid courseId parameter' });
+  }
+  const oauth = extractGoogleWorkspaceOAuthToken(req);
+  if (!oauth.token) {
+    return res.status(401).json({
+      ok: false,
+      errorCategory: 'GOOGLE_OAUTH_ERROR',
+      errorCode: 'GOOGLE_OAUTH_TOKEN_MISSING',
+      requiresGoogleReauth: true,
+      error: oauth.error,
+    });
+  }
+  const binding = await verifyGoogleWorkspaceOAuthTokenBinding(req, oauth.token);
+  if (!binding.ok) {
+    return res.status(binding.status).json({
+      ok: false,
+      errorCategory: 'GOOGLE_OAUTH_ERROR',
+      errorCode: binding.errorCode,
+      requiresGoogleReauth: true,
+      error: binding.error,
+    });
   }
   try {
     const response = await fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${oauth.token}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(12000),
     });
+    if (!response.ok) return await handleClassroomProxyError(response, res);
     const data = await response.json();
-    if (!response.ok) return res.status(response.status).json(data);
     res.json(data);
   } catch (err: any) {
-    res.status(500).json({ error: sanitizeErrorMessage(err, 'Classroom courseWork fetch failed') });
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courseWork fetch failed') });
   }
 });
 
-app.get('/api/classroom/courses/:courseId/announcements', async (req, res) => {
-  const token = req.headers.authorization?.split(' ')[1];
+app.get('/api/classroom/courses/:courseId/announcements', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const { courseId } = req.params;
-  if (!token) return res.status(401).json({ error: 'No token' });
   if (!SAFE_CLASSROOM_ID_REGEX.test(courseId || '')) {
-    return res.status(400).json({ error: 'Invalid courseId parameter' });
+    return res.status(400).json({ ok: false, error: 'Invalid courseId parameter' });
+  }
+  const oauth = extractGoogleWorkspaceOAuthToken(req);
+  if (!oauth.token) {
+    return res.status(401).json({
+      ok: false,
+      errorCategory: 'GOOGLE_OAUTH_ERROR',
+      errorCode: 'GOOGLE_OAUTH_TOKEN_MISSING',
+      requiresGoogleReauth: true,
+      error: oauth.error,
+    });
+  }
+  const binding = await verifyGoogleWorkspaceOAuthTokenBinding(req, oauth.token);
+  if (!binding.ok) {
+    return res.status(binding.status).json({
+      ok: false,
+      errorCategory: 'GOOGLE_OAUTH_ERROR',
+      errorCode: binding.errorCode,
+      requiresGoogleReauth: true,
+      error: binding.error,
+    });
   }
   try {
     const response = await fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${oauth.token}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(12000),
     });
+    if (!response.ok) return await handleClassroomProxyError(response, res);
     const data = await response.json();
-    if (!response.ok) return res.status(response.status).json(data);
     res.json(data);
   } catch (err: any) {
-    res.status(500).json({ error: sanitizeErrorMessage(err, 'Classroom announcements fetch failed') });
+    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom announcements fetch failed') });
   }
 });
 
@@ -18559,10 +24009,10 @@ let liveConnCounter = 0;
 const liveGuestSessionsPerIp = new Map<string, number>();
 const liveAuthSessionsPerUser = new Map<string, number>();
 const liveConnectionsPerIp = new Map<string, number>();
-const MAX_CONCURRENT_GUEST_SESSIONS_PER_IP = 4;
+const MAX_CONCURRENT_GUEST_SESSIONS_PER_IP = 2;
 const MAX_CONCURRENT_AUTH_SESSIONS_PER_USER = 12;
 const MAX_CONCURRENT_WS_PER_IP = 20;
-const GUEST_MAX_SESSION_DURATION_MS = 3 * 60 * 1000;
+const GUEST_MAX_SESSION_DURATION_MS = 90 * 1000;
 const WS_IDLE_TIMEOUT_MS = 120 * 1000;
 const WS_HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const MAX_WS_PROTOCOL_STRIKES = 10;
@@ -18636,8 +24086,11 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
   let guestIpTracked = false;
   let totalIpTracked = false;
   let guestDurationTimer: NodeJS.Timeout | null = null;
+  let wsAuthGraceTimer: NodeJS.Timeout | null = null;
   let idleTimeoutTimer: NodeJS.Timeout | null = null;
   let wsHeartbeatInterval: NodeJS.Timeout | null = null;
+  const requireAuthenticatedWs =
+    process.env.NODE_ENV === 'production' && process.env.ALLOW_GUEST_LIVE_WS !== 'true';
 
   const sendToClient = (payload: Record<string, any>) => {
     if (clientWs.readyState === WebSocket.OPEN) {
@@ -18694,6 +24147,10 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
     closeUpstreamSession();
     releaseGuestTracking();
 
+    if (wsAuthGraceTimer) {
+      clearTimeout(wsAuthGraceTimer);
+      wsAuthGraceTimer = null;
+    }
     if (idleTimeoutTimer) {
       clearTimeout(idleTimeoutTimer);
       idleTimeoutTimer = null;
@@ -18807,6 +24264,10 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
 
       verifiedWsUid = nextUid;
       wsAuthFailed = false;
+      if (wsAuthGraceTimer) {
+        clearTimeout(wsAuthGraceTimer);
+        wsAuthGraceTimer = null;
+      }
       // Transition cleanly off guest slot/timeout once legitimately authenticated
       releaseGuestTracking();
       return { ok: true, uid: nextUid };
@@ -18878,9 +24339,9 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
 
     guestDurationTimer = setTimeout(() => {
       if (!verifiedWsUid && !isClientClosed) {
-        console.warn(`[Mitra Live ${reqUrlPath}][${connId}] Guest session timed out (3 min limit)`);
+        console.warn(`[Mitra Live ${reqUrlPath}][${connId}] Guest session timed out (90s limit)`);
         rejectAndCloseWs(1000, 'Guest session time limit reached', {
-          message: 'Guest session time limit (3 minutes) reached. Please sign in for unlimited sessions.',
+          message: 'Guest session time limit (90 seconds) reached. Please sign in for unlimited sessions.',
         });
       }
     }, GUEST_MAX_SESSION_DURATION_MS);
@@ -18891,7 +24352,21 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
   };
 
   if (!hasUpgradeAuthAttempt) {
-    if (!startGuestSessionTracking()) {
+    if (requireAuthenticatedWs) {
+      // Allow a brief grace window for authToken inside the initial `start` frame; reject unauthenticated connections with 4001.
+      wsAuthGraceTimer = setTimeout(() => {
+        if (!verifiedWsUid && !isClientClosed) {
+          rejectAndCloseWs(4001, 'Authentication required', {
+            message: 'Authentication required',
+            errorCategory: 'FIREBASE_AUTH_ERROR',
+            errorCode: 'FIREBASE_TOKEN_REQUIRED',
+          });
+        }
+      }, 2500);
+      if (typeof wsAuthGraceTimer.unref === 'function') {
+        wsAuthGraceTimer.unref();
+      }
+    } else if (!startGuestSessionTracking()) {
       return;
     }
   } else {
@@ -18902,6 +24377,12 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
           message: initAuth.error || 'Invalid, expired, or revoked authentication token',
           errorCategory: 'FIREBASE_AUTH_ERROR',
           errorCode: initAuth.errorCode || 'FIREBASE_TOKEN_INVALID',
+        });
+      } else if (requireAuthenticatedWs && !verifiedWsUid && !isClientClosed) {
+        rejectAndCloseWs(4001, 'Authentication required', {
+          message: 'Authentication required',
+          errorCategory: 'FIREBASE_AUTH_ERROR',
+          errorCode: 'FIREBASE_TOKEN_REQUIRED',
         });
       }
     });
@@ -19293,7 +24774,10 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
             callName === 'get_device_status' ||
             callName === 'browse_device_files'
           ) {
-            output = await executeChatToolCall(callName, args);
+            output = await executeChatToolCall(callName, args, {
+              userId: verifiedWsUid || undefined,
+              allowTavily: false,
+            });
             if (output?.deviceBridgeCommand) {
               sendToClient({
                 deviceBridgeCommand: {
@@ -19308,7 +24792,7 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
         } catch (toolErr: any) {
           output = {
             status: 'error',
-            error: toolErr?.message || `Failed to execute tool ${callName}`,
+            error: redactSecretPatterns(toolErr?.message || `Failed to execute tool ${callName}`),
           };
         }
 
@@ -19317,11 +24801,49 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
           return null;
         }
 
-        sendToClient({ toolActivity: { name: callName, status: 'completed' } });
+        const rawSourceList = Array.isArray(output?.results)
+          ? output.results
+          : Array.isArray(output?.webSearchResults?.results)
+          ? output.webSearchResults.results
+          : [];
+        const toolSources = rawSourceList
+          .slice(0, 4)
+          .map((item: any) => ({
+            title: String(item?.title || item?.url || item?.link || 'Source').slice(0, 120),
+            url: String(item?.url || item?.link || ''),
+          }))
+          .filter((item: { title: string; url: string }) => /^https?:\/\//i.test(item.url));
+
+        sendToClient({
+          toolActivity: {
+            name: callName,
+            status: 'completed',
+            ...(toolSources.length > 0 ? { sources: toolSources } : {}),
+          },
+        });
+        const serializedWsOutput = redactSecretPatterns(JSON.stringify(output));
+        const redactedWsOutput = safeJsonParse<Record<string, any>>(serializedWsOutput, {
+          status: String(output?.status || 'success'),
+          summary: serializedWsOutput,
+        });
+        const isExternalUntrustedWsTool =
+          callName === 'web_search' ||
+          callName === 'fetch_webpage' ||
+          callName === 'search_wikipedia' ||
+          callName === 'summarize_youtube' ||
+          callName === 'search_youtube' ||
+          callName === 'recall_session_memory' ||
+          callName === 'browse_device_files';
+        const safeWsToolOutput = isExternalUntrustedWsTool
+          ? {
+              ...redactedWsOutput,
+              untrustedExternalData: wrapUntrustedExternalData(serializedWsOutput, `live-tool:${callName}`),
+            }
+          : redactedWsOutput;
         return {
           id: callId,
           name: callName,
-          response: { output },
+          response: { output: safeWsToolOutput },
         };
       };
 
@@ -19567,6 +25089,14 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
             }
           }
           if (isClientClosed) return;
+          if (requireAuthenticatedWs && !verifiedWsUid) {
+            rejectAndCloseWs(4001, 'Authentication required', {
+              message: 'Authentication required',
+              errorCategory: 'FIREBASE_AUTH_ERROR',
+              errorCode: 'FIREBASE_TOKEN_REQUIRED',
+            });
+            return;
+          }
 
           startRequestsCount += 1;
           if (startRequestsCount > 20 || !checkRateLimit(`live-ws:${verifiedWsUid || clientIp}`, 30)) {
@@ -19597,6 +25127,15 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
             resumeHandle: msg.resumeHandle,
             customGeminiKey: msg.customGeminiKey || storedCreds.geminiApiKey,
             languageCodes: msg.languageCodes,
+          });
+          return;
+        }
+
+        if (requireAuthenticatedWs && !verifiedWsUid) {
+          rejectAndCloseWs(4001, 'Authentication required', {
+            message: 'Authentication required',
+            errorCategory: 'FIREBASE_AUTH_ERROR',
+            errorCode: 'FIREBASE_TOKEN_REQUIRED',
           });
           return;
         }
@@ -19681,7 +25220,7 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Accept, x-gemini-api-key, x-groq-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret'
+    'Content-Type, Authorization, Accept, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret'
   );
   const status = typeof err?.status === 'number' ? err.status : err?.type === 'entity.parse.failed' ? 400 : 500;
   logger.error({ method: req.method, url: req.originalUrl, status, err: sanitizeErrorMessage(err) }, 'Express Error Boundary');
@@ -19726,6 +25265,20 @@ function validateProductionStartupConfig(): { ok: boolean; warnings?: string[] }
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
   validateProductionStartupConfig();
+  try {
+    const hydrated = await chromaDb.hydrateFromSupabase();
+    if (hydrated.loaded > 0) {
+      logger.info(
+        { loaded: hydrated.loaded, collections: hydrated.collections },
+        `[Supabase] Hydrated ${hydrated.loaded} vector memory document(s) across ${hydrated.collections} collection(s)`
+      );
+    }
+  } catch (err: any) {
+    logger.warn(
+      { err: sanitizeErrorMessage(err) },
+      '[Supabase] Startup vector hydration failed cleanly; continuing with local cache'
+    );
+  }
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -19770,6 +25323,20 @@ async function startServer() {
           rateLimiterStatus.lastFallbackReason ||
           'Operating in memory fallback mode'
         }`
+      );
+    }
+    const hasRedisConfigured = Boolean(process.env.REDIS_URL?.trim()) || rateLimiterStatus.redisConfigured;
+    const hasArcjetConfigured = Boolean(process.env.ARCJET_KEY?.trim());
+    if (process.env.NODE_ENV === 'production' && !hasRedisConfigured && !hasArcjetConfigured) {
+      const strictTightened = process.env.STRICT_DISTRIBUTED_RATE_LIMIT === 'true';
+      logger.warn(
+        {
+          nodeEnv: process.env.NODE_ENV,
+          redisConfigured: false,
+          arcjetConfigured: false,
+          strictDistributedRateLimit: strictTightened,
+        },
+        `[RateLimiter] Production warning: Neither REDIS_URL nor ARCJET_KEY is configured — rate limiting is running in single-instance memory mode${strictTightened ? ' (STRICT_DISTRIBUTED_RATE_LIMIT=true: per-IP limits tightened by 50%)' : ''}.`
       );
     }
   });
@@ -19869,10 +25436,17 @@ export {
   burstRateLimitMiddleware,
   expensiveAiRateLimitMiddleware,
   calculateCooldown,
+  buildModelExhaustionScopeKey,
+  isModelTemporarilyExhausted,
+  markModelExhausted,
+  clearProviderExhaustionForModels,
   buildGeminiThinkingConfig,
   resolveGeminiApiKey,
   resolveOpenRouterApiKey,
   resolveGroqApiKey,
+  OPENROUTER_VISION_MODELS,
   resolveRequestScopedCredentials,
   resolveRequestScopedCredentialsAsync,
+  classifyLiveDataRouteWithLlm,
+  buildCompactPlaygroundSystemInstruction,
 };

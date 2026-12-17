@@ -245,9 +245,19 @@ const SARVAM_STT_LANGUAGE_MAP: Record<string, string> = {
 function isEmptyOrPlaceholderSarvamKey(val: unknown): boolean {
   if (typeof val !== 'string') return true;
   const cleaned = val.trim();
-  if (!cleaned) return true;
+  if (!cleaned || cleaned.includes('•') || /\*{3,}/.test(cleaned)) return true;
   const lower = cleaned.toLowerCase();
-  return lower === 'undefined' || lower === 'null' || cleaned.startsWith('[REDACTED');
+  return (
+    lower === 'undefined' ||
+    lower === 'null' ||
+    lower === 'none' ||
+    cleaned.startsWith('[REDACTED') ||
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.includes('your_') ||
+    lower.endsWith('_here') ||
+    /^<[^>]+>$/.test(cleaned)
+  );
 }
 
 export function resolveSarvamApiKey(customKey?: unknown): string {
@@ -335,6 +345,7 @@ export async function callSarvamChatCompletion(params: {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
   signal?: AbortSignal;
   imageFetchFn?: typeof safeFetchPublicUrl;
 }): Promise<Response> {
@@ -417,6 +428,7 @@ export async function callSarvamChatCompletion(params: {
         stream: Boolean(params.stream),
         temperature: params.temperature ?? 0.65,
         max_tokens: params.maxTokens ?? 4096,
+        ...(params.reasoningEffort ? { reasoning_effort: params.reasoningEffort } : {}),
       }),
       signal: controller.signal,
     });

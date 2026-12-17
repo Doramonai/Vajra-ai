@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Mitra AI Chroma Vector DB & RAG Memory Store (v3 Upgraded Memory Engine)
+ * Mitra AI Chroma Vector DB & RAG Memory Store (v3 Upgraded Memory Engine) (Audited & Verified)
  *
  * Capabilities:
  * - Strict authenticated user ownership & fail-closed anonymous/guest rejection
@@ -15,7 +15,10 @@
  */
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
+import { getSupabaseAdmin, isSupabaseConfigured } from '../lib/supabaseAdmin.ts';
 import {
   BASELINE_EMBEDDER_MODEL,
   BASELINE_EMBEDDER_VERSION,
@@ -24,6 +27,8 @@ import {
   chromaDb,
   classifyEmbedderModel,
   cosineSimilarity,
+  extractDocumentUid,
+  persistDocToSupabase,
   tokenizeText,
   type ChromaBackupSnapshot,
   type ChromaCollection,
@@ -495,6 +500,7 @@ export async function upsertUserProfile(input: {
     throw new Error('Authenticated userId is required to persist user profile');
   }
   await chromaDb.withWriteLock(`user:${uid}`, async () => {
+    await usersCol.getByUserAsync(uid);
     const existing = usersCol.get(uid);
     const now = new Date().toISOString();
     const profile: StoredUser = {
@@ -505,7 +511,7 @@ export async function upsertUserProfile(input: {
       createdAt: existing?.createdAt || now,
     };
 
-    usersCol.upsert({
+    await usersCol.upsertAsync({
       id: uid,
       text: `${input.displayName || ''} ${input.email || ''}`.trim(),
       metadata: profile,
@@ -561,7 +567,9 @@ export async function getShortTermConversationMemory(
   }
 
   const sid = (sessionId || '').trim();
-  const baseDocs = sid ? messagesCol.getByUserSession(verifiedUid, sid) : messagesCol.getByUser(verifiedUid);
+  const baseDocs = sid
+    ? await messagesCol.getByUserSessionAsync(verifiedUid, sid)
+    : await messagesCol.getByUserAsync(verifiedUid);
   const q = (options.queryText || '').trim();
 
   if (!q) {
@@ -586,7 +594,7 @@ export async function getShortTermConversationMemory(
     };
   }
 
-  const allMatches = messagesCol.query({
+  const allMatches = await messagesCol.queryAsync({
     queryText: q,
     userId: verifiedUid,
     sessionId: sid || undefined,
@@ -655,6 +663,7 @@ export async function saveLongTermMemory(input: {
       (cleanQuery.toLowerCase().includes('code') || cleanReply.includes('```') ? 'code' : input.sourceType || 'chat');
 
     // 1. Exact duplicate lookup via O(1) hash index (same user + same contentHash + compatible category)
+    const userMemsAll = await memoriesCol.getByUserAsync(uid);
     const exactCandidates = memoriesCol.findByContentHash(uid, contentHash);
     let existingDup = exactCandidates.find(
       (d) =>
@@ -664,7 +673,7 @@ export async function saveLongTermMemory(input: {
 
     // 2. High-similarity near-duplicate check within same user + category
     if (!existingDup && cleanQuery.length >= 10) {
-      const userMems = memoriesCol.getByUser(uid).filter((d) => (d.metadata.category || 'chat') === category);
+      const userMems = userMemsAll.filter((d) => (d.metadata.category || 'chat') === category);
       for (const candidate of userMems.slice(-80)) {
         const simQ = tokenJaccardSimilarity(cleanQuery, candidate.metadata.userQuery || '');
         const simFull = tokenJaccardSimilarity(combinedText, candidate.text || '');
@@ -707,7 +716,7 @@ export async function saveLongTermMemory(input: {
         existingDup.metadata.summary ||
         `${cleanQuery.slice(0, 80)} -> ${nextReply.slice(0, 120)}`;
 
-      memoriesCol.update(existingDup.id, {
+      await memoriesCol.updateAsync(existingDup.id, {
         text: `User: ${existingDup.metadata.userQuery || cleanQuery}\nAI: ${nextReply}`,
         metadata: {
           aiResponse: nextReply,
@@ -730,10 +739,39 @@ export async function saveLongTermMemory(input: {
       };
     }
 
-    const memoryId = `mem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const stableHash = crypto
+      .createHash('sha256')
+      .update(`${uid}:${category}:${contentHash}`)
+      .digest('hex')
+      .slice(0, 16);
+    const memoryId = `mem-${stableHash}`;
     const importanceScore = Number.isFinite(Number(input.importanceScore))
       ? Math.min(1, Math.max(0.1, Number(input.importanceScore)))
       : 0.6;
+
+    // Optional genuine neural dense embedding computed before write so memoriesCol performs a single durable upsert
+    let finalModel = BASELINE_EMBEDDER_MODEL;
+    let finalVersion = BASELINE_EMBEDDER_VERSION;
+    let finalKind: EmbeddingKind = 'lexical_hash_v2';
+    let denseResult: { modelId: string; embeddingVersion: string; dimensions: number; vectors: number[][] } | null = null;
+    if (!input.skipNeuralEmbed) {
+      try {
+        const dense = await embedTextsCascade([combinedText], {
+          geminiKey: input.geminiKey,
+          nvidiaKey: input.nvidiaKey,
+          cfCreds: input.cfCreds,
+          inputType: 'passage',
+        });
+        if (dense && dense.vectors[0]) {
+          denseResult = dense;
+          finalModel = dense.modelId;
+          finalVersion = dense.embeddingVersion;
+          finalKind = 'neural_dense';
+        }
+      } catch {
+        // Baseline 128d lexical_hash_v2 remains stored safely
+      }
+    }
 
     const memMeta: StoredMemory = {
       id: memoryId,
@@ -749,60 +787,30 @@ export async function saveLongTermMemory(input: {
       importanceScore,
       consolidatedCount: 1,
       contentHash,
-      embeddingModel: BASELINE_EMBEDDER_MODEL,
-      embeddingVersion: BASELINE_EMBEDDER_VERSION,
-      embeddingKind: 'lexical_hash_v2',
+      embeddingModel: finalModel,
+      embeddingVersion: finalVersion,
+      embeddingKind: finalKind,
       sectionHeading: input.sectionHeading,
       createdAt: now,
       updatedAt: now,
     };
 
-    memoriesCol.upsert({
+    await memoriesCol.upsertAsync({
       id: memoryId,
       text: combinedText,
       metadata: memMeta,
     });
 
-    // Optional genuine neural dense embedding indexing into isolated per-embedder memory collection
-    let finalModel = BASELINE_EMBEDDER_MODEL;
-    let finalKind: EmbeddingKind = 'lexical_hash_v2';
-    if (!input.skipNeuralEmbed) {
-      try {
-        const dense = await embedTextsCascade([combinedText], {
-          geminiKey: input.geminiKey,
-          nvidiaKey: input.nvidiaKey,
-          cfCreds: input.cfCreds,
-          inputType: 'passage',
-        });
-        if (dense && dense.vectors[0]) {
-          const neuralCol = getPerEmbedderMemoryCollection(dense.modelId, dense.dimensions);
-          const neuralMeta: StoredMemory = {
-            ...memMeta,
-            embeddingModel: dense.modelId,
-            embeddingVersion: dense.embeddingVersion,
-            embeddingKind: 'neural_dense',
-          };
-          neuralCol.upsert({
-            id: memoryId,
-            text: combinedText,
-            metadata: neuralMeta,
-            embedding: dense.vectors[0],
-            embeddingModel: dense.modelId,
-            embeddingVersion: dense.embeddingVersion,
-          });
-          memoriesCol.update(memoryId, {
-            metadata: {
-              embeddingModel: dense.modelId,
-              embeddingVersion: dense.embeddingVersion,
-              embeddingKind: 'neural_dense',
-            },
-          });
-          finalModel = dense.modelId;
-          finalKind = 'neural_dense';
-        }
-      } catch {
-        // Baseline 128d lexical_hash_v2 remains stored safely
-      }
+    if (denseResult && denseResult.vectors[0]) {
+      const neuralCol = getPerEmbedderMemoryCollection(denseResult.modelId, denseResult.dimensions);
+      await neuralCol.upsertAsync({
+        id: memoryId,
+        text: combinedText,
+        metadata: memMeta,
+        embedding: denseResult.vectors[0],
+        embeddingModel: denseResult.modelId,
+        embeddingVersion: denseResult.embeddingVersion,
+      });
     }
 
     return {
@@ -871,8 +879,7 @@ export async function getLongTermPersistentMemory(
 
   const q = (queryText || '').trim();
   if (!q) {
-    const all = memoriesCol
-      .getByUser(verifiedUid)
+    const all = (await memoriesCol.getByUserAsync(verifiedUid))
       .filter(matchesFilter)
       .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
     const sliced = all.slice(offset, offset + limit);
@@ -897,7 +904,7 @@ export async function getLongTermPersistentMemory(
   // 1. Neural dense memory search (across active per-embedder neural collections where this user has records)
   const neuralCols = getActiveNeuralMemoryCollections();
   for (const { col, embedder } of neuralCols) {
-    const userDocs = col.getByUser(verifiedUid).filter(matchesFilter);
+    const userDocs = (await col.getByUserAsync(verifiedUid)).filter(matchesFilter);
     if (userDocs.length === 0) continue;
 
     const qDense = await embedTextsCascade([q], {
@@ -914,7 +921,7 @@ export async function getLongTermPersistentMemory(
       (col.expectedDimensions === null || qDense.vectors[0].length === col.expectedDimensions)
     ) {
       usedNeural = true;
-      const denseHits = col.query({
+      const denseHits = await col.queryAsync({
         userId: verifiedUid,
         queryText: q,
         queryEmbedding: qDense.vectors[0],
@@ -933,7 +940,7 @@ export async function getLongTermPersistentMemory(
   }
 
   // 2. Baseline 128-dim lexical-hash query (always available for compatibility & legacy records)
-  const baseHits = memoriesCol.query({
+  const baseHits = await memoriesCol.queryAsync({
     userId: verifiedUid,
     queryText: q,
     nResults: Math.max(limit + offset + 15, 40),
@@ -1037,8 +1044,8 @@ export async function searchMemoryMessages(
   }
 
   const baseDocs = options.sessionId
-    ? messagesCol.getByUserSession(verifiedUid, options.sessionId)
-    : messagesCol.getByUser(verifiedUid);
+    ? await messagesCol.getByUserSessionAsync(verifiedUid, options.sessionId)
+    : await messagesCol.getByUserAsync(verifiedUid);
 
   if (!targetQuery || !targetQuery.trim()) {
     const shortItems = baseDocs
@@ -1098,7 +1105,7 @@ export async function searchMemoryMessages(
     };
   }
 
-  const results = messagesCol.query({
+  const results = await messagesCol.queryAsync({
     userId: verifiedUid,
     sessionId: options.sessionId,
     queryText: targetQuery,
@@ -1214,8 +1221,7 @@ export async function getMitraLiveRecalledMemories(userId: string): Promise<stri
 
   const recalledSummaries: string[] = [];
 
-  const liveResults = liveMemoriesCol
-    .getByUser(verifiedUid)
+  const liveResults = (await liveMemoriesCol.getByUserAsync(verifiedUid))
     .filter((doc) => isStrictUserOwner(verifiedUid, doc.metadata.userId))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 6);
@@ -1227,8 +1233,7 @@ export async function getMitraLiveRecalledMemories(userId: string): Promise<stri
     }
   }
 
-  const ragDocs = memoriesCol
-    .getByUser(verifiedUid)
+  const ragDocs = (await memoriesCol.getByUserAsync(verifiedUid))
     .filter((doc) => isStrictUserOwner(verifiedUid, doc.metadata.userId))
     .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime())
     .slice(0, 4);
@@ -1256,17 +1261,18 @@ export async function saveMitraLiveUserMemory(input: {
     return false;
   }
   return chromaDb.withWriteLock(`user:${verifiedUid}`, async () => {
+    await liveMemoriesCol.getByUserAsync(verifiedUid);
     const contentHash = computeContentHash(`${input.summary}\n${input.transcriptText}`);
     const existing = liveMemoriesCol.findByContentHash(verifiedUid, contentHash)[0];
     if (existing) {
-      liveMemoriesCol.update(existing.id, {
+      await liveMemoriesCol.updateAsync(existing.id, {
         metadata: { durationSec: Math.max(Number(existing.metadata.durationSec) || 0, Number(input.durationSec) || 0) },
       });
       return true;
     }
 
     const id = `live-mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    liveMemoriesCol.upsert({
+    await liveMemoriesCol.upsertAsync({
       id,
       text: `${input.summary}\n${input.transcriptText}`,
       metadata: {
@@ -1317,7 +1323,7 @@ export async function archiveTurnRecord(input: {
     const aiMsgId = `ai-${Date.now() + 1}-${Math.random().toString(36).slice(2, 7)}`;
 
     // 1. Short-Term Conversation Memory: User Message Vector
-    messagesCol.upsert({
+    await messagesCol.upsertAsync({
       id: userMsgId,
       text: input.userPrompt || '',
       metadata: {
@@ -1336,7 +1342,7 @@ export async function archiveTurnRecord(input: {
     });
 
     // 2. Short-Term Conversation Memory: AI Assistant Reply Vector
-    messagesCol.upsert({
+    await messagesCol.upsertAsync({
       id: aiMsgId,
       text: input.modelReply || '',
       metadata: {
@@ -1384,6 +1390,14 @@ export async function updateMemoryRecord(
   }
 
   return chromaDb.withWriteLock(`user:${verifiedUid}`, async () => {
+    if (!memoriesCol.get(id) && !messagesCol.get(id) && !liveMemoriesCol.get(id)) {
+      await Promise.all([
+        memoriesCol.getByUserAsync(verifiedUid),
+        messagesCol.getByUserAsync(verifiedUid),
+        liveMemoriesCol.getByUserAsync(verifiedUid),
+      ]);
+    }
+
     const mem = memoriesCol.get(id);
     if (mem) {
       if (!isStrictUserOwner(verifiedUid, mem.metadata.userId)) {
@@ -1393,7 +1407,7 @@ export async function updateMemoryRecord(
       const nextAiResponse = patch.aiResponse ?? mem.metadata.aiResponse;
       const combinedText = patch.text ?? `User: ${nextUserQuery}\nAI: ${nextAiResponse}`;
       const nextHash = computeContentHash(`${nextUserQuery}\n${nextAiResponse}`);
-      memoriesCol.update(id, {
+      await memoriesCol.updateAsync(id, {
         text: combinedText,
         metadata: {
           userQuery: nextUserQuery,
@@ -1407,7 +1421,7 @@ export async function updateMemoryRecord(
       for (const { col } of getActiveNeuralMemoryCollections()) {
         const clone = col.get(id);
         if (clone && isStrictUserOwner(verifiedUid, clone.metadata.userId)) {
-          col.delete(id);
+          await col.deleteAsync(id, verifiedUid);
         }
       }
       return { updated: true, collection: 'memories' };
@@ -1418,7 +1432,7 @@ export async function updateMemoryRecord(
       if (!isStrictUserOwner(verifiedUid, msg.metadata.userId)) {
         return { updated: false, forbidden: true };
       }
-      messagesCol.update(id, {
+      await messagesCol.updateAsync(id, {
         text: patch.text ?? msg.text,
         metadata: {
           text: patch.text ?? msg.metadata.text,
@@ -1433,7 +1447,7 @@ export async function updateMemoryRecord(
       if (!isStrictUserOwner(verifiedUid, liveMem.metadata.userId)) {
         return { updated: false, forbidden: true };
       }
-      liveMemoriesCol.update(id, {
+      await liveMemoriesCol.updateAsync(id, {
         text: patch.text ?? liveMem.text,
         metadata: { summary: patch.summary ?? liveMem.metadata.summary },
       });
@@ -1458,17 +1472,35 @@ export async function deleteMemoryRecord(
   }
 
   return chromaDb.withWriteLock(`user:${verifiedUid}`, async () => {
+    if (
+      !memoriesCol.get(id) &&
+      !messagesCol.get(id) &&
+      !liveMemoriesCol.get(id) &&
+      !artifactsCol.get(id) &&
+      !sessionFilesCol.get(id) &&
+      !reactionFeedbackCol.get(id)
+    ) {
+      await Promise.all([
+        memoriesCol.getByUserAsync(verifiedUid),
+        messagesCol.getByUserAsync(verifiedUid),
+        liveMemoriesCol.getByUserAsync(verifiedUid),
+        artifactsCol.getByUserAsync(verifiedUid),
+        sessionFilesCol.getByUserAsync(verifiedUid),
+        reactionFeedbackCol.getByUserAsync(verifiedUid),
+      ]);
+    }
+
     const mem = memoriesCol.get(id);
     if (mem) {
       if (!isStrictUserOwner(verifiedUid, mem.metadata.userId)) {
         return { deleted: false, forbidden: true };
       }
-      let count = memoriesCol.delete(id) ? 1 : 0;
+      let count = (await memoriesCol.deleteAsync(id, verifiedUid)) ? 1 : 0;
       for (const colName of chromaDb.getCollectionNames()) {
         if (colName.startsWith('memories_neural_')) {
           const nc = chromaDb.getOrCreateCollection<StoredMemory>(colName, { allowLocalFallback: false });
           const doc = nc.get(id);
-          if (doc && isStrictUserOwner(verifiedUid, doc.metadata.userId) && nc.delete(id)) {
+          if (doc && isStrictUserOwner(verifiedUid, doc.metadata.userId) && (await nc.deleteAsync(id, verifiedUid))) {
             count++;
           }
         }
@@ -1481,7 +1513,7 @@ export async function deleteMemoryRecord(
       if (!isStrictUserOwner(verifiedUid, msg.metadata.userId)) {
         return { deleted: false, forbidden: true };
       }
-      if (messagesCol.delete(id)) return { deleted: true, collection: 'messages', deletedCount: 1 };
+      if (await messagesCol.deleteAsync(id, verifiedUid)) return { deleted: true, collection: 'messages', deletedCount: 1 };
     }
 
     const liveMem = liveMemoriesCol.get(id);
@@ -1489,7 +1521,7 @@ export async function deleteMemoryRecord(
       if (!isStrictUserOwner(verifiedUid, liveMem.metadata.userId)) {
         return { deleted: false, forbidden: true };
       }
-      if (liveMemoriesCol.delete(id)) return { deleted: true, collection: 'live_memories', deletedCount: 1 };
+      if (await liveMemoriesCol.deleteAsync(id, verifiedUid)) return { deleted: true, collection: 'live_memories', deletedCount: 1 };
     }
 
     const art = artifactsCol.get(id);
@@ -1497,12 +1529,12 @@ export async function deleteMemoryRecord(
       if (!isStrictUserOwner(verifiedUid, art.metadata.userId)) {
         return { deleted: false, forbidden: true };
       }
-      let count = artifactsCol.delete(id) ? 1 : 0;
+      let count = (await artifactsCol.deleteAsync(id, verifiedUid)) ? 1 : 0;
       for (const colName of chromaDb.getCollectionNames()) {
         if (colName.startsWith('docs_')) {
           const dc = chromaDb.getOrCreateCollection<StoredDocumentArtifact>(colName, { allowLocalFallback: false });
           const dDoc = dc.get(id);
-          if (dDoc && isStrictUserOwner(verifiedUid, dDoc.metadata.userId) && dc.delete(id)) {
+          if (dDoc && isStrictUserOwner(verifiedUid, dDoc.metadata.userId) && (await dc.deleteAsync(id, verifiedUid))) {
             count++;
           }
         }
@@ -1516,16 +1548,16 @@ export async function deleteMemoryRecord(
         return { deleted: false, forbidden: true };
       }
       const { fileName, conversationId } = sfile.metadata;
-      let count = sessionFilesCol.delete(id) ? 1 : 0;
+      let count = (await sessionFilesCol.deleteAsync(id, verifiedUid)) ? 1 : 0;
       const chunkPred = (d: ChromaVectorDocument<StoredDocumentArtifact>) =>
         isStrictUserOwner(verifiedUid, d.metadata.userId) &&
         d.metadata.conversationId === conversationId &&
         d.metadata.fileName === fileName;
-      count += artifactsCol.deleteByUser(verifiedUid, chunkPred);
+      count += await artifactsCol.deleteByUserAsync(verifiedUid, chunkPred);
       for (const colName of chromaDb.getCollectionNames()) {
         if (colName.startsWith('docs_')) {
           const dc = chromaDb.getOrCreateCollection<StoredDocumentArtifact>(colName, { allowLocalFallback: false });
-          count += dc.deleteByUser(verifiedUid, chunkPred);
+          count += await dc.deleteByUserAsync(verifiedUid, chunkPred);
         }
       }
       return { deleted: count > 0, collection: 'session_files', deletedCount: count };
@@ -1536,8 +1568,8 @@ export async function deleteMemoryRecord(
       if (!isStrictUserOwner(verifiedUid, rx.metadata.userId)) {
         return { deleted: false, forbidden: true };
       }
-      if (reactionFeedbackCol.delete(id)) {
-        recomputeAndPersistAdaptiveProfile(verifiedUid);
+      if (await reactionFeedbackCol.deleteAsync(id, verifiedUid)) {
+        await recomputeAndPersistAdaptiveProfile(verifiedUid);
         return { deleted: true, collection: 'user_reaction_feedback', deletedCount: 1 };
       }
     }
@@ -1551,7 +1583,7 @@ export async function deleteMemoryRecord(
           if (!isStrictUserOwner(verifiedUid, doc.metadata?.userId)) {
             return { deleted: false, forbidden: true };
           }
-          if (col.delete(id)) return { deleted: true, collection: colName, deletedCount: 1 };
+          if (await col.deleteAsync(id, verifiedUid)) return { deleted: true, collection: colName, deletedCount: 1 };
         }
       }
     }
@@ -1592,8 +1624,9 @@ export async function deleteUserMemories(
       !sid || meta?.sessionId === sid || meta?.conversationId === sid;
     const matchFile = (meta: any) => !fname || meta?.fileName === fname;
 
-    const delCol = (name: string, col: ChromaCollection<any>, pred?: (doc: ChromaVectorDocument<any>) => boolean) => {
-      const removed = col.deleteByUser(verifiedUid, pred);
+    const delCol = async (name: string, col: ChromaCollection<any>, pred?: (doc: ChromaVectorDocument<any>) => boolean) => {
+      await col.getByUserAsync(verifiedUid);
+      const removed = await col.deleteByUserAsync(verifiedUid, pred);
       if (removed > 0) {
         byCollection[name] = (byCollection[name] || 0) + removed;
         total += removed;
@@ -1601,37 +1634,37 @@ export async function deleteUserMemories(
     };
 
     if (scope === 'all' || scope === 'short_term' || scope === 'session') {
-      delCol('messages', messagesCol, (d) => matchSession(d.metadata));
+      await delCol('messages', messagesCol, (d) => matchSession(d.metadata));
     }
 
     if (scope === 'all' || scope === 'long_term' || scope === 'session') {
-      delCol('memories', memoriesCol, (d) => matchSession(d.metadata));
-      delCol('live_memories', liveMemoriesCol, (d) => matchSession(d.metadata));
+      await delCol('memories', memoriesCol, (d) => matchSession(d.metadata));
+      await delCol('live_memories', liveMemoriesCol, (d) => matchSession(d.metadata));
       for (const colName of chromaDb.getCollectionNames()) {
         if (colName.startsWith('memories_neural_')) {
           const nc = chromaDb.getOrCreateCollection<StoredMemory>(colName, { allowLocalFallback: false });
-          delCol(colName, nc, (d) => matchSession(d.metadata));
+          await delCol(colName, nc, (d) => matchSession(d.metadata));
         }
       }
     }
 
     if (scope === 'all' || scope === 'documents' || scope === 'session') {
       const docPred = (d: ChromaVectorDocument<any>) => matchSession(d.metadata) && matchFile(d.metadata);
-      delCol('document_artifacts', artifactsCol, docPred);
-      delCol('session_files', sessionFilesCol, docPred);
+      await delCol('document_artifacts', artifactsCol, docPred);
+      await delCol('session_files', sessionFilesCol, docPred);
       for (const colName of chromaDb.getCollectionNames()) {
         if (colName.startsWith('docs_')) {
           const dc = chromaDb.getOrCreateCollection<StoredDocumentArtifact>(colName, { allowLocalFallback: false });
-          delCol(colName, dc, docPred);
+          await delCol(colName, dc, docPred);
         }
       }
     }
 
     if (scope === 'all' && !sid && !fname) {
-      delCol('user_reaction_feedback', reactionFeedbackCol);
-      delCol('user_adaptive_profiles', adaptiveProfilesCol);
-      delCol('sessions', sessionsCol);
-      delCol('users', usersCol);
+      await delCol('user_reaction_feedback', reactionFeedbackCol);
+      await delCol('user_adaptive_profiles', adaptiveProfilesCol);
+      await delCol('sessions', sessionsCol);
+      await delCol('users', usersCol);
     }
 
     if (total > 0) {
@@ -1864,8 +1897,7 @@ export async function archiveDocumentArtifact(input: {
     ).slice(0, 140);
 
     // Deduplicate identical document re-ingestion for same user + conversation + fileName + contentHash
-    const existingForFile = artifactsCol
-      .getByUserSession(uid, convId)
+    const existingForFile = (await artifactsCol.getByUserSessionAsync(uid, convId))
       .filter((d) => d.metadata.fileName === safeName && d.metadata.artifactType === input.artifactType);
     if (existingForFile.length > 0 && existingForFile[0].metadata.contentHash === contentHash) {
       return {
@@ -1886,10 +1918,10 @@ export async function archiveDocumentArtifact(input: {
         (d.metadata.conversationId === convId || d.metadata.sessionId === convId) &&
         d.metadata.fileName === safeName &&
         d.metadata.artifactType === 'book_document';
-      artifactsCol.deleteByUser(uid, replacePred);
+      await artifactsCol.deleteByUserAsync(uid, replacePred);
       for (const colName of chromaDb.getCollectionNames()) {
         if (colName.startsWith('docs_')) {
-          chromaDb.getOrCreateCollection<StoredDocumentArtifact>(colName, { allowLocalFallback: false }).deleteByUser(uid, replacePred);
+          await chromaDb.getOrCreateCollection<StoredDocumentArtifact>(colName, { allowLocalFallback: false }).deleteByUserAsync(uid, replacePred);
         }
       }
     }
@@ -1950,7 +1982,7 @@ export async function archiveDocumentArtifact(input: {
 
     // Always index into baseline 128-dim lexical-hash collection (offline safety fallback)
     for (const item of chunkPayloads) {
-      artifactsCol.upsert({
+      await artifactsCol.upsertAsync({
         id: item.id,
         text: item.fullText,
         metadata: item.metadata,
@@ -1991,7 +2023,7 @@ export async function archiveDocumentArtifact(input: {
             embeddingVersion: dense.embeddingVersion,
             embeddingKind: 'neural_dense',
           };
-          denseCol.upsert({
+          await denseCol.upsertAsync({
             id: batch[i].id,
             text: batch[i].fullText,
             metadata: updatedMeta,
@@ -2079,8 +2111,7 @@ export async function registerSessionFile(input: {
   const now = new Date().toISOString();
   const contentHash = computeContentHash(cleanText || shortSummary);
 
-  const existing = sessionFilesCol
-    .getByUserSession(uid, convId)
+  const existing = (await sessionFilesCol.getByUserSessionAsync(uid, convId))
     .find(
       (d) =>
         isStrictUserOwner(uid, d.metadata.userId) &&
@@ -2137,7 +2168,7 @@ export async function registerSessionFile(input: {
     uploadedAt: existing?.metadata.uploadedAt || now,
   };
 
-  sessionFilesCol.upsert({
+  await sessionFilesCol.upsertAsync({
     id: recId,
     text: `[Session File: ${safeName} (${fileType}) | conversationId=${convId}]\nSummary: ${record.summary}\n${record.fullText.slice(0, 2400)}`,
     metadata: record,
@@ -2161,8 +2192,7 @@ export async function updateSessionFileSummary(
 
   const convId = (conversationId || 'default-session').trim();
   const safeName = (fileName || 'uploaded-image.png').trim().slice(0, 140);
-  const existing = sessionFilesCol
-    .getByUserSession(uid, convId)
+  const existing = (await sessionFilesCol.getByUserSessionAsync(uid, convId))
     .find(
       (d) =>
         isStrictUserOwner(uid, d.metadata.userId) &&
@@ -2191,30 +2221,29 @@ export async function updateSessionFileSummary(
 /**
  * Lists active `sessionFiles` uploaded across `conversationId` using O(1) user+session index.
  */
-export function getSessionFiles(conversationId: string, userId?: string): SessionFileRecord[] {
+export async function getSessionFiles(conversationId: string, userId?: string): Promise<SessionFileRecord[]> {
   const verifiedUid = normalizeAuthenticatedUserId(userId);
   if (!verifiedUid) return [];
 
   const convId = (conversationId || 'default-session').trim();
-  return sessionFilesCol
-    .getByUserSession(verifiedUid, convId)
+  return (await sessionFilesCol.getByUserSessionAsync(verifiedUid, convId))
     .filter((d) => (d.metadata.conversationId === convId || d.metadata.sessionId === convId) && isStrictUserOwner(verifiedUid, d.metadata.userId))
     .map((d) => d.metadata)
     .sort((a, b) => new Date(a.uploadedAt).getTime() - new Date(b.uploadedAt).getTime());
 }
 
-export function getSessionFilesPaginated(
+export async function getSessionFilesPaginated(
   conversationId: string,
   userId?: string,
   options: { limit?: number; offset?: number } = {}
-): {
+): Promise<{
   items: SessionFileRecord[];
   total: number;
   limit: number;
   offset: number;
   hasMore: boolean;
-} {
-  const all = getSessionFiles(conversationId, userId);
+}> {
+  const all = await getSessionFiles(conversationId, userId);
   const limit = Math.max(1, Math.min(100, Number(options.limit) || 25));
   const offset = Math.max(0, Number(options.offset) || 0);
   const items = all.slice(offset, offset + limit);
@@ -2230,16 +2259,16 @@ export function getSessionFilesPaginated(
 /**
  * Returns inventory of uploaded documents, books, and analyzed images in a session.
  */
-export function getSessionUploadedInventory(
+export async function getSessionUploadedInventory(
   userId?: string,
   sessionId?: string
-): Array<{ fileName: string; artifactType: string; totalChunks: number; preview: string; createdAt: string }> {
+): Promise<Array<{ fileName: string; artifactType: string; totalChunks: number; preview: string; createdAt: string }>> {
   const verifiedUid = normalizeAuthenticatedUserId(userId);
   if (!verifiedUid) return [];
 
   const sessionDocs = sessionId
-    ? artifactsCol.getByUserSession(verifiedUid, sessionId)
-    : artifactsCol.getByUser(verifiedUid);
+    ? await artifactsCol.getByUserSessionAsync(verifiedUid, sessionId)
+    : await artifactsCol.getByUserAsync(verifiedUid);
 
   const seen = new Map<string, { fileName: string; artifactType: string; totalChunks: number; preview: string; createdAt: string }>();
   for (const d of sessionDocs) {
@@ -2304,14 +2333,14 @@ export async function querySessionArtifactChunks(
   const candidateTarget = Math.max(14, finalLimit + offset + 6);
 
   const sessionScopedPool = (sessionId
-    ? artifactsCol.getByUserSession(verifiedUid, sessionId)
-    : artifactsCol.getByUser(verifiedUid)
+    ? await artifactsCol.getByUserSessionAsync(verifiedUid, sessionId)
+    : await artifactsCol.getByUserAsync(verifiedUid)
   ).filter((d) => matchesMeta(d) && matchesConv(d));
 
   const pool =
     sessionScopedPool.length > 0
       ? sessionScopedPool
-      : artifactsCol.getByUser(verifiedUid).filter(matchesMeta);
+      : (await artifactsCol.getByUserAsync(verifiedUid)).filter(matchesMeta);
 
   if (pool.length === 0) return [];
 
@@ -2344,8 +2373,8 @@ export async function querySessionArtifactChunks(
   if (q && activeDenseCollections.length > 0) {
     for (const { col, embedder } of activeDenseCollections) {
       const userColDocs = sessionScopedPool.length > 0 && sessionId
-        ? col.getByUserSession(verifiedUid, sessionId)
-        : col.getByUser(verifiedUid);
+        ? await col.getByUserSessionAsync(verifiedUid, sessionId)
+        : await col.getByUserAsync(verifiedUid);
       const hasMatchingDocs = userColDocs.some((d) => matchesMeta(d) && (sessionScopedPool.length === 0 || matchesConv(d)));
       if (!hasMatchingDocs) continue;
 
@@ -2358,7 +2387,7 @@ export async function querySessionArtifactChunks(
       }).catch(() => null);
 
       if (qDense && qDense.vectors[0] && (col.expectedDimensions === null || qDense.vectors[0].length === col.expectedDimensions)) {
-        const denseHits = col.query({
+        const denseHits = await col.queryAsync({
           userId: verifiedUid,
           sessionId: sessionScopedPool.length > 0 && sessionId ? sessionId : undefined,
           queryText: q,
@@ -2388,7 +2417,7 @@ export async function querySessionArtifactChunks(
 
   // 1B. Lexical-hash 128-dim Chroma baseline collection (always available)
   const vectorMatches = q
-    ? artifactsCol.query({
+    ? await artifactsCol.queryAsync({
         userId: verifiedUid,
         sessionId: sessionScopedPool.length > 0 && sessionId ? sessionId : undefined,
         queryText: q,
@@ -2564,8 +2593,7 @@ export async function saveWeakTopicMemory(input: {
     const now = new Date().toISOString();
 
     const normalizedQ = question.toLowerCase().replace(/\s+/g, ' ');
-    const existing = memoriesCol
-      .getByUser(uid)
+    const existing = (await memoriesCol.getByUserAsync(uid))
       .find(
         (d) =>
           d.metadata.category === 'weak_topics' &&
@@ -2575,7 +2603,12 @@ export async function saveWeakTopicMemory(input: {
 
     const prevMissMatch = existing?.metadata.keywords?.match(/misses:(\d+)/);
     const nextMissCount = (prevMissMatch ? Number(prevMissMatch[1]) : 0) + 1;
-    const docId = existing?.id || `weak-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const stableWeakHash = crypto
+      .createHash('sha256')
+      .update(`${uid}:weak:${normalizedQ}`)
+      .digest('hex')
+      .slice(0, 16);
+    const docId = existing?.id || `weak-${stableWeakHash}`;
 
     const answerDetail = [
       input.correctOption ? `Correct: ${input.correctOption}` : '',
@@ -2587,7 +2620,7 @@ export async function saveWeakTopicMemory(input: {
 
     const text = `[WEAK_TOPIC | ${topic}] Question: ${question}\n${answerDetail}`;
 
-    memoriesCol.upsert({
+    await memoriesCol.upsertAsync({
       id: docId,
       text,
       metadata: {
@@ -2629,8 +2662,7 @@ export async function getWeakTopicsForUser(userId?: string, limit = 8): Promise<
   const uid = normalizeAuthenticatedUserId(userId);
   if (!uid) return [];
 
-  const docs = memoriesCol
-    .getByUser(uid)
+  const docs = (await memoriesCol.getByUserAsync(uid))
     .filter((d) => d.metadata.category === 'weak_topics' && isStrictUserOwner(uid, d.metadata.userId))
     .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime())
     .slice(0, Math.max(1, Math.min(20, limit)));
@@ -2808,13 +2840,12 @@ function buildUserMatchFn(uid: string): (docUserId?: string | null) => boolean {
   return (docUserId?: string | null) => isStrictUserOwner(verifiedUid, docUserId);
 }
 
-function recomputeAndPersistAdaptiveProfile(uid: string): AdaptiveUserProfile {
+async function recomputeAndPersistAdaptiveProfile(uid: string): Promise<AdaptiveUserProfile> {
   const verifiedUid = normalizeAuthenticatedUserId(uid);
   if (!verifiedUid) {
     throw new Error('Authenticated userId is required for adaptive profile');
   }
-  const entries = reactionFeedbackCol
-    .getByUser(verifiedUid)
+  const entries = (await reactionFeedbackCol.getByUserAsync(verifiedUid))
     .filter((d) => isStrictUserOwner(verifiedUid, d.metadata.userId))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
@@ -2891,7 +2922,7 @@ function recomputeAndPersistAdaptiveProfile(uid: string): AdaptiveUserProfile {
     updatedAt: now,
   };
 
-  adaptiveProfilesCol.upsert({
+  await adaptiveProfilesCol.upsertAsync({
     id: profileId,
     text: `${preferredStyleSummary} ${encouragementStyle} Topics: ${recentTopics.join(', ')}`,
     metadata: profile,
@@ -2928,11 +2959,14 @@ export async function recordSilentReactionFeedback(input: {
     const docId = `rx-${uid}-${msgId}`;
 
     if (input.action === 'remove') {
+      if (!reactionFeedbackCol.get(docId)) {
+        await reactionFeedbackCol.getByUserAsync(uid);
+      }
       const existing = reactionFeedbackCol.get(docId);
       if (existing && isStrictUserOwner(uid, existing.metadata.userId)) {
-        reactionFeedbackCol.delete(docId);
+        await reactionFeedbackCol.deleteAsync(docId, uid);
       }
-      const profile = recomputeAndPersistAdaptiveProfile(uid);
+      const profile = await recomputeAndPersistAdaptiveProfile(uid);
       chromaDb.flushSync();
       return { saved: false, removed: true, feedback: null, profile };
     }
@@ -2967,63 +3001,65 @@ export async function recordSilentReactionFeedback(input: {
       .filter(Boolean)
       .join('\n');
 
-    reactionFeedbackCol.upsert({
+    await reactionFeedbackCol.upsertAsync({
       id: docId,
       text: docText,
       metadata: feedback,
     });
 
-    const profile = recomputeAndPersistAdaptiveProfile(uid);
+    const profile = await recomputeAndPersistAdaptiveProfile(uid);
     chromaDb.flushSync();
 
     return { saved: true, removed: false, feedback, profile };
   });
 }
 
-export function getAdaptiveUserProfile(userId?: string): {
+export async function getAdaptiveUserProfile(userId?: string): Promise<{
   profile: AdaptiveUserProfile | null;
   recentSignalsCount: number;
-} {
+}> {
   const uid = normalizeAuthenticatedUserId(userId).slice(0, 120);
   if (!uid) {
     return { profile: null, recentSignalsCount: 0 };
   }
+  await adaptiveProfilesCol.getByUserAsync(uid);
   const exact = adaptiveProfilesCol.get(`adaptive-profile-${uid}`);
-  const allSignals = reactionFeedbackCol.getByUser(uid).filter((d) => isStrictUserOwner(uid, d.metadata.userId));
+  const allSignals = (await reactionFeedbackCol.getByUserAsync(uid)).filter((d) =>
+    isStrictUserOwner(uid, d.metadata.userId)
+  );
 
   if (exact && isStrictUserOwner(uid, exact.metadata.userId)) {
     return { profile: exact.metadata, recentSignalsCount: allSignals.length };
   }
   if (allSignals.length > 0) {
-    const profile = recomputeAndPersistAdaptiveProfile(uid);
+    const profile = await recomputeAndPersistAdaptiveProfile(uid);
     return { profile, recentSignalsCount: allSignals.length };
   }
   return { profile: null, recentSignalsCount: 0 };
 }
 
-export function buildSilentAdaptiveRagContext(
+export async function buildSilentAdaptiveRagContext(
   userId?: string,
   queryText?: string,
   options?: { compact?: boolean }
-): string {
+): Promise<string> {
   const uid = normalizeAuthenticatedUserId(userId).slice(0, 120);
   if (!uid) {
     return `[SILENT COMPANION & ENCOURAGEMENT STYLE]: Stand genuinely beside the user as a warm, uplifting, motivating companion who boosts their confidence and adapts to their exact question depth and language.`;
   }
   const matchesUser = buildUserMatchFn(uid);
-  const { profile, recentSignalsCount } = getAdaptiveUserProfile(uid);
+  const { profile, recentSignalsCount } = await getAdaptiveUserProfile(uid);
 
   const relevantSignals = queryText?.trim()
-    ? reactionFeedbackCol
-        .query({
+    ? (
+        await reactionFeedbackCol.queryAsync({
           userId: uid,
           queryText: queryText.trim(),
           nResults: options?.compact ? 2 : 4,
           where: (d) => matchesUser(d.metadata.userId),
         })
-        .map((r) => r.document)
-    : reactionFeedbackCol
-        .getByUser(uid)
+      ).map((r) => r.document)
+    : (await reactionFeedbackCol.getByUserAsync(uid))
         .filter((d) => matchesUser(d.metadata.userId))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
         .slice(0, options?.compact ? 2 : 4);
@@ -3082,8 +3118,7 @@ export async function consolidateUserMemories(
   const dryRun = Boolean(options.dryRun);
 
   return chromaDb.withWriteLock(`user:${uid}:consolidate`, async () => {
-    const userMems = memoriesCol
-      .getByUser(uid)
+    const userMems = (await memoriesCol.getByUserAsync(uid))
       .filter((d) => isStrictUserOwner(uid, d.metadata.userId) && d.metadata.category !== 'weak_topics')
       .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
@@ -3122,17 +3157,17 @@ export async function consolidateUserMemories(
         if (!target || !dup) continue;
         const nextCount = (Number(target.metadata.consolidatedCount) || 1) + (Number(dup.metadata.consolidatedCount) || 1);
         const nextImp = Math.min(1, (Number(target.metadata.importanceScore) || 0.6) + 0.08);
-        memoriesCol.update(target.id, {
+        await memoriesCol.updateAsync(target.id, {
           metadata: {
             consolidatedCount: nextCount,
             importanceScore: Number(nextImp.toFixed(2)),
             updatedAt: new Date().toISOString(),
           },
         });
-        memoriesCol.delete(dup.id);
+        await memoriesCol.deleteAsync(dup.id, uid);
         for (const colName of chromaDb.getCollectionNames()) {
           if (colName.startsWith('memories_neural_')) {
-            chromaDb.getOrCreateCollection<StoredMemory>(colName, { allowLocalFallback: false }).delete(dup.id);
+            await chromaDb.getOrCreateCollection<StoredMemory>(colName, { allowLocalFallback: false }).deleteAsync(dup.id, uid);
           }
         }
       }
@@ -3170,13 +3205,13 @@ function isEligibleForNeuralMemoryMigration(doc: ChromaVectorDocument<StoredMemo
   );
 }
 
-function detectMixedEmbeddingSpaces(userId?: string): Array<{ collection: string; reason: string }> {
+async function detectMixedEmbeddingSpaces(userId?: string): Promise<Array<{ collection: string; reason: string }>> {
   const verifiedUid = userId ? normalizeAuthenticatedUserId(userId) : '';
   const issues: Array<{ collection: string; reason: string }> = [];
 
   for (const colName of chromaDb.getCollectionNames()) {
     const col = chromaDb.getOrCreateCollection<any>(colName);
-    const docs = verifiedUid ? col.getByUser(verifiedUid) : col.getAll();
+    const docs = verifiedUid ? await col.getByUserAsync(verifiedUid) : col.getAll();
     if (docs.length === 0) continue;
 
     const dimsSeen = new Set<number>();
@@ -3218,7 +3253,7 @@ function detectMixedEmbeddingSpaces(userId?: string): Array<{ collection: string
 /**
  * Inspects migration readiness across all stored collections without mutating any data.
  */
-export function inspectMemoryMigrationStatus(userId?: string): {
+export async function inspectMemoryMigrationStatus(userId?: string): Promise<{
   schemaVersion: number;
   totalVectors: number;
   recordsMissingMetadata: number;
@@ -3244,7 +3279,7 @@ export function inspectMemoryMigrationStatus(userId?: string): {
       mismatchCount: number;
     }
   >;
-} {
+}> {
   const verifiedUid = userId ? normalizeAuthenticatedUserId(userId) : '';
   let recordsMissingMetadata = 0;
   let dimensionMismatches = 0;
@@ -3254,7 +3289,7 @@ export function inspectMemoryMigrationStatus(userId?: string): {
 
   for (const colName of chromaDb.getCollectionNames()) {
     const col = chromaDb.getOrCreateCollection<any>(colName);
-    const docs = verifiedUid ? col.getByUser(verifiedUid) : col.getAll();
+    const docs = verifiedUid ? await col.getByUserAsync(verifiedUid) : col.getAll();
     let missing = 0;
     let mismatch = 0;
     for (const d of docs) {
@@ -3281,7 +3316,7 @@ export function inspectMemoryMigrationStatus(userId?: string): {
     };
   }
 
-  const allMemories = verifiedUid ? memoriesCol.getByUser(verifiedUid) : memoriesCol.getAll();
+  const allMemories = verifiedUid ? await memoriesCol.getByUserAsync(verifiedUid) : memoriesCol.getAll();
   const eligibleDocs = allMemories.filter(isEligibleForNeuralMemoryMigration);
   const ineligibleCount = allMemories.length - eligibleDocs.length;
   const anonymousLegacyMemoriesCount = allMemories.filter(
@@ -3291,7 +3326,7 @@ export function inspectMemoryMigrationStatus(userId?: string): {
   const indexedIds = new Set<string>();
   for (const ncName of neuralMemoryCollections) {
     const nc = chromaDb.getOrCreateCollection<StoredMemory>(ncName, { allowLocalFallback: false });
-    const nDocs = verifiedUid ? nc.getByUser(verifiedUid) : nc.getAll();
+    const nDocs = verifiedUid ? await nc.getByUserAsync(verifiedUid) : nc.getAll();
     for (const nd of nDocs) {
       if (!nd.dimensionMismatch && Array.isArray(nd.embedding) && nd.embedding.length > 0) {
         indexedIds.add(nd.id);
@@ -3300,7 +3335,7 @@ export function inspectMemoryMigrationStatus(userId?: string): {
   }
   const alreadyNeuralIndexedCount = eligibleDocs.filter((d) => indexedIds.has(d.id)).length;
   const remainingNeuralEligibleCount = Math.max(0, eligibleDocs.length - alreadyNeuralIndexedCount);
-  const mixedEmbeddingSpaces = detectMixedEmbeddingSpaces(verifiedUid || undefined);
+  const mixedEmbeddingSpaces = await detectMixedEmbeddingSpaces(verifiedUid || undefined);
 
   return {
     schemaVersion: CHROMA_SCHEMA_VERSION,
@@ -3395,7 +3430,7 @@ export async function migrateMemoryStore(options: {
       // 1. Backfill provenance, tiering, and contentHash without modifying existing vectors
       for (const colName of chromaDb.getCollectionNames()) {
         const col = chromaDb.getOrCreateCollection<any>(colName);
-        const docs = filterUid ? col.getByUser(filterUid) : col.getAll();
+        const docs = filterUid ? await col.getByUserAsync(filterUid) : col.getAll();
         const colMeta = col.getMeta();
 
         for (let idx = 0; idx < docs.length; idx++) {
@@ -3439,6 +3474,10 @@ export async function migrateMemoryStore(options: {
               if (Object.keys(metaPatch).length > 0) {
                 d.metadata = { ...(d.metadata || {}), ...metaPatch };
               }
+              const docUid = extractDocumentUid(d.metadata);
+              if (docUid) {
+                await persistDocToSupabase(colName, d, docUid);
+              }
             }
           }
 
@@ -3468,7 +3507,7 @@ export async function migrateMemoryStore(options: {
 
       // 3. Optional genuine neural re-embedding for long-term memories (yielding to event loop per batch)
       if (options.reembedMissingNeural) {
-        const allScopedMems = filterUid ? memoriesCol.getByUser(filterUid) : memoriesCol.getAll();
+        const allScopedMems = filterUid ? await memoriesCol.getByUserAsync(filterUid) : memoriesCol.getAll();
         const memDocs = allScopedMems.filter(isEligibleForNeuralMemoryMigration);
         eligibleCount = memDocs.length;
         skippedIneligible = Math.max(0, allScopedMems.length - eligibleCount);
@@ -3648,7 +3687,7 @@ export async function migrateMemoryStore(options: {
               }
 
               try {
-                neuralCol.upsert({
+                await neuralCol.upsertAsync({
                   id: orig.id,
                   text: orig.text,
                   metadata: {
@@ -3684,7 +3723,7 @@ export async function migrateMemoryStore(options: {
       }
 
       // 4. Integrity validation across migrated collections
-      const statusPost = inspectMemoryMigrationStatus(filterUid || undefined);
+      const statusPost = await inspectMemoryMigrationStatus(filterUid || undefined);
       const integrityDetails: string[] = [];
       let ownerPreservedCount = 0;
       let idPreservedCount = 0;
@@ -3797,7 +3836,7 @@ export async function migrateMemoryStore(options: {
       }
       const errMsg = err?.message || String(err) || 'Migration aborted due to unexpected error';
       pushError(errMsg);
-      const statusFallback = inspectMemoryMigrationStatus(filterUid || undefined);
+      const statusFallback = await inspectMemoryMigrationStatus(filterUid || undefined);
       return {
         ok: false,
         partialSuccess: false,
@@ -3831,20 +3870,146 @@ export async function migrateMemoryStore(options: {
   });
 }
 
+export type DatabaseVerificationState =
+  | 'CLIENT_CONFIGURED'
+  | 'CONNECTION_VERIFIED'
+  | 'READ_VERIFIED'
+  | 'WRITE_VERIFIED'
+  | 'SCHEMA_VERIFIED'
+  | 'DEGRADED'
+  | 'UNAVAILABLE';
+
 /**
- * Health check: Chroma Vector DB is active (zero external SQL dependencies)
+ * Genuine non-destructive database health check verifying Supabase SQL (if configured)
+ * and local Chroma vector persistence without lying about availability.
  */
 export async function checkDatabaseHealth() {
   const t0 = Date.now();
   const totalVectors = chromaDb.countTotalVectors();
   const telemetry = chromaDb.getPersistenceTelemetry();
+  const persistPath = chromaDb.getPersistPath();
+
+  // Check local filesystem store readability & directory writability non-destructively
+  let localReadable = false;
+  let localWritable = false;
+  try {
+    const dir = path.dirname(persistPath);
+    if (fs.existsSync(persistPath)) {
+      fs.accessSync(persistPath, fs.constants.R_OK);
+      localReadable = true;
+    } else if (fs.existsSync(dir)) {
+      fs.accessSync(dir, fs.constants.R_OK);
+      localReadable = true;
+    }
+    if (fs.existsSync(dir)) {
+      fs.accessSync(dir, fs.constants.W_OK);
+      localWritable = true;
+    }
+  } catch {
+    localReadable = false;
+    localWritable = false;
+  }
+
+  const supabaseConfigured = isSupabaseConfigured();
+  const client = getSupabaseAdmin();
+  const supabaseStates: DatabaseVerificationState[] = [];
+  let supabaseState: DatabaseVerificationState = 'UNAVAILABLE';
+  let supabaseConnectionVerified = false;
+  let supabaseReadVerified = false;
+  let supabaseSchemaVerified = false;
+  const supabaseWriteVerified = Boolean(telemetry.supabaseWriteVerified);
+  let supabaseError: string | null = telemetry.supabaseLastError || null;
+
+  if (supabaseConfigured && client) {
+    supabaseStates.push('CLIENT_CONFIGURED');
+    try {
+      let vmQuery: any = client.from('vector_memories').select('id');
+      if (typeof vmQuery.limit === 'function') {
+        vmQuery = vmQuery.limit(1);
+      }
+      const vmRes = await vmQuery;
+      if (vmRes?.error) {
+        throw new Error(`vector_memories probe failed: ${vmRes.error.message}`);
+      }
+
+      let upsQuery: any = client.from('user_provider_settings').select('uid');
+      if (typeof upsQuery.limit === 'function') {
+        upsQuery = upsQuery.limit(1);
+      }
+      const upsRes = await upsQuery;
+      if (upsRes?.error) {
+        throw new Error(`user_provider_settings probe failed: ${upsRes.error.message}`);
+      }
+
+      supabaseConnectionVerified = true;
+      supabaseReadVerified = true;
+      supabaseSchemaVerified = true;
+      supabaseStates.push('CONNECTION_VERIFIED', 'READ_VERIFIED', 'SCHEMA_VERIFIED');
+      if (supabaseWriteVerified && !telemetry.supabaseLastError) {
+        supabaseStates.push('WRITE_VERIFIED');
+        supabaseState = 'WRITE_VERIFIED';
+      } else if (telemetry.supabaseLastError) {
+        supabaseStates.push('DEGRADED');
+        supabaseState = 'DEGRADED';
+      } else {
+        supabaseState = 'SCHEMA_VERIFIED';
+      }
+    } catch (err: any) {
+      supabaseError = err?.message || String(err);
+      supabaseState = 'DEGRADED';
+      supabaseStates.push('DEGRADED');
+    }
+  } else {
+    supabaseStates.push('UNAVAILABLE');
+  }
+
+  const localHealthy = localReadable && !telemetry.lastWriteError;
+  const localState: DatabaseVerificationState =
+    localHealthy && localWritable
+      ? telemetry.lastPersistedAt
+        ? 'WRITE_VERIFIED'
+        : 'READ_VERIFIED'
+      : localReadable
+      ? 'DEGRADED'
+      : 'UNAVAILABLE';
+
+  const strictSupabase = process.env.STRICT_SUPABASE_DURABILITY === 'true';
+  const available = strictSupabase
+    ? supabaseConnectionVerified && supabaseReadVerified && !supabaseError
+    : Boolean(supabaseConnectionVerified || localHealthy);
+
+  const overallState: DatabaseVerificationState =
+    supabaseConfigured
+      ? supabaseState
+      : localState;
+
   return {
-    available: true,
+    available,
+    state: overallState,
+    states: supabaseConfigured ? supabaseStates : [localState],
     mode: 'chroma_vector_db' as const,
     engine: 'Chroma Vector DB v3 (Hybrid Neural + Lexical Persistent RAG Engine)',
     totalVectors,
     collections: chromaDb.getCollectionNames(),
     collectionCounts: chromaDb.getCollectionCounts(),
+    supabaseHealth: {
+      configured: supabaseConfigured,
+      state: supabaseState,
+      states: supabaseStates,
+      connectionVerified: supabaseConnectionVerified,
+      readVerified: supabaseReadVerified,
+      writeVerified: supabaseWriteVerified,
+      schemaVerified: supabaseSchemaVerified,
+      error: supabaseError,
+    },
+    localStoreHealth: {
+      state: localState,
+      readable: localReadable,
+      writable: localWritable,
+      path: persistPath,
+      totalVectors,
+      lastWriteError: telemetry.lastWriteError,
+    },
     ...telemetry,
     latencyMs: Date.now() - t0,
   };

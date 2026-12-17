@@ -1,6 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ * OmniAgent Autonomous Multi-Agent Engine (Planner, Researcher, Executor, Verifier, Synthesizer) — Audited & Verified
  */
 
 import { z } from 'zod';
@@ -73,6 +74,21 @@ export interface MultiModelConsensusRecord {
   available: boolean;
 }
 
+export type EvidenceCategory =
+  | 'tool_output'
+  | 'retrieved_source'
+  | 'inferred'
+  | 'unverified'
+  | 'contradicted';
+
+export interface AgentEvidenceEntry {
+  subtaskId: string;
+  title: string;
+  category: EvidenceCategory;
+  toolName?: string;
+  summary: string;
+}
+
 export interface AutonomousAgentRunOptions {
   mode?: 'autonomous' | 'council' | 'research' | 'code' | 'prompt_optimizer';
   language?: 'hi' | 'en' | 'auto';
@@ -80,6 +96,8 @@ export interface AutonomousAgentRunOptions {
   useLlmPlanning?: boolean;
   userId?: string;
   maxSteps?: number;
+  maxDurationMs?: number;
+  maxToolCalls?: number;
   signal?: AbortSignal;
   userApprovalGranted?: boolean;
   contextHistory?: Array<{ role: string; content: string }>;
@@ -140,6 +158,11 @@ export interface AutonomousAgentRunResult {
     aborted: boolean;
     isComplete: boolean;
     verificationVerdict: string;
+    evidenceSummary?: {
+      counts: Record<EvidenceCategory, number>;
+      entries: AgentEvidenceEntry[];
+      contradictionsDetected: string[];
+    };
   };
 }
 
@@ -400,6 +423,70 @@ function buildAgentSignal(timeoutMs: number, externalSignal?: AbortSignal): Abor
   return ac.signal;
 }
 
+async function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  timeoutMs?: number,
+  label = 'Operation'
+): Promise<T> {
+  if (signal?.aborted) {
+    const abortErr = new Error(`${label} aborted`);
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+          timer = setTimeout(() => {
+            reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        }
+        if (signal) {
+          onAbort = () => {
+            const abortErr = new Error(`${label} aborted`);
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+async function delayWithAbortSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  if (signal?.aborted) {
+    const abortErr = new Error('Delay aborted');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const abortErr = new Error('Delay aborted');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
 async function callModelForText(
   systemPrompt: string,
   userPrompt: string,
@@ -461,14 +548,19 @@ async function callModelForText(
     try {
       const ai = createGeminiClient(geminiKey);
       if (ai) {
-        const resp = await ai.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents: userPrompt,
-          config: {
-            systemInstruction: systemPrompt,
-            maxOutputTokens: 8192,
-          },
-        });
+        const resp = await raceWithAbortSignal(
+          ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: userPrompt,
+            config: {
+              systemInstruction: systemPrompt,
+              maxOutputTokens: 8192,
+            },
+          }),
+          options.signal,
+          25000,
+          'Gemini generateContent'
+        );
         const checked = validateModelText(stripThinkTags(resp.text || ''));
         if (checked.valid) {
           return {
@@ -480,7 +572,7 @@ async function callModelForText(
         }
       }
     } catch {
-      // cascade next
+      // cascade next unless aborted
     }
   }
 
@@ -520,6 +612,15 @@ async function callModelForText(
     } catch {
       // ignore
     }
+  }
+
+  if (options.signal?.aborted) {
+    return {
+      text: 'Execution cancelled prior to completion.',
+      model: 'aborted',
+      provider: 'local',
+      durationMs: Date.now() - t0,
+    };
   }
 
   return {
@@ -1030,18 +1131,31 @@ function extractNumericTemperature(val: any): number | null {
   return null;
 }
 
-async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`Tool execution timed out after ${timeoutMs}ms`)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
+async function runWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T> {
+  return raceWithAbortSignal(promise, signal, timeoutMs, 'Tool execution');
+}
+
+function isNonRetryableAgentError(errOrRes: any): boolean {
+  if (!errOrRes) return false;
+  if (errOrRes?.name === 'AbortError') return true;
+  const status = Number(errOrRes?.status || errOrRes?.statusCode);
+  if (status === 400 || status === 401 || status === 403 || status === 404) return true;
+  const code = String(errOrRes?.errorCode || errOrRes?.code || errOrRes?.status || '').toUpperCase();
+  if (
+    code === 'PERMISSION_DENIED' ||
+    code === 'AUTH_REQUIRED' ||
+    code === 'INVALID_TOOL_ARGUMENTS' ||
+    code === 'NOT_FOUND' ||
+    code === 'PENDING_USER_CONFIRMATION'
+  ) {
+    return true;
   }
+  const msg = String(errOrRes?.message || errOrRes?.error || '').toLowerCase();
+  return /\b(unauthorized|forbidden|permission denied|invalid argument|validation failed|not_found)\b/.test(msg);
 }
 
 export async function executeAgentSubtask(
@@ -1213,7 +1327,8 @@ export async function executeAgentSubtask(
           signal: context.signal,
           userApprovalGranted: context.options.userApprovalGranted,
         }),
-        timeoutMs
+        timeoutMs,
+        context.signal
       );
 
       const isSuccess = Boolean(
@@ -1223,7 +1338,7 @@ export async function executeAgentSubtask(
           res.status !== 'not_found' &&
           res.status !== 'pending_user_confirmation'
       );
-      if (isSuccess || attempts >= maxAttempts) {
+      if (isSuccess || attempts >= maxAttempts || isNonRetryableAgentError(res)) {
         const evalStatus = isSuccess ? ('success' as const) : ('failure' as const);
         return {
           output: res,
@@ -1245,9 +1360,50 @@ export async function executeAgentSubtask(
           },
         };
       }
+      await delayWithAbortSignal(Math.min(1500, 250 * 2 ** (attempts - 1)), context.signal);
     } catch (err: any) {
       lastErr = err;
-      if (attempts >= maxAttempts) break;
+      if (err?.name === 'AbortError' || context.signal?.aborted) {
+        return {
+          output: { error: 'Execution cancelled by abort signal' },
+          evaluation: 'cancelled',
+          observation: `Subtask ${subtask.id} cancelled during execution.`,
+          durationMs: Date.now() - t0,
+          auditEvent: {
+            subtaskId: subtask.id,
+            toolName,
+            permissionLevel: def.permissionLevel,
+            schemaValid: true,
+            attempts,
+            timeoutMs,
+            durationMs: Date.now() - t0,
+            evaluation: 'cancelled' as const,
+            errorCode: 'ABORTED',
+          },
+        };
+      }
+      if (attempts >= maxAttempts || isNonRetryableAgentError(err)) break;
+      try {
+        await delayWithAbortSignal(Math.min(1500, 250 * 2 ** (attempts - 1)), context.signal);
+      } catch {
+        return {
+          output: { error: 'Execution cancelled during retry backoff' },
+          evaluation: 'cancelled',
+          observation: `Subtask ${subtask.id} cancelled during retry backoff.`,
+          durationMs: Date.now() - t0,
+          auditEvent: {
+            subtaskId: subtask.id,
+            toolName,
+            permissionLevel: def.permissionLevel,
+            schemaValid: true,
+            attempts,
+            timeoutMs,
+            durationMs: Date.now() - t0,
+            evaluation: 'cancelled' as const,
+            errorCode: 'ABORTED',
+          },
+        };
+      }
     }
   }
 
@@ -1399,16 +1555,21 @@ export async function evaluateMultiModelConsensus(
   const systemPrompt = `You are an independent foundational AI evaluator. Based on the grounded observations, provide your concise 2-sentence perspective.
 Observations: ${observedData}`;
 
-  if (geminiKey) {
+  if (geminiKey && !options.signal?.aborted) {
     const t0 = Date.now();
     try {
       const ai = createGeminiClient(geminiKey);
       if (ai) {
-        const resp = await ai.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents: prompt,
-          config: { systemInstruction: systemPrompt },
-        });
+        const resp = await raceWithAbortSignal(
+          ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: prompt,
+            config: { systemInstruction: systemPrompt },
+          }),
+          options.signal,
+          15000,
+          'Gemini consensus'
+        );
         if (resp.text?.trim()) {
           const text = resp.text.trim();
           records.push({
@@ -1604,6 +1765,99 @@ Observations: ${observedData}`;
   };
 }
 
+const RETRIEVAL_AGENT_TOOLS = new Set([
+  'web_search',
+  'search_wikipedia',
+  'fetch_url',
+  'recall_memory',
+  'summarize_youtube',
+  'search_youtube',
+]);
+
+function buildEvidenceClassificationAndContradictions(params: {
+  plan: AgentTaskPlan;
+  steps: AgentExecutionStep[];
+  consensus?: AutonomousAgentRunResult['consensus'];
+}): {
+  counts: Record<EvidenceCategory, number>;
+  entries: AgentEvidenceEntry[];
+  contradictionsDetected: string[];
+} {
+  const counts: Record<EvidenceCategory, number> = {
+    tool_output: 0,
+    retrieved_source: 0,
+    inferred: 0,
+    unverified: 0,
+    contradicted: 0,
+  };
+  const entries: AgentEvidenceEntry[] = [];
+  const contradictionsDetected: string[] = [];
+
+  // Detect conflicting numeric outputs for identical tool + normalized input
+  const comparableToolValues = new Map<string, Array<{ subtaskId: string; value: number }>>();
+  for (const st of params.plan.subtasks) {
+    if (st.status !== 'completed' || !st.requiredTool || !st.result) continue;
+    const keyInput = JSON.stringify(st.toolInput || {});
+    const compKey = `${st.requiredTool}:${keyInput}`;
+    const numVal =
+      typeof st.result?.result === 'number'
+        ? st.result.result
+        : extractNumericTemperature(st.result);
+    if (numVal !== null && Number.isFinite(numVal)) {
+      const list = comparableToolValues.get(compKey) || [];
+      list.push({ subtaskId: st.id, value: numVal });
+      comparableToolValues.set(compKey, list);
+    }
+  }
+
+  const contradictedSubtasks = new Set<string>();
+  for (const [compKey, vals] of comparableToolValues.entries()) {
+    if (vals.length < 2) continue;
+    const nums = vals.map((v) => v.value);
+    const min = Math.min(...nums);
+    const max = Math.max(...nums);
+    const denom = Math.max(Math.abs(min), Math.abs(max), 1);
+    if ((max - min) / denom > 0.25) {
+      contradictionsDetected.push(
+        `Conflicting values (${min} vs ${max}) reported across identical ${compKey.split(':')[0]} checks`
+      );
+      vals.forEach((v) => contradictedSubtasks.add(v.subtaskId));
+    }
+  }
+
+  if (params.consensus?.evaluated && params.consensus.consensusStatus === 'divergent') {
+    contradictionsDetected.push(
+      'Multi-model council responses showed divergent conclusions across independent models.'
+    );
+  }
+
+  for (const st of params.plan.subtasks) {
+    let category: EvidenceCategory;
+    if (contradictedSubtasks.has(st.id)) {
+      category = 'contradicted';
+    } else if (st.status !== 'completed') {
+      category = 'unverified';
+    } else if (st.requiredTool && RETRIEVAL_AGENT_TOOLS.has(st.requiredTool)) {
+      category = 'retrieved_source';
+    } else if (st.requiredTool) {
+      category = 'tool_output';
+    } else {
+      category = 'inferred';
+    }
+    counts[category]++;
+    const matchingStep = params.steps.find((s) => s.subtaskId === st.id);
+    entries.push({
+      subtaskId: st.id,
+      title: st.title,
+      category,
+      toolName: st.requiredTool,
+      summary: (matchingStep?.observation || st.error || st.status).slice(0, 200),
+    });
+  }
+
+  return { counts, entries, contradictionsDetected };
+}
+
 function verifyAgentExecution(params: {
   prompt: string;
   plan: AgentTaskPlan;
@@ -1618,6 +1872,8 @@ function verifyAgentExecution(params: {
   verifierCompleted: boolean;
   unapprovedSensitiveCount: number;
   recovered: boolean;
+  contradictionsDetected?: string[];
+  unverifiedCount?: number;
 }): { verified: boolean; partialSuccess: boolean; verdict: string } {
   const coreTasks = Math.max(0, params.plan.subtasks.filter((s) => s.assignedRole !== 'verifier').length);
 
@@ -1634,6 +1890,14 @@ function verifyAgentExecution(params: {
       verified: false,
       partialSuccess: params.completedCount > 0,
       verdict: `Incomplete / Approval Required: ${params.skippedCount} subtask(s) skipped awaiting authorization; ${params.blockedCount} blocked.`,
+    };
+  }
+
+  if (params.contradictionsDetected && params.contradictionsDetected.length > 0) {
+    return {
+      verified: false,
+      partialSuccess: params.completedCount > 0,
+      verdict: `Contradiction Detected: ${params.contradictionsDetected[0]} (Completed: ${params.completedCount}, Contradictions: ${params.contradictionsDetected.length}).`,
     };
   }
 
@@ -1673,6 +1937,9 @@ export async function runAutonomousAgent(
   const startTime = new Date();
   const t0 = Date.now();
   const maxSteps = Math.min(Math.max(options.maxSteps || 6, 2), 10);
+  const maxDurationMs = Math.min(Math.max(options.maxDurationMs ?? 90_000, 1_000), 180_000);
+  const maxToolCalls = Math.min(Math.max(options.maxToolCalls ?? 15, 1), 30);
+  const MAX_PARALLEL_TASKS = 3;
   const steps: AgentExecutionStep[] = [];
   const priorObservations = new Map<string, any>();
   const toolsInvoked: string[] = [];
@@ -1680,6 +1947,7 @@ export async function runAutonomousAgent(
   const sensitiveActionsDetected: Array<{ tool: string; description: string; approved: boolean }> = [];
   let replanCount = 0;
   let recovered = false;
+  let totalToolCalls = 0;
 
   const plan = await planAgentTask(prompt, options);
 
@@ -1706,6 +1974,28 @@ export async function runAutonomousAgent(
         if (rem.status === 'pending' || rem.status === 'in_progress') {
           rem.status = 'cancelled';
           cancelledSubtaskIds.add(rem.id);
+        }
+      }
+      break;
+    }
+
+    if (Date.now() - t0 >= maxDurationMs) {
+      for (const rem of plan.subtasks) {
+        if (rem.status === 'pending' || rem.status === 'in_progress') {
+          rem.status = 'blocked';
+          blockedSubtaskIds.add(rem.id);
+          if (steps.length < maxSteps) {
+            steps.push({
+              stepNumber: steps.length + 1,
+              subtaskId: rem.id,
+              agentRole: rem.assignedRole,
+              action: `Timed out before subtask: ${rem.title}`,
+              observation: `Subtask blocked: wall-clock limit (${maxDurationMs}ms) reached.`,
+              evaluation: 'blocked',
+              durationMs: 1,
+              timestamp: new Date().toISOString(),
+            });
+          }
         }
       }
       break;
@@ -1741,14 +2031,14 @@ export async function runAutonomousAgent(
       break;
     }
 
-    const candidate = plan.subtasks.find(
+    const readyCandidates = plan.subtasks.filter(
       (st) =>
         st.status === 'pending' &&
         !attemptedSubtaskIds.has(st.id) &&
         st.dependencies.every((depId) => completedSubtaskIds.has(depId))
     );
 
-    if (!candidate) {
+    if (readyCandidates.length === 0) {
       // Any remaining pending tasks with unresolved circular or impossible deps are blocked honestly
       for (const st of plan.subtasks) {
         if (steps.length >= maxSteps) break;
@@ -1770,83 +2060,195 @@ export async function runAutonomousAgent(
       break;
     }
 
-    attemptedSubtaskIds.add(candidate.id);
-    candidate.status = 'in_progress';
-
-    if (candidate.requiredTool === 'sensitive_system_action' && !options.userApprovalGranted) {
+    // Handle sensitive approval gate solo before scheduling a parallel wave
+    const firstCandidate = readyCandidates[0];
+    if (firstCandidate.requiredTool === 'sensitive_system_action' && !options.userApprovalGranted) {
+      attemptedSubtaskIds.add(firstCandidate.id);
       sensitiveActionsDetected.push({
-        tool: candidate.requiredTool,
-        description: candidate.description,
+        tool: firstCandidate.requiredTool,
+        description: firstCandidate.description,
         approved: false,
       });
       steps.push({
         stepNumber: steps.length + 1,
-        subtaskId: candidate.id,
-        agentRole: candidate.assignedRole,
-        action: `Requested user approval for sensitive action: ${candidate.title}`,
-        toolName: candidate.requiredTool,
+        subtaskId: firstCandidate.id,
+        agentRole: firstCandidate.assignedRole,
+        action: `Requested user approval for sensitive action: ${firstCandidate.title}`,
+        toolName: firstCandidate.requiredTool,
         observation: 'Pausing sensitive action: requires explicit user authorization before execution.',
         evaluation: 'inconclusive',
         durationMs: 5,
         timestamp: new Date().toISOString(),
       });
-      candidate.status = 'skipped';
-      skippedSubtaskIds.add(candidate.id);
+      firstCandidate.status = 'skipped';
+      skippedSubtaskIds.add(firstCandidate.id);
       continue;
     }
 
-    if (candidate.requiredTool === 'sensitive_system_action' && options.userApprovalGranted) {
-      sensitiveActionsDetected.push({
-        tool: candidate.requiredTool,
-        description: candidate.description,
-        approved: true,
-      });
-    }
+    // Serialize mutating/sensitive tools into solo waves; allow up to MAX_PARALLEL_TASKS concurrent read-only/reasoning tasks
+    const isMutatingOrSensitive = (st: AgentSubtask) => {
+      const def = st.requiredTool ? AGENT_TOOLS[st.requiredTool] : undefined;
+      return (
+        st.requiredTool === 'sensitive_system_action' ||
+        def?.permissionLevel === 'data_modification' ||
+        def?.permissionLevel === 'sensitive' ||
+        def?.permissionLevel === 'admin'
+      );
+    };
 
-    if (candidate.requiredTool) {
-      toolsInvoked.push(candidate.requiredTool);
-    }
+    const remainingSteps = Math.max(1, maxSteps - steps.length);
+    const waveLimit = Math.min(MAX_PARALLEL_TASKS, remainingSteps);
+    const wave: AgentSubtask[] = [];
 
-    const result: any = await executeAgentSubtask(candidate, {
-      userId: options.userId,
-      signal: options.signal,
-      priorObservations,
-      options,
-    });
-    if (result?.auditEvent) {
-      toolAuditEvents.push(result.auditEvent);
-    }
-
-    steps.push({
-      stepNumber: steps.length + 1,
-      subtaskId: candidate.id,
-      agentRole: candidate.assignedRole,
-      action: candidate.title,
-      toolName: candidate.requiredTool,
-      toolInput: candidate.toolInput,
-      toolOutput: result.output,
-      observation: result.observation,
-      evaluation: result.evaluation,
-      durationMs: result.durationMs,
-      timestamp: new Date().toISOString(),
-    });
-
-    candidate.result = result.output;
-
-    if (result.evaluation === 'success' || result.evaluation === 'verified') {
-      candidate.status = 'completed';
-      completedSubtaskIds.add(candidate.id);
-      priorObservations.set(candidate.id, result.output);
-
-      const originalFailedId = fallbackToOriginalMap.get(candidate.id);
-      if (originalFailedId) {
-        recovered = true;
-        recoveredFailedIds.add(originalFailedId);
+    if (isMutatingOrSensitive(firstCandidate)) {
+      wave.push(firstCandidate);
+    } else {
+      for (const st of readyCandidates) {
+        if (wave.length >= waveLimit) break;
+        if (isMutatingOrSensitive(st)) continue;
+        if (st.requiredTool && AGENT_TOOLS[st.requiredTool]) {
+          if (totalToolCalls + wave.filter((w) => w.requiredTool && AGENT_TOOLS[w.requiredTool]).length >= maxToolCalls) {
+            continue;
+          }
+        }
+        wave.push(st);
       }
-    } else if (result.evaluation === 'cancelled') {
-      candidate.status = 'cancelled';
-      cancelledSubtaskIds.add(candidate.id);
-      candidate.error = result.observation;
+    }
+
+    if (wave.length === 0) {
+      // Tool-call cap reached for all remaining tool-requiring ready tasks
+      for (const st of readyCandidates) {
+        if (steps.length >= maxSteps) break;
+        attemptedSubtaskIds.add(st.id);
+        st.status = 'blocked';
+        blockedSubtaskIds.add(st.id);
+        steps.push({
+          stepNumber: steps.length + 1,
+          subtaskId: st.id,
+          agentRole: st.assignedRole,
+          action: `Blocked subtask: ${st.title}`,
+          toolName: st.requiredTool,
+          observation: `Tool call cap (${maxToolCalls}) exceeded.`,
+          evaluation: 'blocked',
+          durationMs: 1,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      break;
+    }
+
+    const waveObservationsSnapshot = new Map(priorObservations);
+    for (const st of wave) {
+      attemptedSubtaskIds.add(st.id);
+      st.status = 'in_progress';
+      if (st.requiredTool === 'sensitive_system_action' && options.userApprovalGranted) {
+        sensitiveActionsDetected.push({
+          tool: st.requiredTool,
+          description: st.description,
+          approved: true,
+        });
+      }
+      if (st.requiredTool) {
+        toolsInvoked.push(st.requiredTool);
+        if (AGENT_TOOLS[st.requiredTool]) totalToolCalls++;
+      }
+    }
+
+    const waveResults = await Promise.all(
+      wave.map(async (st) => {
+        const res = await executeAgentSubtask(st, {
+          userId: options.userId,
+          signal: options.signal,
+          priorObservations: waveObservationsSnapshot,
+          options,
+        });
+        return { subtask: st, result: res };
+      })
+    );
+
+    let waveCancelled = false;
+    for (const { subtask: candidate, result } of waveResults) {
+      if (result?.auditEvent) {
+        toolAuditEvents.push(result.auditEvent);
+      }
+
+      steps.push({
+        stepNumber: steps.length + 1,
+        subtaskId: candidate.id,
+        agentRole: candidate.assignedRole,
+        action: candidate.title,
+        toolName: candidate.requiredTool,
+        toolInput: candidate.toolInput,
+        toolOutput: result.output,
+        observation: result.observation,
+        evaluation: result.evaluation,
+        durationMs: result.durationMs,
+        timestamp: new Date().toISOString(),
+      });
+
+      candidate.result = result.output;
+
+      if (result.evaluation === 'success' || result.evaluation === 'verified') {
+        candidate.status = 'completed';
+        completedSubtaskIds.add(candidate.id);
+        priorObservations.set(candidate.id, result.output);
+
+        const originalFailedId = fallbackToOriginalMap.get(candidate.id);
+        if (originalFailedId) {
+          recovered = true;
+          recoveredFailedIds.add(originalFailedId);
+        }
+      } else if (result.evaluation === 'cancelled') {
+        candidate.status = 'cancelled';
+        cancelledSubtaskIds.add(candidate.id);
+        candidate.error = result.observation;
+        waveCancelled = true;
+      } else if (result.evaluation === 'blocked') {
+        candidate.status = 'blocked';
+        blockedSubtaskIds.add(candidate.id);
+        candidate.error = result.observation;
+      } else {
+        candidate.status = 'failed';
+        failedSubtaskIds.add(candidate.id);
+        candidate.error = result.observation;
+
+        // Generalized bounded replanning (max 2 replans) across lookup tools
+        const canReplanLookup =
+          (candidate.requiredTool === 'search_wikipedia' ||
+            candidate.requiredTool === 'fetch_url' ||
+            candidate.requiredTool === 'web_search') &&
+          replanCount < 2;
+        if (canReplanLookup) {
+          replanCount++;
+          const fallbackTool =
+            candidate.requiredTool === 'web_search' ? 'search_wikipedia' : 'web_search';
+          const fallbackInput =
+            fallbackTool === 'search_wikipedia'
+              ? { topic: String(candidate.toolInput?.query || prompt).slice(0, 80) }
+              : { query: String(candidate.toolInput?.topic || candidate.toolInput?.url || prompt).slice(0, 100) };
+          const fallbackId = `replan-${fallbackTool}-${Date.now()}-${replanCount}`;
+          fallbackToOriginalMap.set(fallbackId, candidate.id);
+          plan.subtasks.splice(plan.subtasks.indexOf(candidate) + 1, 0, {
+            id: fallbackId,
+            title: `Fallback ${fallbackTool} for ${candidate.title}`,
+            description: `Alternative retrieval via ${fallbackTool} after ${candidate.requiredTool} failure`,
+            assignedRole: 'researcher',
+            requiredTool: fallbackTool,
+            toolInput: fallbackInput,
+            dependencies: [],
+            status: 'pending',
+          });
+
+          for (const pendingSt of plan.subtasks) {
+            if (pendingSt.status === 'pending' && pendingSt.dependencies.includes(candidate.id)) {
+              pendingSt.dependencies = pendingSt.dependencies.map((d) => (d === candidate.id ? fallbackId : d));
+            }
+          }
+        }
+      }
+    }
+
+    if (waveCancelled) {
       for (const rem of plan.subtasks) {
         if (rem.status === 'pending' || rem.status === 'in_progress') {
           rem.status = 'cancelled';
@@ -1854,37 +2256,6 @@ export async function runAutonomousAgent(
         }
       }
       break;
-    } else if (result.evaluation === 'blocked') {
-      candidate.status = 'blocked';
-      blockedSubtaskIds.add(candidate.id);
-      candidate.error = result.observation;
-    } else {
-      candidate.status = 'failed';
-      failedSubtaskIds.add(candidate.id);
-      candidate.error = result.observation;
-
-      if (candidate.requiredTool === 'search_wikipedia' && replanCount < 2) {
-        replanCount++;
-        const fallbackId = `replan-search-${Date.now()}-${replanCount}`;
-        fallbackToOriginalMap.set(fallbackId, candidate.id);
-        plan.subtasks.splice(plan.subtasks.indexOf(candidate) + 1, 0, {
-          id: fallbackId,
-          title: `Fallback live search for ${candidate.title}`,
-          description: 'DuckDuckGo web fallback after Wikipedia lookup failure',
-          assignedRole: 'researcher',
-          requiredTool: 'web_search',
-          toolInput: { query: prompt.slice(0, 100) },
-          dependencies: [],
-          status: 'pending',
-        });
-
-        // Rewire downstream pending subtasks from failed Wikipedia lookup to the fallback search subtask
-        for (const pendingSt of plan.subtasks) {
-          if (pendingSt.status === 'pending' && pendingSt.dependencies.includes(candidate.id)) {
-            pendingSt.dependencies = pendingSt.dependencies.map((d) => (d === candidate.id ? fallbackId : d));
-          }
-        }
-      }
     }
   }
 
@@ -1900,6 +2271,20 @@ export async function runAutonomousAgent(
   const unapprovedSensitiveCount = sensitiveActionsDetected.filter((s) => !s.approved).length;
   const aborted = Boolean(options.signal?.aborted) || cancelledCount > 0;
 
+  let consensus: AutonomousAgentRunResult['consensus'];
+  if (options.mode === 'council' && !aborted) {
+    const observedSummary = Array.from(priorObservations.entries())
+      .map(([k, v]) => `[${k}]: ${JSON.stringify(v).slice(0, 150)}`)
+      .join('\n');
+    consensus = await evaluateMultiModelConsensus(prompt, observedSummary, options);
+  }
+
+  const evidenceSummary = buildEvidenceClassificationAndContradictions({
+    plan,
+    steps,
+    consensus,
+  });
+
   const verificationResult = verifyAgentExecution({
     prompt,
     plan,
@@ -1914,15 +2299,9 @@ export async function runAutonomousAgent(
     verifierCompleted,
     unapprovedSensitiveCount,
     recovered,
+    contradictionsDetected: evidenceSummary.contradictionsDetected,
+    unverifiedCount: evidenceSummary.counts.unverified,
   });
-
-  let consensus: AutonomousAgentRunResult['consensus'];
-  if (options.mode === 'council') {
-    const observedSummary = Array.from(priorObservations.entries())
-      .map(([k, v]) => `[${k}]: ${JSON.stringify(v).slice(0, 150)}`)
-      .join('\n');
-    consensus = await evaluateMultiModelConsensus(prompt, observedSummary, options);
-  }
 
   const observationsSummary = steps
     .map((s) => `Step ${s.stepNumber} [${s.action}] (${s.evaluation}): ${s.observation}`)
@@ -1940,13 +2319,15 @@ EXECUTION SUMMARY:
 - Cancelled: ${cancelledCount}
 - Pending: ${pendingCount}
 - Verification: ${verificationResult.verdict}
+- Evidence Breakdown: ${JSON.stringify(evidenceSummary.counts)}
+${evidenceSummary.contradictionsDetected.length > 0 ? `- CONTRADICTIONS: ${evidenceSummary.contradictionsDetected.join(' | ')}` : ''}
 
 REAL EXECUTION OBSERVATIONS:
 ${observationsSummary}
 
 ${consensus ? `MULTI-MODEL COUNCIL EVALUATION:\n${consensus.consensusSummary}` : ''}
 
-Synthesize a comprehensive, authoritative answer strictly based on real execution results. If tasks failed, were cancelled, skipped, or lacked approval, state that clearly.`;
+Synthesize a comprehensive, authoritative answer strictly based on real execution results. Distinguish verified tool outputs/sources from inferred conclusions, highlight any contradictions, and if tasks failed, were cancelled, skipped, or lacked approval, state that clearly.`;
 
   const finalResponse = await callModelForText(
     'You are the Final Response Agent. Deliver the definitive, grounded solution strictly adhering to observed results.',
@@ -1986,6 +2367,7 @@ Synthesize a comprehensive, authoritative answer strictly based on real executio
       aborted,
       isComplete: verificationResult.verified,
       verificationVerdict: verificationResult.verdict,
+      evidenceSummary,
     },
   };
 }

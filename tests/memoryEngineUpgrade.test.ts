@@ -483,7 +483,7 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
       fullText: 'Second document summary content for pagination check.',
       artifactType: 'book_document',
     });
-    const filesPage1 = getSessionFilesPaginated('doc-conv-1', 'mem-user-a', { limit: 1, offset: 0 });
+    const filesPage1 = await getSessionFilesPaginated('doc-conv-1', 'mem-user-a', { limit: 1, offset: 0 });
     assert.equal(filesPage1.total, 2);
     assert.equal(filesPage1.hasMore, true);
     const httpFiles = await apiReq('/api/session-files?sessionId=doc-conv-1&limit=1&offset=1', { token: TOKENS.userA });
@@ -663,7 +663,7 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
     const unauthMig = await apiReq('/api/chroma/migration/status');
     assert.equal(unauthMig.status, 401);
 
-    const statusBefore = inspectMemoryMigrationStatus('mem-user-mig');
+    const statusBefore = await inspectMemoryMigrationStatus('mem-user-mig');
     assert.ok(statusBefore.recordsMissingMetadata >= 1);
 
     // Dry-run migration must not mutate store
@@ -694,7 +694,7 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
     assert.ok(realMig.json.neuralMemoriesIndexed >= 1);
     assert.equal(realMig.json.duplicatesConsolidated, 1);
 
-    const statusAfter = inspectMemoryMigrationStatus('mem-user-mig');
+    const statusAfter = await inspectMemoryMigrationStatus('mem-user-mig');
     assert.equal(statusAfter.recordsMissingMetadata, 0);
     // Original 128d vector on consolidated survivor must remain untouched & intact
     const survivor = memoriesCol.get('legacy-v2-1');

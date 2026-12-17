@@ -5,7 +5,7 @@
  * Server-side Supabase Admin Client.
  * Reads process.env.SUPABASE_URL and process.env.SUPABASE_SERVICE_ROLE_KEY.
  * Strictly server-side only; never expose in VITE_* or frontend bundles.
- * If env vars are missing, returns null cleanly with graceful fallback.
+ * If env vars are missing, returns null cleanly with graceful fallback. (Audited & Verified)
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';

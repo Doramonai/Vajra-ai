@@ -31,7 +31,7 @@ describe('Provider Circuit Breaker & Safe JSON Parsing Suite', () => {
     assert.ok(snap.remainingCooldownMs > 0 && snap.remainingCooldownMs <= 33_000);
   });
 
-  it('2. Transitions OPEN -> HALF_OPEN after cooldown, permits single probe, and recovers to CLOSED on success', () => {
+  it('2. Transitions OPEN -> HALF_OPEN after cooldown, permits up to halfOpenMaxProbes (3) probes, and recovers to CLOSED on success', () => {
     const breaker = new ProviderCircuitBreaker({
       failureThreshold: 3,
       failureWindowMs: 30_000,
@@ -44,11 +44,13 @@ describe('Provider Circuit Breaker & Safe JSON Parsing Suite', () => {
     breaker.recordFailure('nvidia', 503, 'overloaded', t0 + 200);
     assert.equal(breaker.getState('nvidia', t0 + 500), 'OPEN');
 
-    // After 60s cooldown passes -> HALF_OPEN allows exactly 1 concurrent probe
+    // After 60s cooldown passes -> HALF_OPEN allows up to default halfOpenMaxProbes (3) concurrent probes
     const afterCooldown = t0 + 200 + 60_000;
     assert.equal(breaker.getState('nvidia', afterCooldown), 'HALF_OPEN');
     assert.equal(breaker.canAttempt('nvidia', afterCooldown), true);
-    assert.equal(breaker.canAttempt('nvidia', afterCooldown), false, 'Second concurrent probe must wait');
+    assert.equal(breaker.canAttempt('nvidia', afterCooldown), true);
+    assert.equal(breaker.canAttempt('nvidia', afterCooldown), true);
+    assert.equal(breaker.canAttempt('nvidia', afterCooldown), false, 'Fourth concurrent probe must wait');
 
     // Probe succeeds -> CLOSED
     breaker.recordSuccess('nvidia');

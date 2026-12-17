@@ -66,11 +66,14 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 8000000,
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.NODE_ENV !== 'production',
           type: 'module',
         },
       }),
     ],
+    build: {
+      rolldownOptions: {},
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

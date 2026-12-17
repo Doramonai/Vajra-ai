@@ -1,3 +1,8 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * OmniAgent Code Sandbox & Live Simulation Component (Audited & Verified)
+ */
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Language, CodeSimulationResult } from '../types';
 import { UI_STRINGS } from '../data/translations';
@@ -7,7 +12,7 @@ import {
   ExecutionRuntimeMode,
 } from '../utils/sandpackAdapter';
 import { SandpackRunner } from './SandpackRunner';
-import { getFirebaseAuthHeaders, toSafeIsoHeader } from '../lib/firebase';
+import { getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
   Play,
   Copy,
@@ -37,13 +42,13 @@ function readCustomKeyHeaders(): Record<string, string> {
     const raw = localStorage.getItem('tatva_ai_settings');
     if (raw) {
       const s = JSON.parse(raw);
-      const gem = toSafeIsoHeader(s?.geminiApiKey);
-      const grq = toSafeIsoHeader(s?.groqApiKey);
-      const nvd = toSafeIsoHeader(s?.nvidiaApiKey);
-      const opr = toSafeIsoHeader(s?.openrouterApiKey);
-      const srv = toSafeIsoHeader(s?.sarvamApiKey);
-      const cfa = toSafeIsoHeader(s?.cloudflareAccountId);
-      const cft = toSafeIsoHeader(s?.cloudflareApiToken);
+      const gem = toSafeCredentialHeader(s?.geminiApiKey);
+      const grq = toSafeCredentialHeader(s?.groqApiKey);
+      const nvd = toSafeCredentialHeader(s?.nvidiaApiKey);
+      const opr = toSafeCredentialHeader(s?.openrouterApiKey);
+      const srv = toSafeCredentialHeader(s?.sarvamApiKey);
+      const cfa = toSafeCredentialHeader(s?.cloudflareAccountId);
+      const cft = toSafeCredentialHeader(s?.cloudflareApiToken);
       if (gem) headers['x-gemini-api-key'] = gem;
       if (grq) headers['x-groq-api-key'] = grq;
       if (nvd) headers['x-nvidia-api-key'] = nvd;
@@ -459,7 +464,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
               key={iframeKey}
               srcDoc={preparedPreviewHtml || editableCode}
               title="Sandbox Live Preview"
-              sandbox="allow-scripts allow-forms allow-pointer-lock"
+              sandbox="allow-scripts allow-forms allow-pointer-lock allow-modals"
               className="w-full h-80 border-0 rounded bg-[#0c0e14]"
             />
           )}

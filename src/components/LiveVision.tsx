@@ -429,10 +429,15 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
       const caps = detectVisionCapabilities();
       setCapabilities(caps);
 
-      if (!caps.hasScreenCaptureApi) {
+      const hasGetDisplayMediaFn =
+        typeof navigator !== 'undefined' &&
+        Boolean(navigator.mediaDevices) &&
+        typeof navigator.mediaDevices.getDisplayMedia === 'function';
+
+      if (!hasGetDisplayMediaFn) {
         reportError(
           caps.screenCaptureUnsupportedReason ||
-            'यह डिवाइस या ब्राउज़र स्क्रीन शेयरिंग API (getDisplayMedia) को सपोर्ट नहीं करता।'
+            'यह ब्राउज़र स्क्रीन शेयरिंग API (getDisplayMedia) का समर्थन नहीं करता। आप कैमरा विज़न का उपयोग कर सकते हैं।'
         );
         return false;
       }
@@ -443,7 +448,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
       try {
         const stream = await navigator.mediaDevices.getDisplayMedia({
           video: {
-            frameRate: { ideal: 5, max: 15 },
+            frameRate: { ideal: 5, max: 10 },
             width: { max: 1920 },
             height: { max: 1080 },
           },
@@ -898,16 +903,23 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   color: 'text-amber-300 border-amber-500/50 bg-amber-950/80',
                 };
 
+    if (activeSource === 'none' && !visionError) {
+      return (
+        <div className="hidden" aria-hidden="true">
+          <canvas ref={captureCanvasRef} className="hidden" />
+          <video ref={videoRef} className="hidden" autoPlay playsInline muted />
+        </div>
+      );
+    }
+
     return (
       <div
         data-testid="live-vision-panel"
-        className={`relative flex flex-col rounded-2xl bg-[#090B10] border ${
-          visionError && activeSource === 'none' ? 'border-rose-500/40' : 'border-rose-500/45'
-        } overflow-hidden text-slate-100 shadow-2xl transition-all duration-200 ${
-          isExpanded || (visionError && activeSource === 'none')
-            ? 'w-full'
-            : 'w-full max-w-[280px] sm:max-w-[310px]'
-        }`}
+        className={`relative flex flex-col rounded-2xl bg-[#070910]/95 backdrop-blur-xl border ${
+          visionError && activeSource === 'none'
+            ? 'border-rose-500/45'
+            : 'border-white/12'
+        } overflow-hidden text-slate-100 shadow-[0_24px_70px_rgba(0,0,0,0.65)] transition-all duration-300 w-full max-w-4xl mx-auto`}
       >
         <canvas ref={captureCanvasRef} className="hidden" aria-hidden="true" />
         {/* Top Error Banner when source failed to start */}
@@ -963,10 +975,10 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
         {/* Active Vision Header & Controls */}
         {activeSource !== 'none' && (
           <>
-            <div className="flex items-center justify-between px-3 py-2 bg-[#0E111A] border-b border-[#212636] text-xs gap-2">
+            <div className="flex items-center justify-between px-3 py-2 bg-black/55 backdrop-blur-md border-b border-white/10 text-xs gap-2">
               <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-950/75 border border-cyan-500/40 text-cyan-300 font-semibold text-[11px] whitespace-nowrap">
-                  <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-950/75 border border-cyan-500/40 text-cyan-300 font-semibold text-[11px] whitespace-nowrap shrink-0">
+                  <span className="w-2 h-2 rounded-full bg-cyan-400" />
                   <span>{sourceBadgeText}</span>
                 </span>
 
@@ -1096,10 +1108,14 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
               </div>
             )}
 
-            {/* Video Preview + Interactive Overlays Stage */}
+            {/* Full-Stage Video Preview + Interactive Overlays */}
             <div
               onClick={handleVideoCanvasClick}
-              className="relative w-full bg-black aspect-video flex items-center justify-center overflow-hidden cursor-crosshair select-none"
+              className={`relative w-full bg-[#04060B] flex items-center justify-center overflow-hidden cursor-crosshair select-none transition-all duration-300 ${
+                isExpanded
+                  ? 'aspect-video min-h-[280px] sm:min-h-[400px] max-h-[72vh]'
+                  : 'aspect-[4/3] sm:aspect-video min-h-[240px] sm:min-h-[340px] max-h-[56vh]'
+              }`}
             >
               <video
                 ref={videoRef}
@@ -1116,20 +1132,53 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
               {/* Red Privacy Guard Badge ("Live Sharing") */}
               <div
                 data-testid="live-sharing-badge"
-                className="absolute top-2.5 left-2.5 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-600/95 border border-rose-300/60 text-white text-[10px] font-bold tracking-wide shadow-lg backdrop-blur-md pointer-events-none"
+                className="absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-600/95 border border-rose-300/60 text-white text-[10px] font-bold tracking-wide shadow-lg backdrop-blur-md pointer-events-none whitespace-nowrap"
               >
                 <span className="w-2 h-2 rounded-full bg-white" />
                 <span>Live Sharing</span>
-                <span className="opacity-85 font-mono">
+                <span className="opacity-90 font-mono tabular-nums">
                   • {activeSource === 'screen' ? 'Screen' : 'Camera'} • {targetFps} FPS
                 </span>
+              </div>
+
+              {/* Stage Quick Overlay Controls: Front/Back Camera Flip + Maximize/Minimize */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute top-3 right-3 z-30 flex items-center gap-2"
+              >
+                {activeSource === 'camera' && (
+                  <button
+                    type="button"
+                    data-testid="stage-flip-camera-btn"
+                    onClick={() => void handleToggleCameraFacing()}
+                    className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-black/75 hover:bg-black/90 border border-white/20 text-white shadow-lg backdrop-blur-md inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    title="फ्रंट / रियर कैमरा बदलें"
+                    aria-label="Flip Camera"
+                  >
+                    <SwitchCamera className="w-4 h-4" />
+                    <span className="hidden sm:inline">{cameraFacing === 'user' ? 'Front' : 'Rear'}</span>
+                  </button>
+                )}
+
+                {onToggleExpand && (
+                  <button
+                    type="button"
+                    data-testid="stage-maximize-btn"
+                    onClick={onToggleExpand}
+                    className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-black/75 hover:bg-black/90 border border-white/20 text-white shadow-lg backdrop-blur-md inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    title={isExpanded ? 'स्टेज छोटा करें (Minimize)' : 'स्टेज बड़ा करें (Maximize)'}
+                    aria-label={isExpanded ? 'Minimize stage' : 'Maximize stage'}
+                  >
+                    {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                  </button>
+                )}
               </div>
 
               {/* Live Object Count Pill */}
               {showOverlays && (latestAnalysis?.detectedElements?.length || 0) > 0 && (
                 <div
                   data-testid="live-object-count-pill"
-                  className="absolute top-2.5 right-2.5 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/60 text-emerald-200 text-[10px] font-bold shadow-lg backdrop-blur-md pointer-events-none"
+                  className="absolute top-12 left-3 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/60 text-emerald-200 text-[10px] font-bold shadow-lg backdrop-blur-md pointer-events-none tabular-nums"
                 >
                   <Crosshair className="w-3 h-3 text-emerald-400" />
                   <span>{latestAnalysis!.detectedElements.length} Objects</span>
@@ -1212,7 +1261,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
 
               {/* Processing Indicator */}
               {isAnalyzing && (
-                <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/80 border border-cyan-400/60 text-cyan-300 text-[11px] font-semibold backdrop-blur-md">
+                <div className="absolute top-14 right-3 z-30 flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/80 border border-cyan-400/60 text-cyan-300 text-[11px] font-semibold backdrop-blur-md">
                   <Sparkles className="w-3.5 h-3.5 animate-spin" />
                   <span>Gemini Vision विश्लेषण...</span>
                 </div>

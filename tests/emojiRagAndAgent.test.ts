@@ -60,15 +60,15 @@ test('recordSilentReactionFeedback persists to ChromaDB + .bak on disk and build
     assert.equal(saved.feedback?.sentiment, 'positive_enthusiastic');
     assert.ok(saved.profile.totalReactions >= 1);
 
-    const profileSnap = getAdaptiveUserProfile(testUserId);
+    const profileSnap = await getAdaptiveUserProfile(testUserId);
     assert.ok(profileSnap.profile, 'Expected adaptive user profile to exist');
     assert.ok(profileSnap.recentSignalsCount >= 1);
 
-    const directiveFull = buildSilentAdaptiveRagContext(testUserId, 'React TypeScript hooks guide');
+    const directiveFull = await buildSilentAdaptiveRagContext(testUserId, 'React TypeScript hooks guide');
     assert.ok(directiveFull.includes('SILENT BACKGROUND USER LEARNING'), 'Expected silent background header');
     assert.ok(directiveFull.includes('CRITICAL STEALTH RULE'), 'Expected stealth instruction never to mention emojis');
 
-    const directiveCompact = buildSilentAdaptiveRagContext(testUserId, 'hi', { compact: true });
+    const directiveCompact = await buildSilentAdaptiveRagContext(testUserId, 'hi', { compact: true });
     assert.ok(directiveCompact.includes('STRICT PRIVACY RULE'));
 
     // Verify atomic JSON + .bak persistence on disk

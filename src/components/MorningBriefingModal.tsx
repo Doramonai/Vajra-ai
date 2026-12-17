@@ -4,6 +4,7 @@ import { ThemeAccent } from '../types';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { speakTextSequence, stopSpeech } from '../utils/voiceEngine';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { authenticatedFetch } from '../lib/firebase';
 
 interface BriefingData {
   greeting: string;
@@ -36,7 +37,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/briefing');
+      const res = await authenticatedFetch('/api/briefing');
       const json = await res.json();
       if (!res.ok || json.status !== 'success') {
         throw new Error(json.error || 'Failed to fetch executive briefing');

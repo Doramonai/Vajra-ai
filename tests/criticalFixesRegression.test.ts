@@ -415,10 +415,10 @@ describe('2. WebSocket Auth, Guest Limits & Cleanup Regression Suite', () => {
     }
   });
 
-  it('enforces valid guest session concurrency limits (4 per IP), blocks 5th bypass attempt with 4029, and cleans up on close', async () => {
+  it('enforces valid guest session concurrency limits (2 per IP), blocks 3rd bypass attempt with 4029, and cleans up on close', async () => {
     const stateLimits = getLiveWsSecurityStateForTests();
     const maxGuests = stateLimits.maxGuestPerIp;
-    assert.equal(maxGuests, 4);
+    assert.equal(maxGuests, 2);
 
     const openGuests: WebSocket[] = [];
     try {
@@ -431,7 +431,7 @@ describe('2. WebSocket Auth, Guest Limits & Cleanup Regression Suite', () => {
       const activeState = getLiveWsSecurityStateForTests();
       assert.equal(activeState.guestSessionsByIp['127.0.0.1'], maxGuests);
 
-      // 5th concurrent guest connection must be rejected with 4029
+      // 3rd concurrent guest connection must be rejected with 4029
       const excessGuest = new WebSocket(`${wsBaseUrl}/live-ws`);
       const { code, messages } = await waitForWsClose(excessGuest);
       assert.equal(code, 4029);
@@ -674,7 +674,7 @@ describe('3. Redis Rate Limiter Reliability & Observability Regression Suite', (
 
     assert.equal(nodeA.getStatus().fallbackActive, true);
     assert.ok(nodeA.getStatus().distributedWarning?.includes('NOT shared across instances'));
-    assert.ok(logsA.some((l) => l.level === 'error' && /Distributed deployment detected without REDIS_URL/i.test(l.msg)));
+    assert.ok(logsA.some((l) => (l.level === 'warn' || l.level === 'error') && /Distributed deployment detected without REDIS_URL/i.test(l.msg)));
 
     // Without shared Redis, two independent instances allow 2 * limit (known multi-instance limitation)
     for (let i = 0; i < 2; i++) {

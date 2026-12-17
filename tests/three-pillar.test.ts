@@ -221,8 +221,8 @@ describe('Pillar 3 — Model Separation, Router & Live WS Protocol', () => {
 
     liteLLMRouter.resetCircuitBreakers();
     const chatEligible = liteLLMRouter.getEligibleModels('general-chat', 'auto');
-    const firstGroqIdx = chatEligible.findIndex((id) => id.startsWith('openai/') || id.startsWith('qwen/'));
-    const firstNvidiaIdx = chatEligible.findIndex((id) => id.startsWith('nvidia/') || id.startsWith('mistralai/'));
+    const firstGroqIdx = chatEligible.findIndex((id) => id.startsWith('openai/') || id === 'qwen/qwen3.8-27b');
+    const firstNvidiaIdx = chatEligible.findIndex((id) => id.startsWith('nvidia/') || id === 'qwen/qwen4-35b-a3b' || id.startsWith('mistralai/'));
     const firstGeminiIdx = chatEligible.findIndex((id) => id.startsWith('gemini-'));
     assert.ok(firstGroqIdx >= 0 && firstNvidiaIdx > firstGroqIdx && firstGeminiIdx > firstNvidiaIdx,
       `Expected Groq < NVIDIA < Gemini tier ordering in general-chat, got ${chatEligible.join(', ')}`);
@@ -236,7 +236,7 @@ describe('Pillar 3 — Model Separation, Router & Live WS Protocol', () => {
           : 'nvidia/nemotron-3.5-super-vl-120b-a12b';
       assert.equal(eligible[0], expectedFirst, `Expected ${expectedFirst} first for ${mediaTask}`);
       assert.equal(
-        eligible.some((id) => id.startsWith('openai/') || (mediaTask !== 'image-analysis' && id.startsWith('qwen/'))),
+        eligible.some((id) => id.startsWith('openai/') || (mediaTask !== 'image-analysis' && id === 'qwen/qwen3.8-27b')),
         false,
         `Expected zero Groq text-only models for ${mediaTask}, got ${eligible.join(', ')}`
       );

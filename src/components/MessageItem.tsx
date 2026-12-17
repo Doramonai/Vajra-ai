@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { authenticatedFetch } from '../lib/firebase';
 
 interface MessageItemProps {
   message: ChatMessage;
@@ -57,7 +58,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     if (isExportingPdf) return;
     setIsExportingPdf(true);
     try {
-      const res = await fetch('/api/export/pdf', {
+      const res = await authenticatedFetch('/api/export/pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -204,6 +204,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   // Filtered Selectable Models (Chat, Reasoning, Coding)
   const filteredChatModels = useMemo(() => {
     return AVAILABLE_MODELS.filter((m) => {
+      if (m.backgroundOnly || m.userSelectableInChat === false) return false;
       if (modelCategoryTab === 'chat' && m.category !== 'chat') return false;
       if (modelCategoryTab === 'reasoning' && m.category !== 'reasoning') return false;
       if (modelCategoryTab === 'coding' && m.category !== 'coding') return false;

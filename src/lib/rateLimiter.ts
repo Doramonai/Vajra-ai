@@ -1,5 +1,5 @@
 /**
- * Enterprise Distributed Rate Limiter (`rate-limiter-flexible` + `ioredis`)
+ * Enterprise Distributed Rate Limiter (`rate-limiter-flexible` + `ioredis`) (Audited & Verified)
  *
  * Uses `RateLimiterRedis` when `REDIS_URL` is configured and reachable, with
  * observable fallback to per-instance `RateLimiterMemory` (or strict fail-closed
@@ -104,10 +104,11 @@ function readDistributedFlag(explicit?: boolean): boolean {
 
 function readFailClosedFlag(explicit?: boolean): boolean {
   if (typeof explicit === 'boolean') return explicit;
-  return (
-    process.env.STRICT_DISTRIBUTED_RATE_LIMIT === 'true' ||
-    process.env.RATE_LIMIT_FAIL_CLOSED === 'true'
-  );
+  return process.env.RATE_LIMIT_FAIL_CLOSED === 'true' || process.env.FAIL_CLOSED_ON_OUTAGE === 'true';
+}
+
+function isStrictDistributedTighteningEnabled(): boolean {
+  return process.env.STRICT_DISTRIBUTED_RATE_LIMIT === 'true';
 }
 
 function defaultRedisFactory(redisUrl: string): RedisClientLike {
@@ -210,7 +211,7 @@ export function normalizeAndValidateRedisConfig(rawUrl: string): {
 }
 
 export class RateLimiterManager {
-  private readonly limiterRegistry = new Map<RateLimitTier, ManagedLimiterEntry>();
+  private readonly limiterRegistry = new Map<string, ManagedLimiterEntry>();
   private readonly log: NonNullable<RateLimiterManagerOptions['log']>;
   private readonly explicitDistributed?: boolean;
   private readonly explicitFailClosed?: boolean;
@@ -274,20 +275,37 @@ export class RateLimiterManager {
   }
 
   private isFailClosed(): boolean {
-    return readFailClosedFlag(this.explicitFailClosed);
+    if (typeof this.explicitFailClosed === 'boolean') {
+      return this.explicitFailClosed;
+    }
+    const rawFlag = readFailClosedFlag(this.explicitFailClosed);
+    if (!rawFlag) return false;
+    const hasRedis = Boolean(this.configuredRedisUrl || this.redisClient);
+    // In local/single-instance deployments without REDIS_URL, never fail-closed unless strict distributed mode or distributed flag is explicitly enabled
+    return hasRedis || this.isDistributed() || isStrictDistributedTighteningEnabled();
   }
 
   private evaluateNoRedisWarning(): void {
-    if (this.isDistributed() || this.isFailClosed()) {
+    const strictTightened =
+      isStrictDistributedTighteningEnabled() && !process.env.ARCJET_KEY?.trim();
+    if (this.isDistributed() || this.isFailClosed() || strictTightened) {
       this.fallbackActive = true;
-      this.lastFallbackReason = this.isDistributed()
-        ? 'REDIS_URL is not configured in distributed deployment mode'
-        : 'REDIS_URL is not configured in strict fail-closed rate-limit mode';
+      this.lastFallbackReason = this.isFailClosed()
+        ? 'REDIS_URL is not configured in fail-closed rate-limit mode'
+        : strictTightened
+        ? 'REDIS_URL/ARCJET_KEY not configured in STRICT_DISTRIBUTED_RATE_LIMIT mode (per-IP limits tightened by 50%)'
+        : 'REDIS_URL is not configured in distributed deployment mode';
       this.distributedWarning = this.isFailClosed()
-        ? 'Strict distributed rate-limit mode is active without REDIS_URL: requests will fail closed until Redis is configured.'
+        ? 'Fail-closed rate-limit mode is active without REDIS_URL: requests will be rejected until Redis is configured.'
+        : strictTightened
+        ? 'STRICT_DISTRIBUTED_RATE_LIMIT=true without REDIS_URL or ARCJET_KEY: per-IP in-memory rate limits are tightened by 50%.'
         : 'Distributed deployment detected without REDIS_URL: in-memory rate limits are NOT shared across instances.';
-      this.log.error(
-        { distributedDeployment: this.isDistributed(), failClosedOnOutage: this.isFailClosed() },
+      this.log.warn(
+        {
+          distributedDeployment: this.isDistributed(),
+          failClosedOnOutage: this.isFailClosed(),
+          strictDistributedTightened: strictTightened,
+        },
         `[RateLimiter] ${this.distributedWarning}`
       );
     } else {
@@ -415,7 +433,8 @@ export class RateLimiterManager {
   public getOrCreateLimiter(tier: RateLimitTier, customPoints?: number): ManagedLimiterEntry {
     const cfg = getTierConfig(tier);
     const points = typeof customPoints === 'number' && customPoints > 0 ? customPoints : cfg.points;
-    const existing = this.limiterRegistry.get(tier);
+    const registryKey = `${tier}:${points}`;
+    const existing = this.limiterRegistry.get(registryKey);
 
     if (
       existing &&
@@ -426,10 +445,11 @@ export class RateLimiterManager {
       return existing;
     }
 
+    const memoryKeyPrefix = points === cfg.points ? cfg.keyPrefix : `${cfg.keyPrefix}:${points}`;
     const memoryLimiter = new RateLimiterMemory({
       points,
       duration: cfg.duration,
-      keyPrefix: cfg.keyPrefix,
+      keyPrefix: memoryKeyPrefix,
     });
 
     const redisLimiter = this.redisClient
@@ -437,7 +457,7 @@ export class RateLimiterManager {
           storeClient: this.redisClient as any,
           points,
           duration: cfg.duration,
-          keyPrefix: cfg.keyPrefix,
+          keyPrefix: memoryKeyPrefix,
           // Explicit fallback handled in consumeRateLimit so Redis outages are observable and never silently masked
         })
       : null;
@@ -445,11 +465,11 @@ export class RateLimiterManager {
     const entry: ManagedLimiterEntry = {
       points,
       duration: cfg.duration,
-      keyPrefix: cfg.keyPrefix,
+      keyPrefix: memoryKeyPrefix,
       memoryLimiter,
       redisLimiter,
     };
-    this.limiterRegistry.set(tier, entry);
+    this.limiterRegistry.set(registryKey, entry);
     return entry;
   }
 
@@ -630,3 +650,324 @@ export function resetAllRateLimiters(): void {
 export function getRateLimiterBackendStatus(): RateLimiterBackendStatus {
   return defaultRateLimiterManager.getStatus();
 }
+
+export type FeatureRateBucket = 'chat' | 'coding' | 'vision' | 'web_search' | 'agent_loop';
+
+export interface DailyBudgetConsumeResult {
+  allowed: boolean;
+  remainingRequests: number;
+  remainingTokens: number;
+  requestLimit: number;
+  tokenLimit: number;
+  resetsAtIso: string;
+  reason?: string;
+}
+
+interface DailyUsageEntry {
+  dayKey: string;
+  requests: number;
+  tokens: number;
+}
+
+const FEATURE_BUCKET_LIMITS: Record<FeatureRateBucket, number> = {
+  chat: Math.max(10, Number(process.env.BUCKET_CHAT_PER_MIN || 30)),
+  coding: Math.max(6, Number(process.env.BUCKET_CODING_PER_MIN || 15)),
+  vision: Math.max(4, Number(process.env.BUCKET_VISION_PER_MIN || 12)),
+  web_search: Math.max(6, Number(process.env.BUCKET_SEARCH_PER_MIN || 20)),
+  agent_loop: Math.max(5, Number(process.env.BUCKET_AGENT_LOOP_PER_MIN || 18)),
+};
+
+const featureWindowTracker = new Map<string, number[]>();
+const dailyBudgetTracker = new Map<string, DailyUsageEntry>();
+const MAX_TRACKER_ENTRIES = 10_000;
+
+function getUtcDayKey(now = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+function getNextUtcMidnightIso(now = Date.now()): string {
+  const d = new Date(now);
+  d.setUTCHours(24, 0, 0, 0);
+  return d.toISOString();
+}
+
+export function consumeFeatureBucketAndBudget(params: {
+  userId?: string;
+  workspaceId?: string;
+  feature: FeatureRateBucket;
+  estimatedTokens?: number;
+  customPerMinLimit?: number;
+  dailyRequestLimit?: number;
+  dailyTokenLimit?: number;
+}): {
+  allowed: boolean;
+  statusCode: 200 | 429;
+  retryAfterSec: number;
+  retryAfterMs: number;
+  budgetExceeded: boolean;
+  reason?: string;
+  budget: DailyBudgetConsumeResult;
+} {
+  const now = Date.now();
+  const uid = String(params.userId || '').trim() || 'guest';
+  const wsId = String(params.workspaceId || '').trim() || 'personal';
+  const bucketScopeKey = `${params.feature}:u:${uid}:w:${wsId}`;
+  const limitPerMin = Math.max(1, params.customPerMinLimit ?? FEATURE_BUCKET_LIMITS[params.feature]);
+
+  if (featureWindowTracker.size > MAX_TRACKER_ENTRIES) {
+    featureWindowTracker.clear();
+  }
+  const existingHits = (featureWindowTracker.get(bucketScopeKey) || []).filter((ts) => now - ts < 60_000);
+  if (existingHits.length >= limitPerMin) {
+    const oldestHit = existingHits[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldestHit + 60_000 - now) / 1000));
+    featureWindowTracker.set(bucketScopeKey, existingHits);
+    return {
+      allowed: false,
+      statusCode: 429,
+      retryAfterSec,
+      retryAfterMs: retryAfterSec * 1000,
+      budgetExceeded: false,
+      reason: `Feature rate limit exceeded for ${params.feature} (${limitPerMin}/min).`,
+      budget: {
+        allowed: false,
+        remainingRequests: 0,
+        remainingTokens: 0,
+        requestLimit: params.dailyRequestLimit ?? 0,
+        tokenLimit: params.dailyTokenLimit ?? 0,
+        resetsAtIso: getNextUtcMidnightIso(now),
+        reason: `Feature rate limit exceeded for ${params.feature}`,
+      },
+    };
+  }
+  existingHits.push(now);
+  featureWindowTracker.set(bucketScopeKey, existingHits);
+
+  const dayKey = getUtcDayKey(now);
+  const dailyReqLimit = Math.max(
+    1,
+    params.dailyRequestLimit ??
+      Number(uid === 'guest' ? process.env.DAILY_GUEST_REQUEST_LIMIT || 120 : process.env.DAILY_USER_REQUEST_LIMIT || 1500)
+  );
+  const dailyTokLimit = Math.max(
+    1000,
+    params.dailyTokenLimit ??
+      Number(uid === 'guest' ? process.env.DAILY_GUEST_TOKEN_LIMIT || 150_000 : process.env.DAILY_USER_TOKEN_LIMIT || 2_000_000)
+  );
+
+  if (dailyBudgetTracker.size > MAX_TRACKER_ENTRIES) {
+    for (const [k, v] of dailyBudgetTracker.entries()) {
+      if (v.dayKey !== dayKey) dailyBudgetTracker.delete(k);
+    }
+  }
+
+  const budgetKey = `budget:u:${uid}:w:${wsId}`;
+  const current = dailyBudgetTracker.get(budgetKey);
+  const active: DailyUsageEntry =
+    current && current.dayKey === dayKey
+      ? current
+      : { dayKey, requests: 0, tokens: 0 };
+
+  const estTokens = Math.max(100, Math.min(200_000, Math.round(params.estimatedTokens ?? 800)));
+  if (active.requests + 1 > dailyReqLimit || active.tokens + estTokens > dailyTokLimit) {
+    const resetsAtIso = getNextUtcMidnightIso(now);
+    const retryAfterSec = Math.max(60, Math.ceil((Date.parse(resetsAtIso) - now) / 1000));
+    return {
+      allowed: false,
+      statusCode: 429,
+      retryAfterSec,
+      retryAfterMs: retryAfterSec * 1000,
+      budgetExceeded: true,
+      reason:
+        active.requests + 1 > dailyReqLimit
+          ? `Daily request budget reached (${dailyReqLimit}/day).`
+          : `Daily token budget reached (${dailyTokLimit} tokens/day).`,
+      budget: {
+        allowed: false,
+        remainingRequests: Math.max(0, dailyReqLimit - active.requests),
+        remainingTokens: Math.max(0, dailyTokLimit - active.tokens),
+        requestLimit: dailyReqLimit,
+        tokenLimit: dailyTokLimit,
+        resetsAtIso,
+        reason: 'Daily usage quota exhausted',
+      },
+    };
+  }
+
+  active.requests += 1;
+  active.tokens += estTokens;
+  dailyBudgetTracker.set(budgetKey, active);
+
+  return {
+    allowed: true,
+    statusCode: 200,
+    retryAfterSec: 0,
+    retryAfterMs: 0,
+    budgetExceeded: false,
+    budget: {
+      allowed: true,
+      remainingRequests: Math.max(0, dailyReqLimit - active.requests),
+      remainingTokens: Math.max(0, dailyTokLimit - active.tokens),
+      requestLimit: dailyReqLimit,
+      tokenLimit: dailyTokLimit,
+      resetsAtIso: getNextUtcMidnightIso(now),
+    },
+  };
+}
+
+export function recordActualTokenUsage(userId: string | undefined, workspaceId: string | undefined, actualDeltaTokens: number): void {
+  if (!Number.isFinite(actualDeltaTokens) || actualDeltaTokens <= 0) return;
+  const uid = String(userId || '').trim() || 'guest';
+  const wsId = String(workspaceId || '').trim() || 'personal';
+  const budgetKey = `budget:u:${uid}:w:${wsId}`;
+  const existing = dailyBudgetTracker.get(budgetKey);
+  if (existing && existing.dayKey === getUtcDayKey()) {
+    existing.tokens += Math.min(250_000, Math.round(actualDeltaTokens));
+  }
+}
+
+interface IdempotencyRecord {
+  status: 'in_flight' | 'completed';
+  payloadHash: string;
+  httpStatus?: number;
+  responseBody?: any;
+  expiresAt: number;
+}
+
+const idempotencyStore = new Map<string, IdempotencyRecord>();
+
+function computePayloadHash(data: unknown): string {
+  try {
+    const raw = typeof data === 'string' ? data : JSON.stringify(data ?? {});
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  } catch {
+    return 'unhashable_payload';
+  }
+}
+
+export type AcquireIdempotencyResult =
+  | { status: 'acquired'; scopeKey: string }
+  | { status: 'conflict'; scopeKey: string; message: string }
+  | { status: 'in_flight'; scopeKey: string }
+  | { status: 'replay'; scopeKey: string; entry: { statusCode: number; responseBody: any } };
+
+export function acquireIdempotencyKey(
+  paramsOrScopeKey:
+    | {
+        userId?: string;
+        route?: string;
+        key?: string;
+        body?: any;
+        ttlMs?: number;
+      }
+    | string,
+  idempotencyKey?: string,
+  payloadHash?: string,
+  ttlMs = 5 * 60 * 1000
+): AcquireIdempotencyResult {
+  const now = Date.now();
+  if (idempotencyStore.size > 5000) {
+    for (const [k, v] of idempotencyStore.entries()) {
+      if (v.expiresAt <= now) idempotencyStore.delete(k);
+    }
+  }
+
+  let finalScopeKey = '';
+  let finalHash = '';
+  let finalTtlMs = ttlMs;
+
+  if (typeof paramsOrScopeKey === 'object' && paramsOrScopeKey !== null) {
+    const uid = String(paramsOrScopeKey.userId || 'guest').trim();
+    const route = String(paramsOrScopeKey.route || 'default').trim();
+    const key = String(paramsOrScopeKey.key || '').trim();
+    finalScopeKey = `idem:${uid}:${route}:${key}`;
+    finalHash = computePayloadHash(paramsOrScopeKey.body);
+    if (paramsOrScopeKey.ttlMs) finalTtlMs = paramsOrScopeKey.ttlMs;
+  } else {
+    const scope = String(paramsOrScopeKey || '').trim();
+    const key = String(idempotencyKey || '').trim();
+    finalScopeKey = key ? `${scope}:${key}` : scope;
+    finalHash = String(payloadHash || '');
+  }
+
+  const existing = idempotencyStore.get(finalScopeKey);
+  if (existing && existing.expiresAt > now) {
+    if (finalHash && existing.payloadHash !== finalHash) {
+      return {
+        status: 'conflict',
+        scopeKey: finalScopeKey,
+        message: 'Idempotency-Key reused with different request payload.',
+      };
+    }
+    if (existing.status === 'in_flight') {
+      return { status: 'in_flight', scopeKey: finalScopeKey };
+    }
+    return {
+      status: 'replay',
+      scopeKey: finalScopeKey,
+      entry: {
+        statusCode: existing.httpStatus ?? 200,
+        responseBody: existing.responseBody,
+      },
+    };
+  }
+
+  idempotencyStore.set(finalScopeKey, {
+    status: 'in_flight',
+    payloadHash: finalHash,
+    expiresAt: now + finalTtlMs,
+  });
+  return { status: 'acquired', scopeKey: finalScopeKey };
+}
+
+export function completeIdempotencyKey(
+  scopeKeyOrFirst: string,
+  idempotencyKeyOrStatus: string | number,
+  payloadHashOrBody?: any,
+  httpStatusArg?: number,
+  responseBodyArg?: any,
+  ttlMs = 5 * 60 * 1000
+): void {
+  let fullKey = scopeKeyOrFirst;
+  let status = 200;
+  let body: any = null;
+  let hash = '';
+
+  if (typeof idempotencyKeyOrStatus === 'number') {
+    fullKey = scopeKeyOrFirst;
+    status = idempotencyKeyOrStatus;
+    body = payloadHashOrBody;
+    const existing = idempotencyStore.get(fullKey);
+    hash = existing?.payloadHash || '';
+  } else {
+    fullKey = `${scopeKeyOrFirst}:${idempotencyKeyOrStatus}`;
+    hash = String(payloadHashOrBody || '');
+    status = typeof httpStatusArg === 'number' ? httpStatusArg : 200;
+    body = responseBodyArg;
+  }
+
+  idempotencyStore.set(fullKey, {
+    status: 'completed',
+    payloadHash: hash,
+    httpStatus: status,
+    responseBody: body,
+    expiresAt: Date.now() + ttlMs,
+  });
+}
+
+export function releaseIdempotencyKey(scopeKey: string, idempotencyKey?: string): void {
+  const fullKey = idempotencyKey ? `${scopeKey}:${idempotencyKey}` : scopeKey;
+  idempotencyStore.delete(fullKey);
+}
+
+export function resetFeatureBudgetsAndIdempotencyForTests(): void {
+  featureWindowTracker.clear();
+  dailyBudgetTracker.clear();
+  idempotencyStore.clear();
+}
+

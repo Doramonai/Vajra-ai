@@ -17,7 +17,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
-import { toSafeIsoHeader } from '../lib/firebase';
+import { authenticatedFetch, toSafeIsoHeader } from '../lib/firebase';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 export interface YouTubeLabVideoItem {
@@ -200,7 +200,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
     setIsSearching(true);
     setSearchError(null);
     try {
-      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(target)}&limit=8`);
+      const res = await authenticatedFetch(`/api/youtube/search?q=${encodeURIComponent(target)}&limit=8`);
       const data = await res.json();
       if (!res.ok || data.status !== 'success' || !Array.isArray(data.videos) || data.videos.length === 0) {
         setVideos([]);
@@ -246,7 +246,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
     const cached = transcriptCache[video.videoId];
     if (cached) return cached;
 
-    const res = await fetch('/api/youtube/transcript', {
+    const res = await authenticatedFetch('/api/youtube/transcript', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url_or_id: video.watchUrl || video.videoId }),

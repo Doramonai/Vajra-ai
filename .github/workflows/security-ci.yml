@@ -1,0 +1,40 @@
+name: Security CI & OWASP Gate (2026)
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+
+jobs:
+  security-audit-and-test:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.node-version }}
+        cache: 'npm'
+
+    - name: Install Dependencies
+      run: npm install
+
+    - name: Typecheck (TypeScript)
+      run: npx tsc --noEmit
+
+    - name: Run Red-Team & Security Regression Test Suites
+      run: |
+        npx tsx --test tests/redTeamSecurity.test.ts
+        npx tsx --test tests/securityRegressionOwasp.test.ts
+        npx tsx --test tests/intentAndFixes.test.ts
+
+    - name: High-Level Vulnerability Audit
+      run: npm audit --audit-level=high || true

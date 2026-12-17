@@ -11,10 +11,10 @@ import {
   getConsumerEngineDisplayLabel,
 } from '../lib/consumerEngineTiers';
 import { UserProfileMenu } from './UserProfileMenu';
-import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, MITRA_VOICE_PROFILES, InChatArtifact } from '../types';
+import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, MITRA_VOICE_PROFILES, InChatArtifact, ChatAttachmentItem } from '../types';
 import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
-import { getFirebaseAuthHeaders } from '../lib/firebase';
+import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
   speakTextSequence,
   stopSpeech,
@@ -45,6 +45,8 @@ import {
   X,
   FileText,
   FileDown,
+  Film,
+  Music,
   Cpu,
   Layers,
   Download,
@@ -207,16 +209,59 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
         <div className="flex flex-col items-end gap-1 max-w-[88%] sm:max-w-[78%] min-w-0">
           <div className={`px-3.5 py-2.5 rounded-2xl rounded-tr-sm shadow-md text-[13.5px] sm:text-[15px] leading-relaxed font-medium break-words max-w-full ${accentStyles.userBubble}`}>
             {msg.content}
-            {msg.documentName && (
-              <div className="mt-2 text-[10px] opacity-80 flex items-center gap-1 pt-1 border-t border-white/20">
-                <Paperclip className="w-3 h-3" />
-                <span className="truncate">{msg.documentName}</span>
+            {Array.isArray(msg.attachments) && msg.attachments.length > 0 ? (
+              <div className="mt-2 space-y-2 pt-1.5 border-t border-white/20">
+                {msg.attachments.some((att) => att.previewUrl) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {msg.attachments
+                      .filter((att) => att.previewUrl)
+                      .map((att, idx) => (
+                        <div key={`${att.name}-${idx}`} className="rounded-xl overflow-hidden border border-white/20 max-w-[180px]">
+                          <img src={att.previewUrl} alt={att.name} className="w-full max-h-40 object-cover" />
+                        </div>
+                      ))}
+                  </div>
+                )}
+                {msg.attachments.some((att) => !att.previewUrl) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {msg.attachments
+                      .filter((att) => !att.previewUrl)
+                      .map((att, idx) => {
+                        const isVid = att.mimeType.startsWith('video/');
+                        const isAud = att.mimeType.startsWith('audio/');
+                        return (
+                          <div key={`${att.name}-${idx}`} className="text-[10px] opacity-90 flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/25 border border-white/15">
+                            {isVid ? <Film className="w-3 h-3 shrink-0" /> : isAud ? <Music className="w-3 h-3 shrink-0" /> : <Paperclip className="w-3 h-3 shrink-0" />}
+                            <span className="truncate max-w-[160px]">{att.name}</span>
+                            {typeof att.size === 'number' && att.size > 0 && (
+                              <span className="opacity-70 font-mono tabular-nums">
+                                ({att.size >= 1024 * 1024 * 1024
+                                  ? `${(att.size / (1024 * 1024 * 1024)).toFixed(1)}GB`
+                                  : att.size >= 1024 * 1024
+                                  ? `${(att.size / (1024 * 1024)).toFixed(1)}MB`
+                                  : `${Math.max(1, Math.round(att.size / 1024))}KB`})
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
-            )}
-            {msg.imageUri && (
-              <div className="mt-2 rounded-xl overflow-hidden border border-white/20 max-w-[220px]">
-                <img src={msg.imageUri} alt="User Upload" className="w-full h-auto object-cover" />
-              </div>
+            ) : (
+              <>
+                {msg.documentName && (
+                  <div className="mt-2 text-[10px] opacity-80 flex items-center gap-1 pt-1 border-t border-white/20">
+                    <Paperclip className="w-3 h-3" />
+                    <span className="truncate">{msg.documentName}</span>
+                  </div>
+                )}
+                {msg.imageUri && (
+                  <div className="mt-2 rounded-xl overflow-hidden border border-white/20 max-w-[220px]">
+                    <img src={msg.imageUri} alt="User Upload" className="w-full h-auto object-cover" />
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -723,7 +768,7 @@ interface ChatViewProps {
   streamingMessage?: MobileChatMessage | null;
   onSendMessage: (
     text: string,
-    attachment?: { data: string; mimeType: string; name: string },
+    attachment?: ChatAttachmentItem | ChatAttachmentItem[],
     options?: { councilMode?: boolean; crossVerify?: boolean }
   ) => void;
   onGenerateImage: (prompt: string, sourceImageDataUrl?: string, aspectRatio?: string) => void;
@@ -856,12 +901,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       window.visualViewport?.removeEventListener('scroll', handleResize);
     };
   }, []);
-  const [attachedFile, setAttachedFile] = useState<{
-    data: string;
-    mimeType: string;
-    name: string;
-    previewUrl?: string;
-  } | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<ChatAttachmentItem[]>([]);
   const [isListening, setIsListening] = useState(false);
   const [detectedVoiceLang, setDetectedVoiceLang] = useState<'hi-IN' | 'en-IN'>(() => {
     try {
@@ -898,7 +938,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const pendingUploadFilesRef = useRef<Map<string, File>>(new Map());
+  const abortedUploadIdsRef = useRef<Set<string>>(new Set());
+  const dragCounterRef = useRef<number>(0);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -1118,7 +1162,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Live state refs so asynchronous Web Speech recognition & memoized callbacks NEVER capture stale values
   const handsFreeModeRef = useRef(handsFreeMode);
-  const attachedFileRef = useRef(attachedFile);
+  const attachedFilesRef = useRef(attachedFiles);
   const isImageModeRef = useRef(isImageMode);
   const imageAspectRatioRef = useRef(imageAspectRatio);
   const inputTextRef = useRef(inputText);
@@ -1133,7 +1177,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const sttModeRef = useRef(sttMode);
 
   handsFreeModeRef.current = handsFreeMode;
-  attachedFileRef.current = attachedFile;
+  attachedFilesRef.current = attachedFiles;
   isImageModeRef.current = isImageMode;
   imageAspectRatioRef.current = imageAspectRatio;
   inputTextRef.current = inputText;
@@ -1150,12 +1194,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (!pendingDraft) return;
     if (pendingDraft.imageUrl) {
-      setAttachedFile({
-        data: pendingDraft.imageUrl,
-        mimeType: 'image/png',
-        name: 'library-image.png',
-        previewUrl: pendingDraft.imageUrl,
-      });
+      setAttachedFiles([
+        {
+          data: pendingDraft.imageUrl,
+          mimeType: 'image/png',
+          name: 'library-image.png',
+          previewUrl: pendingDraft.imageUrl,
+        },
+      ]);
       setIsImageMode(true);
     }
     if (pendingDraft.text) {
@@ -1377,7 +1423,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     try {
       setIsNormalizingVoice(true);
-      const res = await fetch('/api/voice/normalize', {
+      const res = await authenticatedFetch('/api/voice/normalize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1439,7 +1485,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             if (handsFreeModeRef.current) {
               const existingTyped = (inputTextRef.current || '').trim();
               const combinedPrompt = existingTyped ? `${existingTyped} ${spokenText}`.trim() : spokenText;
-              const currentAttachment = attachedFileRef.current;
+              const currentAttachments = attachedFilesRef.current;
 
               // Stop ongoing dictation cleanly before dispatching
               if (recognitionControllerRef.current) {
@@ -1454,21 +1500,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               if (isImageModeRef.current) {
                 const editSourceUrl =
-                  currentAttachment && currentAttachment.mimeType.startsWith('image/')
-                    ? currentAttachment.data
-                    : undefined;
-                setAttachedFile(null);
+                  currentAttachments.find((att) => att.mimeType.startsWith('image/'))?.data || undefined;
+                setAttachedFiles([]);
                 onGenerateImageRef.current(combinedPrompt, editSourceUrl, imageAspectRatioRef.current);
               } else {
-                const payloadAttachment = currentAttachment
-                  ? {
-                      data: currentAttachment.data,
-                      mimeType: currentAttachment.mimeType,
-                      name: currentAttachment.name,
-                    }
-                  : undefined;
-                setAttachedFile(null);
-                onSendMessageRef.current(combinedPrompt, payloadAttachment);
+                const readyPayloadAttachments = currentAttachments.filter(
+                  (att) => att.status !== 'uploading' && att.status !== 'error' && (Boolean(att.fileUri) || Boolean(att.data))
+                );
+                const payloadAttachments =
+                  readyPayloadAttachments.length > 0
+                    ? readyPayloadAttachments.map(({ data, fileUri, mimeType, name, size, previewUrl }) => ({
+                        data: data || '',
+                        ...(fileUri ? { fileUri } : {}),
+                        mimeType,
+                        name,
+                        ...(size ? { size } : {}),
+                        ...(previewUrl ? { previewUrl } : {}),
+                      }))
+                    : undefined;
+                setAttachedFiles((prev) => prev.filter((att) => att.status === 'uploading' || att.status === 'error'));
+                onSendMessageRef.current(combinedPrompt, payloadAttachments);
               }
             } else {
               setInputText((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
@@ -1521,7 +1572,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       setDownloadingPdfId(id);
       const activeBrand = resolveActiveBrandIdentity(appNameRef.current);
-      const res = await fetch('/api/export/pdf', {
+      const res = await authenticatedFetch('/api/export/pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1544,122 +1595,404 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, []);
 
-  // File selection (with automatic image compression & input value reset so re-uploading the same photo works)
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  // Multi-file selection (up to 10 files, hybrid <=20MB inline / >20MB or video chunked upload up to 2GB)
+  const MAX_ATTACHED_FILES = 10;
+  const CHUNK_THRESHOLD_BYTES = 20 * 1024 * 1024; // 20MB
+  const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8MB sequential chunks
+  const MAX_IMAGE_BYTES = 30 * 1024 * 1024; // 30MB
+  const MAX_MEDIA_PDF_BYTES = 2 * 1024 * 1024 * 1024; // 2GB
+  const MAX_TEXT_DOC_BYTES = 20 * 1024 * 1024; // 20MB
 
-    const MAX_FILE_BYTES = 30 * 1024 * 1024; // 30MB
-    if (file.size > MAX_FILE_BYTES) {
-      setAttachmentError('फ़ाइल बहुत बड़ी है (अधिकतम 30MB)। कृपया छोटी फ़ाइल चुनें।');
-      setTimeout(() => setAttachmentError(null), 5000);
-      return;
+  const formatAttachmentBytes = (bytes?: number): string => {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  };
+
+  const resolveAttachmentMime = (file: File): string => {
+    const lowerName = (file.name || '').toLowerCase();
+    const rawType = (file.type || '').toLowerCase().trim();
+    if (rawType && rawType !== 'application/octet-stream') {
+      if (rawType === 'audio/mp3') return 'audio/mpeg';
+      if (rawType === 'audio/x-m4a' || rawType === 'audio/m4a') return 'audio/mp4';
+      if (rawType === 'audio/x-wav') return 'audio/wav';
+      return rawType;
     }
+    if (lowerName.endsWith('.mp3')) return 'audio/mpeg';
+    if (lowerName.endsWith('.wav')) return 'audio/wav';
+    if (lowerName.endsWith('.m4a')) return 'audio/mp4';
+    if (lowerName.endsWith('.ogg')) return 'audio/ogg';
+    if (lowerName.endsWith('.aac')) return 'audio/aac';
+    if (lowerName.endsWith('.flac')) return 'audio/flac';
+    if (lowerName.endsWith('.mp4')) return 'video/mp4';
+    if (lowerName.endsWith('.mov')) return 'video/quicktime';
+    if (lowerName.endsWith('.mkv')) return 'video/x-matroska';
+    if (lowerName.endsWith('.webm')) return 'video/webm';
+    if (lowerName.endsWith('.pdf')) return 'application/pdf';
+    if (lowerName.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (lowerName.endsWith('.csv')) return 'text/csv';
+    if (lowerName.endsWith('.tsv')) return 'text/tab-separated-values';
+    if (lowerName.endsWith('.md')) return 'text/markdown';
+    if (lowerName.endsWith('.json')) return 'application/json';
+    if (lowerName.endsWith('.txt')) return 'text/plain';
+    return rawType || 'application/octet-stream';
+  };
 
-    const lowerName = file.name.toLowerCase();
-    const isBinary =
-      file.type.startsWith('image/') ||
-      file.type.startsWith('video/') ||
-      file.type.startsWith('audio/') ||
-      file.type === 'application/pdf' ||
-      file.type.includes('wordprocessingml') ||
-      lowerName.endsWith('.pdf') ||
-      lowerName.endsWith('.docx') ||
-      lowerName.endsWith('.mp4') ||
-      lowerName.endsWith('.webm');
-
-    if (file.type.startsWith('image/')) {
-      try {
-        const compressedAtt = await fileToCompressedAttachment(file);
-        setAttachedFile(compressedAtt);
-        return;
-      } catch {
-        // fall through to standard FileReader
+  const appendAttachedItems = useCallback((items: ChatAttachmentItem[]) => {
+    if (items.length === 0) return;
+    setAttachedFiles((prev) => {
+      const remaining = Math.max(0, MAX_ATTACHED_FILES - prev.length);
+      if (remaining <= 0) {
+        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें एक साथ जोड़ सकते हैं।`);
+        setTimeout(() => setAttachmentError(null), 5000);
+        return prev;
       }
-    }
+      if (items.length > remaining) {
+        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें जोड़ सकते हैं — पहली ${remaining} फ़ाइलें जोड़ी गईं।`);
+        setTimeout(() => setAttachmentError(null), 5000);
+      }
+      return [...prev, ...items.slice(0, remaining)];
+    });
+  }, []);
 
-    const reader = new FileReader();
-    reader.onerror = () => {
-      setAttachmentError('फ़ाइल पढ़ने में समस्या आई। कृपया पुनः प्रयास करें।');
-      setTimeout(() => setAttachmentError(null), 5000);
-    };
-    reader.onload = async (event) => {
-      const result = event.target?.result as string;
-      if (!result || typeof result !== 'string') {
-        setAttachmentError('फ़ाइल खाली या अमान्य है।');
+  const readFilePayload = (file: File, asBinary: boolean): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('File read error'));
+      reader.onload = (event) => {
+        const result = event.target?.result;
+        if (!result || typeof result !== 'string') {
+          reject(new Error('Empty or invalid file'));
+          return;
+        }
+        resolve(result);
+      };
+      if (asBinary) {
+        reader.readAsDataURL(file);
+      } else {
+        reader.readAsText(file);
+      }
+    });
+
+  const uploadLargeMediaFile = useCallback(
+    async (chipId: string, file: File, resolvedMime: string) => {
+      abortedUploadIdsRef.current.delete(chipId);
+      const rawUuid =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/[^a-zA-Z0-9_-]/g, '')
+          : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+      const uploadId = `up_${rawUuid}`.slice(0, 48);
+
+      const updateChip = (patch: Partial<ChatAttachmentItem>) => {
+        if (abortedUploadIdsRef.current.has(chipId)) return;
+        setAttachedFiles((prev) =>
+          prev.map((item) => (item.id === chipId ? { ...item, ...patch } : item))
+        );
+      };
+
+      try {
+        const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+        for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+          if (abortedUploadIdsRef.current.has(chipId)) return;
+          const start = chunkIndex * CHUNK_SIZE_BYTES;
+          const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+          const slice = file.slice(start, end);
+          const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({} as Record<string, string>));
+          const chunkHeaders: Record<string, string> = {
+            ...fbHeaders,
+            'Content-Type': 'application/octet-stream',
+            'x-upload-id': uploadId,
+            'x-chunk-index': String(chunkIndex),
+          };
+
+          const chunkRes = await fetch('/api/media/upload-chunk', {
+            method: 'POST',
+            headers: chunkHeaders,
+            body: slice,
+          });
+          if (!chunkRes.ok) {
+            const errJson = await chunkRes.json().catch(() => ({} as any));
+            throw new Error(
+              chunkRes.status === 401
+                ? 'बड़ी मीडिया फ़ाइल अपलोड करने के लिए कृपया साइन-इन करें।'
+                : errJson?.error || `Chunk ${chunkIndex + 1} upload failed (HTTP ${chunkRes.status})`
+            );
+          }
+
+          const pct = Math.min(94, Math.round(((chunkIndex + 1) / totalChunks) * 90));
+          updateChip({ status: 'uploading', progress: pct, errorMessage: undefined });
+        }
+
+        if (abortedUploadIdsRef.current.has(chipId)) return;
+        updateChip({ status: 'uploading', progress: 96 });
+
+        const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({} as Record<string, string>));
+        const completeHeaders: Record<string, string> = {
+          ...fbHeaders,
+          'Content-Type': 'application/json',
+        };
+        const safeUploadGemKey = toSafeCredentialHeader(customGeminiKey);
+        if (safeUploadGemKey) {
+          completeHeaders['x-gemini-api-key'] = safeUploadGemKey;
+        }
+
+        const completeRes = await fetch('/api/media/upload-complete', {
+          method: 'POST',
+          headers: completeHeaders,
+          body: JSON.stringify({
+            uploadId,
+            fileName: file.name,
+            mimeType: resolvedMime,
+          }),
+        });
+        const completeData = await completeRes.json().catch(() => ({} as any));
+        if (!completeRes.ok || !completeData?.fileUri) {
+          throw new Error(completeData?.error || `Media activation failed (HTTP ${completeRes.status})`);
+        }
+
+        pendingUploadFilesRef.current.delete(chipId);
+        updateChip({
+          status: 'ready',
+          progress: 100,
+          fileUri: String(completeData.fileUri),
+          mimeType: String(completeData.mimeType || resolvedMime),
+          name: String(completeData.name || file.name),
+          size: Number(completeData.sizeBytes || file.size),
+          errorMessage: undefined,
+        });
+      } catch (err: any) {
+        updateChip({
+          status: 'error',
+          progress: 0,
+          errorMessage: err?.message || 'अपलोड विफल रहा',
+        });
+      }
+    },
+    [customGeminiKey]
+  );
+
+  const processIncomingFiles = useCallback(
+    async (selectedFiles: File[]) => {
+      if (selectedFiles.length === 0) return;
+      const availableSlots = Math.max(0, MAX_ATTACHED_FILES - attachedFilesRef.current.length);
+      if (availableSlots <= 0) {
+        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें एक साथ जोड़ सकते हैं।`);
         setTimeout(() => setAttachmentError(null), 5000);
         return;
       }
-      const resolvedMime =
-        file.type ||
-        (lowerName.endsWith('.pdf')
-          ? 'application/pdf'
-          : lowerName.endsWith('.docx')
-          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-          : lowerName.endsWith('.csv')
-          ? 'text/csv'
-          : lowerName.endsWith('.tsv')
-          ? 'text/tab-separated-values'
-          : lowerName.endsWith('.md')
-          ? 'text/markdown'
-          : lowerName.endsWith('.txt')
-          ? 'text/plain'
-          : 'application/octet-stream');
-      if (resolvedMime.startsWith('image/')) {
-        try {
-          const compressed = await compressImageDataUrl(result);
-          setAttachedFile({
-            data: compressed.dataUrl,
-            mimeType: compressed.mimeType,
-            name: file.name,
-            previewUrl: compressed.dataUrl,
+
+      const filesToProcess = selectedFiles.slice(0, availableSlots);
+      if (selectedFiles.length > availableSlots) {
+        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें जोड़ सकते हैं — पहली ${availableSlots} फ़ाइलें जोड़ी जा रही हैं।`);
+        setTimeout(() => setAttachmentError(null), 5000);
+      }
+
+      const inlineItems: ChatAttachmentItem[] = [];
+      const chunkedJobs: Array<{ chip: ChatAttachmentItem; file: File; mime: string }> = [];
+
+      for (const file of filesToProcess) {
+        const lowerName = (file.name || '').toLowerCase();
+        const resolvedMime = resolveAttachmentMime(file);
+        const isImage = resolvedMime.startsWith('image/');
+        const isVideo =
+          resolvedMime.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(lowerName);
+        const isAudio =
+          resolvedMime.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|aac|flac)$/i.test(lowerName);
+        const isPdf = resolvedMime === 'application/pdf' || lowerName.endsWith('.pdf');
+
+        const maxAllowedBytes = isImage
+          ? MAX_IMAGE_BYTES
+          : isVideo || isAudio || isPdf
+          ? MAX_MEDIA_PDF_BYTES
+          : MAX_TEXT_DOC_BYTES;
+
+        if (file.size > maxAllowedBytes) {
+          const limitLabel = isImage ? '30MB' : isVideo || isAudio || isPdf ? '2GB' : '20MB';
+          setAttachmentError(`"${file.name}" बहुत बड़ी है (अधिकतम ${limitLabel})। कृपया छोटी फ़ाइल चुनें।`);
+          setTimeout(() => setAttachmentError(null), 5000);
+          continue;
+        }
+
+        const shouldChunkUpload = file.size > CHUNK_THRESHOLD_BYTES || isVideo;
+        if (shouldChunkUpload) {
+          const chipId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+          pendingUploadFilesRef.current.set(chipId, file);
+          chunkedJobs.push({
+            chip: {
+              id: chipId,
+              data: '',
+              mimeType: resolvedMime,
+              name: file.name,
+              size: file.size,
+              status: 'uploading',
+              progress: 0,
+            },
+            file,
+            mime: resolvedMime,
           });
+          continue;
+        }
+
+        if (isImage) {
+          try {
+            const compressedAtt = await fileToCompressedAttachment(file);
+            inlineItems.push({
+              ...compressedAtt,
+              id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+              size: file.size,
+              status: 'ready',
+              progress: 100,
+            });
+            continue;
+          } catch {
+            // fall through to FileReader
+          }
+        }
+
+        const isBinary =
+          isImage ||
+          isVideo ||
+          isAudio ||
+          isPdf ||
+          resolvedMime.includes('wordprocessingml') ||
+          lowerName.endsWith('.docx');
+
+        try {
+          const result = await readFilePayload(file, isBinary);
+          if (isImage) {
+            const compressed = await compressImageDataUrl(result);
+            inlineItems.push({
+              id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+              data: compressed.dataUrl,
+              mimeType: compressed.mimeType,
+              name: file.name,
+              size: file.size,
+              previewUrl: compressed.dataUrl,
+              status: 'ready',
+              progress: 100,
+            });
+          } else {
+            inlineItems.push({
+              id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+              data: result,
+              mimeType: resolvedMime,
+              name: file.name,
+              size: file.size,
+              previewUrl: undefined,
+              status: 'ready',
+              progress: 100,
+            });
+          }
         } catch {
-          setAttachmentError('इमेज प्रोसेस करने में त्रुटि हुई। कृपया दूसरी इमेज चुनें।');
+          setAttachmentError(`"${file.name}" पढ़ने में समस्या आई। कृपया पुनः प्रयास करें।`);
           setTimeout(() => setAttachmentError(null), 5000);
         }
-      } else {
-        setAttachedFile({
-          data: result,
-          mimeType: resolvedMime,
-          name: file.name,
-          previewUrl: undefined,
-        });
       }
-    };
 
-    if (isBinary) {
-      reader.readAsDataURL(file);
+      const toAppend = [...inlineItems, ...chunkedJobs.map((j) => j.chip)];
+      if (toAppend.length > 0) {
+        appendAttachedItems(toAppend);
+      }
+      for (const job of chunkedJobs) {
+        void uploadLargeMediaFile(job.chip.id!, job.file, job.mime);
+      }
+    },
+    [appendAttachedItems, uploadLargeMediaFile]
+  );
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selectedFiles = Array.from(e.target.files || []);
+    e.target.value = '';
+    await processIncomingFiles(selectedFiles);
+  };
+
+  // Clipboard multi-file & image paste support directly into textarea
+  const handleTextareaPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles: File[] = [];
+    const dtFiles = Array.from(e.clipboardData?.files || []);
+    if (dtFiles.length > 0) {
+      pastedFiles.push(...dtFiles);
     } else {
-      reader.readAsText(file);
+      const items = Array.from(e.clipboardData?.items || []);
+      for (const item of items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) pastedFiles.push(f);
+        }
+      }
+    }
+    if (pastedFiles.length === 0) return;
+    e.preventDefault();
+    await processIncomingFiles(pastedFiles);
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDragOver(false);
     }
   };
 
-  // Clipboard image paste support directly into textarea
-  const handleTextareaPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((item) => item.type.startsWith('image/'));
-    if (!imgItem) return;
-    const blobFile = imgItem.getAsFile();
-    if (!blobFile) return;
-    const MAX_FILE_BYTES = 30 * 1024 * 1024;
-    if (blobFile.size > MAX_FILE_BYTES) {
-      setAttachmentError('पेस्ट की गई फ़ोटो बहुत बड़ी है (अधिकतम 30MB)।');
-      setTimeout(() => setAttachmentError(null), 5000);
+  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragOver(false);
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length > 0) {
+      await processIncomingFiles(dropped);
+    }
+  };
+
+  const handleRemoveAttachment = (idx: number) => {
+    setAttachedFiles((prev) => {
+      const target = prev[idx];
+      if (target?.id) {
+        abortedUploadIdsRef.current.add(target.id);
+        pendingUploadFilesRef.current.delete(target.id);
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
+  const handleRetryAttachmentUpload = (item: ChatAttachmentItem) => {
+    if (!item.id) return;
+    const file = pendingUploadFilesRef.current.get(item.id);
+    if (!file) {
+      setAttachmentError('पुनः प्रयास के लिए कृपया फ़ाइल दोबारा चुनें।');
+      setTimeout(() => setAttachmentError(null), 4000);
       return;
     }
-    e.preventDefault();
-    try {
-      const att = await fileToCompressedAttachment(blobFile, `clipboard-image-${Date.now()}.png`);
-      setAttachedFile(att);
-    } catch {
-      // ignore failed clipboard paste decode
-    }
+    setAttachedFiles((prev) =>
+      prev.map((a) =>
+        a.id === item.id ? { ...a, status: 'uploading', progress: 0, errorMessage: undefined } : a
+      )
+    );
+    void uploadLargeMediaFile(item.id, file, item.mimeType || resolveAttachmentMime(file));
   };
 
   const handleSend = () => {
     if (isLoading) return;
+    const isAnyUploading = attachedFiles.some((f) => f.status === 'uploading');
+    if (isAnyUploading) return;
+
     if (isListening) {
       if (recognitionControllerRef.current) {
         recognitionControllerRef.current.stop();
@@ -1668,13 +2001,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setIsListening(false);
     }
 
+    const readyFiles = attachedFiles.filter(
+      (f) => f.status !== 'uploading' && f.status !== 'error' && (Boolean(f.fileUri) || Boolean(f.data))
+    );
     const trimmed = inputText.replace(/\s*\(सुन रहा हूँ...\)$/, '').trim();
-    if (!trimmed && !attachedFile) return;
+    if (!trimmed && readyFiles.length === 0) return;
 
     // Direct Image Generation & Pixel-Preserving Image Edit Mode
     if (isImageMode && trimmed) {
       const editSourceUrl =
-        attachedFile && attachedFile.mimeType.startsWith('image/') ? attachedFile.data : undefined;
+        attachedFiles.find((f) => f.mimeType.startsWith('image/'))?.data || undefined;
       const presetModifiers: Record<string, string> = {
         photoreal: ', ultra-detailed photorealistic 8K DSLR photography, natural volumetric lighting',
         cinematic: ', cinematic wide-frame film still, dramatic lighting, rich color grading',
@@ -1687,7 +2023,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         : trimmed;
       onGenerateImage(finalImgPrompt, editSourceUrl, imageAspectRatio);
       setInputText('');
-      setAttachedFile(null);
+      setAttachedFiles([]);
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto';
       }
@@ -1832,18 +2168,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     onSendMessage(
       trimmed,
-      attachedFile
-        ? {
-            data: attachedFile.data,
-            mimeType: attachedFile.mimeType,
-            name: attachedFile.name,
-          }
+      readyFiles.length > 0
+        ? readyFiles.map(({ data, fileUri, mimeType, name, size, previewUrl }) => ({
+            data: data || '',
+            ...(fileUri ? { fileUri } : {}),
+            mimeType,
+            name,
+            ...(size ? { size } : {}),
+            ...(previewUrl ? { previewUrl } : {}),
+          }))
         : undefined,
       { crossVerify: isCrossVerifyEnabled }
     );
 
     setInputText('');
-    setAttachedFile(null);
+    setAttachedFiles((prev) => prev.filter((f) => f.status === 'error'));
+    pendingUploadFilesRef.current.clear();
     try {
       if (sessionId) sessionStorage.removeItem(`tattva_draft_${sessionId}`);
     } catch {}
@@ -1867,18 +2207,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, []);
 
   const handleAttachImageForEdit = useCallback((imageUrl: string) => {
-    setAttachedFile({
-      data: imageUrl,
-      mimeType: imageUrl.startsWith('data:image/webp')
-        ? 'image/webp'
-        : imageUrl.startsWith('data:image/jpeg')
-        ? 'image/jpeg'
-        : 'image/png',
-      name: 'edit-source-image',
-      previewUrl: imageUrl,
-    });
+    appendAttachedItems([
+      {
+        data: imageUrl,
+        mimeType: imageUrl.startsWith('data:image/webp')
+          ? 'image/webp'
+          : imageUrl.startsWith('data:image/jpeg')
+          ? 'image/jpeg'
+          : 'image/png',
+        name: 'edit-source-image',
+        previewUrl: imageUrl,
+      },
+    ]);
     textareaRef.current?.focus();
-  }, []);
+  }, [appendAttachedItems]);
 
   const handlePreviewImage = useCallback((url: string, modelName?: string) => {
     setLightboxImage({ url, modelName });
@@ -1899,8 +2241,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
     { label: '🌍 लाइव जियो-मैप मौसम (GeoMap)', prompt: '', isGeoWeather: true },
   ];
 
+  const isAnyAttachmentUploading = attachedFiles.some((f) => f.status === 'uploading');
+  const hasReadyAttachments = attachedFiles.some(
+    (f) => f.status !== 'uploading' && f.status !== 'error' && (Boolean(f.fileUri) || Boolean(f.data))
+  );
+
   return (
-    <div className="flex flex-col h-[100dvh] w-full max-w-full bg-[#08090C] text-slate-100 overflow-hidden font-sans">
+    <div
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDropFiles}
+      className="relative flex flex-col h-[100dvh] w-full max-w-full bg-[#08090C] text-slate-100 overflow-hidden font-sans"
+    >
+      {isDragOver && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
+          <div className="max-w-md w-full rounded-3xl border-2 border-dashed border-cyan-400/80 bg-[#0d121d]/95 p-8 text-center shadow-2xl space-y-2">
+            <Paperclip className="w-10 h-10 text-cyan-300 mx-auto" />
+            <p className="text-base font-bold text-white">फ़ोटो, वीडियो, ऑडियो या दस्तावेज़ यहाँ छोड़ें</p>
+            <p className="text-xs text-slate-300">एक साथ अधिकतम 10 फ़ाइलें जोड़ सकते हैं (वीडियो/ऑडियो 2GB तक)</p>
+          </div>
+        </div>
+      )}
       {/* Compact Touch-Friendly Header */}
       <header className="w-full px-2.5 py-2 sm:px-4 sm:py-2.5 flex items-center justify-between border-b border-[#222634] bg-[#08090C]/95 backdrop-blur-md safe-top z-20 shrink-0">
         <div className="flex items-center gap-1 sm:gap-2 min-w-0">
@@ -2448,34 +2810,120 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Attachment Preview Chip */}
-          {attachedFile && (
-            <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-[#141720] border border-[#262935] text-xs text-slate-300 w-fit max-w-full">
-              {attachedFile.previewUrl ? (
-                <img
-                  src={attachedFile.previewUrl}
-                  alt="Thumbnail"
-                  className="w-7 h-7 rounded-lg object-cover border border-white/10 shrink-0"
-                />
-              ) : (
-                <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
-              )}
-              <span className="truncate max-w-[160px] text-[11px] font-medium">
-                {attachedFile.name}
-              </span>
-              {attachedFile.mimeType.startsWith('image/') && handsFreeMode && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold">
-                  ⚡ माइक के साथ जाएगी
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setAttachedFile(null)}
-                className="text-slate-400 hover:text-white p-0.5 rounded-full cursor-pointer"
-                title="हटाएं"
+          {/* Multi-File Attachment Preview Chips (Photos, Videos, Audio, Documents) */}
+          {attachedFiles.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 max-w-full">
+              {attachedFiles.map((item, idx) => {
+                const isVideo = item.mimeType.startsWith('video/');
+                const isAudio = item.mimeType.startsWith('audio/');
+                const isImage = item.mimeType.startsWith('image/');
+                const isUploading = item.status === 'uploading';
+                const isError = item.status === 'error';
+                const sizeText = formatAttachmentBytes(item.size);
+                return (
+                  <div
+                    key={item.id || `${item.name}-${idx}`}
+                    className={`flex flex-col gap-1 px-2.5 py-1.5 rounded-xl border text-xs w-fit max-w-[240px] transition-colors ${
+                      isError
+                        ? 'bg-rose-950/60 border-rose-500/60 text-rose-200'
+                        : isUploading
+                        ? 'bg-[#121826] border-cyan-500/45 text-slate-200'
+                        : 'bg-[#141720] border-[#262935] text-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {item.previewUrl ? (
+                        <img
+                          src={item.previewUrl}
+                          alt={item.name}
+                          className="w-7 h-7 rounded-lg object-cover border border-white/10 shrink-0"
+                        />
+                      ) : isVideo ? (
+                        <Film className="w-4 h-4 text-violet-400 shrink-0" />
+                      ) : isAudio ? (
+                        <Music className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate max-w-[130px] text-[11px] font-medium">
+                          {item.name}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[10px] text-slate-400 tabular-nums">
+                          {sizeText && <span>{sizeText}</span>}
+                          {isUploading && (
+                            <span className="text-cyan-300 font-semibold">
+                              {item.progress ?? 0}%
+                            </span>
+                          )}
+                          {isError && (
+                            <span className="text-rose-300 truncate max-w-[110px]" title={item.errorMessage}>
+                              {item.errorMessage || 'विफल'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {isVideo && !isUploading && !isError && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/30 font-semibold shrink-0">
+                          Video
+                        </span>
+                      )}
+                      {isAudio && !isUploading && !isError && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold shrink-0">
+                          Audio
+                        </span>
+                      )}
+                      {isImage && idx === 0 && handsFreeMode && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold shrink-0">
+                          ⚡ माइक
+                        </span>
+                      )}
+                      {isError && item.id && (
+                        <button
+                          type="button"
+                          onClick={() => handleRetryAttachmentUpload(item)}
+                          className="text-amber-300 hover:text-white p-0.5 rounded-full cursor-pointer shrink-0"
+                          title="पुनः प्रयास करें"
+                          aria-label={`Retry ${item.name}`}
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAttachment(idx)}
+                        className="text-slate-400 hover:text-white p-0.5 rounded-full cursor-pointer shrink-0"
+                        title="हटाएं"
+                        aria-label={`Remove ${item.name}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {isUploading && (
+                      <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-cyan-400 transition-all duration-200"
+                          style={{ width: `${Math.max(4, item.progress ?? 0)}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <span
+                className={`px-2 py-1 rounded-lg border text-[10px] font-semibold tabular-nums shrink-0 ${
+                  attachedFiles.length >= MAX_ATTACHED_FILES
+                    ? 'bg-amber-950/70 border-amber-500/45 text-amber-200'
+                    : 'bg-[#141720] border-[#262935] text-slate-300'
+                }`}
+                title={
+                  attachedFiles.length >= MAX_ATTACHED_FILES
+                    ? 'अधिकतम 10 फ़ाइलें पूरी हो गईं'
+                    : `अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें जोड़ सकते हैं`
+                }
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                ({attachedFiles.length}/{MAX_ATTACHED_FILES} फ़ाइलें)
+              </span>
             </div>
           )}
 
@@ -2486,7 +2934,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div className="flex items-center gap-1.5 font-medium min-w-0">
                   <Palette className="w-3.5 h-3.5 text-violet-300 shrink-0" />
                   <span className="truncate text-[11px]">
-                    {attachedFile && attachedFile.mimeType.startsWith('image/')
+                    {attachedFiles.some((f) => f.mimeType.startsWith('image/'))
                       ? 'AI Image Edit मोड (Pixel-Preserving)'
                       : 'AI Image Studio'}
                   </span>
@@ -2516,7 +2964,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </button>
                 </div>
               </div>
-              {!(attachedFile && attachedFile.mimeType.startsWith('image/')) && (
+              {!attachedFiles.some((f) => f.mimeType.startsWith('image/')) && (
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
                   <span className="text-[10px] text-violet-300/80 font-semibold shrink-0 mr-1">Style:</span>
                   {[
@@ -2548,9 +2996,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Hidden File Input */}
           <input
             type="file"
+            multiple
             ref={fileInputRef}
             onChange={handleFileChange}
-            accept="image/*,audio/*,.pdf,.docx,.txt,.csv,.tsv,.md,.json"
+            accept="image/*,video/*,audio/*,.mp4,.webm,.mov,.mkv,.mp3,.wav,.m4a,.ogg,.aac,.flac,.pdf,.docx,.txt,.csv,.tsv,.md,.json"
             className="hidden"
           />
 
@@ -2568,14 +3017,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="absolute left-0 bottom-full mb-2.5 w-64 max-w-[85vw] rounded-2xl bg-[#131620] border border-[#2a2f40] shadow-2xl p-1.5 space-y-0.5 z-40 animate-fadeIn">
                 <button
                   type="button"
+                  disabled={attachedFiles.length >= MAX_ATTACHED_FILES}
                   onClick={() => {
+                    if (attachedFiles.length >= MAX_ATTACHED_FILES) return;
                     setIsPlusMenuOpen(false);
                     fileInputRef.current?.click();
                   }}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 flex items-center gap-2.5 cursor-pointer transition-colors"
+                  title={
+                    attachedFiles.length >= MAX_ATTACHED_FILES
+                      ? 'अधिकतम 10 फ़ाइलें पूरी हो गईं'
+                      : 'फ़ोटो, वीडियो, ऑडियो या फ़ाइल जोड़ें'
+                  }
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2.5 cursor-pointer transition-colors"
                 >
                   <Paperclip className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <span>फ़ोटो, PDF या फ़ाइल जोड़ें</span>
+                  <span>फ़ोटो, वीडियो, ऑडियो या फ़ाइल जोड़ें</span>
                 </button>
 
                 <button
@@ -2681,16 +3137,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {/* Left '+' Button (Attachment + Quick Tools) */}
             <button
               type="button"
+              disabled={attachedFiles.length >= MAX_ATTACHED_FILES}
               onClick={() => {
+                if (attachedFiles.length >= MAX_ATTACHED_FILES) return;
                 setIsComposerEmojiOpen(false);
                 setIsPlusMenuOpen((prev) => !prev);
               }}
-              className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-all flex-shrink-0 cursor-pointer ${
+              className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-all flex-shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 isPlusMenuOpen
                   ? 'bg-slate-700 text-white rotate-45'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/90'
               }`}
-              title="फ़ोटो, फ़ाइल या टूल्स जोड़ें (+ Tools)"
+              title={
+                attachedFiles.length >= MAX_ATTACHED_FILES
+                  ? 'अधिकतम 10 फ़ाइलें पूरी हो गईं'
+                  : 'फ़ोटो, फ़ाइल या टूल्स जोड़ें (+ Tools)'
+              }
               aria-label="Tools and attachments"
               aria-expanded={isPlusMenuOpen}
             >
@@ -2745,8 +3207,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               placeholder={
                 isListening
                   ? 'बोलिए... मैं सुन रहा हूँ...'
-                  : attachedFile
-                  ? 'इस फ़ोटो/फ़ाइल के बारे में पूछें...'
+                  : attachedFiles.length > 0
+                  ? 'इन फ़ोटो/फ़ाइलों/मीडिया के बारे में पूछें...'
                   : `${brand.fullName} से कुछ भी पूछें...`
               }
               className="flex-1 min-w-0 bg-transparent text-[15px] text-slate-100 placeholder-slate-500 resize-none focus:outline-none min-h-[40px] max-h-40 py-2 px-1 leading-relaxed"
@@ -2784,9 +3246,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSend}
-                  disabled={(!inputText.trim() && !attachedFile) || isLoading}
+                  disabled={isAnyAttachmentUploading || (!inputText.trim() && !hasReadyAttachments) || isLoading}
                   className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full shadow-lg transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${accentStyles.sendBtn}`}
-                  title="भेजें (Send)"
+                  title={isAnyAttachmentUploading ? 'मीडिया अपलोड हो रहा है...' : 'भेजें (Send)'}
                   aria-label="Send message"
                 >
                   <Send className="w-4 h-4" />
@@ -2843,12 +3305,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onClick={() => {
                     const url = lightboxImage.url;
                     setLightboxImage(null);
-                    setAttachedFile({
-                      data: url,
-                      mimeType: url.startsWith('data:image/webp') ? 'image/webp' : url.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png',
-                      name: 'edit-source-image',
-                      previewUrl: url,
-                    });
+                    appendAttachedItems([
+                      {
+                        data: url,
+                        mimeType: url.startsWith('data:image/webp') ? 'image/webp' : url.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png',
+                        name: 'edit-source-image',
+                        previewUrl: url,
+                      },
+                    ]);
                     textareaRef.current?.focus();
                   }}
                   className="min-h-[40px] px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"

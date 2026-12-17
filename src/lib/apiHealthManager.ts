@@ -338,6 +338,7 @@ class CentralApiHealthManager {
     groqEnvConfigured: boolean;
     groqCustomConfigured?: boolean;
     nvidiaEnvConfigured?: boolean;
+    nvidiaCustomConfigured?: boolean;
     cloudflareEnvConfigured?: boolean;
     cloudflareCustomConfigured?: boolean;
     openrouterEnvConfigured?: boolean;
@@ -373,10 +374,15 @@ class CentralApiHealthManager {
     }
 
     const nvidia = this.providers.get('nvidia')!;
-    nvidia.authStatus = config.nvidiaEnvConfigured ? 'authenticated_env' : 'missing_key';
-    if (!config.nvidiaEnvConfigured) {
+    if (config.nvidiaCustomConfigured) {
+      nvidia.authStatus = 'authenticated_custom';
+    } else if (config.nvidiaEnvConfigured) {
+      nvidia.authStatus = 'authenticated_env';
+    } else {
+      nvidia.authStatus = 'missing_key';
       nvidia.connectivity = 'unconfigured';
-    } else if (nvidia.connectivity === 'unconfigured') {
+    }
+    if (nvidia.authStatus !== 'missing_key' && nvidia.connectivity === 'unconfigured') {
       nvidia.connectivity = 'connected';
     }
 
@@ -517,6 +523,9 @@ class CentralApiHealthManager {
 
   public recordSuccess(provider: ProviderId, model: string, latencyMs: number) {
     providerCircuitBreaker.recordSuccess(provider);
+    if (model) {
+      providerCircuitBreaker.recordSuccess(`${provider}::${model}`);
+    }
     const nowIso = new Date().toISOString();
     const mKey = this.upsertModelKey(provider, model);
     this.modelStats.set(mKey, {
@@ -542,7 +551,13 @@ class CentralApiHealthManager {
     p.lastErrorClass = 'OK';
   }
 
-  public recordFailure(provider: ProviderId, model: string, error: unknown, statusCode?: number) {
+  public recordFailure(
+    provider: ProviderId,
+    model: string,
+    error: unknown,
+    statusCode?: number,
+    options?: { skipCircuitTrip?: boolean; retryAfterMs?: number }
+  ) {
     const errClass = classifyApiError(error, statusCode);
     const cleanMsg = sanitizeErrorMessage(String((error as any)?.message || error || 'Unknown provider error'));
     const nowIso = new Date().toISOString();
@@ -559,7 +574,23 @@ class CentralApiHealthManager {
       lastLatencyMs: prev?.lastLatencyMs,
       consecutiveFailures: (prev?.consecutiveFailures || 0) + 1,
     });
-    providerCircuitBreaker.recordFailure(provider, statusCode, cleanMsg);
+    const isAuthErr = statusCode === 401 || statusCode === 403 || errClass === 'AUTH_INVALID';
+    const isRateLimitOrOverload = statusCode === 429 || statusCode === 503 || statusCode === 504;
+    if (model && (isAuthErr || isRateLimitOrOverload || !options?.skipCircuitTrip)) {
+      providerCircuitBreaker.recordFailure(
+        `${provider}::${model}`,
+        statusCode,
+        cleanMsg,
+        Date.now(),
+        { retryAfterMs: options?.retryAfterMs, immediateTrip: isAuthErr }
+      );
+    }
+    if (!options?.skipCircuitTrip || isAuthErr) {
+      providerCircuitBreaker.recordFailure(provider, statusCode, cleanMsg, Date.now(), {
+        retryAfterMs: options?.retryAfterMs,
+        immediateTrip: isAuthErr,
+      });
+    }
     const p = this.providers.get(provider);
     if (!p) return;
 

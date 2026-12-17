@@ -886,8 +886,34 @@ const SECRET_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   { regex: /\bsk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{20,}/g, replacement: '[REDACTED_API_KEY]' },
   { regex: /\brzp_(?:live|test)_[A-Za-z0-9]{10,}/g, replacement: '[REDACTED_RAZORPAY_KEY]' },
   { regex: /\btvly-[A-Za-z0-9_-]{12,}/g, replacement: '[REDACTED_TAVILY_KEY]' },
+  { regex: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, replacement: '[REDACTED_JWT]' },
+  {
+    regex: /\b(password|passwd|pwd|api_?key|secret_?key|access_?token|refresh_?token|client_?secret|private_?key|auth_?token)\b(\s*[:=]\s*["']?)(?!\[REDACTED)([A-Za-z0-9._\-+/@#$%^&*=!]{8,})(["']?)/gi,
+    replacement: '$1$2[REDACTED_SECRET]$4',
+  },
   { regex: /(Bearer\s+)(?!\[REDACTED)[A-Za-z0-9._\-+/=]{20,}/gi, replacement: '$1[REDACTED_TOKEN]' },
+  { regex: /\b[A-Z]{5}\d{4}[A-Z]\b/g, replacement: '[REDACTED_PAN]' },
+  { regex: /\b[2-9]\d{3}[\s-]\d{4}[\s-]\d{4}\b(?![ -]?\d)/g, replacement: '[REDACTED_AADHAAR]' },
+  { regex: /(\b(?:aadhaar|aadhar|uidai)\b[^\d\n]{0,16})([2-9]\d{11})\b(?![ -]?\d)/gi, replacement: '$1[REDACTED_AADHAAR]' },
 ];
+
+function isValidLuhnNumber(digits: string): boolean {
+  if (digits.length < 13 || digits.length > 19) return false;
+  if (/^(\d)\1+$/.test(digits)) return false;
+  let sum = 0;
+  let shouldDouble = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = digits.charCodeAt(i) - 48;
+    if (n < 0 || n > 9) return false;
+    if (shouldDouble) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    shouldDouble = !shouldDouble;
+  }
+  return sum % 10 === 0;
+}
 
 export function redactSecretPatterns(input: string): string {
   if (!input || typeof input !== 'string') return '';
@@ -897,6 +923,12 @@ export function redactSecretPatterns(input: string): string {
     const token = `__DATA_IMG_PLACEHOLDER_${preservedDataUrls.length}__`;
     preservedDataUrls.push(match);
     return token;
+  });
+
+  // Redact Luhn-validated payment card numbers (13-19 digits with optional spaces/dashes) first so 12-digit prefixes are not mistaken for Aadhaar
+  masked = masked.replace(/\b(?:\d[ -]?){12,18}\d\b/g, (candidate) => {
+    const digits = candidate.replace(/\D/g, '');
+    return isValidLuhnNumber(digits) ? '[REDACTED_CARD]' : candidate;
   });
 
   for (const { regex, replacement } of SECRET_PATTERNS) {
@@ -924,20 +956,33 @@ const STREAM_OVERLAP_PREFIXES = [
   'tvly-',
   'Bearer ',
   'bearer ',
+  'eyJ',
+  'password=',
+  'password:',
+  'secret=',
+  'api_key=',
 ];
 
 function findTrailingCandidateIndex(buf: string): number {
-  const maxCheck = Math.min(buf.length, 64);
+  const maxCheck = Math.min(buf.length, 96);
   const tailStart = buf.length - maxCheck;
   const tail = buf.slice(tailStart);
 
   // If a partial or complete secret token starts near the end, hold from its start
-  const match = tail.match(/(?:gsk_|nvapi-|AIza|cfut_|sk-or-v1-|sk-proj-|sk-ant-|sk_|sk-|rzp_live_|rzp_test_|tvly-|Bearer\s+)[A-Za-z0-9._\-+/=]*$/i);
+  const match = tail.match(
+    /(?:gsk_|nvapi-|AIza|cfut_|sk-or-v1-|sk-proj-|sk-ant-|sk_|sk-|rzp_live_|rzp_test_|tvly-|Bearer\s+|eyJ|(?:password|passwd|api_?key|secret_?key|access_?token)\s*[:=]\s*)[A-Za-z0-9._\-+/=]*$/i
+  );
   if (match && match.index !== undefined) {
     return tailStart + match.index;
   }
 
-  // Also check if buffer ends with a partial prefix (e.g. "nvapi" or "gsk" or "AIz" split across chunks)
+  // Hold trailing spaced numeric candidates that could be partial Aadhaar or payment card numbers
+  const cardTail = tail.match(/\b\d[\d -]{8,22}$/);
+  if (cardTail && cardTail.index !== undefined) {
+    return tailStart + cardTail.index;
+  }
+
+  // Also check if buffer ends with a partial prefix split across chunks
   for (const prefix of STREAM_OVERLAP_PREFIXES) {
     for (let len = Math.min(buf.length, prefix.length - 1); len >= 2; len--) {
       if (prefix.toLowerCase().startsWith(buf.slice(buf.length - len).toLowerCase())) {
@@ -962,7 +1007,7 @@ export function createStreamingSecretRedactor() {
       }
 
       const holdIdx = findTrailingCandidateIndex(combined);
-      if (holdIdx >= 0 && combined.length - holdIdx <= 96) {
+      if (holdIdx >= 0 && combined.length - holdIdx <= 128) {
         const safeEmit = combined.slice(0, holdIdx);
         carry = combined.slice(holdIdx);
         return safeEmit ? redactSecretPatterns(safeEmit) : '';
@@ -1147,6 +1192,33 @@ function isDangerousOutboundUri(rawUri: string): boolean {
   return DANGEROUS_OUTBOUND_SCHEME_RE.test(normalized);
 }
 
+function isPermittedImageUri(rawUri: string): boolean {
+  const normalized = String(rawUri || '')
+    .replace(/[\u0000-\u0020\u200B-\u200F\uFEFF]+/g, '')
+    .trim();
+  if (!normalized) return false;
+  if (isDangerousOutboundUri(normalized)) return false;
+  if (/^(?:data:image\/|blob:|\/(?!\/))/i.test(normalized)) return true;
+  // Block external http(s) markdown/HTML images (data exfiltration vector via query strings/beacons)
+  // unless explicitly allowlisted via PUBLIC_ASSET_ORIGINS.
+  if (/^https?:\/\//i.test(normalized)) {
+    const allowRaw =
+      typeof process !== 'undefined' ? String(process.env?.PUBLIC_ASSET_ORIGINS || '').trim() : '';
+    if (!allowRaw) return false;
+    try {
+      const parsed = new URL(normalized);
+      const allowed = allowRaw
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      return allowed.some((origin) => origin === parsed.origin.toLowerCase() || origin === parsed.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function sanitizeAiOutboundLinks(markdownText: string): string {
   if (!markdownText || typeof markdownText !== 'string') return '';
 
@@ -1166,19 +1238,22 @@ export function sanitizeAiOutboundLinks(markdownText: string): string {
     return token;
   });
 
-  // 1. Strip dangerous Markdown images ![alt](dangerous_uri)
+  // 1. Strip dangerous or untrusted external Markdown images ![alt](uri) to prevent exfiltration beacons
   text = text.replace(/!\[([^\]]*)\]\(([^)\r\n]+)\)/g, (full, alt: string, rawTarget: string) => {
     const urlPart = rawTarget
       .trim()
       .replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, '')
       .replace(/^<|>$/g, '');
+    if (urlPart.startsWith('__OUTBOUND_DATA_IMG_') || isPermittedImageUri(urlPart)) {
+      return full;
+    }
     if (isDangerousOutboundUri(urlPart)) {
       return alt ? `[Blocked unsafe image: ${alt}]` : '[Blocked unsafe image]';
     }
-    return full;
+    return alt ? `[Blocked untrusted external image: ${alt}]` : '[Blocked untrusted external image]';
   });
 
-  // 2. Strip dangerous Markdown links [label](dangerous_uri)
+  // 2. Strip dangerous Markdown links [label](dangerous_uri) while keeping safe https:// hyperlinks intact
   text = text.replace(/\[([^\]]+)\]\(([^)\r\n]+)\)/g, (full, label: string, rawTarget: string) => {
     const urlPart = rawTarget
       .trim()
@@ -1190,7 +1265,17 @@ export function sanitizeAiOutboundLinks(markdownText: string): string {
     return full;
   });
 
-  // 3. Strip dangerous HTML href/src/action/formaction attributes
+  // 3. Strip dangerous HTML href/src/action/formaction attributes & block untrusted <img src="https?://...">
+  text = text.replace(
+    /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>/gi,
+    (full, dq?: string, sq?: string, bare?: string) => {
+      const val = dq ?? sq ?? bare ?? '';
+      if (val.startsWith('__OUTBOUND_DATA_IMG_') || isPermittedImageUri(val)) {
+        return full;
+      }
+      return '[Blocked untrusted external image]';
+    }
+  );
   text = text.replace(
     /\b(href|src|action|formaction|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
     (full, attr: string, dq?: string, sq?: string, bare?: string) => {

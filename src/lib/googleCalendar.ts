@@ -298,7 +298,7 @@ export async function createCalendarEvent(
  * Delete an event from the primary calendar
  */
 export async function deleteCalendarEvent(token: string, eventId: string): Promise<void> {
-  const res = await fetch(`${CALENDAR_BASE_URL}/events/${eventId}`, {
+  const res = await fetch(`${CALENDAR_BASE_URL}/events/${encodeURIComponent(eventId)}`, {
     method: 'DELETE',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -330,7 +330,7 @@ export async function updateCalendarEvent(
     end: { dateTime: string };
   }>
 ): Promise<GoogleCalendarEvent> {
-  const res = await fetch(`${CALENDAR_BASE_URL}/events/${eventId}`, {
+  const res = await fetch(`${CALENDAR_BASE_URL}/events/${encodeURIComponent(eventId)}`, {
     method: 'PATCH',
     headers: {
       Authorization: `Bearer ${token}`,

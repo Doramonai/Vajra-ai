@@ -14,7 +14,7 @@ import { FloatingMitraWidget } from './components/FloatingMitraWidget';
 import { androidBridge } from './bridge/AndroidBridge';
 
 import { AuthProvider, useAppAuth } from './context/AuthContext';
-import { getFirebaseAuthHeaders, toSafeIsoHeader } from './lib/firebase';
+import { getFirebaseAuthHeaders, toSafeIsoHeader, toSafeCredentialHeader } from './lib/firebase';
 import { routeAutoHybridCascade, routeAutoHybridCascadeAsync } from './lib/cascadeManager';
 import { AuthModal } from './components/AuthModal';
 import { LoginView } from './components/LoginView';
@@ -541,16 +541,27 @@ function AppContent() {
   // Send message with Optimistic UI + Isolated Active Bubble Streaming + Payload Trimming
   const handleSendMessage = async (
     text: string,
-    attachment?: { data: string; mimeType: string; name: string },
+    attachmentInput?:
+      | { data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }
+      | Array<{ data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }>,
     options?: { councilMode?: boolean; crossVerify?: boolean }
   ) => {
-    if (!text && !attachment) return;
+    const rawAttachments = (Array.isArray(attachmentInput) ? attachmentInput : attachmentInput ? [attachmentInput] : []).filter(
+      (a): a is NonNullable<typeof a> =>
+        Boolean(a && a.status !== 'uploading' && a.status !== 'error' && (a.fileUri || a.data))
+    );
+    const primaryAttachment = rawAttachments[0];
+    if (!text && rawAttachments.length === 0) return;
     if (isSendingRef.current) return;
 
     const targetSessionId = currentSessionId;
     const priorMessagesSnapshot = messages.slice(-16);
-    const hasImage = Boolean(attachment && attachment.mimeType.startsWith('image/'));
-    const hasDoc = Boolean(attachment && !attachment.mimeType.startsWith('image/'));
+    const imageAttachments = rawAttachments.filter((a) => a.mimeType.startsWith('image/'));
+    const nonImageAttachments = rawAttachments.filter((a) => !a.mimeType.startsWith('image/'));
+    const hasImage = imageAttachments.length > 0;
+    const hasDoc = nonImageAttachments.length > 0;
+    const firstImageAttachment = imageAttachments[0];
+    const firstNonImageAttachment = nonImageAttachments[0];
     const recentChatImageUrl = !hasImage
       ? [...messages]
           .slice(-6)
@@ -579,11 +590,12 @@ function AppContent() {
     activeStreamAbortRef.current = abortController;
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const rawAttachmentImageUrl = hasImage && attachment
-      ? (attachment.data.startsWith('data:')
-          ? attachment.data
-          : `data:${attachment.mimeType || 'image/jpeg'};base64,${attachment.data}`)
-      : undefined;
+    const rawAttachmentImageUrl =
+      hasImage && firstImageAttachment && firstImageAttachment.data
+        ? firstImageAttachment.data.startsWith('data:')
+          ? firstImageAttachment.data
+          : `data:${firstImageAttachment.mimeType || 'image/jpeg'};base64,${firstImageAttachment.data}`
+        : undefined;
 
     // OPTIMISTIC UI: Render the user message + active assistant bubble immediately on submit
     const userMessage: MobileChatMessage = {
@@ -592,7 +604,26 @@ function AppContent() {
       content: text,
       timestamp: nowTime,
       imageUri: rawAttachmentImageUrl,
-      documentName: hasDoc && attachment ? attachment.name : undefined,
+      documentName:
+        nonImageAttachments.length > 0
+          ? nonImageAttachments.map((a) => a.name).join(', ')
+          : undefined,
+      attachments:
+        rawAttachments.length > 0
+          ? rawAttachments.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              ...(a.fileUri ? { fileUri: a.fileUri } : {}),
+              ...(a.size ? { size: a.size } : {}),
+              previewUrl:
+                a.previewUrl ||
+                (a.mimeType.startsWith('image/') && a.data
+                  ? a.data.startsWith('data:')
+                    ? a.data
+                    : `data:${a.mimeType || 'image/jpeg'};base64,${a.data}`
+                  : undefined),
+            }))
+          : undefined,
     };
 
     const aiMessageId = `model-${Date.now()}`;
@@ -605,30 +636,38 @@ function AppContent() {
       isStreaming: true,
     };
 
-    setMessages((prev) => [...prev, userMessage], text || attachment?.name, true, targetSessionId);
-    if (attachment) {
+    setMessages(
+      (prev) => [...prev, userMessage],
+      text || rawAttachments.map((a) => a.name).join(', '),
+      true,
+      targetSessionId
+    );
+    if (rawAttachments.length > 0) {
       setSessions((prevSessions) =>
         prevSessions.map((s) => {
           if (s.id !== targetSessionId) return s;
-          const prevFiles = s.uploadedFiles || [];
-          const nextEntry = {
-            fileName: attachment.name || (hasImage ? 'uploaded-image.png' : 'uploaded-file'),
-            fileType: attachment.mimeType || 'application/octet-stream',
-            summary: text ? text.slice(0, 180) : `Uploaded ${attachment.name}`,
-            uploadedAt: new Date().toISOString(),
-          };
-          const deduped = [nextEntry, ...prevFiles.filter((f) => f.fileName !== nextEntry.fileName)].slice(0, 30);
-          return { ...s, uploadedFiles: deduped };
+          let updatedFiles = [...(s.uploadedFiles || [])];
+          for (const att of rawAttachments) {
+            const nextEntry = {
+              fileName:
+                att.name || (att.mimeType.startsWith('image/') ? 'uploaded-image.png' : 'uploaded-file'),
+              fileType: att.mimeType || 'application/octet-stream',
+              summary: text ? text.slice(0, 180) : `Uploaded ${att.name}`,
+              uploadedAt: new Date().toISOString(),
+            };
+            updatedFiles = [nextEntry, ...updatedFiles.filter((f) => f.fileName !== nextEntry.fileName)];
+          }
+          return { ...s, uploadedFiles: updatedFiles.slice(0, 30) };
         })
       );
-      if (hasDoc) {
+      for (const att of nonImageAttachments) {
         saveLibraryItem({
           type: 'file',
-          title: attachment.name || 'अपलोड फ़ाइल',
-          prompt: text || `${attachment.name} का विश्लेषण करें`,
-          fileName: attachment.name,
-          fileMimeType: attachment.mimeType,
-          inputSummary: `MIME: ${attachment.mimeType}`,
+          title: att.name || 'अपलोड फ़ाइल',
+          prompt: text || `${att.name} का विश्लेषण करें`,
+          fileName: att.name,
+          fileMimeType: att.mimeType,
+          inputSummary: `MIME: ${att.mimeType}`,
           sessionId: targetSessionId,
         }).catch(() => {});
       }
@@ -637,18 +676,24 @@ function AppContent() {
     setIsLoading(true);
 
     const classifyHeaders: Record<string, string> = {};
-    const safeGem = toSafeIsoHeader(settings.geminiApiKey);
-    const safeGrq = toSafeIsoHeader(settings.groqApiKey);
-    const safeOr = toSafeIsoHeader(settings.openrouterApiKey);
-    const safeCfAcct = toSafeIsoHeader(settings.cloudflareAccountId);
-    const safeCfTok = toSafeIsoHeader(settings.cloudflareApiToken);
-    const safeSarv = toSafeIsoHeader(settings.sarvamApiKey);
+    const safeGem = toSafeCredentialHeader(settings.geminiApiKey);
+    const safeGrq = toSafeCredentialHeader(settings.groqApiKey);
+    const safeNv = toSafeCredentialHeader(settings.nvidiaApiKey);
+    const safeOr = toSafeCredentialHeader(settings.openrouterApiKey);
+    const safeCfAcct = toSafeCredentialHeader(settings.cloudflareAccountId);
+    const safeCfTok = toSafeCredentialHeader(settings.cloudflareApiToken);
+    const safeSarv = toSafeCredentialHeader(settings.sarvamApiKey);
     if (safeGem) classifyHeaders['x-gemini-api-key'] = safeGem;
     if (safeGrq) classifyHeaders['x-groq-api-key'] = safeGrq;
+    if (safeNv) classifyHeaders['x-nvidia-api-key'] = safeNv;
     if (safeOr) classifyHeaders['x-openrouter-api-key'] = safeOr;
     if (safeCfAcct) classifyHeaders['x-cloudflare-account-id'] = safeCfAcct;
     if (safeCfTok) classifyHeaders['x-cloudflare-api-token'] = safeCfTok;
     if (safeSarv) classifyHeaders['x-sarvam-api-key'] = safeSarv;
+    const fbClassifyHeaders = await getFirebaseAuthHeaders();
+    if (fbClassifyHeaders['Authorization']) {
+      classifyHeaders['Authorization'] = fbClassifyHeaders['Authorization'];
+    }
 
     const decision = text.trim().length > 0
       ? await routeAutoHybridCascadeAsync(text, hasImage, hasDoc, settings.primaryModel, classifyHeaders, Boolean(recentChatImageUrl))
@@ -689,22 +734,24 @@ function AppContent() {
           conversationId: targetSessionId,
           sourceImage: compressedSource,
         };
-        if (settings.geminiApiKey) reqBody.apiKey = settings.geminiApiKey;
+        const safeEditGem = toSafeCredentialHeader(settings.geminiApiKey);
+        if (safeEditGem) reqBody.apiKey = safeEditGem;
 
         const fbHeaders = await getFirebaseAuthHeaders();
         const rawEditHeaders: Record<string, string> = {
           'Content-Type': 'application/json',
-          'x-gemini-api-key': settings.geminiApiKey || '',
-          'x-groq-api-key': settings.groqApiKey || '',
-          'x-openrouter-api-key': settings.openrouterApiKey || '',
-          'x-cloudflare-account-id': settings.cloudflareAccountId || '',
-          'x-cloudflare-api-token': settings.cloudflareApiToken || '',
+          'x-gemini-api-key': safeEditGem,
+          'x-groq-api-key': toSafeCredentialHeader(settings.groqApiKey),
+          'x-nvidia-api-key': toSafeCredentialHeader(settings.nvidiaApiKey),
+          'x-openrouter-api-key': toSafeCredentialHeader(settings.openrouterApiKey),
+          'x-cloudflare-account-id': toSafeCredentialHeader(settings.cloudflareAccountId),
+          'x-cloudflare-api-token': toSafeCredentialHeader(settings.cloudflareApiToken),
           ...getAuthHeaders(),
           ...fbHeaders,
         };
         const editHeaders: Record<string, string> = {};
         for (const [k, v] of Object.entries(rawEditHeaders)) {
-          const cleanVal = Array.from(String(v || '')).filter((c) => c.charCodeAt(0) <= 255).join('').trim();
+          const cleanVal = toSafeIsoHeader(v);
           if (cleanVal) editHeaders[k] = cleanVal;
         }
 
@@ -797,6 +844,22 @@ function AppContent() {
       return Math.floor(250 + Math.random() * (expDelay - 250));
     };
 
+    const parseClientRetryAfterMs = (headerValue: string | null): number | null => {
+      if (!headerValue) return null;
+      const trimmed = headerValue.trim();
+      if (!trimmed) return null;
+      const numericSeconds = Number(trimmed);
+      if (Number.isFinite(numericSeconds) && numericSeconds >= 0) {
+        return Math.min(Math.max(Math.round(numericSeconds * 1000), 400), 15000);
+      }
+      const targetDateMs = Date.parse(trimmed);
+      if (!Number.isNaN(targetDateMs)) {
+        const delta = targetDateMs - Date.now();
+        if (delta > 0) return Math.min(Math.max(delta, 400), 15000);
+      }
+      return null;
+    };
+
     const MAX_RETRIES = 2;
     let attempt = 0;
     let res: Response | null = null;
@@ -816,13 +879,20 @@ function AppContent() {
       const toSafeHeaderValue = (val: string | undefined | null): string => toSafeIsoHeader(val);
 
       // Resolve Firebase auth headers & image compression concurrently, then run authenticated RAG lookup if signed in
-      const [fbHeaders, compressedAttachment] = await Promise.all([
+      const [fbHeaders, compressedAttachments] = await Promise.all([
         getFirebaseAuthHeaders(),
-        attachment?.mimeType.startsWith('image/') && attachment.data.startsWith('data:image/')
-          ? compressImageDataUrl(attachment.data)
-              .then((c) => ({ ...attachment, data: c.dataUrl, mimeType: c.mimeType }))
-              .catch(() => attachment)
-          : Promise.resolve(attachment),
+        Promise.all(
+          rawAttachments.map((att) =>
+            att.mimeType.startsWith('image/') &&
+            !att.fileUri &&
+            typeof att.data === 'string' &&
+            att.data.startsWith('data:image/')
+              ? compressImageDataUrl(att.data)
+                  .then((c) => ({ ...att, data: c.dataUrl, mimeType: c.mimeType }))
+                  .catch(() => att)
+              : Promise.resolve(att)
+          )
+        ),
       ]);
 
       const canQueryRagWorker =
@@ -863,12 +933,13 @@ function AppContent() {
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream',
         'x-app-name': encodeURIComponent(resolveActiveBrandIdentity(settings.appName).fullName),
-        'x-gemini-api-key': toSafeHeaderValue(settings.geminiApiKey),
-        'x-groq-api-key': toSafeHeaderValue(settings.groqApiKey),
-        'x-openrouter-api-key': toSafeHeaderValue(settings.openrouterApiKey),
-        'x-cloudflare-account-id': toSafeHeaderValue(settings.cloudflareAccountId),
-        'x-cloudflare-api-token': toSafeHeaderValue(settings.cloudflareApiToken),
-        'x-sarvam-api-key': toSafeHeaderValue(settings.sarvamApiKey),
+        'x-gemini-api-key': toSafeCredentialHeader(settings.geminiApiKey),
+        'x-groq-api-key': toSafeCredentialHeader(settings.groqApiKey),
+        'x-nvidia-api-key': toSafeCredentialHeader(settings.nvidiaApiKey),
+        'x-openrouter-api-key': toSafeCredentialHeader(settings.openrouterApiKey),
+        'x-cloudflare-account-id': toSafeCredentialHeader(settings.cloudflareAccountId),
+        'x-cloudflare-api-token': toSafeCredentialHeader(settings.cloudflareApiToken),
+        'x-sarvam-api-key': toSafeCredentialHeader(settings.sarvamApiKey),
         ...getAuthHeaders(),
         ...fbHeaders,
       };
@@ -879,7 +950,12 @@ function AppContent() {
         if (safeVal) requestHeaders[k] = safeVal;
       }
 
-      const safeAttachedImage = compressedAttachment;
+      const primaryImgAtt = compressedAttachments.find(
+        (a) => a.mimeType.startsWith('image/') && !a.fileUri && Boolean(a.data)
+      );
+      const primaryFileAtt = compressedAttachments.find(
+        (a) => !a.mimeType.startsWith('image/') && !a.fileUri && Boolean(a.data)
+      );
       const bodyObj: Record<string, any> = {
         prompt: text,
         clientMemoryContext: memoryContext || undefined,
@@ -887,15 +963,27 @@ function AppContent() {
         conversationId: targetSessionId,
         sessionId: targetSessionId,
         userId: user?.id || 'anonymous',
-        image: safeAttachedImage?.mimeType.startsWith('image/')
-          ? { data: safeAttachedImage.data, mimeType: safeAttachedImage.mimeType, name: safeAttachedImage.name }
+        image: primaryImgAtt
+          ? { data: primaryImgAtt.data, mimeType: primaryImgAtt.mimeType, name: primaryImgAtt.name }
           : undefined,
-        file: safeAttachedImage && !safeAttachedImage.mimeType.startsWith('image/')
-          ? { data: safeAttachedImage.data, mimeType: safeAttachedImage.mimeType, name: safeAttachedImage.name }
+        file: primaryFileAtt
+          ? { data: primaryFileAtt.data, mimeType: primaryFileAtt.mimeType, name: primaryFileAtt.name }
           : undefined,
-        documentText: attachment && !attachment.mimeType.startsWith('image/') && !attachment.data.startsWith('data:')
-          ? attachment.data
-          : undefined,
+        files:
+          compressedAttachments.length > 0
+            ? compressedAttachments.map((a) =>
+                a.fileUri
+                  ? { fileUri: a.fileUri, mimeType: a.mimeType, name: a.name }
+                  : { data: a.data || '', mimeType: a.mimeType, name: a.name }
+              )
+            : undefined,
+        documentText:
+          compressedAttachments.length === 1 &&
+          primaryFileAtt &&
+          primaryFileAtt.data &&
+          !primaryFileAtt.data.startsWith('data:')
+            ? primaryFileAtt.data
+            : undefined,
         primaryModel: settings.primaryModel,
         thinkingLevel: settings.thinkingLevel,
         searchEnabled: settings.searchGrounding === true,
@@ -937,8 +1025,27 @@ function AppContent() {
 
           // Check if upstream returned a retryable 429 (Rate Limit/Quota) or 5xx server error
           if (res.status === 429 || res.status >= 500) {
-            if (attempt < MAX_RETRIES) {
-              const jitterDelay = calculateExponentialBackoffWithJitter(attempt);
+            let parsedErrPayload: any = null;
+            const errContentType = (res.headers.get('content-type') || '').toLowerCase();
+            if (!errContentType.includes('text/event-stream')) {
+              try {
+                const rawErrTxt = await res.clone().text();
+                if (rawErrTxt && !rawErrTxt.trim().startsWith('<')) {
+                  parsedErrPayload = JSON.parse(rawErrTxt);
+                }
+              } catch {
+                parsedErrPayload = null;
+              }
+            }
+
+            const isTerminalBackendExhaustion = Boolean(
+              parsedErrPayload?.allProvidersFailed === true ||
+              parsedErrPayload?.errorCategory === 'MISSING_PROVIDER_API_KEY'
+            );
+
+            if (!isTerminalBackendExhaustion && attempt < MAX_RETRIES) {
+              const headerDelayMs = parseClientRetryAfterMs(res.headers.get('retry-after'));
+              const jitterDelay = headerDelayMs ?? calculateExponentialBackoffWithJitter(attempt);
               attempt++;
               console.info(`[Exponential Backoff + Jitter] HTTP ${res.status}. Retrying attempt ${attempt}/${MAX_RETRIES} in ${jitterDelay}ms...`);
 
@@ -953,7 +1060,7 @@ function AppContent() {
               });
 
               await new Promise((resolve) => setTimeout(resolve, jitterDelay));
-              continue; // Next attempt with new jitter delay
+              continue; // Next attempt with Retry-After or new jitter delay
             }
           }
 
@@ -969,7 +1076,9 @@ function AppContent() {
               // Ignore non-JSON errors
             }
             const clientErr = new Error(errorMsg);
-            (clientErr as any).nonRetryable = res.status >= 400 && res.status < 500 && res.status !== 429;
+            (clientErr as any).nonRetryable =
+              (res.status >= 400 && res.status < 500 && res.status !== 429) ||
+              attempt >= MAX_RETRIES;
             throw clientErr;
           }
 
@@ -1173,6 +1282,10 @@ function AppContent() {
                 sseStreamError = typeof parsed.error === 'string'
                   ? parsed.error
                   : (parsed.error?.message || 'AI model stream error');
+              } else if (parsed.streamError && parsed.partial && fullAccumulated.trim()) {
+                sseStreamError = typeof parsed.streamError === 'string'
+                  ? parsed.streamError
+                  : undefined;
               }
               if (parsed.text) {
                 fullAccumulated += parsed.text;
@@ -1374,12 +1487,13 @@ function AppContent() {
           sessionId: targetSessionId,
         }).catch(() => {});
       } else if (fullAccumulated.trim().length >= 90 && (text.trim().length >= 6 || hasDoc || hasImage)) {
+        const libAtt = firstNonImageAttachment || primaryAttachment;
         saveLibraryItem({
           type: hasDoc ? 'file' : 'answer',
-          title: hasDoc && attachment?.name ? `${attachment.name} — विश्लेषण` : text.slice(0, 75),
-          prompt: text || (attachment?.name ? `${attachment.name} विश्लेषण` : 'प्रश्न'),
-          fileName: attachment?.name,
-          fileMimeType: attachment?.mimeType,
+          title: hasDoc && libAtt?.name ? `${libAtt.name} — विश्लेषण` : text.slice(0, 75),
+          prompt: text || (libAtt?.name ? `${libAtt.name} विश्लेषण` : 'प्रश्न'),
+          fileName: libAtt?.name,
+          fileMimeType: libAtt?.mimeType,
           sourceImageUri: rawAttachmentImageUrl,
           outputText: fullAccumulated,
           modelName: detectedModel,
@@ -1497,10 +1611,11 @@ function AppContent() {
       optimizedSource = (await compressImageDataUrl(sourceImageDataUrl).catch(() => ({ dataUrl: sourceImageDataUrl }))).dataUrl;
     }
 
+    const safeImgGeminiKey = toSafeCredentialHeader(settings.geminiApiKey);
     const reqBody: Record<string, any> = {
       prompt,
       aspectRatio: aspectRatio || (isEdit ? 'match_input_image' : '1:1'),
-      apiKey: settings.geminiApiKey,
+      ...(safeImgGeminiKey ? { apiKey: safeImgGeminiKey } : {}),
     };
     if (isEdit && optimizedSource) {
       reqBody.sourceImage = optimizedSource;
@@ -1511,17 +1626,18 @@ function AppContent() {
       const fbHeaders = await getFirebaseAuthHeaders();
       const rawImgHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
-        'x-gemini-api-key': settings.geminiApiKey || '',
-        'x-groq-api-key': settings.groqApiKey || '',
-        'x-openrouter-api-key': settings.openrouterApiKey || '',
-        'x-cloudflare-account-id': settings.cloudflareAccountId || '',
-        'x-cloudflare-api-token': settings.cloudflareApiToken || '',
+        'x-gemini-api-key': safeImgGeminiKey,
+        'x-groq-api-key': toSafeCredentialHeader(settings.groqApiKey),
+        'x-nvidia-api-key': toSafeCredentialHeader(settings.nvidiaApiKey),
+        'x-openrouter-api-key': toSafeCredentialHeader(settings.openrouterApiKey),
+        'x-cloudflare-account-id': toSafeCredentialHeader(settings.cloudflareAccountId),
+        'x-cloudflare-api-token': toSafeCredentialHeader(settings.cloudflareApiToken),
         ...getAuthHeaders(),
         ...fbHeaders,
       };
       const imgHeaders: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawImgHeaders)) {
-        const cleanVal = Array.from(String(v || '')).filter((c) => c.charCodeAt(0) <= 255).join('').trim();
+        const cleanVal = toSafeIsoHeader(v);
         if (cleanVal) imgHeaders[k] = cleanVal;
       }
       const imgAbort = new AbortController();

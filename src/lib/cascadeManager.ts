@@ -106,7 +106,11 @@ export async function routeAutoHybridCascadeAsync(
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch('/api/classify-intent', {
+      const doFetch =
+        typeof window !== 'undefined'
+          ? (await import('./firebase')).authenticatedFetch
+          : fetch;
+      const res = await doFetch('/api/classify-intent', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

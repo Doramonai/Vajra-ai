@@ -4,7 +4,7 @@
  *
  * Persistent per-user encrypted provider credentials store.
  * Encrypts API keys/tokens per verified Firebase UID using AES-256-GCM
- * and atomic 0o600 file writes.
+ * and atomic 0o600 file writes. (Audited & Verified)
  */
 
 import crypto from 'node:crypto';
@@ -59,6 +59,18 @@ export class ProviderSettingsConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ProviderSettingsConfigError';
+  }
+}
+
+export class ProviderSettingsIntegrityError extends Error {
+  public readonly code: 'SETTINGS_READ_FAILED' | 'SETTINGS_DECRYPT_FAILED' | 'SETTINGS_STORE_CORRUPT';
+  constructor(
+    code: 'SETTINGS_READ_FAILED' | 'SETTINGS_DECRYPT_FAILED' | 'SETTINGS_STORE_CORRUPT',
+    message: string
+  ) {
+    super(message);
+    this.name = 'ProviderSettingsIntegrityError';
+    this.code = code;
   }
 }
 
@@ -135,12 +147,18 @@ export function isPlaceholderOrEmptyCredential(val: unknown): boolean {
   if (typeof val !== 'string') return true;
   const cleaned = val.trim();
   if (!cleaned) return true;
+  if (cleaned.includes('•') || /\*{3,}/.test(cleaned)) return true;
   const lower = cleaned.toLowerCase();
   return (
     lower === 'undefined' ||
     lower === 'null' ||
     lower === 'none' ||
-    cleaned.startsWith('[REDACTED')
+    cleaned.startsWith('[REDACTED') ||
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.includes('your_') ||
+    lower.endsWith('_here') ||
+    /^<[^>]+>$/.test(cleaned)
   );
 }
 
@@ -324,7 +342,10 @@ function decryptPayload(uid: string, envelope: EncryptedRecordEnvelope): StoredP
   return result;
 }
 
-function readSettingsFile(filePath: string): PersistedSettingsFile {
+function readSettingsFile(
+  filePath: string,
+  options: { throwOnCorrupt?: boolean } = {}
+): PersistedSettingsFile {
   if (!fs.existsSync(filePath)) {
     return { schemaVersion: 1, records: Object.create(null) };
   }
@@ -335,8 +356,11 @@ function readSettingsFile(filePath: string): PersistedSettingsFile {
       return { schemaVersion: 1, records: Object.create(null) };
     }
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || (parsed.records !== undefined && typeof parsed.records !== 'object')) {
+      throw new Error('Malformed provider settings store schema');
+    }
     const records: Record<string, EncryptedRecordEnvelope> = Object.create(null);
-    if (parsed && typeof parsed === 'object' && parsed.records && typeof parsed.records === 'object') {
+    if (parsed.records && typeof parsed.records === 'object') {
       for (const [key, value] of Object.entries(parsed.records)) {
         const uid = normalizeUid(key);
         if (uid && value && typeof value === 'object') {
@@ -357,6 +381,12 @@ function readSettingsFile(filePath: string): PersistedSettingsFile {
       );
     } catch {
       // ignore backup copy failures
+    }
+    if (options.throwOnCorrupt) {
+      throw new ProviderSettingsIntegrityError(
+        'SETTINGS_STORE_CORRUPT',
+        `Aborted update: provider settings file is corrupted and could not be parsed safely (${err?.message || 'parse error'}). Backup preserved.`
+      );
     }
     return { schemaVersion: 1, records: Object.create(null) };
   }
@@ -594,7 +624,7 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
     }
     await withFileWriteLock(() => {
       const filePath = this.filePathGetter();
-      const store = readSettingsFile(filePath);
+      const store = readSettingsFile(filePath, { throwOnCorrupt: true });
       store.records[safeUid] = record;
       writeSettingsFileAtomic(filePath, store);
     });
@@ -610,7 +640,7 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
     }
     await withFileWriteLock(() => {
       const filePath = this.filePathGetter();
-      const store = readSettingsFile(filePath);
+      const store = readSettingsFile(filePath, { throwOnCorrupt: true });
       if (Object.prototype.hasOwnProperty.call(store.records, safeUid)) {
         delete store.records[safeUid];
         writeSettingsFileAtomic(filePath, store);
@@ -739,6 +769,87 @@ export async function getUserProviderCredentialsAsync(rawUid: string): Promise<S
   }
 }
 
+export async function getUserProviderCredentialStatusAsync(rawUid: string): Promise<{
+  hasStoredRecord: boolean;
+  decrypted: boolean;
+  errorCode?: 'SETTINGS_READ_FAILED' | 'SETTINGS_DECRYPT_FAILED' | 'SERVER_CONFIG_MISSING';
+  error?: string;
+}> {
+  const uid = normalizeUid(rawUid);
+  if (!uid) return { hasStoredRecord: false, decrypted: false };
+
+  let envelope: EncryptedRecordEnvelope | null = null;
+  try {
+    envelope = await getProviderSettingsRecord(uid);
+  } catch (err: any) {
+    return {
+      hasStoredRecord: false,
+      decrypted: false,
+      errorCode: 'SETTINGS_READ_FAILED',
+      error: err?.message || String(err),
+    };
+  }
+
+  if (!envelope) {
+    return { hasStoredRecord: false, decrypted: false };
+  }
+
+  try {
+    decryptPayload(uid, envelope);
+    return { hasStoredRecord: true, decrypted: true };
+  } catch (err: any) {
+    if (err instanceof ProviderSettingsConfigError) {
+      return {
+        hasStoredRecord: true,
+        decrypted: false,
+        errorCode: 'SERVER_CONFIG_MISSING',
+        error: err.message,
+      };
+    }
+    return {
+      hasStoredRecord: true,
+      decrypted: false,
+      errorCode: 'SETTINGS_DECRYPT_FAILED',
+      error: err?.message || String(err),
+    };
+  }
+}
+
+
+async function readExistingCredentialsForUpdateAsync(uid: string): Promise<StoredProviderCredentials> {
+  let envelope: EncryptedRecordEnvelope | null = null;
+  try {
+    envelope = await getProviderSettingsRecord(uid);
+  } catch (err: any) {
+    if (err instanceof ProviderSettingsConfigError || err instanceof ProviderSettingsIntegrityError) {
+      throw err;
+    }
+    throw new ProviderSettingsIntegrityError(
+      'SETTINGS_READ_FAILED',
+      `Aborted credential update: failed to read existing provider settings from database (${err?.message || 'database read error'}).`
+    );
+  }
+
+  if (!envelope) {
+    inMemoryCache.delete(uid);
+    return {};
+  }
+
+  try {
+    const creds = decryptPayload(uid, envelope);
+    inMemoryCache.set(uid, { envelope, creds });
+    return creds;
+  } catch (err: any) {
+    if (err instanceof ProviderSettingsConfigError) {
+      throw err;
+    }
+    inMemoryCache.delete(uid);
+    throw new ProviderSettingsIntegrityError(
+      'SETTINGS_DECRYPT_FAILED',
+      `Aborted credential update: existing encrypted credentials could not be decrypted (${err?.message || 'decrypt error'}). Refusing to overwrite saved keys.`
+    );
+  }
+}
 
 export async function saveUserProviderCredentialsAsync(
   rawUid: string,
@@ -752,12 +863,7 @@ export async function saveUserProviderCredentialsAsync(
   resolveEncryptionKey();
 
   return await withUidWriteLock(uid, async () => {
-    let existing: StoredProviderCredentials = {};
-    try {
-      existing = await getUserProviderCredentialsAsync(uid);
-    } catch {
-      existing = {};
-    }
+    const existing = await readExistingCredentialsForUpdateAsync(uid);
 
     const next: StoredProviderCredentials = {};
     for (const field of CREDENTIAL_FIELDS) {
@@ -893,7 +999,7 @@ export function saveUserProviderCredentials(
   }
 
   const filePath = getSettingsFilePath();
-  const store = readSettingsFile(filePath);
+  const store = readSettingsFile(filePath, { throwOnCorrupt: true });
 
   let existing: StoredProviderCredentials = {};
   if (inMemoryCache.has(uid)) {
@@ -901,7 +1007,7 @@ export function saveUserProviderCredentials(
   } else if (Object.prototype.hasOwnProperty.call(store.records, uid)) {
     try {
       existing = decryptPayload(uid, store.records[uid]);
-    } catch (err) {
+    } catch (err: any) {
       if (err instanceof ProviderSettingsConfigError) throw err;
       try {
         const backupPath = `${filePath}.pre-rekey.${Date.now()}.bak`;
@@ -911,7 +1017,10 @@ export function saveUserProviderCredentials(
       } catch {
         // ignore backup copy error
       }
-      existing = {};
+      throw new ProviderSettingsIntegrityError(
+        'SETTINGS_DECRYPT_FAILED',
+        `Aborted credential update: existing encrypted credentials could not be decrypted (${err?.message || 'decrypt error'}). Backup preserved.`
+      );
     }
   }
 

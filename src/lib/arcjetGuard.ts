@@ -58,7 +58,7 @@ async function getOrInitArcjet(): Promise<ArcjetClient | null> {
             shield({ mode: 'LIVE' }),
             detectBot({
               mode: 'LIVE',
-              allow: ['CATEGORY:SEARCH_ENGINE', 'CATEGORY:PREVIEW', 'CATEGORY:MONITOR'],
+              allow: ['CATEGORY:SEARCH_ENGINE', 'CATEGORY:PREVIEW', 'CATEGORY:MONITOR', 'CATEGORY:TOOL', 'CURL'],
             }),
             tokenBucket({
               mode: 'LIVE',
@@ -88,6 +88,21 @@ export async function arcjetSecurityMiddleware(
   next: NextFunction
 ): Promise<void> {
   if (!(process.env.ARCJET_KEY || '').trim()) {
+    return next();
+  }
+
+  // Exempt internal health checks, ping diagnostics, and loopback calls from edge blocking
+  const path = req.path || req.url || '';
+  const clientIp = req.ip || req.socket?.remoteAddress || '';
+  if (
+    path === '/health' ||
+    path === '/api/health' ||
+    path === '/ping' ||
+    path.startsWith('/api/ping') ||
+    clientIp === '127.0.0.1' ||
+    clientIp === '::1' ||
+    clientIp === '::ffff:127.0.0.1'
+  ) {
     return next();
   }
 

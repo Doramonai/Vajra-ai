@@ -251,6 +251,33 @@ export const toSafeIsoHeader = (val: unknown): string => {
   return Array.from(val).filter((c) => c.charCodeAt(0) <= 255).join('').trim();
 };
 
+export const toSafeCredentialHeader = (val: unknown): string => {
+  if (typeof val !== 'string') return '';
+  const raw = val.trim();
+  if (!raw) return '';
+  if (raw.includes('•') || /\*{3,}/.test(raw)) return '';
+  const lower = raw.toLowerCase();
+  if (
+    lower === 'undefined' ||
+    lower === 'null' ||
+    lower === 'none' ||
+    raw.startsWith('[REDACTED') ||
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.includes('your_') ||
+    lower.endsWith('_here') ||
+    /^<[^>]+>$/.test(raw)
+  ) {
+    return '';
+  }
+  return Array.from(raw)
+    .filter((c) => {
+      const code = c.charCodeAt(0);
+      return code >= 33 && code <= 126;
+    })
+    .join('');
+};
+
 function decodeJwtExpSeconds(token: string): number | null {
   try {
     const parts = token.split('.');

@@ -12,6 +12,7 @@
 import http2 from 'node:http2';
 
 export const NVIDIA_CHAT_MODELS = [
+  'nvidia/nemotron-3.5-decision-8b',
   'nvidia/nemotron-3.5-super-vl-120b-a12b',
   'nvidia/nemotron-3.5-lightning-30b-a3b',
   'poolside/laguna-xs-2.1',
@@ -20,7 +21,7 @@ export const NVIDIA_CHAT_MODELS = [
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'nvidia/nemotron-3.5-bolt-e4b',
   'stepfun-ai/step-5-preview',
-  'mistralai/mistral-large-4-1t-a52b',
+  'qwen/qwen4-35b-a3b',
   'moonshotai/kimi-k3.1-pro',
 ] as const;
 
@@ -30,9 +31,17 @@ export const NVIDIA_VISION_MODELS = [
   'nvidia/nemotron-3.5-bolt-e4b',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'stepfun-ai/step-5-preview',
-  'mistralai/mistral-large-4-1t-a52b',
+  'qwen/qwen4-35b-a3b',
   'moonshotai/kimi-k3.1-pro',
 ] as const;
+
+export const NVIDIA_NO_TOOLS_MODELS = new Set<string>([
+  'moonshotai/kimi-k3.1-pro',
+  'minimaxai/minimax-m3.1-flash',
+  'nvidia/nemotron-3.5-bolt-e4b',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'stepfun-ai/step-5-preview',
+]);
 
 export function resolveFluxDimensions(aspectRatio: string = '1:1'): { width: number; height: number } {
   switch ((aspectRatio || '1:1').trim()) {
@@ -202,12 +211,19 @@ function isEmptyOrPlaceholderNvidiaKey(val: unknown): boolean {
   if (typeof val !== 'string') return true;
   const cleaned = val.trim();
   if (!cleaned) return true;
+  if (cleaned.includes('•') || cleaned.includes('***') || cleaned.includes('\u2022')) return true;
   const lower = cleaned.toLowerCase();
   return (
     lower === 'undefined' ||
     lower === 'null' ||
+    lower === 'none' ||
     cleaned.startsWith('[REDACTED') ||
-    cleaned.includes('your_nvidia_api_key')
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.startsWith('your_') ||
+    lower.includes('_here') ||
+    /^<[^>]+>$/.test(cleaned) ||
+    lower.includes('your_nvidia_api_key')
   );
 }
 

@@ -24,6 +24,8 @@ import {
   ChevronUp,
   PictureInPicture2,
   Maximize2,
+  Globe,
+  ExternalLink,
 } from 'lucide-react';
 import { ThemeAccent, MITRA_VOICE_PROFILES } from '../types';
 import { upsertDeviceAlarm, saveHardwareState } from '../lib/androidBridge';
@@ -37,7 +39,7 @@ import {
   AcousticAudioFeatures,
 } from '../utils/VoiceStreamManager';
 import { androidBridge } from '../bridge/AndroidBridge';
-import { getFirebaseAuthHeaders } from '../lib/firebase';
+import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import { LiveVision, LiveVisionHandle } from './LiveVision';
 import {
   VisionSourceType,
@@ -273,8 +275,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     isAmbientDetected: false,
     activeMode: 'voice-focus',
   });
+  const [activeToolActivity, setActiveToolActivity] = useState<{
+    name: string;
+    status: 'running' | 'completed';
+    query?: string;
+  } | null>(null);
+  const [liveToolSources, setLiveToolSources] = useState<Array<{ title: string; url: string }>>([]);
 
   const pipWindowRef = useRef<Window | null>(null);
+  const toolActivityClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Refs to avoid stale closures inside WebSocket & AudioWorklet callbacks
   const wsRef = useRef<WebSocket | null>(null);
@@ -544,6 +553,12 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
       }
+      if (toolActivityClearTimerRef.current) {
+        clearTimeout(toolActivityClearTimerRef.current);
+        toolActivityClearTimerRef.current = null;
+      }
+      setActiveToolActivity(null);
+      setLiveToolSources([]);
       reconnectAttemptsRef.current = 0;
       if (previewAudioRef.current) {
         try {
@@ -1054,7 +1069,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
         if (msg.toolActivity) {
           const toolName = String(msg.toolActivity.name || '');
+          const toolQuery = String(
+            msg.toolActivity.args?.query || msg.toolActivity.args?.location || msg.toolActivity.query || ''
+          ).trim();
+          if (toolActivityClearTimerRef.current) {
+            clearTimeout(toolActivityClearTimerRef.current);
+            toolActivityClearTimerRef.current = null;
+          }
           if (msg.toolActivity.status === 'running') {
+            setActiveToolActivity({ name: toolName, status: 'running', query: toolQuery || undefined });
             if (toolName === 'detect_objects_and_vision') {
               setStatusMessage('🔍 रियल-टाइम ऑब्जेक्ट व चेहरा/किताब पहचान चल रही है...');
             } else if (toolName === 'set_device_alarm') {
@@ -1082,6 +1105,24 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             }
           } else if (msg.toolActivity.status === 'completed') {
             setStatusMessage(`Gemini Live सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
+            setActiveToolActivity({ name: toolName, status: 'completed', query: toolQuery || undefined });
+            if (Array.isArray(msg.toolActivity.sources) && msg.toolActivity.sources.length > 0) {
+              setLiveToolSources((prev) => {
+                const merged = [...msg.toolActivity.sources, ...prev];
+                const deduped: Array<{ title: string; url: string }> = [];
+                const seen = new Set<string>();
+                for (const s of merged) {
+                  if (s?.url && !seen.has(s.url)) {
+                    seen.add(s.url);
+                    deduped.push({ title: String(s.title || s.url), url: String(s.url) });
+                  }
+                }
+                return deduped.slice(0, 4);
+              });
+            }
+            toolActivityClearTimerRef.current = setTimeout(() => {
+              setActiveToolActivity(null);
+            }, 6000);
           }
           return;
         }
@@ -1234,14 +1275,12 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     setIsAiSpeaking(true);
 
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/tts', {
+      const res = await authenticatedFetch('/api/tts', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...authHeaders,
-          ...(customGeminiKey && customGeminiKey.trim().length > 5
-            ? { 'x-gemini-api-key': customGeminiKey.trim() }
+          ...(toSafeCredentialHeader(customGeminiKey)
+            ? { 'x-gemini-api-key': toSafeCredentialHeader(customGeminiKey) }
             : {}),
         },
         body: JSON.stringify({ text: cleanSpeech, voice: voiceId }),
@@ -1315,8 +1354,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
-          ...(customGeminiKey && customGeminiKey.trim().length > 5
-            ? { 'x-gemini-api-key': customGeminiKey.trim() }
+          ...(toSafeCredentialHeader(customGeminiKey)
+            ? { 'x-gemini-api-key': toSafeCredentialHeader(customGeminiKey) }
             : {}),
         },
         body: JSON.stringify({
@@ -1470,22 +1509,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     void manager.warmUpAudio();
 
     try {
-      const authHeaders = await getFirebaseAuthHeaders();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-        ...authHeaders,
       };
-      if (customGeminiKey && customGeminiKey.trim().length > 5) {
-        const safeKey = Array.from(customGeminiKey.trim()).filter((c) => c.charCodeAt(0) <= 255).join('');
-        if (safeKey) headers['x-gemini-api-key'] = safeKey;
+      const safeLiveKey = toSafeCredentialHeader(customGeminiKey);
+      if (safeLiveKey) {
+        headers['x-gemini-api-key'] = safeLiveKey;
       }
 
-      const res = await fetch('/api/live/init', {
+      const res = await authenticatedFetch('/api/live/init', {
         method: 'POST',
         headers,
         body: JSON.stringify({
           sessionId: callSessionIdRef.current,
-          geminiApiKey: customGeminiKey || undefined,
+          geminiApiKey: safeLiveKey || undefined,
           appName: brand.fullName,
           preferredLanguage: preferredLanguage || 'auto',
         }),
@@ -1875,20 +1912,18 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         try {
           const raw = localStorage.getItem('tatva_ai_settings');
           const parsed = raw ? JSON.parse(raw) : null;
-          return typeof parsed?.groqApiKey === 'string' && parsed.groqApiKey.trim().length > 5
-            ? parsed.groqApiKey.trim()
-            : undefined;
+          const safeStoredGroq = toSafeCredentialHeader(parsed?.groqApiKey);
+          return safeStoredGroq || undefined;
         } catch {
           return undefined;
         }
       })();
-      const res = await fetch('/api/tts', {
+      const safeGeminiPreviewKey = toSafeCredentialHeader(customGeminiKey);
+      const res = await authenticatedFetch('/api/tts', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(customGeminiKey && customGeminiKey.trim().length > 5
-            ? { 'x-gemini-api-key': customGeminiKey.trim() }
-            : {}),
+          ...(safeGeminiPreviewKey ? { 'x-gemini-api-key': safeGeminiPreviewKey } : {}),
           ...(storedGroqKey ? { 'x-groq-api-key': storedGroqKey } : {}),
         },
         body: JSON.stringify({
@@ -2128,8 +2163,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
       >
         <div
-          className={`relative w-full max-w-[460px] md:max-w-[540px] max-h-[95vh] flex flex-col rounded-[28px] bg-[#0B0C11] border ${styles.modalBorder} ${styles.modalGlow} overflow-hidden text-slate-100`}
+          data-testid="mitra-live-modal"
+          className="relative w-full max-w-4xl max-h-[95vh] flex flex-col rounded-[28px] bg-gradient-to-b from-[#070910] via-[#0c101b] to-[#06080f] border border-white/12 shadow-[0_24px_80px_rgba(0,0,0,0.8)] overflow-hidden text-slate-100 transition-all duration-300"
         >
+          {/* Reactive Ambient Studio Glow */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[480px] h-[240px] rounded-full blur-3xl transition-opacity duration-500"
+            style={{
+              background: isAiSpeaking
+                ? `radial-gradient(circle, ${styles.robotEye}30 0%, ${styles.robotPrimary}18 45%, transparent 75%)`
+                : `radial-gradient(circle, ${styles.robotPrimary}22 0%, ${styles.robotSecondary}10 50%, transparent 75%)`,
+              opacity: callPhase === 'connected' ? (isAiSpeaking ? 0.95 : 0.6) : 0.35,
+            }}
+          />
           {/* Top Header */}
           <header className="px-4 sm:px-5 pt-4 pb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -2247,17 +2294,33 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             </div>
           )}
 
-          {/* Central Hero Orb + Picture-in-Picture LiveVision Preview Stage */}
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 py-2 w-full">
-            {(!isVisionExpanded || visionSource === 'none') && !hasVisionError && (
-              <div className="relative flex flex-col items-center shrink-0">
+          {/* Central Full-Stage Theater Viewport / Hero Voice Orb */}
+          {/* Central Full-Stage Theater Viewport / Hero Voice Stage */}
+          <div className="relative flex flex-col items-center justify-center py-1 w-full">
+            {visionSource === 'none' && !hasVisionError && (
+              <div
+                data-testid="theater-studio-stage"
+                className="relative w-full max-w-4xl aspect-[16/10] sm:aspect-video rounded-3xl bg-gradient-to-b from-[#090d18] via-[#070912] to-[#04060a] border border-white/10 shadow-[0_20px_60px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center p-4 sm:p-6 text-center overflow-hidden"
+              >
+                {/* Stage background subtle grid texture */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 opacity-[0.06] pointer-events-none bg-[radial-gradient(#ffffff_1px,transparent_1px)] [background-size:24px_24px]"
+                />
+
+                {/* Top stage pill */}
+                <div className="absolute top-3 left-3 sm:top-4 sm:left-4 z-10 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-[10px] sm:text-xs font-semibold text-slate-300 backdrop-blur-md">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>Mitra Live Studio • Voice & Vision</span>
+                </div>
+
                 {/* Ambient radial glow orb */}
                 <div
-                  className={`relative w-36 h-36 sm:w-40 sm:h-40 rounded-full bg-gradient-to-b ${styles.orbGradient} bg-[#13151F] border ${styles.orbBorder} ${styles.orbOuterGlow} flex items-center justify-center transition-transform duration-200`}
+                  className={`relative w-32 h-32 sm:w-40 sm:h-40 rounded-full bg-gradient-to-b ${styles.orbGradient} bg-[#13151F] border ${styles.orbBorder} ${styles.orbOuterGlow} flex items-center justify-center transition-transform duration-200 z-10`}
                   style={{
                     transform: isAiSpeaking
-                      ? 'scale(1.04)'
-                      : `scale(${1 + Math.min(0.05, micLevel * 0.14)})`,
+                      ? 'scale(1.05)'
+                      : `scale(${1 + Math.min(0.06, micLevel * 0.16)})`,
                   }}
                 >
                   {callPhase === 'initializing' || callPhase === 'connecting' ? (
@@ -2266,7 +2329,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                     /* Custom Glowing Robot Mascot SVG dynamically themed */
                     <svg
                       viewBox="0 0 120 120"
-                      className="w-24 h-24 sm:w-28 sm:h-28 drop-shadow-md"
+                      className="w-22 h-22 sm:w-28 sm:h-28 drop-shadow-md"
                       aria-label={`${appName || 'AI'} Avatar`}
                     >
                       <defs>
@@ -2307,35 +2370,113 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
                 {/* Status Capsule overlapping bottom of orb */}
                 <div
-                  className={`-mt-3 z-10 px-5 py-1.5 rounded-full border text-xs font-semibold tracking-wide shadow-md ${styles.statusPill}`}
+                  className={`-mt-3 z-20 px-4 py-1 rounded-full border text-[11px] sm:text-xs font-semibold tracking-wide shadow-md ${styles.statusPill}`}
                 >
                   {orbStateLabel}
                 </div>
               </div>
             )}
 
-            <LiveVision
-              ref={liveVisionRef}
-              isCallConnected={callPhase === 'connected'}
-              sessionEpoch={sessionEpoch}
-              serverAckedFrames={serverAckedVideoFrames}
-              onSendWsVideoFrame={handleSendWsVideoFrame}
-              getWsBufferedAmount={getWsBufferedAmount}
-              onVisionInsightGenerated={handleVisionInsightGenerated}
-              onSourceChange={(src) => {
-                setVisionSource(src);
-                if (src === 'none') {
-                  setServerAckedVideoFrames(0);
-                } else {
-                  setHasVisionError(false);
-                }
-              }}
-              onErrorNotice={(msg) => setHasVisionError(Boolean(msg))}
-              themeAccent={themeAccent}
-              customGeminiKey={customGeminiKey}
-              isExpanded={isVisionExpanded}
-              onToggleExpand={() => setIsVisionExpanded((v) => !v)}
-            />
+            <div className={visionSource !== 'none' ? 'relative w-full max-w-4xl mx-auto' : 'contents'}>
+              <LiveVision
+                ref={liveVisionRef}
+                isCallConnected={callPhase === 'connected'}
+                sessionEpoch={sessionEpoch}
+                serverAckedFrames={serverAckedVideoFrames}
+                onSendWsVideoFrame={handleSendWsVideoFrame}
+                getWsBufferedAmount={getWsBufferedAmount}
+                onVisionInsightGenerated={handleVisionInsightGenerated}
+                onSourceChange={(src) => {
+                  setVisionSource(src);
+                  if (src === 'none') {
+                    setServerAckedVideoFrames(0);
+                    setIsVisionExpanded(false);
+                  } else {
+                    setHasVisionError(false);
+                  }
+                }}
+                onErrorNotice={(msg) => setHasVisionError(Boolean(msg))}
+                themeAccent={themeAccent}
+                customGeminiKey={customGeminiKey}
+                isExpanded={isVisionExpanded}
+                onToggleExpand={() => setIsVisionExpanded((v) => !v)}
+              />
+
+              {/* Compact Docked Floating Corner Voice Orb Pill while Camera / Screen Share is active */}
+              {visionSource !== 'none' && (
+                <div
+                  data-testid="docked-voice-orb-pill"
+                  className="mt-2 sm:mt-0 sm:absolute sm:bottom-14 sm:right-3 z-30 inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full backdrop-blur-xl bg-black/75 border border-white/15 shadow-2xl pointer-events-none self-end"
+                >
+                  <div
+                    className={`w-7 h-7 rounded-full bg-gradient-to-b ${styles.orbGradient} border ${styles.orbBorder} flex items-center justify-center shrink-0 transition-transform duration-150`}
+                    style={{
+                      transform: isAiSpeaking
+                        ? 'scale(1.1)'
+                        : `scale(${1 + Math.min(0.12, micLevel * 0.35)})`,
+                    }}
+                  >
+                    <Radio className={`w-3.5 h-3.5 ${styles.accentText}`} />
+                  </div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-semibold text-white whitespace-nowrap">
+                      {orbStateLabel}
+                    </span>
+                    <span className="text-[10px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                      {selectedVoice}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Clean Live Tool Activity & Web Search Sources Bar near bottom of stage */}
+            {(activeToolActivity || liveToolSources.length > 0) && (
+              <div
+                data-testid="live-tool-activity-bar"
+                className="w-full max-w-4xl mx-auto rounded-2xl backdrop-blur-xl bg-white/5 border border-white/10 px-3.5 py-2.5 flex flex-col gap-2 text-xs shadow-xl"
+              >
+                {activeToolActivity && (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {activeToolActivity.status === 'running' ? (
+                        <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" />
+                      ) : (
+                        <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      )}
+                      <span className="font-semibold text-slate-200 truncate">
+                        {activeToolActivity.name === 'web_search'
+                          ? activeToolActivity.status === 'running'
+                            ? 'लाइव वेब खोज चल रही है'
+                            : 'लाइव वेब स्रोत प्राप्त हुए'
+                          : activeToolActivity.name}
+                        {activeToolActivity.query ? ` · "${activeToolActivity.query}"` : ''}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                      {activeToolActivity.status === 'running' ? 'Running' : 'Done'}
+                    </span>
+                  </div>
+                )}
+
+                {liveToolSources.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {liveToolSources.map((src, idx) => (
+                      <a
+                        key={`${src.url}-${idx}`}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-cyan-300 hover:text-cyan-200 max-w-[240px] transition-colors"
+                      >
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{src.title}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Voice Selector Row + Expandable All 30 Gemini Live HD Voices Drawer */}
@@ -2663,20 +2804,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             </button>
           </form>
 
-          {/* Bottom Hardware Controls & End Call Pill */}
-          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 pt-1">
+          {/* Bottom Hardware Controls & End Call Floating Frosted-Glass Dock */}
+          <div className="backdrop-blur-xl bg-white/5 border border-white/10 rounded-2xl shadow-2xl px-3 py-2.5 flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={handleToggleCamera}
               aria-label={visionSource === 'camera' ? 'कैमरा बंद करें' : 'कैमरा (Camera)'}
-              className={`h-11 px-3.5 rounded-full border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              className={`h-11 px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 visionSource === 'camera'
-                  ? styles.activeControl
-                  : 'bg-[#171A23] border-[#282C3A] text-slate-300 hover:text-white hover:bg-[#1F2430]'
+                  ? 'bg-cyan-600 border-cyan-400 text-white shadow-lg shadow-cyan-600/30'
+                  : 'bg-white/5 border-white/10 text-slate-200 hover:text-white hover:bg-white/10'
               }`}
               title={visionSource === 'camera' ? 'कैमरा बंद करें (Stop Camera)' : 'कैमरा चालू करें (Start Camera)'}
             >
-              {visionSource === 'camera' ? <Video className="w-4 h-4 shrink-0" /> : <VideoOff className="w-4 h-4 shrink-0" />}
+              <Video className={`w-4 h-4 shrink-0 ${visionSource === 'camera' ? 'text-white' : 'text-cyan-400'}`} />
               <span>कैमरा (Camera)</span>
             </button>
 
@@ -2684,32 +2825,24 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               type="button"
               onClick={handleToggleScreenShare}
               aria-label={visionSource === 'screen' ? 'स्क्रीन शेयर बंद करें' : 'स्क्रीन शेयर (Screen Share)'}
-              className={`h-11 px-3.5 rounded-full border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              className={`h-11 px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 visionSource === 'screen'
-                  ? styles.activeControl
-                  : !visionCapabilities.hasScreenCaptureApi
-                    ? 'bg-[#12141B] border-[#222633] text-slate-500 hover:text-slate-300'
-                    : 'bg-[#171A23] border-[#282C3A] text-slate-300 hover:text-white hover:bg-[#1F2430]'
+                  ? 'bg-indigo-600 border-indigo-400 text-white shadow-lg shadow-indigo-600/30'
+                  : 'bg-white/5 border-white/10 text-slate-200 hover:text-white hover:bg-white/10'
               }`}
-              title={
-                visionSource === 'screen'
-                  ? 'स्क्रीन शेयर बंद करें (Stop Sharing)'
-                  : !visionCapabilities.hasScreenCaptureApi
-                    ? visionCapabilities.screenCaptureUnsupportedReason || 'इस डिवाइस पर स्क्रीन शेयर समर्थित नहीं है'
-                    : 'स्क्रीन शेयर करें (Share Screen)'
-              }
+              title={visionSource === 'screen' ? 'स्क्रीन शेयर बंद करें (Stop Sharing)' : 'स्क्रीन शेयर करें (Share Screen)'}
             >
-              {visionSource === 'screen' ? <Monitor className="w-4 h-4 shrink-0" /> : <MonitorOff className="w-4 h-4 shrink-0" />}
+              <Monitor className={`w-4 h-4 shrink-0 ${visionSource === 'screen' ? 'text-white' : 'text-indigo-400'}`} />
               <span>स्क्रीन शेयर (Screen Share)</span>
             </button>
 
             <button
               type="button"
               onClick={handleToggleMute}
-              className={`w-11 h-11 rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+              className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
                 isMuted
                   ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
-                  : 'bg-[#171A23] border-[#282C3A] text-slate-200 hover:text-white hover:bg-[#1F2430]'
+                  : 'bg-white/5 border-white/10 text-slate-200 hover:text-white hover:bg-white/10'
               }`}
               title={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
             >

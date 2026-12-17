@@ -484,7 +484,7 @@ test('registerSessionFile + recall_session_memory tool preserve uploaded documen
     fullText: 'Quarterly Budget Report Q4 2026. Total allocation: Rs 18,45,000. Cloud infrastructure allocation: Rs 4,20,000. Marketing: Rs 3,10,000. Secret audit token: DELTA-9942.',
   });
 
-  const activeFiles = getSessionFiles(convId, 'test-user');
+  const activeFiles = await getSessionFiles(convId, 'test-user');
   assert.equal(activeFiles.length, 1);
   assert.equal(activeFiles[0].fileName, 'project_budget_q4.pdf');
 
@@ -573,8 +573,7 @@ test('OpenRouter :free models are registered and sk-or-v1 secrets are redacted b
     'nvidia/nemotron-3.5-super-vl:free',
     'google/gemma-4-31b-it:free',
     'google/gemma-4-26b-a4b-it:free',
-    'scaledown/toolcall:free',
-    'meta/muse-ember-1.1:free',
+    'z-ai/glm-5.3:free',
     'nvidia/nemotron-3.5-lightning:free',
     'recursive/flint-v1.1:free',
     'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
@@ -582,6 +581,8 @@ test('OpenRouter :free models are registered and sk-or-v1 secrets are redacted b
   ]) {
     assert.equal(selectableIds.has(orId), true, `Missing OpenRouter free model ${orId}`);
   }
+  assert.equal(selectableIds.has('meta/muse-ember-1.1:free'), false);
+  assert.equal(selectableIds.has('scaledown/toolcall:free'), false);
   assert.equal(selectableIds.has('qwen/qwen3.8-27b:free'), false);
   assert.equal(selectableIds.has('~recursive/flint-latest:free'), false);
   assert.equal(selectableIds.has('@cf/swiss-ai/apertus-v1.5-8b'), false);
@@ -1378,5 +1379,681 @@ test('Exact passthrough helpers never inject DSLR templates and keep FLUX.2 edit
   assert.ok(dims.width <= 1024 && dims.height <= 1024);
 });
 
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import {
+  app as omniApp,
+  classifyLiveDataRouteWithLlm,
+  buildCompactPlaygroundSystemInstruction,
+  resetRateLimitsForTests,
+  resolveProviderCodingTuning,
+  getGroqCodingMaxTokensCap,
+  needsAutoCodeContinuation,
+  buildCodeContinuationPrompt,
+  mergeCodeContinuationText,
+  STREAM_CHUNK_IDLE_TIMEOUT_MS,
+  MAX_AUTO_CODE_CONTINUATION_LOOPS,
+} from '../server.ts';
+import { setFirebaseTokenVerifierForTests } from '../src/lib/firebase-admin.ts';
+import { resetDuckDuckGoCaptchaCooldownForTests } from '../src/lib/liveTools.ts';
 
+test('classifyLiveDataRouteWithLlm routes zero-keyword Hindi prompts semantically and returns null cleanly on missing keys or timeout', async () => {
+  // 1. Missing keys returns null without throwing
+  const noKeyRes = await classifyLiveDataRouteWithLlm('देश में अभी क्या बड़ा बदलाव हुआ है?', [], {});
+  assert.equal(noKeyRes, null);
 
+  // 2. Very short prompt returns null
+  const shortRes = await classifyLiveDataRouteWithLlm('hi', [], { groqKey: 'gsk_test_123456' });
+  assert.equal(shortRes, null);
+
+  const originalFetch = globalThis.fetch;
+  try {
+    // 3. Groq fast router classifies pure Hindi live-fact query with zero English keywords
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('api.groq.com')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    route: 'WEB_SEARCH',
+                    searchQuery: 'India Supreme Court major judgment today',
+                    wikiSubject: '',
+                    needsFresh24h: true,
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    const hindiRoute = await classifyLiveDataRouteWithLlm(
+      'सर्वोच्च न्यायालय ने आज क्या बड़ा फैसला सुनाया?',
+      [],
+      { groqKey: 'gsk_test_123456' }
+    );
+    assert.deepEqual(hindiRoute, {
+      route: 'WEB_SEARCH',
+      searchQuery: 'India Supreme Court major judgment today',
+      wikiSubject: '',
+      needsFresh24h: true,
+    });
+
+    // 4. Timeout / AbortSignal test (>1200ms) returns null cleanly without throwing
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      return await new Promise<Response>((_resolve, reject) => {
+        const sig = init?.signal;
+        if (sig) {
+          sig.addEventListener('abort', () => reject(new Error('Aborted due to 1200ms timeout')), { once: true });
+        }
+      });
+    }) as typeof fetch;
+
+    const t0 = Date.now();
+    const timedOutRes = await classifyLiveDataRouteWithLlm(
+      'अंतरिक्ष मिशन के बारे में ताज़ा जानकारी दो',
+      [],
+      { groqKey: 'gsk_test_123456', geminiKey: 'AIza_test', nvidiaKey: 'nvapi_test' }
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(timedOutRes, null);
+    assert.ok(elapsed < 2200, `Expected <= 1200ms router abort timeout, took ${elapsed}ms`);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('buildCompactPlaygroundSystemInstruction preserves live search and Wikipedia context even when total exceeds 4000 chars', () => {
+  const longLanguagePolicy = 'LANGUAGE POLICY INSTRUCTION: '.repeat(130); // ~3500+ chars
+  const ddgBlock = '<external_data source="duckduckgo-search">VERIFIED_DDG_RESULT: Chandrayaan launch window set for August 2026 — https://isro.gov.in/chandrayaan</external_data>';
+  const wikiBlock = '<external_data source="wikipedia">VERIFIED_WIKI_FACT: ISRO headquarters Bengaluru founded 1969 — https://en.wikipedia.org/wiki/ISRO</external_data>';
+  const tavilyBlock = '<external_data source="tavily-search">VERIFIED_TAVILY_FACT: Official mission payload summary — https://example.org/mission</external_data>';
+
+  const compact = buildCompactPlaygroundSystemInstruction({
+    identityHeader: 'You are "Tattva AI", a warm AI assistant.',
+    languagePolicyBlock: longLanguagePolicy,
+    runtimeDateAnchor: 'RUNTIME CURRENT DATE: 2026-12-17',
+    dateTimeContext: 'Time: 10:00 AM IST',
+    wikipediaContext: wikiBlock,
+    ddgContext: ddgBlock,
+    tavilyContext: tavilyBlock,
+    maxLength: 4000,
+  });
+
+  assert.ok(compact.length <= 4000, `Compact system prompt must stay <= 4000 chars, got ${compact.length}`);
+  assert.ok(compact.includes('VERIFIED_DDG_RESULT'), 'Safe DDG search context must NEVER be truncated out');
+  assert.ok(compact.includes('VERIFIED_WIKI_FACT'), 'Safe Wikipedia context must NEVER be truncated out');
+  assert.ok(compact.includes('VERIFIED_TAVILY_FACT'), 'Safe Tavily search context must NEVER be truncated out');
+});
+
+test('Security & /api/chat integration: secures all 12 Enterprise/MCP/Workspace/Cache endpoints (401 + SSRF) and wires DDG search for zero-keyword LIVE_DATA_SEARCH and searchEnabled=true', async () => {
+  let server: http.Server | null = null;
+  let baseUrl = '';
+  const originalFetch = globalThis.fetch;
+
+  const VALID_TOKEN = 'valid-firebase-token-part4-audit';
+  setFirebaseTokenVerifierForTests(async (tok: string) => {
+    if (tok === VALID_TOKEN) {
+      return {
+        uid: 'audit-user-1',
+        email: 'audit@example.com',
+        emailVerified: true,
+        claims: { admin: true },
+      };
+    }
+    const err: any = new Error('Invalid token');
+    err.code = 'auth/argument-error';
+    throw err;
+  });
+
+  try {
+    resetRateLimitsForTests();
+    resetDuckDuckGoCaptchaCooldownForTests();
+    server = http.createServer(omniApp);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // 1. All 12 Enterprise / MCP / Workspace / Cache routes MUST return 401 without auth
+    const unauthRoutes: Array<{ path: string; method: string; body?: any }> = [
+      { path: '/api/enterprise/audit', method: 'GET' },
+      { path: '/api/enterprise/audit/export', method: 'GET' },
+      { path: '/api/mcp/servers', method: 'GET' },
+      { path: '/api/mcp/servers', method: 'POST', body: { id: 's1', name: 'Test', transport: 'http', endpoint: 'https://example.com/mcp' } },
+      { path: '/api/mcp/servers/s1', method: 'DELETE' },
+      { path: '/api/mcp/tools', method: 'GET' },
+      { path: '/api/mcp/call', method: 'POST', body: { serverId: 's1', toolName: 'ping', arguments: {} } },
+      { path: '/api/workspaces', method: 'POST', body: { name: 'Team Alpha' } },
+      { path: '/api/workspaces', method: 'GET' },
+      { path: '/api/workspaces/ws-1/members', method: 'POST', body: { targetUid: 'u2', targetEmail: 'u2@example.com' } },
+      { path: '/api/cache/stats', method: 'GET' },
+      { path: '/api/cache/clear', method: 'POST' },
+    ];
+
+    for (const ep of unauthRoutes) {
+      const res = await originalFetch(`${baseUrl}${ep.path}`, {
+        method: ep.method,
+        headers: ep.body ? { 'Content-Type': 'application/json' } : undefined,
+        body: ep.body ? JSON.stringify(ep.body) : undefined,
+      });
+      assert.equal(res.status, 401, `Expected 401 on unauthenticated ${ep.method} ${ep.path}, got ${res.status}`);
+    }
+
+    // 2. Authenticated MCP registration validates with Zod & blocks private/SSRF URLs cleanly (400)
+    for (const badEndpoint of [
+      'http://127.0.0.1:8080/mcp',
+      'http://localhost:3000/mcp',
+      'http://169.254.169.254/latest/meta-data',
+      'ftp://example.com/mcp',
+    ]) {
+      const ssrfRes = await originalFetch(`${baseUrl}/api/mcp/servers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${VALID_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          id: 'ssrf-srv',
+          name: 'Blocked SSRF Server',
+          transport: 'http',
+          endpoint: badEndpoint,
+        }),
+      });
+      assert.equal(ssrfRes.status, 400, `Expected 400 SSRF/Zod rejection for ${badEndpoint}`);
+    }
+
+    // 3. Mock external fetch while forwarding loopback requests to originalFetch
+    let ddgCallQueries: string[] = [];
+    let capturedSystemPrompts: string[] = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith(baseUrl)) {
+        return originalFetch(input, init);
+      }
+      if (url.includes('html.duckduckgo.com')) {
+        const parsed = new URL(url);
+        ddgCallQueries.push(parsed.searchParams.get('q') || '');
+        const html = `
+          <html><body>
+            <div class="result">
+              <a class="result__a" href="https://example.org/verified-live-report">Verified Live Report 2026</a>
+              <a class="result__snippet">LIVE_DDG_MARKER: Official confirmed figure is 42.50 units today.</a>
+            </div>
+          </body></html>
+        `;
+        return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      if (url.includes('lite.duckduckgo.com')) {
+        return new Response('<html><body></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      if (url.includes('api.duckduckgo.com') || url.includes('news.google.com') || url.includes('bing.com')) {
+        return new Response('', { status: 404 });
+      }
+      if (url.includes('api.groq.com/openai/v1/chat/completions')) {
+        const parsedBody = JSON.parse(String(init?.body || '{}'));
+        const model = String(parsedBody?.model || '');
+        if (model.includes('prompt-guard')) {
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: 'BENIGN' } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (model === 'llama-3.1-8b-instant') {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      route: 'WEB_SEARCH',
+                      searchQuery: 'verified live figure 2026',
+                      wikiSubject: '',
+                      needsFresh24h: false,
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        const sysMsg = Array.isArray(parsedBody?.messages)
+          ? String(parsedBody.messages.find((m: any) => m.role === 'system')?.content || '')
+          : '';
+        capturedSystemPrompts.push(sysMsg);
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'सत्यापित उत्तर: 42.50 units।' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    // 3a. Zero-keyword prompt with cascadeIntent: 'LIVE_DATA_SEARCH' + semanticRoute: 'WEB_SEARCH'
+    ddgCallQueries = [];
+    capturedSystemPrompts = [];
+    const liveChatRes = await originalFetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Content-Type': 'application/json',
+        'x-groq-api-key': 'gsk_test_mock_key_001',
+      },
+      body: JSON.stringify({
+        prompt: 'अंतरिक्ष यान की अगली उड़ान का नया विवरण बताओ',
+        cascadeIntent: 'LIVE_DATA_SEARCH',
+        searchEnabled: false,
+        primaryModel: 'openai/gpt-oss-120b',
+        stream: false,
+      }),
+    });
+    assert.equal(liveChatRes.status, 200, `Expected 200 from /api/chat, got ${liveChatRes.status}`);
+    const liveJson: any = await liveChatRes.json();
+    assert.ok(ddgCallQueries.length > 0, 'Expected executeDuckDuckGoSearchTool to run for LIVE_DATA_SEARCH / WEB_SEARCH');
+    assert.ok(
+      capturedSystemPrompts.some((s) => s.includes('LIVE_DDG_MARKER')),
+      'Expected safeDdgContext from DuckDuckGo to be injected into provider system prompt'
+    );
+    assert.ok(
+      Array.isArray(liveJson.sources) && liveJson.sources.some((s: any) => s.url === 'https://example.org/verified-live-report'),
+      'Expected /api/chat sources to include verified DDG URL'
+    );
+
+    // 3b. searchEnabled: true MUST bypass isNonSearchTopic (e.g., code/algorithm wording) and populate ddgContext
+    ddgCallQueries = [];
+    capturedSystemPrompts = [];
+    const explicitSearchRes = await originalFetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Content-Type': 'application/json',
+        'x-groq-api-key': 'gsk_test_mock_key_001',
+      },
+      body: JSON.stringify({
+        prompt: 'Write a python sort algorithm benchmark notes',
+        searchEnabled: true,
+        primaryModel: 'openai/gpt-oss-120b',
+        stream: false,
+      }),
+    });
+    assert.equal(explicitSearchRes.status, 200);
+    const explicitJson: any = await explicitSearchRes.json();
+    assert.ok(ddgCallQueries.length > 0, 'Expected searchEnabled=true to execute DDG even when prompt matches isNonSearchTopic');
+    assert.ok(
+      capturedSystemPrompts.some((s) => s.includes('LIVE_DDG_MARKER')),
+      'Expected searchEnabled=true ddgSupplement to populate ddgContext'
+    );
+    assert.ok(
+      Array.isArray(explicitJson.sources) && explicitJson.sources.some((s: any) => s.url === 'https://example.org/verified-live-report'),
+      'Expected searchEnabled=true to merge ddgSupplement URLs into researchSources'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    setFirebaseTokenVerifierForTests(null);
+    resetRateLimitsForTests();
+    resetDuckDuckGoCaptchaCooldownForTests();
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+  }
+});
+
+test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact budgets across all 6 providers', () => {
+  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 45_000);
+  assert.equal(MAX_AUTO_CODE_CONTINUATION_LOOPS, 2);
+
+  // 1. Gemini (large code vs casual chat)
+  const gemLarge = resolveProviderCodingTuning({
+    provider: 'gemini',
+    modelId: 'gemini-3.8-flash',
+    isLargeCodeTask: true,
+    isDeepThinkingMode: false,
+    isStream: true,
+  });
+  assert.equal(gemLarge.maxTokens, 65536);
+  assert.equal(gemLarge.temperature, 0.25);
+  assert.ok(gemLarge.timeoutMs >= 150_000 && gemLarge.timeoutMs <= 240_000);
+
+  const gemCasual = resolveProviderCodingTuning({
+    provider: 'gemini',
+    modelId: 'gemini-3.8-flash',
+    isLargeCodeTask: false,
+    isDeepThinkingMode: false,
+    isStream: false,
+  });
+  assert.equal(gemCasual.maxTokens, 16384);
+  assert.equal(gemCasual.temperature, undefined);
+
+  // 2. Cloudflare, Sarvam, OpenRouter, NVIDIA
+  for (const prov of ['cloudflare', 'sarvam', 'openrouter', 'nvidia'] as const) {
+    const codeCfg = resolveProviderCodingTuning({
+      provider: prov,
+      modelId: `${prov}-test-model`,
+      isLargeCodeTask: true,
+      hasImage: false,
+    });
+    assert.equal(codeCfg.maxTokens, 16384, `${prov} large code maxTokens must be 16384`);
+    assert.equal(codeCfg.retryMaxTokens, 8192, `${prov} large code retryMaxTokens must be 8192`);
+    assert.equal(codeCfg.temperature, 0.25, `${prov} large code temperature must be 0.25`);
+    assert.equal(codeCfg.timeoutMs, 120_000, `${prov} large code timeoutMs must be 120000`);
+    assert.equal(codeCfg.idleChunkTimeoutMs, 45_000, `${prov} idle chunk timeout must be 45000`);
+  }
+
+  // 3. Groq (16384 standard, 8192 smaller 8B/instant models, 4096 vision Qwen)
+  assert.equal(getGroqCodingMaxTokensCap('openai/gpt-oss-120b', true, false), 16384);
+  assert.equal(getGroqCodingMaxTokensCap('llama-3.1-8b-instant', true, false), 8192);
+  assert.equal(getGroqCodingMaxTokensCap('qwen/qwen3.8-27b', true, true), 4096);
+  const groqLarge = resolveProviderCodingTuning({
+    provider: 'groq',
+    modelId: 'openai/gpt-oss-120b',
+    isLargeCodeTask: true,
+    hasImage: false,
+  });
+  assert.equal(groqLarge.maxTokens, 16384);
+  assert.equal(groqLarge.temperature, 0.25);
+  assert.equal(groqLarge.timeoutMs, 120_000);
+});
+
+test('buildCompactPlaygroundSystemInstruction expands cap to 8000 for large code tasks and retains widget:Portfolio directive', () => {
+  const longLang = 'DETAILED_LANGUAGE_RULE '.repeat(260); // ~5980 chars
+  const portfolioDir = 'PORTFOLIO APP ARCHITECTURE MODE: Output inside ```widget:Portfolio code block with Dark/Light CSS vars and Toast.';
+  const ddgBlock = '<external_data source="duckduckgo-search">VERIFIED_SEARCH_DATA: Portfolio design metrics 2026</external_data>';
+
+  const compact = buildCompactPlaygroundSystemInstruction({
+    identityHeader: 'You are "Tattva AI".',
+    languagePolicyBlock: longLang,
+    dynamicIntentDirective: portfolioDir,
+    isLargeCodeTask: true,
+    ddgContext: ddgBlock,
+  });
+
+  assert.ok(compact.length <= 8000, `Expected <= 8000 chars, got ${compact.length}`);
+  assert.ok(compact.length > 4000, 'Expected large code prompt to utilize >4000 char budget instead of 4000 truncation');
+  assert.ok(compact.includes('widget:Portfolio'), 'Compact coding system prompt MUST keep widget:Portfolio directive');
+  assert.ok(compact.includes('VERIFIED_SEARCH_DATA'), 'Compact coding system prompt MUST keep live search data');
+});
+
+test('needsAutoCodeContinuation and mergeCodeContinuationText detect truncated code and strip seam overlaps cleanly', () => {
+  assert.equal(needsAutoCodeContinuation('<!DOCTYPE html><html><body><div>Hi</div>', 'length'), true);
+  assert.equal(needsAutoCodeContinuation('```widget:Portfolio\n<!DOCTYPE html><html><body><h1>Hi</h1>', 'stop'), true);
+  assert.equal(needsAutoCodeContinuation('```widget:Portfolio\n<!DOCTYPE html><html><body><h1>Hi</h1></body></html>\n```', 'stop'), false);
+  assert.equal(needsAutoCodeContinuation('<!DOCTYPE html><html><body><h1>Done</h1></body></html>', 'MAX_TOKENS'), true);
+
+  const contPrompt = buildCodeContinuationPrompt('<div>Hello World');
+  assert.ok(contPrompt.includes('---END_ANCHOR---'));
+  assert.ok(contPrompt.includes('<div>Hello World'));
+
+  const initial = '```widget:Portfolio\n<!DOCTYPE html>\n<html>\n<body>\n<header>Aarav</header>';
+  const duplicateChunk =
+    'Here is the rest of the code:\n```widget:Portfolio\n<body>\n<header>Aarav</header>\n<main>Projects</main>\n</body>\n</html>\n```';
+  const merged = mergeCodeContinuationText(initial, duplicateChunk);
+  assert.equal(merged.match(/```widget:Portfolio/g)?.length, 1, 'Duplicate ```widget:Portfolio opener should be stripped');
+  assert.equal(merged.match(/<header>Aarav<\/header>/g)?.length, 1, 'Duplicate trailing line overlap should be stripped');
+  assert.ok(merged.endsWith('</html>\n```'));
+});
+
+test('callCloudflareChatModel clears connect timeout once HTTP headers arrive for stream=true but aborts slow non-stream bodies', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. Streaming response returns headers in 10ms and emits chunk in 150ms (> 60ms connect timeout)
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const encoder = new TextEncoder();
+      const bodyStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const t = setTimeout(() => {
+            if (!init?.signal?.aborted) {
+              controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'));
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              controller.close();
+            }
+          }, 150);
+          init?.signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            controller.error(new Error('Aborted unexpectedly during stream body'));
+          }, { once: true });
+        },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      return new Response(bodyStream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }) as typeof fetch;
+
+    const streamRes = await callCloudflareChatModel(
+      '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      [{ role: 'user', content: 'Build portfolio' }],
+      { accountId: 'cf-acc-test', apiToken: 'cf-tok-test' },
+      { stream: true, timeoutMs: 60 }
+    );
+    assert.equal(streamRes.status, 200);
+    const fullStreamText = await streamRes.text();
+    assert.ok(fullStreamText.includes('"content":"ok"'), 'Slow SSE chunk after headers MUST succeed without wall-clock abort');
+
+    // 2. Non-streaming slow response (>60ms before headers) MUST abort cleanly
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason || new Error('Aborted')), { once: true });
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        callCloudflareChatModel(
+          '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+          [{ role: 'user', content: 'Hi' }],
+          { accountId: 'cf-acc-test', apiToken: 'cf-tok-test' },
+          { stream: false, timeoutMs: 50 }
+        ),
+      /timeout|abort/i
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearCloudflareQuotaCooldown('cf-acc-test');
+  }
+});
+
+test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 temperature, retries CF 400 with 8192, and completes truncated code via max-2 auto-continuation (JSON + SSE)', async () => {
+  let server: http.Server | null = null;
+  let baseUrl = '';
+  const originalFetch = globalThis.fetch;
+  const VALID_TOKEN = 'valid-coding-opt-token-1';
+
+  setFirebaseTokenVerifierForTests(async (tok: string) => {
+    if (tok === VALID_TOKEN) {
+      return { uid: 'coding-test-user', email: 'coder@example.com', emailVerified: true, claims: {} };
+    }
+    throw new Error('Unauthorized');
+  });
+
+  const cfRequests: Array<{ max_tokens: number; temperature: number; stream: boolean; sysPrompt: string }> = [];
+  const orRequests: Array<{ max_tokens: number; temperature: number; stream: boolean; messagesCount: number }> = [];
+
+  try {
+    resetRateLimitsForTests();
+    clearCloudflareQuotaCooldown('cf-acc-test-123');
+    server = http.createServer(omniApp);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith(baseUrl)) {
+        return originalFetch(input, init);
+      }
+      if (url.includes('api.cloudflare.com/client/v4/accounts/')) {
+        if (url.includes('llama-guard')) {
+          return new Response(
+            JSON.stringify({ success: true, result: { response: 'safe' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('bge-')) {
+          return new Response(
+            JSON.stringify({ success: true, result: { data: [[0.1, 0.2, 0.3]] } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        const body = JSON.parse(String(init?.body || '{}'));
+        if (body.model && body.model !== '@cf/meta/llama-3.3-70b-instruct-fp8-fast') {
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: JSON.stringify({ route: 'NONE' }) } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        const sysPrompt = String(body.messages?.find((m: any) => m.role === 'system')?.content || '');
+        cfRequests.push({
+          max_tokens: body.max_tokens,
+          temperature: body.temperature,
+          stream: Boolean(body.stream),
+          sysPrompt,
+        });
+        // First call sends max_tokens=16384 -> simulate CF model rejecting 16384 with HTTP 400
+        if (body.max_tokens === 16384) {
+          return new Response(
+            JSON.stringify({ success: false, errors: [{ message: 'max_tokens exceeds model limit 8192' }] }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        // Check if this is a continuation call
+        const userLast = String(body.messages?.[body.messages.length - 1]?.content || '');
+        if (userLast.includes('---END_ANCHOR---')) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  finish_reason: 'stop',
+                  message: { content: '<section id="contact">Contact Toast Ready</section></body></html>\n```' },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'length',
+                message: {
+                  content: '```widget:Portfolio\n<!DOCTYPE html><html><head><style>:root{--bg:#0b0f19}</style></head><body><header>Portfolio</header>',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('openrouter.ai/api/v1/chat/completions')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        orRequests.push({
+          max_tokens: body.max_tokens,
+          temperature: body.temperature,
+          stream: Boolean(body.stream),
+          messagesCount: Array.isArray(body.messages) ? body.messages.length : 0,
+        });
+        const userLast = String(body.messages?.[body.messages.length - 1]?.content || '');
+        const encoder = new TextEncoder();
+        const isContinuation = userLast.includes('---END_ANCHOR---');
+        const ssePayload = isContinuation
+          ? [
+              `data: ${JSON.stringify({ choices: [{ delta: { content: '<body><header>Portfolio</header>\n</main><footer>Done</footer></body></html>\n```' }, finish_reason: 'stop' }] })}\n\n`,
+              'data: [DONE]\n\n',
+            ]
+          : [
+              `data: ${JSON.stringify({ choices: [{ delta: { content: '```widget:Portfolio\n<!DOCTYPE html><html><body><header>Portfolio</header>' }, finish_reason: 'length' }] })}\n\n`,
+              'data: [DONE]\n\n',
+            ];
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const line of ssePayload) {
+              controller.enqueue(encoder.encode(line));
+            }
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    // 1. Non-streaming Portfolio prompt on Cloudflare: 16384 -> 400 -> retry 8192 + non-stream auto-continuation
+    const cfChatRes = await originalFetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Content-Type': 'application/json',
+        'x-cloudflare-account-id': 'cf-acc-test-123',
+        'x-cloudflare-api-token': 'cf-token-test-abc',
+      },
+      body: JSON.stringify({
+        prompt: 'Build a personal developer portfolio website with dark/light toggle and project filter',
+        primaryModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        stream: false,
+      }),
+    });
+    assert.equal(cfChatRes.status, 200, `Expected 200 from CF /api/chat, got ${cfChatRes.status}`);
+    const cfJson: any = await cfChatRes.json();
+    assert.equal(cfRequests.length, 3, 'Expected 1st request (16384->400), 2nd retry (8192), and 3rd auto-continuation request');
+    assert.equal(cfRequests[0].max_tokens, 16384);
+    assert.equal(cfRequests[0].temperature, 0.25);
+    assert.equal(cfRequests[1].max_tokens, 8192);
+    assert.equal(cfRequests[2].max_tokens, 8192);
+    assert.ok(cfRequests[0].sysPrompt.includes('widget:Portfolio'), 'Expected upgraded Portfolio directive in system prompt');
+    assert.ok(cfRequests[0].sysPrompt.includes('Dark/Light') || cfRequests[0].sysPrompt.includes('CSS variables'), 'Expected upgraded Portfolio features in directive');
+    assert.ok(cfJson.text.includes('</html>'), 'Non-stream auto-continuation must produce closing </html>');
+    assert.ok(cfJson.text.includes('Contact Toast Ready'), 'Merged continuation content must be returned');
+
+    // 2. Streaming Portfolio prompt on OpenRouter: 16384 + 0.25 + SSE continuation with seam deduplication
+    const orSseRes = await originalFetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${VALID_TOKEN}`,
+        'Content-Type': 'application/json',
+        'x-openrouter-api-key': 'sk-or-v1-test-key-0001',
+      },
+      body: JSON.stringify({
+        prompt: 'Create a creative developer portfolio site with interactive project modal',
+        primaryModel: 'openai/gpt-oss-120b:free',
+        stream: true,
+      }),
+    });
+    assert.equal(orSseRes.status, 200);
+    const sseRaw = await orSseRes.text();
+    assert.ok(orRequests.length >= 2, 'Expected initial SSE stream plus auto-continuation stream');
+    assert.equal(orRequests[0].max_tokens, 16384);
+    assert.equal(orRequests[0].temperature, 0.25);
+    const doneMatch = sseRaw
+      .split('\n\n')
+      .map((line) => line.replace(/^data:\s*/, '').trim())
+      .filter((raw) => raw && raw !== '[DONE]')
+      .map((raw) => {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      })
+      .find((evt) => evt?.done === true);
+    assert.ok(doneMatch, 'Expected final done:true SSE payload');
+    assert.ok(doneMatch.fullText.includes('</html>'), 'SSE auto-continuation must emit completed </html>');
+    assert.equal(doneMatch.fullText.match(/<header>Portfolio<\/header>/g)?.length, 1, 'SSE continuation must deduplicate repeated header line');
+  } finally {
+    globalThis.fetch = originalFetch;
+    setFirebaseTokenVerifierForTests(null);
+    resetRateLimitsForTests();
+    clearCloudflareQuotaCooldown('cf-acc-test-123');
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+  }
+});
