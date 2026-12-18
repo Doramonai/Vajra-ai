@@ -11,13 +11,13 @@
 import {
   assertSafePublicUrl,
   redactSecretPatterns,
+  safeFetchPublicUrl,
   wrapUntrustedExternalData,
 } from './securityShield.ts';
 import {
   classifyMcpToolRisk,
-  issueToolConfirmationToken,
   requiresUserConfirmation,
-  ToolRiskTier,
+  type ToolRiskTier,
   validateMcpToolArgs,
   verifyToolConfirmationToken,
 } from './toolSecurity.ts';
@@ -161,23 +161,16 @@ export class McpClientManager {
     }
 
     const riskTier = classifyMcpToolRisk(toolName);
-    if (options.requireConfirmation && requiresUserConfirmation(riskTier)) {
+    if (options.requireConfirmation !== false && requiresUserConfirmation(riskTier)) {
       const actorUid = String(options.actorUid || '').trim() || 'anonymous';
       if (!options.confirmationToken) {
-        const challengeToken = issueToolConfirmationToken({
-          uid: actorUid,
-          toolName,
-          serverId,
-          args: argValidation.args,
-        });
         return {
           status: 'confirmation_required',
           requiresConfirmation: true,
           riskTier,
           serverId,
           toolName,
-          confirmationToken: challengeToken,
-          message: `Explicit confirmation required before executing ${riskTier} MCP tool "${toolName}".`,
+          message: `Explicit user confirmation via /api/tools/confirm is required before executing ${riskTier} MCP tool "${toolName}".`,
         };
       }
       const check = verifyToolConfirmationToken(options.confirmationToken, {
@@ -214,11 +207,67 @@ export class McpClientManager {
     return res.result;
   }
 
+  private parseSseJsonRpcResponse(rawText: string, requestId: string | number, serverName: string): McpJsonRpcResponse {
+    const candidates: McpJsonRpcResponse[] = [];
+    const blocks = rawText.split(/\r?\n\r?\n/);
+
+    for (const block of blocks) {
+      const dataLines: string[] = [];
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('data:')) {
+          const payload = line.slice(5).replace(/^ /, '').trim();
+          if (payload && payload !== '[DONE]') {
+            dataLines.push(payload);
+          }
+        }
+      }
+      if (dataLines.length === 0) continue;
+
+      const joined = dataLines.join('\n');
+      try {
+        const parsed = JSON.parse(joined);
+        if (parsed && typeof parsed === 'object') {
+          candidates.push(parsed as McpJsonRpcResponse);
+          continue;
+        }
+      } catch {
+        // Fallback: try parsing individual data: lines in case events lacked blank-line separators
+      }
+
+      for (const linePayload of dataLines) {
+        try {
+          const parsed = JSON.parse(linePayload);
+          if (parsed && typeof parsed === 'object') {
+            candidates.push(parsed as McpJsonRpcResponse);
+          }
+        } catch {
+          // Ignore non-JSON SSE keepalives/comments/partial lines
+        }
+      }
+    }
+
+    const matchingById = candidates.find(
+      (c) => c.id === requestId && (c.result !== undefined || c.error !== undefined)
+    );
+    if (matchingById) return matchingById;
+
+    const jsonRpcCandidate = [...candidates]
+      .reverse()
+      .find((c) => c.jsonrpc === '2.0' && (c.result !== undefined || c.error !== undefined));
+    if (jsonRpcCandidate) return jsonRpcCandidate;
+
+    if (candidates.length > 0) {
+      return candidates[candidates.length - 1];
+    }
+
+    throw new Error(`MCP SSE stream from "${serverName}" contained no valid JSON-RPC response.`);
+  }
+
   /**
    * Dispatches a JSON-RPC 2.0 payload over the configured transport with SSRF protection
    */
   private async sendJsonRpc(server: McpServerConfig, request: McpJsonRpcRequest): Promise<McpJsonRpcResponse> {
-    const check = await assertSafePublicUrl(server.endpoint, { allowDnsFailureForOfflineTest: true });
+    const check = await assertSafePublicUrl(server.endpoint);
     if (!check.safe || !check.url) {
       throw new Error(`SSRF Block: MCP endpoint "${server.endpoint}" is invalid or points to a private/restricted address.`);
     }
@@ -234,16 +283,21 @@ export class McpClientManager {
         : `Bearer ${server.authToken}`;
     }
 
+    const timeoutMs = server.timeoutMs || 15000;
     const controller = new AbortController();
-    const timeoutTimer = setTimeout(() => controller.abort(), server.timeoutMs || 15000);
+    const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetch(check.url.toString(), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(request),
-        signal: controller.signal,
-      });
+      const response = await safeFetchPublicUrl(
+        check.url.toString(),
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(request),
+          signal: controller.signal,
+        },
+        { timeoutMs }
+      );
 
       clearTimeout(timeoutTimer);
 
@@ -251,12 +305,18 @@ export class McpClientManager {
         throw new Error(`MCP server responded with HTTP ${response.status} (${response.statusText})`);
       }
 
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (server.transport === 'sse' && contentType.includes('text/event-stream')) {
+        const sseText = await response.text();
+        return this.parseSseJsonRpcResponse(sseText, request.id, server.name);
+      }
+
       const json = await response.json();
       return json as McpJsonRpcResponse;
     } catch (err: any) {
       clearTimeout(timeoutTimer);
-      if (err.name === 'AbortError') {
-        throw new Error(`MCP request to server "${server.name}" timed out after ${server.timeoutMs}ms.`);
+      if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+        throw new Error(`MCP request to server "${server.name}" timed out after ${timeoutMs}ms.`);
       }
       throw err;
     }

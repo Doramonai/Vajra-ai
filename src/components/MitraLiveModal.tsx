@@ -657,8 +657,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             payload: { state: desiredState },
           });
           const note = res?.success
-            ? `🔦 टॉर्च ${desiredState ? 'ON' : 'OFF'} कमांड भेजा गया (${res.message})`
-            : `🔦 ब्राउज़र में फ्लैशलाइट हार्डवेयर प्रतिबंधित हो सकता है: ${res?.message || 'समर्थित नहीं'}`;
+            ? `🔦 टॉर्च ${desiredState ? 'ON' : 'OFF'} किया गया (${res.message})`
+            : `🔦 इस ब्राउज़र/WebView में फ्लैशलाइट हार्डवेयर उपलब्ध नहीं है: ${res?.message || 'समर्थित नहीं (नेटिव Android प्लगइन आवश्यक)'}`;
           appendOrMergeTranscript('system', note, false);
           setStatusMessage(note);
           return;
@@ -714,7 +714,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             label: args.label || cmd.alarm?.label || `${brand.englishName} Alarm`,
             enabled: true,
           });
-          const msg = `⏰ अलार्म सेट हो गया: ${alarm.time} (${alarm.label})`;
+          const msg = `⏰ इन-ऐप रिमाइंडर सेट हुआ: ${alarm.time} (${alarm.label}) — सिस्टम Clock अलार्म के लिए नेटिव Android प्लगइन आवश्यक है।`;
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
@@ -734,45 +734,61 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             action: 'TOGGLE_FLASHLIGHT',
             payload: { state, action: rawAction },
           });
-          if (typeof res?.data === 'boolean') {
+          if (res?.success && typeof res?.data === 'boolean') {
             saveHardwareState({ flashlight: res.data });
           }
           const finalLabel = res?.data === false ? 'OFF' : 'ON';
           const msg = res?.success
-            ? `🔦 टॉर्च ${finalLabel} कमांड निष्पादित हुआ`
-            : `🔦 टॉर्च कमांड: ${res?.message || 'हार्डवेयर टॉर्च नियंत्रित'}`;
+            ? `🔦 टॉर्च ${finalLabel} किया गया`
+            : `🔦 फ्लैशलाइट समर्थित नहीं: ${res?.message || 'नेटिव Android प्लगइन आवश्यक है'}`;
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
         }
 
         if (tool === 'adjust_device_settings') {
-          const parts: string[] = [];
+          const applied: string[] = [];
+          const unsupported: string[] = [];
           if (typeof args.brightness === 'number' && Number.isFinite(args.brightness)) {
             const b = Math.max(0, Math.min(100, Math.round(args.brightness)));
-            await androidBridge.executeCommand({ action: 'SET_BRIGHTNESS', payload: { level: b } });
-            saveHardwareState({ brightness: b });
-            parts.push(`ब्राइटनेस ${b}%`);
+            const res = await androidBridge.executeCommand({ action: 'SET_BRIGHTNESS', payload: { level: b } });
+            if (res?.success) {
+              saveHardwareState({ brightness: b });
+              applied.push(`ब्राइटनेस ${b}%`);
+            } else {
+              unsupported.push('ब्राइटनेस');
+            }
           }
           if (typeof args.volume === 'number' && Number.isFinite(args.volume)) {
             const v = Math.max(0, Math.min(100, Math.round(args.volume)));
-            await androidBridge.executeCommand({ action: 'SET_VOLUME', payload: { volume: v } });
-            saveHardwareState({ volume: v });
-            parts.push(`वॉल्यूम ${v}%`);
+            const res = await androidBridge.executeCommand({ action: 'SET_VOLUME', payload: { volume: v } });
+            if (res?.success) {
+              saveHardwareState({ volume: v });
+              applied.push(`वॉल्यूम ${v}%`);
+            } else {
+              unsupported.push('वॉल्यूम');
+            }
           }
-          if (parts.length === 0 && args.setting !== undefined) {
+          if (applied.length === 0 && unsupported.length === 0 && args.setting !== undefined) {
             const setting = String(args.setting || '').toLowerCase();
             const value = Number(args.value);
             const isBright = setting.includes('bright');
             const clamped = Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 75;
-            await androidBridge.executeCommand({
+            const res = await androidBridge.executeCommand({
               action: isBright ? 'SET_BRIGHTNESS' : 'SET_VOLUME',
               payload: isBright ? { level: clamped } : { volume: clamped },
             });
-            saveHardwareState(isBright ? { brightness: clamped } : { volume: clamped });
-            parts.push(`${setting} = ${clamped}%`);
+            if (res?.success) {
+              saveHardwareState(isBright ? { brightness: clamped } : { volume: clamped });
+              applied.push(`${setting} = ${clamped}%`);
+            } else {
+              unsupported.push(setting || 'डिवाइस सेटिंग');
+            }
           }
-          const msg = `⚙️ सेटिंग्स बदली गईं: ${parts.join(', ') || 'सफल'}`;
+          const msg =
+            applied.length > 0 && unsupported.length === 0
+              ? `⚙️ सेटिंग्स बदली गईं: ${applied.join(', ')}`
+              : `⚠️ सिस्टम सेटिंग (${unsupported.join(', ') || 'brightness/volume'}) ब्राउज़र/WebView में समर्थित नहीं है — नेटिव Android प्लगइन आवश्यक है।`;
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;

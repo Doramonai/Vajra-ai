@@ -818,6 +818,12 @@ export async function safeFetchPublicUrl(
           'x-cloudflare-api-token',
           'x-cloudflare-account-id',
           'x-admin-key',
+          'x-admin-secret',
+          'x-internal-token',
+          'x-confirmation-token',
+          'api-subscription-key',
+          'x-goog-api-key',
+          'x-tavily-api-key',
           'proxy-authorization',
         ]);
 

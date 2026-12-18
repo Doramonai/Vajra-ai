@@ -279,7 +279,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
             authTag: 'BBBBBBBBBBBBBBBBBBBBBB==',
             ciphertext: 'CCCCCCCCCCCCCCCC',
             updatedAt: new Date().toISOString(),
-          }) as EncryptedRecordEnvelope,
+          }) as unknown as EncryptedRecordEnvelope,
         set: async () => {
           throw new Error('Should never overwrite undecryptable credentials!');
         },

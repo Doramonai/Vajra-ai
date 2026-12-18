@@ -81,6 +81,9 @@ function classifyProviderRequest(url: string, init?: RequestInit): {
   const model = String(parsedBody?.model || '');
 
   if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+    if (url.includes('/decisions') || model.includes('decision')) {
+      return { provider: 'background-guard', model: 'gemini-decision-2' };
+    }
     const match = url.match(/\/models\/([^:?/]+)/);
     return { provider: 'gemini', model: match?.[1] || model || 'gemini-unknown' };
   }
@@ -91,6 +94,9 @@ function classifyProviderRequest(url: string, init?: RequestInit): {
     return { provider: 'groq', model };
   }
   if (url.startsWith('https://integrate.api.nvidia.com/')) {
+    if (model.includes('decision')) {
+      return { provider: 'background-guard', model };
+    }
     return { provider: 'nvidia', model };
   }
   if (url.startsWith('https://api.cloudflare.com/')) {
@@ -121,6 +127,24 @@ function installFetchMock() {
     const classified = classifyProviderRequest(url, init);
 
     if (classified.provider === 'background-guard') {
+      if (classified.model.includes('decision')) {
+        return jsonResponse({
+          answers: {
+            route: { choice: 'OFFLINE_LLM', confidence: 0.99 },
+            needsFresh24h: { noul: 0.05 },
+          },
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  route: 'OFFLINE_LLM',
+                  needsFresh24h: false,
+                }),
+              },
+            },
+          ],
+        });
+      }
       return jsonResponse({
         choices: [{ message: { content: 'safe' } }],
       });
@@ -352,7 +376,7 @@ describe('OmniAgent Model Routing Priority, Compatibility & Selector Status Regr
     assert.equal(json.isFallback, false);
   });
 
-  it('6. Hindi prompt + Auto mode + valid Sarvam credentials -> Sarvam priority is allowed and called FIRST', async () => {
+  it('6. Hindi prompt + Auto mode + valid Sarvam credentials -> Groq is called FIRST and Sarvam is strictly LAST fallback', async () => {
     const { status, json } = await postChat({
       prompt: HINDI_PROMPT,
       primaryModel: 'auto',
@@ -360,16 +384,19 @@ describe('OmniAgent Model Routing Priority, Compatibility & Selector Status Regr
 
     assert.equal(status, 200);
     assert.ok(recordedCalls.length >= 1);
-    assert.equal(recordedCalls[0].provider, 'sarvam');
-    assert.equal(recordedCalls[0].model, 'sarvam-105b');
-    assert.equal(json.provider, 'Sarvam');
-    assert.equal(json.model, 'sarvam-105b');
-    assert.equal(json.modelId, 'sarvam-105b');
+    assert.equal(recordedCalls[0].provider, 'groq');
+    assert.equal(recordedCalls[0].model, 'openai/gpt-oss-120b');
+    assert.equal(json.provider, 'Groq');
+    assert.equal(json.model, 'openai/gpt-oss-120b');
     assert.equal(json.isFallback, false);
   });
 
-  it('7. Sarvam failure -> next configured provider is attempted in order and metadata marks fallback', async () => {
-    failingProviders.add('sarvam');
+  it('7. When prior providers fail in Auto mode -> Sarvam runs as final 6th fallback', async () => {
+    failingProviders.add('groq');
+    failingProviders.add('nvidia');
+    failingProviders.add('gemini');
+    failingProviders.add('cloudflare');
+    failingProviders.add('openrouter');
 
     const { status, json } = await postChat({
       prompt: HINDI_PROMPT,
@@ -378,13 +405,13 @@ describe('OmniAgent Model Routing Priority, Compatibility & Selector Status Regr
 
     assert.equal(status, 200);
     const providerSequence = recordedCalls.map((c) => c.provider);
-    const firstSarvamIdx = providerSequence.indexOf('sarvam');
     const firstGroqIdx = providerSequence.indexOf('groq');
-    assert.notEqual(firstSarvamIdx, -1, 'Sarvam should be attempted first');
-    assert.notEqual(firstGroqIdx, -1, 'Groq fallback should be attempted after Sarvam fails');
-    assert.ok(firstSarvamIdx < firstGroqIdx, 'Sarvam must be called before Groq fallback');
-    assert.equal(json.provider, 'Groq');
-    assert.equal(json.model, 'openai/gpt-oss-120b');
+    const firstSarvamIdx = providerSequence.indexOf('sarvam');
+    assert.notEqual(firstGroqIdx, -1, 'Groq should be attempted first');
+    assert.notEqual(firstSarvamIdx, -1, 'Sarvam should be called as final fallback');
+    assert.ok(firstGroqIdx < firstSarvamIdx, 'Groq must be called before Sarvam fallback');
+    assert.equal(json.provider, 'Sarvam');
+    assert.equal(json.model, 'sarvam-105b');
     assert.equal(json.isFallback, true);
     assert.ok(json.fallbackFrom);
   });

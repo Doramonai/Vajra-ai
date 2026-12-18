@@ -51,6 +51,9 @@ let ephemeralFallbackSecret = '';
 function getConfirmationSecret(): string | Buffer {
   const configured = typeof process !== 'undefined' ? (process.env?.TOOL_CONFIRMATION_SECRET || '').trim() : '';
   if (configured) return configured;
+  if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production') {
+    throw new Error('TOOL_CONFIRMATION_SECRET is required in production for HMAC tool-confirmation tokens.');
+  }
   if (!ephemeralFallbackSecret) {
     const nc = getNodeCrypto();
     ephemeralFallbackSecret = nc ? nc.randomBytes(32).toString('hex') : `${Date.now()}-${Math.random()}`;
@@ -399,10 +402,11 @@ export function verifyToolConfirmationToken(
   if (!raw || !raw.includes('.')) {
     return { valid: false, reason: 'Missing or malformed tool confirmation token.' };
   }
-  const [encoded, providedSig] = raw.split('.', 2);
-  if (!encoded || !providedSig) {
+  const parts = raw.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
     return { valid: false, reason: 'Malformed tool confirmation token.' };
   }
+  const [encoded, providedSig] = parts;
   const expectedSig = nc.createHmac('sha256', getConfirmationSecret()).update(encoded).digest('base64url');
   const sigA = Buffer.from(providedSig, 'utf8');
   const sigB = Buffer.from(expectedSig, 'utf8');
@@ -432,6 +436,9 @@ export function verifyToolConfirmationToken(
   }
   if (expected.args !== undefined && claims.argsHash !== stableArgsHash(expected.args)) {
     return { valid: false, reason: 'Tool arguments changed after confirmation token was issued.' };
+  }
+  if (typeof claims.nonce !== 'string' || !claims.nonce.trim()) {
+    return { valid: false, reason: 'Tool confirmation token is missing a valid nonce.' };
   }
   if (usedConfirmationNonces.has(claims.nonce)) {
     return { valid: false, reason: 'Tool confirmation token has already been used.' };

@@ -11,8 +11,9 @@
 
 import http2 from 'node:http2';
 
+export const NVIDIA_BACKGROUND_DECISION_MODEL = 'nvidia/nemotron-3.5-decision-8b';
+
 export const NVIDIA_CHAT_MODELS = [
-  'nvidia/nemotron-3.5-decision-8b',
   'nvidia/nemotron-3.5-super-vl-120b-a12b',
   'nvidia/nemotron-3.5-lightning-30b-a3b',
   'poolside/laguna-xs-2.1',

@@ -304,7 +304,7 @@ describe('Master Engineering Upgrade Regression Suite (Phases 1-10)', () => {
     const res = await executeChatToolCall(
       'browse_device_files',
       { folder: 'DCIM' },
-      { conversationId: 'conv-nonexistent-browser-test', userId: 'master-upgrade-test-uid' }
+      { conversationId: 'conv-nonexistent-browser-test', userId: 'master-upgrade-test-uid', requireConfirmation: false }
     );
     assert.equal(res.status, 'browser_restricted');
     assert.equal(res.nativeStorageRestricted, true);

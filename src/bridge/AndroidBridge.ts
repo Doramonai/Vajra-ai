@@ -48,21 +48,23 @@ export interface AndroidBridgeCommand {
 export interface AndroidBridgeResponse {
   success: boolean;
   message: string;
+  unsupported?: boolean;
+  mode?: 'hardware' | 'in_app_only' | 'unsupported';
   data?: any;
 }
 
 class AndroidBridgeManager {
   private state: AndroidDeviceState = {
-    connected: true,
-    model: 'Android Virtual Bridge Device (Pixel / Galaxy)',
-    osVersion: 'Android 15.0 (API 35)',
-    batteryLevel: 88,
-    isCharging: true,
+    connected: typeof navigator !== 'undefined',
+    model: 'Browser / WebView Runtime',
+    osVersion: typeof navigator !== 'undefined' ? navigator.platform || 'Web' : 'Server',
+    batteryLevel: 0,
+    isCharging: false,
     flashlightOn: false,
-    brightness: 80,
-    volume: 75,
-    wifiEnabled: true,
-    bluetoothEnabled: true,
+    brightness: 0,
+    volume: 0,
+    wifiEnabled: typeof navigator !== 'undefined' ? navigator.onLine : false,
+    bluetoothEnabled: false,
     powerSaver: false,
     cameraActive: false,
     cameraFacing: 'environment',
@@ -118,17 +120,36 @@ class AndroidBridgeManager {
   }
 
   public async executeCommand(cmd: AndroidBridgeCommand): Promise<AndroidBridgeResponse> {
-    console.info('[AndroidBridge] Executing low-level command:', cmd);
+    console.info('[AndroidBridge] Executing command:', {
+      action: cmd.action,
+      hasTarget: Boolean((cmd as { target?: unknown }).target ?? cmd.payload?.target),
+    });
+
     switch (cmd.action) {
       case 'GET_DEVICE_STATE':
-        return { success: true, message: 'Device state retrieved', data: this.getState() };
-
-      case 'GET_BATTERY':
         return {
           success: true,
+          mode: 'in_app_only',
+          message: 'Runtime state retrieved (OS hardware values require a native Android plugin).',
+          data: this.getState(),
+        };
+
+      case 'GET_BATTERY': {
+        if (typeof navigator === 'undefined' || !('getBattery' in navigator)) {
+          return {
+            success: false,
+            unsupported: true,
+            mode: 'unsupported',
+            message: 'Web Battery API is not supported in this browser/WebView.',
+          };
+        }
+        return {
+          success: true,
+          mode: 'hardware',
           message: 'Battery status fetched',
           data: { level: this.state.batteryLevel, charging: this.state.isCharging },
         };
+      }
 
       case 'TOGGLE_FLASHLIGHT': {
         const rawAction = String(cmd.payload?.action || '').trim().toLowerCase();
@@ -140,7 +161,6 @@ class AndroidBridgeManager {
             : rawAction === 'off' || rawAction === 'disable'
             ? false
             : !this.state.flashlightOn;
-        this.state.flashlightOn = target;
 
         const stopTorchStream = async () => {
           if (!this.activeTorchStream) return;
@@ -148,14 +168,23 @@ class AndroidBridgeManager {
             const tr = this.activeTorchStream.getVideoTracks()[0];
             const caps = (tr as any)?.getCapabilities?.();
             if (tr && caps && caps.torch) {
-              await (tr as any).applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+              await (tr as any).applyConstraints({ advanced: [{ torch: false }] });
             }
-            this.activeTorchStream.getTracks().forEach((t) => t.stop());
-          } catch {}
-          this.activeTorchStream = null;
+          } catch {
+            // ignore cleanup errors
+          } finally {
+            try {
+              this.activeTorchStream?.getTracks().forEach((t) => t.stop());
+            } catch {
+              // ignore
+            }
+            this.activeTorchStream = null;
+          }
         };
 
-        // Apply torch directly to active camera stream if present
+        let hardwareApplied = false;
+
+        // 1. Try active camera stream if present
         if (this.activeCameraStream) {
           const track = this.activeCameraStream.getVideoTracks()[0];
           if (track) {
@@ -163,83 +192,89 @@ class AndroidBridgeManager {
               const caps = (track as any).getCapabilities?.();
               if (caps && caps.torch) {
                 await (track as any).applyConstraints({ advanced: [{ torch: target }] });
+                hardwareApplied = true;
               }
-            } catch (e) {
-              console.warn('[AndroidBridge] Active stream torch apply note:', e);
+            } catch {
+              hardwareApplied = false;
             }
           }
         } else if (!target) {
-          await stopTorchStream();
+          if (this.activeTorchStream) {
+            await stopTorchStream();
+            hardwareApplied = true;
+          }
         } else if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
           try {
-            if (!this.activeTorchStream || this.activeTorchStream.getVideoTracks().every((t) => t.readyState !== 'live')) {
-              this.activeTorchStream = await navigator.mediaDevices
-                .getUserMedia({ video: { facingMode: 'environment' } })
-                .catch(() => null);
+            if (
+              !this.activeTorchStream ||
+              this.activeTorchStream.getVideoTracks().every((t) => t.readyState !== 'live')
+            ) {
+              this.activeTorchStream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: 'environment' },
+              });
             }
-            if (this.activeTorchStream) {
-              const track = this.activeTorchStream.getVideoTracks()[0];
-              const caps = (track as any)?.getCapabilities?.();
-              if (track && caps && caps.torch) {
-                await (track as any).applyConstraints({ advanced: [{ torch: true }] });
-              } else {
-                await stopTorchStream();
-              }
+            const track = this.activeTorchStream?.getVideoTracks?.()[0];
+            const caps = (track as any)?.getCapabilities?.();
+            if (track && caps && caps.torch) {
+              await (track as any).applyConstraints({ advanced: [{ torch: true }] });
+              hardwareApplied = true;
+            } else {
+              await stopTorchStream();
+              hardwareApplied = false;
             }
-          } catch (e) {
-            console.warn('[AndroidBridge] Flashlight hardware constraint note:', e);
+          } catch {
             await stopTorchStream();
+            hardwareApplied = false;
           }
         }
 
-        // Sync with persistent hardware store for UI widgets
-        try {
-          if (typeof localStorage !== 'undefined') {
-            const raw = localStorage.getItem('tatva_device_hardware_state');
-            const parsed = raw ? JSON.parse(raw) : {};
-            localStorage.setItem('tatva_device_hardware_state', JSON.stringify({ ...parsed, flashlight: target }));
-          }
-        } catch {}
+        if (!hardwareApplied) {
+          return {
+            success: false,
+            unsupported: true,
+            mode: 'unsupported',
+            message:
+              'Hardware flashlight/torch control is not supported or permission was denied in this browser/WebView.',
+          };
+        }
 
+        this.state.flashlightOn = target;
         this.notifyListeners();
-        return { success: true, message: `Flashlight set to ${target ? 'ON' : 'OFF'}`, data: target };
+        return {
+          success: true,
+          mode: 'hardware',
+          message: `Hardware flashlight turned ${target ? 'ON' : 'OFF'}.`,
+          data: target,
+        };
       }
 
-      case 'SET_BRIGHTNESS': {
-        const level = Math.max(0, Math.min(100, Number(cmd.payload?.level ?? 80)));
-        this.state.brightness = level;
-        try {
-          if (typeof localStorage !== 'undefined') {
-            const raw = localStorage.getItem('tatva_device_hardware_state');
-            const parsed = raw ? JSON.parse(raw) : {};
-            localStorage.setItem('tatva_device_hardware_state', JSON.stringify({ ...parsed, brightness: level }));
-          }
-        } catch {}
-        this.notifyListeners();
-        return { success: true, message: `Screen brightness set to ${level}%`, data: level };
-      }
+      case 'SET_BRIGHTNESS':
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'unsupported',
+          message: 'Not supported in browser/WebView without a native Android plugin.',
+        };
 
-      case 'SET_VOLUME': {
-        const vol = Math.max(0, Math.min(100, Number(cmd.payload?.volume ?? 75)));
-        this.state.volume = vol;
-        try {
-          if (typeof localStorage !== 'undefined') {
-            const raw = localStorage.getItem('tatva_device_hardware_state');
-            const parsed = raw ? JSON.parse(raw) : {};
-            localStorage.setItem('tatva_device_hardware_state', JSON.stringify({ ...parsed, volume: vol }));
-          }
-        } catch {}
-        this.notifyListeners();
-        return { success: true, message: `Device volume set to ${vol}%`, data: vol };
-      }
+      case 'SET_VOLUME':
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'unsupported',
+          message: 'Not supported in browser/WebView without a native Android plugin.',
+        };
 
       case 'OPEN_CAMERA': {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          return { success: false, message: 'Camera media devices not supported' };
+        if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+          return {
+            success: false,
+            unsupported: true,
+            mode: 'unsupported',
+            message: 'Camera media devices not supported in this browser/WebView.',
+          };
         }
         try {
           const facing: 'user' | 'environment' = cmd.payload?.facingMode === 'user' ? 'user' : 'environment';
-          // Stop any existing stream
           if (this.activeCameraStream) {
             this.activeCameraStream.getTracks().forEach((t) => t.stop());
             this.activeCameraStream = null;
@@ -261,7 +296,7 @@ class AndroidBridgeManager {
           this.state.cameraResolution = '1280x720';
           this.notifyListeners();
 
-          return { success: true, message: 'Camera stream opened successfully', data: stream };
+          return { success: true, mode: 'hardware', message: 'Camera stream opened successfully', data: stream };
         } catch (err: any) {
           return { success: false, message: err?.message || 'Camera permission denied or unavailable' };
         }
@@ -279,7 +314,7 @@ class AndroidBridgeManager {
           this.state.streamType = 'none';
         }
         this.notifyListeners();
-        return { success: true, message: 'Camera stream closed' };
+        return { success: true, mode: 'hardware', message: 'Camera stream closed' };
       }
 
       case 'SWITCH_CAMERA': {
@@ -291,11 +326,10 @@ class AndroidBridgeManager {
         const nextType = cmd.payload?.streamType || 'none';
         this.state.streamType = nextType;
         this.notifyListeners();
-        return { success: true, message: `Stream type set to ${nextType}` };
+        return { success: true, mode: 'in_app_only', message: `Stream type set to ${nextType}` };
       }
 
       case 'CAPTURE_FRAME': {
-        // Capture frame from active video element or active stream
         try {
           const videoEl = cmd.payload?.videoElement as HTMLVideoElement | undefined;
           if (!videoEl || videoEl.videoWidth === 0) {
@@ -310,7 +344,12 @@ class AndroidBridgeManager {
           if (!ctx) return { success: false, message: 'Canvas 2d context unavailable' };
           ctx.drawImage(videoEl, 0, 0, targetW, targetH);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          return { success: true, message: 'Frame captured successfully', data: { dataUrl, width: targetW, height: targetH } };
+          return {
+            success: true,
+            mode: 'hardware',
+            message: 'Frame captured successfully',
+            data: { dataUrl, width: targetW, height: targetH },
+          };
         } catch (captureErr: any) {
           return { success: false, message: captureErr?.message || 'Frame capture failed' };
         }
@@ -320,13 +359,19 @@ class AndroidBridgeManager {
         const { upsertDeviceAlarm } = await import('../lib/androidBridge.ts');
         const { alarm } = upsertDeviceAlarm({
           time: cmd.payload?.time || '07:00',
-          label: cmd.payload?.label || 'Tattva AI Alarm',
+          label: cmd.payload?.label || 'Tattva AI Reminder',
           enabled: true,
         });
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('tattva:open_phone_controls'));
         }
-        return { success: true, message: `अलार्म ${alarm.time} (${alarm.label}) पर सफलतापूर्वक सेट कर दिया गया है।`, data: alarm };
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'in_app_only',
+          message: `Saved as an in-app reminder only for ${alarm.time} (${alarm.label}) — cannot create a native Android Clock alarm from WebView.`,
+          data: { ...alarm, mode: 'in_app_only' },
+        };
       }
 
       case 'GET_ALARMS': {
@@ -335,7 +380,7 @@ class AndroidBridgeManager {
           const raw = localStorage.getItem('tattva_device_alarms');
           alarms = raw ? JSON.parse(raw) : [];
         } catch {}
-        return { success: true, message: 'Alarms retrieved', data: alarms };
+        return { success: true, mode: 'in_app_only', message: 'In-app reminders retrieved', data: alarms };
       }
 
       case 'DELETE_ALARM': {
@@ -347,48 +392,58 @@ class AndroidBridgeManager {
           localStorage.setItem('tattva_device_alarms', JSON.stringify(list));
           window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: list }));
         } catch {}
-        return { success: true, message: 'Alarm deleted' };
+        return { success: true, mode: 'in_app_only', message: 'In-app reminder deleted' };
       }
 
-      case 'BROWSE_FILES': {
-        const mockFiles = [
-          { name: 'DCIM/Camera/IMG_20261125_0751.jpg', size: '3.4 MB', type: 'image', date: 'Today' },
-          { name: 'DCIM/Camera/VID_20261125_0740.mp4', size: '24.8 MB', type: 'video', date: 'Today' },
-          { name: 'Download/Tattva_Report.pdf', size: '1.2 MB', type: 'document', date: 'Yesterday' },
-          { name: 'Music/VoiceNote_Meeting.m4a', size: '4.1 MB', type: 'audio', date: '2 days ago' },
-          { name: 'Documents/Project_Backup.zip', size: '14.6 MB', type: 'archive', date: '3 days ago' },
-        ];
-        return { success: true, message: 'Device storage files retrieved', data: mockFiles };
-      }
+      case 'BROWSE_FILES':
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'unsupported',
+          message:
+            'Direct device storage browsing is not supported in browser/WebView without explicit user file selection or a native Android plugin.',
+          data: [],
+        };
 
-      case 'TOGGLE_WIFI': {
-        this.state.wifiEnabled = cmd.payload?.state !== undefined ? Boolean(cmd.payload.state) : !this.state.wifiEnabled;
-        this.notifyListeners();
-        return { success: true, message: `WiFi set to ${this.state.wifiEnabled ? 'ON' : 'OFF'}`, data: this.state.wifiEnabled };
-      }
+      case 'TOGGLE_WIFI':
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'unsupported',
+          message: 'Not supported in browser/WebView without a native Android plugin.',
+        };
 
-      case 'TOGGLE_BLUETOOTH': {
-        this.state.bluetoothEnabled = cmd.payload?.state !== undefined ? Boolean(cmd.payload.state) : !this.state.bluetoothEnabled;
-        this.notifyListeners();
-        return { success: true, message: `Bluetooth set to ${this.state.bluetoothEnabled ? 'ON' : 'OFF'}`, data: this.state.bluetoothEnabled };
-      }
+      case 'TOGGLE_BLUETOOTH':
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'unsupported',
+          message: 'Not supported in browser/WebView without a native Android plugin.',
+        };
 
-      case 'TOGGLE_POWER_SAVER': {
-        this.state.powerSaver = cmd.payload?.state !== undefined ? Boolean(cmd.payload.state) : !this.state.powerSaver;
-        this.notifyListeners();
-        return { success: true, message: `Power Saver set to ${this.state.powerSaver ? 'ON' : 'OFF'}`, data: this.state.powerSaver };
-      }
+      case 'TOGGLE_POWER_SAVER':
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'unsupported',
+          message: 'Not supported in browser/WebView without a native Android plugin.',
+        };
 
       case 'LOG_AUDIO_TELEMETRY': {
         const { eventType, latencyMs, bufferQueueSize, sampleRate, timestamp } = cmd.payload || {};
         console.info(
           `[AndroidBridge Audio Telemetry] type=${eventType}, latencyMs=${latencyMs}, queueSize=${bufferQueueSize}, sampleRate=${sampleRate}, t=${timestamp}`
         );
-        return { success: true, message: 'Audio telemetry logged successfully', data: cmd.payload };
+        return { success: true, mode: 'in_app_only', message: 'Audio telemetry logged', data: cmd.payload };
       }
 
       default:
-        return { success: false, message: `Unknown Android bridge action: ${cmd.action}` };
+        return {
+          success: false,
+          unsupported: true,
+          mode: 'unsupported',
+          message: `Unknown Android bridge action: ${cmd.action}`,
+        };
     }
   }
 }

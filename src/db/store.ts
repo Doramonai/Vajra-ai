@@ -1381,7 +1381,7 @@ export async function archiveTurnRecord(input: {
  */
 export async function updateMemoryRecord(
   id: string,
-  patch: { userQuery?: string; aiResponse?: string; text?: string; summary?: string },
+  patch: { userQuery?: string; aiResponse?: string; text?: string; summary?: string; pinned?: boolean; tags?: string[] },
   userId?: string
 ): Promise<{ updated: boolean; forbidden?: boolean; collection?: string }> {
   const verifiedUid = normalizeAuthenticatedUserId(userId);
@@ -1415,6 +1415,8 @@ export async function updateMemoryRecord(
           summary: patch.summary ?? `${nextUserQuery.slice(0, 80)} -> ${nextAiResponse.slice(0, 120)}`,
           contentHash: nextHash,
           updatedAt: new Date().toISOString(),
+          ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         },
       });
       // Keep matching neural memory clones synchronized or cleanly remove stale vectors if text changed
@@ -1437,6 +1439,8 @@ export async function updateMemoryRecord(
         metadata: {
           text: patch.text ?? msg.metadata.text,
           contentHash: computeContentHash(patch.text ?? msg.text),
+          ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         },
       });
       return { updated: true, collection: 'messages' };
@@ -1449,7 +1453,11 @@ export async function updateMemoryRecord(
       }
       await liveMemoriesCol.updateAsync(id, {
         text: patch.text ?? liveMem.text,
-        metadata: { summary: patch.summary ?? liveMem.metadata.summary },
+        metadata: {
+          summary: patch.summary ?? liveMem.metadata.summary,
+          ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+          ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+        },
       });
       return { updated: true, collection: 'live_memories' };
     }

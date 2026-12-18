@@ -80,7 +80,7 @@ test('Sandpack Adapter: defaults standalone HTML5 canvas game to fast html5 sand
   </html>`;
   const config = buildSandpackConfigFromFiles([
     { path: 'index.html', language: 'html', content: htmlGame },
-  ], { target: 'game' });
+  ], { target: 'game_3d' });
 
   assert.equal(config.recommendedMode, 'html5');
   assert.equal(config.canRunInSandpack, true);
@@ -112,7 +112,7 @@ test('Security & CSP: server.ts allows Sandpack frames while keeping objectSrc n
   assert.match(serverCode, /objectSrc:\s*\[\s*["']'none'["']\s*\]/);
   assert.match(serverCode, /baseUri:\s*\[\s*["']'self'["']\s*\]/);
   assert.match(serverCode, /WASD\s*\/\s*Arrow/);
-  assert.match(serverCode, /Mobile On-Screen Touch Buttons/i);
+  assert.match(serverCode, /Mobile On-Screen Touch (?:Buttons|Controls)/i);
   assert.match(serverCode, /Auto-Fix|auto-fix|action:\s*['"]fix['"]|existingFiles/i);
 
   const previewFiles = [

@@ -2,6 +2,7 @@ import { AVAILABLE_MODELS } from './models.ts';
 
 export type ConsumerEngineTierId =
   | 'auto_smart'
+  | 'gemini_helium'
   | 'sarvam_105b'
   | 'sarvam_conversations'
   | 'sarvam_gemma4'
@@ -22,6 +23,13 @@ export const CONSUMER_ENGINE_TIERS: ConsumerEngineTier[] = [
     subtitle: 'Multi-provider cascade',
     primaryModel: 'auto',
     thinkingLevel: 'MEDIUM',
+  },
+  {
+    id: 'gemini_helium',
+    label: 'Gemini Helium',
+    subtitle: 'Fast & Smart • 1M context • Google primary',
+    primaryModel: 'gemini-helium',
+    thinkingLevel: 'HIGH',
   },
   {
     id: 'sarvam_105b',
@@ -47,7 +55,7 @@ export const CONSUMER_ENGINE_TIERS: ConsumerEngineTier[] = [
   {
     id: 'gemini_4_hydrogen',
     label: 'Gemini 4 Hydrogen',
-    subtitle: 'Google free-tier flagship multimodal',
+    subtitle: 'Google backup multimodal & reasoning',
     primaryModel: 'gemini-4-hydrogen',
     thinkingLevel: 'HIGH',
   },
@@ -58,6 +66,7 @@ export function resolveConsumerEngineTier(
   _thinkingLevel?: string
 ): ConsumerEngineTierId {
   const m = String(primaryModel || 'auto').toLowerCase().trim();
+  if (m === 'gemini-helium') return 'gemini_helium';
   if (m === 'sarvam-105b') return 'sarvam_105b';
   if (m === 'sarvam-105b-conversations') return 'sarvam_conversations';
   if (m === 'gemma4') return 'sarvam_gemma4';

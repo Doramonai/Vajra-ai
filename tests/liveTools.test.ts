@@ -191,11 +191,15 @@ test('sanitizePhoneTarget and buildPhoneQuickActionSpec handle call, whatsapp, s
     assert.equal(blocked.ok, false, `Must reject ${dangerous}`);
   }
 
-  const chatRes = await executeChatToolCall('phone_quick_action', {
-    action: 'whatsapp',
-    target: '+919876543210',
-    message: 'Hi',
-  });
+  const chatRes = await executeChatToolCall(
+    'phone_quick_action',
+    {
+      action: 'whatsapp',
+      target: '+919876543210',
+      message: 'Hi',
+    },
+    { requireConfirmation: false }
+  );
   assert.equal(chatRes.status, 'dispatched_to_browser');
   assert.equal(chatRes.phoneQuickAction?.ok, true);
   assert.equal(chatRes.phoneQuickAction?.url, 'https://wa.me/919876543210?text=Hi');

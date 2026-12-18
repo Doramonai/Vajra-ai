@@ -147,36 +147,48 @@ describe('Device Bridge — Light, Alarm, Battery & Settings Hardening', () => {
 });
 
 describe('Server Tool Execution — Device Controls & Parameter Normalization', () => {
-  it('executes set_device_alarm with 24h normalization', async () => {
-    const out = await executeChatToolCall('set_device_alarm', {
-      time: '6:45 pm',
-      label: 'Study Session',
-    });
-    assert.equal(out.status, 'success');
+  it('executes set_device_alarm with 24h normalization and honest in_app_only status', async () => {
+    const out = await executeChatToolCall(
+      'set_device_alarm',
+      {
+        time: '6:45 pm',
+        label: 'Study Session',
+      },
+      { requireConfirmation: false }
+    );
+    assert.equal(out.status, 'in_app_only');
+    assert.equal(out.mode, 'in_app_only');
     assert.equal(out.alarm.time, '18:45');
     assert.equal(out.deviceBridgeCommand.args.time, '18:45');
   });
 
-  it('executes control_device_flashlight respecting boolean state and string action', async () => {
-    const onRes = await executeChatToolCall('control_device_flashlight', { state: true });
-    assert.equal(onRes.flashlightOn, true);
+  it('executes control_device_flashlight truthfully reporting unsupported without hardware torch while normalizing command args', async () => {
+    const onRes = await executeChatToolCall('control_device_flashlight', { state: true }, { requireConfirmation: false });
+    assert.equal(onRes.status, 'unsupported');
+    assert.equal(onRes.flashlightOn, false);
     assert.equal(onRes.deviceBridgeCommand.args.state, true);
     assert.equal(onRes.deviceBridgeCommand.args.action, 'on');
 
-    const offRes = await executeChatToolCall('control_device_flashlight', { state: false });
+    const offRes = await executeChatToolCall('control_device_flashlight', { state: false }, { requireConfirmation: false });
+    assert.equal(offRes.status, 'unsupported');
     assert.equal(offRes.flashlightOn, false);
     assert.equal(offRes.deviceBridgeCommand.args.state, false);
     assert.equal(offRes.deviceBridgeCommand.args.action, 'off');
   });
 
-  it('clamps brightness and volume cleanly in adjust_device_settings', async () => {
-    const res = await executeChatToolCall('adjust_device_settings', {
-      brightness: 150,
-      volume: -20,
-    });
-    assert.equal(res.status, 'success');
-    assert.equal(res.brightness, 100);
-    assert.equal(res.volume, 0);
+  it('clamps brightness and volume cleanly in adjust_device_settings while reporting unsupported in Node/browser', async () => {
+    const res = await executeChatToolCall(
+      'adjust_device_settings',
+      {
+        brightness: 150,
+        volume: -20,
+      },
+      { requireConfirmation: false }
+    );
+    assert.equal(res.status, 'unsupported');
+    assert.equal(res.unsupported, true);
+    assert.equal(res.deviceBridgeCommand.args.brightness, 100);
+    assert.equal(res.deviceBridgeCommand.args.volume, 0);
   });
 });
 

@@ -24,6 +24,7 @@ import {
   type FirebaseAuthIssueState,
 } from '../lib/firebase';
 import { setInMemoryAccessToken, clearWorkspaceSession } from '../lib/googleDocs';
+import { API_BASE_URL, apiUrl, isCapacitorOrAndroidWebView } from '../lib/apiBase';
 import { doc, setDoc, getDocFromServer } from 'firebase/firestore';
 
 export interface AppUser {
@@ -228,7 +229,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               urlStr === `${origin}/transcribe` ||
               urlStr === `${origin}/tts` ||
               urlStr === `${origin}/tts/stream` ||
-              urlStr.startsWith(`${origin}/export/`)));
+              urlStr.startsWith(`${origin}/export/`))) ||
+          (API_BASE_URL.length > 0 && urlStr.startsWith(`${API_BASE_URL}/`));
 
         if (isBackendApi) {
           try {
@@ -275,8 +277,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           Authorization: `Bearer ${token}`,
         };
 
-        // 1. Sync to Chroma Vector DB users collection via server endpoint
-        await fetch('/api/users/sync', {
+        // 1. Sync to Supabase / Vector DB users collection via server endpoint
+        await fetch(apiUrl('/api/users/sync'), {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -457,7 +459,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const buildMappedAuthError = (err: unknown): Error & { code?: string } => {
     const mapped = mapFirebaseAuthError(err);
-    const wrapped = new Error(mapped.message) as Error & { code?: string };
+    const rawCode = String((err as { code?: string } | null)?.code || mapped.code || '').toLowerCase();
+    const rawMsg = String((err as { message?: string } | null)?.message || mapped.message || '').toLowerCase();
+    const isWebViewOAuthIssue =
+      isCapacitorOrAndroidWebView() ||
+      rawCode.includes('popup-blocked') ||
+      rawCode.includes('unauthorized-domain') ||
+      rawCode.includes('operation-not-supported-in-this-environment') ||
+      rawMsg.includes('disallowed_useragent') ||
+      rawMsg.includes('unauthorized-domain') ||
+      rawMsg.includes('popup-blocked');
+
+    const finalMessage = isWebViewOAuthIssue
+      ? `${mapped.message} — Android APK / WebView में OAuth popup अक्सर ब्लॉक होता है। कृपया Email/Password से लॉगिन करें या Firebase Console में 'localhost' को Authorized Domains में जोड़ें; या लाइव वेब ब्राउज़र / PWA में खोलें।`
+      : mapped.message;
+
+    const wrapped = new Error(finalMessage) as Error & { code?: string };
     wrapped.code = mapped.code;
     return wrapped;
   };

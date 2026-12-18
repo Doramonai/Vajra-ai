@@ -1829,7 +1829,7 @@ test('callCloudflareChatModel clears connect timeout once HTTP headers arrive fo
     const streamRes = await callCloudflareChatModel(
       '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
       [{ role: 'user', content: 'Build portfolio' }],
-      { accountId: 'cf-acc-test', apiToken: 'cf-tok-test' },
+      { accountId: 'cf-acc-test', apiToken: 'cf-tok-test', source: 'custom' },
       { stream: true, timeoutMs: 60 }
     );
     assert.equal(streamRes.status, 200);
@@ -1848,7 +1848,7 @@ test('callCloudflareChatModel clears connect timeout once HTTP headers arrive fo
         callCloudflareChatModel(
           '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
           [{ role: 'user', content: 'Hi' }],
-          { accountId: 'cf-acc-test', apiToken: 'cf-tok-test' },
+          { accountId: 'cf-acc-test', apiToken: 'cf-tok-test', source: 'custom' },
           { stream: false, timeoutMs: 50 }
         ),
       /timeout|abort/i

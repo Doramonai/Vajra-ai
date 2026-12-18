@@ -74,7 +74,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   cloudflareAccountId: '',
   cloudflareApiToken: '',
   themeAccent: 'violet', // Ultra-premium Electric Violet as requested
-  primaryModel: 'auto', // Hybrid Auto-Cascade (Groq for Chat/Code, Gemini 4 Hydrogen / 3.5 for Multimodal)
+  primaryModel: 'auto', // Hybrid Auto-Cascade (Groq for Chat/Code, Gemini Helium / Hydrogen for Multimodal)
   autoSpeak: false,
   speechRate: 1.0,
   searchGrounding: false,
@@ -200,7 +200,6 @@ function AppContent() {
           'gemini-6',
           'meta-llama/llama-prompt-guard-2-86m',
           'meta-llama/llama-prompt-guard-2-22m',
-          'openai/gpt-oss-safeguard-20b',
           'whisper-large-v3-turbo',
           'whisper-large-v3',
           'canopylabs/orpheus-v1-english',
@@ -1116,7 +1115,7 @@ function AppContent() {
       let fullAccumulated = '';
       let accumulatedThought = '';
       let detectedProcessSteps: ChatProcessStep[] = [];
-      let detectedModel = settings.primaryModel || 'gemini-4-hydrogen';
+      let detectedModel = settings.primaryModel || 'gemini-helium';
       let detectedProvider = '';
       let detectedModelId = '';
       let detectedFriendlyName = '';

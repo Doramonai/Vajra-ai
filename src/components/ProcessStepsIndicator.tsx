@@ -60,28 +60,57 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   thoughtSummary,
   isStreaming = false,
   hasFinalText,
-  thinkingLevel,
 }) => {
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const [activeTab, setActiveTab] = useState<'thoughts' | 'steps'>(() =>
-    thoughtSummary ? 'thoughts' : 'steps'
+  const [activeTab, setActiveTab] = useState<'thoughts' | 'activity'>(() =>
+    thoughtSummary ? 'thoughts' : 'activity'
   );
   const [copiedThoughts, setCopiedThoughts] = useState(false);
   const thoughtsContainerRef = useRef<HTMLDivElement | null>(null);
+  const userSelectedTabRef = useRef(false);
   const panelId = useId();
 
   const safeSteps = steps ?? [];
   const hasThoughts = Boolean(thoughtSummary && thoughtSummary.trim().length > 0);
   const shouldRender = Boolean(isStreaming || safeSteps.length > 0 || hasThoughts);
 
-  // Switch to thoughts tab automatically when first thought arrives during stream
+  const startTimeRef = useRef<number>(Date.now());
+  const durationSecRef = useRef<number | null>(null);
+
+  const totalLatencyMs = safeSteps.reduce(
+    (sum, s) => (typeof s.latencyMs === 'number' && s.status !== 'running' ? sum + s.latencyMs : sum),
+    0
+  );
+
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(() => {
+    if (totalLatencyMs > 0) return Math.max(1, Math.round(totalLatencyMs / 1000));
+    return 1;
+  });
+
+  // Live timer while streaming before final text arrives; freeze duration once completed
   useEffect(() => {
-    if (hasThoughts && userExpanded === null) {
+    if (isStreaming && !hasFinalText) {
+      const timer = setInterval(() => {
+        const sec = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
+        setElapsedSeconds(sec);
+      }, 500);
+      return () => clearInterval(timer);
+    } else if (durationSecRef.current === null) {
+      const liveElapsed = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
+      const fromSteps = totalLatencyMs > 0 ? Math.round(totalLatencyMs / 1000) : 0;
+      durationSecRef.current = Math.max(liveElapsed, fromSteps, 1);
+      setElapsedSeconds(durationSecRef.current);
+    }
+  }, [isStreaming, hasFinalText, totalLatencyMs]);
+
+  // Switch to thoughts tab automatically when first thought arrives during stream unless user manually picked a tab
+  useEffect(() => {
+    if (hasThoughts && !userSelectedTabRef.current) {
       setActiveTab('thoughts');
     }
-  }, [hasThoughts, userExpanded]);
+  }, [hasThoughts]);
 
-  // Auto-scroll thoughts container while streaming
+  // Smooth auto-scroll thoughts container while streaming
   useEffect(() => {
     if (isStreaming && thoughtsContainerRef.current) {
       thoughtsContainerRef.current.scrollTop = thoughtsContainerRef.current.scrollHeight;
@@ -95,45 +124,8 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   const isExpanded = userExpanded !== null ? userExpanded : Boolean(isStreaming && !hasFinalText);
 
   const runningStep = [...safeSteps].reverse().find((s) => s.status === 'running');
-  const completedStepsCount = safeSteps.filter((s) => s.status !== 'running').length;
-  const isDeepThinking = thinkingLevel === 'HIGH' || thinkingLevel === 'XHIGH';
-
-  const totalLatencyMs = safeSteps.reduce(
-    (sum, s) => (typeof s.latencyMs === 'number' && s.status !== 'running' ? sum + s.latencyMs : sum),
-    0
-  );
-
+  const durationSec = durationSecRef.current ?? (totalLatencyMs > 0 ? Math.max(1, Math.round(totalLatencyMs / 1000)) : elapsedSeconds);
   const wordsCount = hasThoughts ? thoughtSummary!.trim().split(/\s+/).length : 0;
-
-  const headerTitle =
-    isStreaming && !hasFinalText
-      ? runningStep?.label ||
-        (hasThoughts
-          ? 'गहन विचार प्रक्रिया चल रही है (Thinking)...'
-          : 'विश्लेषण व निष्पादन शुरू हो रहा है...')
-      : hasThoughts
-      ? 'विचार प्रक्रिया व निष्पादन चरण'
-      : safeSteps.length > 0
-      ? 'प्रोसेसिंग व निष्पादन चरण'
-      : 'विचार प्रक्रिया';
-
-  const metaParts: string[] = [];
-  if (safeSteps.length > 0) {
-    metaParts.push(
-      isStreaming && !hasFinalText
-        ? `${completedStepsCount}/${safeSteps.length} चरण`
-        : `${safeSteps.length} चरण`
-    );
-  }
-  if (totalLatencyMs > 0 && !(isStreaming && !hasFinalText)) {
-    metaParts.push(formatStepDuration(totalLatencyMs));
-  }
-  if (hasThoughts) {
-    metaParts.push(`${wordsCount} शब्द विचार`);
-  }
-  if (isDeepThinking && thinkingLevel) {
-    metaParts.push(`${thinkingLevel} चिंतन`);
-  }
 
   const handleCopyThoughts = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -143,211 +135,229 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
     setTimeout(() => setCopiedThoughts(false), 2000);
   };
 
-  return (
-    <section
-      aria-label="Agent reasoning and execution steps"
-      className="mb-3 rounded-2xl border border-[#232734] bg-[#0c0e14] overflow-hidden shadow-lg transition-all"
-    >
-      {/* Header Bar */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#0e111a] hover:bg-[#131722] transition-colors border-b border-[#1f2330]">
-        <button
-          type="button"
-          aria-expanded={isExpanded}
-          aria-controls={panelId}
-          onClick={() => setUserExpanded((prev) => !(prev ?? isExpanded))}
-          className="flex-1 min-h-[40px] flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70 cursor-pointer"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {isStreaming && !hasFinalText ? (
-              <div className="relative flex items-center justify-center w-5 h-5 shrink-0">
-                <span className="absolute w-5 h-5 rounded-full bg-cyan-400/20 animate-ping" />
-                <Brain className="w-4 h-4 text-cyan-400 animate-pulse shrink-0" aria-hidden="true" />
-              </div>
-            ) : hasThoughts ? (
-              <Brain className="w-4 h-4 text-violet-400 shrink-0" aria-hidden="true" />
-            ) : (
-              <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" aria-hidden="true" />
-            )}
+  const toggleExpand = () => {
+    setUserExpanded((prev) => !(prev ?? isExpanded));
+  };
 
-            <div className="min-w-0 flex flex-col">
-              <span className="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
-                <span>{headerTitle}</span>
-                {isStreaming && !hasFinalText && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                )}
-              </span>
-              {metaParts.length > 0 && (
-                <span className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
-                  {metaParts.join(' · ')}
+  const handleSelectTab = (tab: 'thoughts' | 'activity') => {
+    userSelectedTabRef.current = true;
+    setActiveTab(tab);
+  };
+
+  return (
+    <div className="mb-3 select-none">
+      {/* Collapsed / Expanded Header Pill */}
+      <button
+        type="button"
+        aria-expanded={isExpanded}
+        aria-controls={panelId}
+        onClick={toggleExpand}
+        className={`inline-flex items-center gap-1.5 py-1 px-3 rounded-full text-xs font-medium transition-all cursor-pointer group shadow-sm ${
+          isExpanded
+            ? 'bg-[#181c28] text-slate-200 border border-[#2e3448]'
+            : 'bg-[#10131b]/90 hover:bg-[#161a25] text-slate-400 hover:text-slate-200 border border-[#202534] hover:border-[#2e3448]'
+        }`}
+      >
+        {isStreaming && !hasFinalText ? (
+          hasThoughts ? (
+            <>
+              <div className="relative flex items-center justify-center w-3.5 h-3.5 shrink-0">
+                <span className="absolute w-3.5 h-3.5 rounded-full bg-violet-400/30 animate-ping" />
+                <Brain className="w-3.5 h-3.5 text-violet-400 shrink-0" aria-hidden="true" />
+              </div>
+              <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                <span>Thinking...</span>
+                <span className="font-mono text-[11px] text-violet-300/90 tabular-nums">
+                  {elapsedSeconds}s
                 </span>
-              )}
+              </span>
+            </>
+          ) : (
+            <>
+              <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" aria-hidden="true" />
+              <span className="flex items-center gap-1.5 truncate max-w-[280px] font-medium text-slate-200">
+                <span className="truncate">{runningStep?.label || 'Processing...'}</span>
+                <span className="font-mono text-[11px] text-cyan-300/90 tabular-nums shrink-0">
+                  {elapsedSeconds}s
+                </span>
+              </span>
+            </>
+          )
+        ) : hasThoughts ? (
+          <>
+            <Brain className="w-3.5 h-3.5 text-violet-400/90 group-hover:text-violet-400 shrink-0" aria-hidden="true" />
+            <span className="font-medium">Thought for {durationSec}s</span>
+          </>
+        ) : (
+          <>
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400/90 group-hover:text-cyan-400 shrink-0" aria-hidden="true" />
+            <span className="font-medium">
+              Worked through {safeSteps.length} {safeSteps.length === 1 ? 'step' : 'steps'} • {durationSec}s
+            </span>
+          </>
+        )}
+
+        <span className="text-slate-500 group-hover:text-slate-300 transition-colors ml-0.5">
+          {isExpanded ? (
+            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+        </span>
+      </button>
+
+      {/* Expanded Details Panel */}
+      {isExpanded && (
+        <div
+          id={panelId}
+          className="mt-2 rounded-2xl border border-[#232734] bg-[#0c0e14] p-3 shadow-xl transition-all"
+        >
+          {/* Two Clear Tabs Header */}
+          <div className="flex items-center justify-between gap-2 border-b border-[#1b1f2b] pb-2 mb-2.5">
+            <div className="flex items-center gap-1 bg-[#131620] p-0.5 rounded-xl border border-[#232734]">
+              <button
+                type="button"
+                onClick={() => handleSelectTab('thoughts')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'thoughts'
+                    ? 'bg-violet-600 text-white shadow-sm shadow-violet-600/30'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Brain className="w-3.5 h-3.5" />
+                <span>Thoughts</span>
+                {hasThoughts && wordsCount > 0 && (
+                  <span className="text-[10px] font-mono opacity-80">({wordsCount}w)</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSelectTab('activity')}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'activity'
+                    ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-600/30'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" />
+                <span>Activity</span>
+                {safeSteps.length > 0 && (
+                  <span className="text-[10px] font-mono opacity-80">({safeSteps.length})</span>
+                )}
+              </button>
             </div>
+
+            {/* Quiet Copy Button on Thoughts Tab */}
+            {activeTab === 'thoughts' && hasThoughts && (
+              <button
+                type="button"
+                onClick={handleCopyThoughts}
+                className="px-2.5 py-1 rounded-lg bg-[#141824] hover:bg-[#1c2234] border border-[#2a3044] text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer transition-colors"
+                title="Copy reasoning text"
+              >
+                {copiedThoughts ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-400" />
+                    <span className="text-emerald-400">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3 text-slate-400" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
-          <span className="flex items-center gap-1 text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0">
-            <span>{isExpanded ? 'छिपाएं' : 'देखें'}</span>
-            {isExpanded ? (
-              <ChevronUp className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-            )}
-          </span>
-        </button>
-      </div>
-
-      {isExpanded && (
-        <div id={panelId} className="px-3.5 pb-3 pt-2.5 space-y-3 bg-[#0a0c12]">
-          {/* Segmented Switcher if both Thoughts & Steps are available */}
-          {hasThoughts && safeSteps.length > 0 && (
-            <div className="flex items-center justify-between gap-2 border-b border-[#1b1f2b] pb-2">
-              <div className="flex items-center gap-1 bg-[#131620] p-1 rounded-xl border border-[#232734]">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('thoughts')}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    activeTab === 'thoughts'
-                      ? 'bg-violet-600 text-white shadow-sm shadow-violet-600/30'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+          {/* Tab 1: Thoughts */}
+          {activeTab === 'thoughts' && (
+            <div>
+              {hasThoughts ? (
+                <div
+                  ref={thoughtsContainerRef}
+                  className="max-h-72 overflow-y-auto custom-scrollbar p-3 rounded-xl bg-[#08090f] border border-[#1f2434] text-xs leading-relaxed text-slate-300 font-sans whitespace-pre-wrap select-text selection:bg-violet-600/30"
                 >
-                  <Brain className="w-3.5 h-3.5" />
-                  <span>आंतरिक सोच (Thoughts)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('steps')}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    activeTab === 'steps'
-                      ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-600/30'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Cpu className="w-3.5 h-3.5" />
-                  <span>निष्पादन चरण ({safeSteps.length})</span>
-                </button>
-              </div>
-
-              {activeTab === 'thoughts' && (
-                <button
-                  type="button"
-                  onClick={handleCopyThoughts}
-                  className="px-2.5 py-1 rounded-lg bg-[#141824] hover:bg-[#1c2234] border border-[#2a3044] text-[10px] font-semibold text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
-                  title="सोच टेक्स्ट कॉपी करें"
-                >
-                  {copiedThoughts ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      <span className="text-emerald-400">कॉपी हुआ</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3 text-slate-400" />
-                      <span>कॉपी</span>
-                    </>
+                  {thoughtSummary}
+                  {isStreaming && !hasFinalText && (
+                    <span className="inline-block w-1.5 h-3.5 ml-1 bg-violet-400 animate-pulse align-middle" />
                   )}
-                </button>
+                </div>
+              ) : (
+                <div className="py-6 px-4 text-center rounded-xl bg-[#08090f]/60 border border-[#1f2434]/60 text-slate-500 text-xs italic">
+                  No reasoning tokens were exposed by the model for this response.
+                </div>
               )}
             </div>
           )}
 
-          {/* TAB 1: Live Internal Chain of Thought Stream */}
-          {(activeTab === 'thoughts' || !safeSteps.length) && hasThoughts && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-slate-400 font-medium">
-                <span className="flex items-center gap-1.5 text-violet-300">
-                  <Brain className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                  <span>मॉडल की वास्तविक विचार प्रक्रिया (Live Chain of Thought)</span>
-                </span>
-                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                  {wordsCount} शब्द {isStreaming ? '· सोच जारी...' : '· पूर्ण'}
-                </span>
-              </div>
-
-              <div
-                ref={thoughtsContainerRef}
-                className="max-h-64 overflow-y-auto custom-scrollbar p-3 rounded-xl bg-[#08090f] border border-[#1f2434] text-[11px] leading-relaxed text-slate-300 font-sans whitespace-pre-wrap selection:bg-violet-600/30"
-              >
-                {thoughtSummary}
-                {isStreaming && (
-                  <span className="inline-block w-2 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle" />
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* TAB 2: Execution Timeline Steps */}
-          {(activeTab === 'steps' || !hasThoughts) && (
+          {/* Tab 2: Activity Timeline */}
+          {activeTab === 'activity' && (
             <div>
               {safeSteps.length > 0 ? (
-                <ol className="space-y-0">
+                <ol className="space-y-0 relative">
                   {safeSteps.map((step, index) => {
                     const isLast = index === safeSteps.length - 1;
                     const isRunning = step.status === 'running';
                     const isFallback = step.status === 'fallback';
 
                     return (
-                      <li key={step.id} className="relative flex items-start justify-between gap-3 pb-2.5 last:pb-0">
-                        {/* Vertical timeline connector */}
+                      <li key={step.id || index} className="relative flex items-start justify-between gap-3 pb-2.5 last:pb-0">
                         {!isLast && (
                           <span
                             aria-hidden="true"
-                            className="absolute left-[7px] top-5 bottom-0 w-px bg-[#232734]"
+                            className="absolute left-[7px] top-4 bottom-0 w-px bg-[#232734]"
                           />
                         )}
 
-                        <div className="flex items-start gap-2.5 min-w-0">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
                           <div className="mt-0.5 relative z-10 bg-[#0c0e14] rounded-full">
                             {isRunning ? (
-                              <Loader2
-                                className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0"
-                                aria-label="In progress"
-                              />
+                              <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" aria-label="In progress" />
                             ) : isFallback ? (
-                              <AlertTriangle
-                                className="w-3.5 h-3.5 text-amber-400 shrink-0"
-                                aria-label="Fallback triggered"
-                              />
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-label="Fallback triggered" />
                             ) : (
-                              <CheckCircle2
-                                className="w-3.5 h-3.5 text-emerald-400 shrink-0"
-                                aria-label="Completed"
-                              />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="Completed" />
                             )}
                           </div>
 
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 leading-snug text-xs">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 text-xs">
                               {getStepPhaseIcon(step.phase)}
                               <span
                                 className={
                                   isRunning
-                                    ? 'text-cyan-200 font-semibold'
+                                    ? 'text-cyan-200 font-medium'
                                     : isFallback
-                                    ? 'text-amber-200 font-semibold'
-                                    : 'text-slate-200 font-medium'
+                                    ? 'text-amber-200 font-medium'
+                                    : 'text-slate-200'
                                 }
                               >
                                 {step.label}
                               </span>
                             </div>
                             {step.detail && (
-                              <p className="text-[11px] text-slate-400 mt-0.5 pl-5 break-words leading-relaxed">
+                              <p className="text-[11px] text-slate-400 mt-0.5 pl-5 break-words leading-relaxed font-sans">
                                 {step.detail}
                               </p>
                             )}
                           </div>
                         </div>
 
-                        <div className="shrink-0 mt-0.5 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-400">
+                        <div className="shrink-0 mt-0.5">
                           {isRunning ? (
-                            <span className="text-cyan-400 font-bold">सक्रिय</span>
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-cyan-950/60 text-cyan-300 border border-cyan-800/50">
+                              active
+                            </span>
                           ) : isFallback ? (
-                            <span className="text-amber-400">
-                              शिफ्ट{typeof step.latencyMs === 'number' ? ` · ${formatStepDuration(step.latencyMs)}` : ''}
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-amber-950/60 text-amber-300 border border-amber-800/50">
+                              fallback{typeof step.latencyMs === 'number' ? ` · ${formatStepDuration(step.latencyMs)}` : ''}
                             </span>
                           ) : typeof step.latencyMs === 'number' ? (
-                            <span>{formatStepDuration(step.latencyMs)}</span>
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums bg-slate-800/70 text-slate-300 border border-slate-700/60">
+                              {formatStepDuration(step.latencyMs)}
+                            </span>
                           ) : null}
                         </div>
                       </li>
@@ -355,15 +365,15 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
                   })}
                 </ol>
               ) : (
-                <div className="flex items-center gap-2 text-xs text-slate-400 py-1">
+                <div className="flex items-center gap-2 text-xs text-slate-400 py-2">
                   <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" aria-hidden="true" />
-                  <span>प्रॉम्प्ट विश्लेषण और मॉडल कनेक्शन शुरू हो रहा है...</span>
+                  <span>Connecting to inference pipeline...</span>
                 </div>
               )}
             </div>
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 };

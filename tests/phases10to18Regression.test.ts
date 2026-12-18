@@ -78,7 +78,7 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
   // PHASE 10: NVIDIA, Groq, Cloudflare & Sarvam Gateways
   // =========================================================================
   it('Phase 10: CLOUDFLARE_VISION_MODELS does not contain removed Apertus model', () => {
-    assert.equal(CLOUDFLARE_VISION_MODELS.includes('@cf/swiss-ai/apertus-v1.5-8b'), false);
+    assert.equal((CLOUDFLARE_VISION_MODELS as readonly string[]).includes('@cf/swiss-ai/apertus-v1.5-8b'), false);
     assert.equal(CLOUDFLARE_AUTO_VISION_MODELS.length > 0, true);
   });
 
@@ -243,7 +243,8 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
     setFirebaseTokenVerifierForTests(async () => ({
       uid: 'admin-uid-12',
       email: 'admin@tattva.local',
-      admin: true,
+      emailVerified: true,
+      claims: { admin: true },
     }));
 
     try {
@@ -302,12 +303,11 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
         id: 't-sensitive',
         title: 'Sensitive action',
         description: 'Requires confirmation',
-        assignedRole: 'tool_executor',
+        assignedRole: 'executor',
         requiredTool: sensitiveTool.name,
         toolInput: {},
         dependencies: [],
-        priority: 'high',
-        canRunInParallel: false,
+        status: 'pending',
       },
       {
         userId: 'user-a',
@@ -326,12 +326,11 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
         id: 't-cancel',
         title: 'Cancelled task',
         description: 'Should abort immediately',
-        assignedRole: 'tool_executor',
+        assignedRole: 'executor',
         requiredTool: 'calculate_math',
         toolInput: { expression: '2 + 2' },
         dependencies: [],
-        priority: 'normal',
-        canRunInParallel: false,
+        status: 'pending',
       },
       {
         userId: 'user-a',
@@ -348,12 +347,11 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
         id: 't-math',
         title: 'Compute sum',
         description: '21 * 2',
-        assignedRole: 'tool_executor',
+        assignedRole: 'executor',
         requiredTool: 'calculate_math',
         toolInput: { expression: '21 * 2' },
         dependencies: [],
-        priority: 'high',
-        canRunInParallel: true,
+        status: 'pending',
       },
       {
         userId: 'user-a',
@@ -466,6 +464,8 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
     setFirebaseTokenVerifierForTests(async () => ({
       uid: 'user-phase15-123',
       email: 'user15@tattva.local',
+      emailVerified: true,
+      claims: {},
     }));
     try {
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

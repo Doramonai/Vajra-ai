@@ -61,6 +61,7 @@ import { triggerBlobDownload } from '../utils/fileDownload';
 import { buildReactStandaloneHtml, prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
 import { buildSandpackConfigFromFiles, ExecutionRuntimeMode } from '../utils/sandpackAdapter';
 import { SandpackRunner, SandpackConsoleEntry } from './SandpackRunner';
+import { validateDevLabProject } from '../utils/projectValidator';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from '../lib/libraryStore';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
 
@@ -120,6 +121,13 @@ export const SUPPORTED_CODING_MODELS: Array<{
     label: 'GPT-OSS 120B (Groq)',
     provider: 'Groq',
     desc: 'Heavyweight 120B Reasoning, Architecture & Full-Stack Engine',
+  },
+  {
+    id: 'gemini-helium',
+    badge: '1M • Smart',
+    label: 'Gemini Helium (Fast & Smart)',
+    provider: 'Google',
+    desc: '1M Context Window — Balanced High-Thinking Coding & Fast Reasoning (Google Primary)',
   },
   {
     id: 'gemini-4-hydrogen',
@@ -202,6 +210,11 @@ const QUICK_STARTERS: Array<{ label: string; target: DevLabBuildTarget; prompt: 
     label: '⚡ Full-Stack Notes Workspace',
     target: 'fullstack',
     prompt: 'Build a clean Full-Stack Notes & Task Manager architecture with Express REST API endpoints (server.ts) plus a complete live interactive HTML preview UI.',
+  },
+  {
+    label: '🕹️ Neon Space Shooter Game',
+    target: 'web_app',
+    prompt: 'Build a polished 60fps HTML5 Canvas 2D Neon Space Shooter arcade game with start screen, keyboard + mobile touch controls, waves of enemies, boss fight, power-ups, screen shake, particle explosions, Web Audio API SFX, pause/restart, combo multiplier, and localStorage high score.',
   },
 ];
 
@@ -294,6 +307,11 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const [promptInput, setPromptInput] = useState<string>(initialDraft?.prompt || '');
   const [isBuilding, setIsBuilding] = useState(false);
   const [buildError, setBuildError] = useState<string | null>(null);
+  const [buildStatusLabel, setBuildStatusLabel] = useState<string>('');
+  const [buildEngine, setBuildEngine] = useState<'local' | 'antigravity' | null>(null);
+  const [buildElapsedSec, setBuildElapsedSec] = useState<number>(0);
+  const [agentSteps, setAgentSteps] = useState<Array<{ type: string; label: string }>>([]);
+  const [agentThoughts, setAgentThoughts] = useState<string>('');
   const [previewMode, setPreviewMode] = useState<'mobile' | 'tablet' | 'desktop'>(
     initialDraft?.target === 'slides' || initialDraft?.target === 'web_app' || initialDraft?.target === 'fullstack' || initialDraft?.target === 'game_3d'
       ? 'desktop'
@@ -387,6 +405,20 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const gutterRef = useRef<HTMLDivElement>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const buildAbortRef = useRef<AbortController | null>(null);
+  const buildCanceledRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!isBuilding) {
+      setBuildElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    setBuildElapsedSec(0);
+    const id = window.setInterval(() => {
+      setBuildElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isBuilding]);
 
   useEffect(() => {
     const syncSavedApps = async () => {
@@ -455,6 +487,11 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     if (!project || project.files.length === 0) return undefined;
     return project.files.find((f) => f.path === activeFilePath) || project.files[0];
   }, [project, activeFilePath]);
+
+  const projectValidation = useMemo(() => {
+    if (!project) return null;
+    return validateDevLabProject(project.files || [], project.previewHtml);
+  }, [project]);
 
   /**
    * Bundles multi-file CSS & JS into the preview HTML while stripping duplicate local <link>/<script src> refs
@@ -527,49 +564,130 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     return wrapHtmlDocumentSafe(raw);
   }, [project]);
 
+  const formatElapsed = (sec: number): string => {
+    const s = Math.max(0, Math.floor(sec));
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${mins}:${String(rem).padStart(2, '0')}`;
+  };
+
+  const appendConsoleLog = (level: 'log' | 'info' | 'warn' | 'error', text: string) => {
+    setConsoleLogs((prev) => [
+      ...prev.slice(-120),
+      {
+        id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        level,
+        text,
+        time: new Date().toLocaleTimeString(),
+      },
+    ]);
+  };
+
+  const collectDevLabHeaders = async (): Promise<Record<string, string>> => {
+    const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...fbHeaders,
+    };
+    const cleanHdr = (v: unknown) => {
+      if (typeof v !== 'string') return '';
+      const t = v.trim();
+      if (!t || t.includes('•') || /\*{3,}/.test(t) || t.startsWith('[REDACTED')) return '';
+      return t;
+    };
+    if (cleanHdr(customGeminiKey)) headers['x-gemini-api-key'] = cleanHdr(customGeminiKey);
+    if (cleanHdr(customGroqKey)) headers['x-groq-api-key'] = cleanHdr(customGroqKey);
+    try {
+      const raw = localStorage.getItem('tatva_ai_settings');
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (!headers['x-gemini-api-key'] && cleanHdr(s?.geminiApiKey)) headers['x-gemini-api-key'] = cleanHdr(s?.geminiApiKey);
+        if (!headers['x-groq-api-key'] && cleanHdr(s?.groqApiKey)) headers['x-groq-api-key'] = cleanHdr(s?.groqApiKey);
+        if (cleanHdr(s?.nvidiaApiKey)) headers['x-nvidia-api-key'] = cleanHdr(s?.nvidiaApiKey);
+        if (cleanHdr(s?.openrouterApiKey)) headers['x-openrouter-api-key'] = cleanHdr(s?.openrouterApiKey);
+        if (cleanHdr(s?.sarvamApiKey)) headers['x-sarvam-api-key'] = cleanHdr(s?.sarvamApiKey);
+        if (cleanHdr(s?.cloudflareAccountId)) headers['x-cloudflare-account-id'] = cleanHdr(s?.cloudflareAccountId);
+        if (cleanHdr(s?.cloudflareApiToken)) headers['x-cloudflare-api-token'] = cleanHdr(s?.cloudflareApiToken);
+      }
+    } catch {
+      // ignore localStorage read errors
+    }
+    return headers;
+  };
+
+  const applyBuiltProject = (
+    built: DevLabProject,
+    finalPrompt: string,
+    targetToUse: DevLabBuildTarget
+  ) => {
+    setProject(built);
+    setActiveFilePath(built.files?.[0]?.path || 'index.html');
+    setActiveSlideIdx(0);
+    setConsoleLogs([]);
+    setRuntimeError(null);
+    const nextCfg = buildSandpackConfigFromFiles(built.files || [], { target: built.target || targetToUse });
+    setExecutionMode(nextCfg.recommendedMode);
+    setPreviewKey((k) => k + 1);
+    setStageView(built.slides && built.slides.length > 0 && targetToUse === 'slides' ? 'slides' : 'preview');
+    if (targetToUse === 'mobile_apk') setPreviewMode('mobile');
+    else if (targetToUse === 'slides' || targetToUse === 'fullstack' || targetToUse === 'web_app' || targetToUse === 'game_3d') {
+      setPreviewMode('desktop');
+    }
+    setIsRefining(false);
+    setRefinePromptInput('');
+
+    saveLibraryItem({
+      type: 'code_app',
+      title: built.projectTitle || 'Dev Lab Project',
+      prompt: finalPrompt,
+      inputSummary: `Target: ${targetToUse}`,
+      outputText: built.summary,
+      previewHtml: built.previewHtml,
+      rawCode: built.files?.[0]?.content || built.previewHtml,
+      language: built.files?.[0]?.language || 'html',
+      target: built.target || targetToUse,
+      files: built.files,
+      slides: built.slides,
+      modelName: built.modelUsed,
+      provider: built.providerUsed,
+    }).catch(() => {});
+  };
+
+  const handleCancelBuild = () => {
+    buildCanceledRef.current = true;
+    buildAbortRef.current?.abort();
+  };
+
   const handleBuildProject = async (
     overridePrompt?: string,
     overrideTarget?: DevLabBuildTarget,
     action: 'build' | 'refine' | 'fix' = 'build',
-    explicitErrorLogs?: string
+    explicitErrorLogs?: string,
+    options?: { bypassBusyGuard?: boolean }
   ) => {
     const finalPrompt = (overridePrompt ?? promptInput).trim();
     const targetToUse = overrideTarget ?? buildTarget;
-    if (!finalPrompt || isBuilding) return;
+    if (!finalPrompt || (isBuilding && !options?.bypassBusyGuard)) return;
 
     buildAbortRef.current?.abort();
+    buildCanceledRef.current = false;
     setIsBuilding(true);
+    setBuildEngine('local');
+    setBuildStatusLabel(
+      action === 'fix'
+        ? 'कोड ऑडिट और बग फिक्स चल रहा है...'
+        : action === 'refine'
+        ? 'कोड अपडेट तैयार हो रहा है...'
+        : `बिल्ड हो रहा है (${primaryModel === 'auto' ? 'Smart Cascade' : primaryModel})...`
+    );
+    setAgentSteps([]);
+    setAgentThoughts('');
     setBuildError(null);
     const controller = new AbortController();
     buildAbortRef.current = controller;
-    const timer = setTimeout(() => controller.abort(), 95000);
+    const timer = setTimeout(() => controller.abort(), 240_000);
     try {
-      const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        ...fbHeaders,
-      };
-      const cleanHdr = (v: unknown) => {
-        if (typeof v !== 'string') return '';
-        const t = v.trim();
-        if (!t || t.includes('•') || /\*{3,}/.test(t) || t.startsWith('[REDACTED')) return '';
-        return t;
-      };
-      if (cleanHdr(customGeminiKey)) headers['x-gemini-api-key'] = cleanHdr(customGeminiKey);
-      if (cleanHdr(customGroqKey)) headers['x-groq-api-key'] = cleanHdr(customGroqKey);
-      try {
-        const raw = localStorage.getItem('tatva_ai_settings');
-        if (raw) {
-          const s = JSON.parse(raw);
-          if (!headers['x-gemini-api-key'] && cleanHdr(s?.geminiApiKey)) headers['x-gemini-api-key'] = cleanHdr(s?.geminiApiKey);
-          if (!headers['x-groq-api-key'] && cleanHdr(s?.groqApiKey)) headers['x-groq-api-key'] = cleanHdr(s?.groqApiKey);
-          if (cleanHdr(s?.nvidiaApiKey)) headers['x-nvidia-api-key'] = cleanHdr(s?.nvidiaApiKey);
-          if (cleanHdr(s?.openrouterApiKey)) headers['x-openrouter-api-key'] = cleanHdr(s?.openrouterApiKey);
-          if (cleanHdr(s?.sarvamApiKey)) headers['x-sarvam-api-key'] = cleanHdr(s?.sarvamApiKey);
-          if (cleanHdr(s?.cloudflareAccountId)) headers['x-cloudflare-account-id'] = cleanHdr(s?.cloudflareAccountId);
-          if (cleanHdr(s?.cloudflareApiToken)) headers['x-cloudflare-api-token'] = cleanHdr(s?.cloudflareApiToken);
-        }
-      } catch {}
+      const headers = await collectDevLabHeaders();
 
       const diagLogs = consoleLogs
         .filter((l) => l.level === 'error' || l.level === 'warn')
@@ -606,50 +724,197 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       }
 
       if (!res.ok || !data?.ok || !data?.project) {
-        throw new Error(data?.error || `Development Labs build failed (HTTP ${res.status})`);
+        const diagNote = Array.isArray(data?.diagnostics) && data.diagnostics.length > 0
+          ? ` (${data.diagnostics.slice(0, 3).join(' | ')})`
+          : '';
+        throw new Error((data?.error || `Development Labs build failed (HTTP ${res.status})`) + diagNote);
       }
 
-      const built: DevLabProject = data.project;
-      setProject(built);
-      setActiveFilePath(built.files?.[0]?.path || 'index.html');
-      setActiveSlideIdx(0);
-      setConsoleLogs([]);
-      setRuntimeError(null);
-      const nextCfg = buildSandpackConfigFromFiles(built.files || [], { target: built.target || targetToUse });
-      setExecutionMode(nextCfg.recommendedMode);
-      setPreviewKey((k) => k + 1);
-      setStageView(built.slides && built.slides.length > 0 && targetToUse === 'slides' ? 'slides' : 'preview');
-      if (targetToUse === 'mobile_apk') setPreviewMode('mobile');
-      else if (targetToUse === 'slides' || targetToUse === 'fullstack' || targetToUse === 'web_app' || targetToUse === 'game_3d') {
-        setPreviewMode('desktop');
-      }
-      setIsRefining(false);
-      setRefinePromptInput('');
-
-      saveLibraryItem({
-        type: 'code_app',
-        title: built.projectTitle || 'Dev Lab Project',
-        prompt: finalPrompt,
-        inputSummary: `Target: ${targetToUse}`,
-        outputText: built.summary,
-        previewHtml: built.previewHtml,
-        rawCode: built.files?.[0]?.content || built.previewHtml,
-        language: built.files?.[0]?.language || 'html',
-        target: built.target || targetToUse,
-        files: built.files,
-        slides: built.slides,
-        modelName: built.modelUsed,
-        provider: built.providerUsed,
-      }).catch(() => {});
+      applyBuiltProject(data.project as DevLabProject, finalPrompt, targetToUse);
     } catch (err: any) {
-      setBuildError(
-        err?.name === 'AbortError'
-          ? 'बिल्ड समय-सीमा समाप्त हुई — कृपया सरल प्रॉम्प्ट या दूसरा मॉडल चुनें।'
-          : err?.message || 'प्रोजेक्ट बिल्ड करने में त्रुटि आई।'
-      );
+      if (err?.name === 'AbortError') {
+        setBuildError(
+          buildCanceledRef.current
+            ? 'बिल्ड रद्द कर दिया गया।'
+            : 'बिल्ड समय-सीमा (4 मिनट) समाप्त हुई — कृपया सरल प्रॉम्प्ट या दूसरा मॉडल चुनें।'
+        );
+      } else {
+        setBuildError(err?.message || 'प्रोजेक्ट बिल्ड करने में त्रुटि आई।');
+      }
     } finally {
       clearTimeout(timer);
       setIsBuilding(false);
+      setBuildEngine(null);
+      setBuildStatusLabel('');
+    }
+  };
+
+  const handleRunAntigravity = async () => {
+    const finalPrompt = promptInput.trim();
+    if (!finalPrompt || isBuilding) return;
+
+    buildAbortRef.current?.abort();
+    buildCanceledRef.current = false;
+    const controller = new AbortController();
+    buildAbortRef.current = controller;
+
+    setIsBuilding(true);
+    setBuildEngine('antigravity');
+    setBuildStatusLabel('Antigravity सैंडबॉक्स (gemini-4-hydrogen) शुरू हो रहा है...');
+    setBuildError(null);
+    setAgentSteps([{ type: 'init', label: 'Starting managed sandbox (gemini-4-hydrogen)' }]);
+    setAgentThoughts('');
+    appendConsoleLog('info', 'Antigravity Sandbox Agent (antigravity-preview-09-2026 / gemini-4-hydrogen) शुरू हुआ...');
+
+    let handedOffToLocal = false;
+    const fallbackToLocalBuilder = async (reason: string) => {
+      if (buildCanceledRef.current) return;
+      appendConsoleLog('warn', `${reason} लोकल बिल्डर (Gemini 4 Hydrogen / NVIDIA / Groq) पर स्विच कर रहे हैं...`);
+      handedOffToLocal = true;
+      await handleBuildProject(finalPrompt, buildTarget, 'build', undefined, { bypassBusyGuard: true });
+    };
+
+    try {
+      const headers = await collectDevLabHeaders();
+      const runRes = await fetch('/api/antigravity/run', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          instruction: finalPrompt,
+          background: true,
+          buildTarget,
+          projectName: project?.projectTitle || undefined,
+          existingFiles: project?.files?.slice(0, 8) || [],
+        }),
+      });
+      const runData = await runRes.json().catch(() => ({}));
+
+      if (!runRes.ok || !runData.ok) {
+        if (
+          runData?.fallbackSuggested === 'local_agent' ||
+          runRes.status === 429 ||
+          runRes.status === 403 ||
+          runRes.status === 503 ||
+          runRes.status === 504
+        ) {
+          await fallbackToLocalBuilder(`Antigravity उपलब्ध नहीं (${runData?.error || `HTTP ${runRes.status}`}).`);
+          return;
+        }
+        throw new Error(runData?.error || `Antigravity run failed (HTTP ${runRes.status})`);
+      }
+
+      if (Array.isArray(runData.steps) && runData.steps.length > 0) setAgentSteps(runData.steps);
+      if (runData.thoughts) setAgentThoughts(String(runData.thoughts));
+
+      if (runData.status === 'completed' && runData.project) {
+        appendConsoleLog('info', 'Antigravity प्रोजेक्ट तुरंत तैयार हो गया।');
+        applyBuiltProject(runData.project as DevLabProject, finalPrompt, buildTarget);
+        return;
+      }
+
+      const interactionId = runData.interactionId;
+      if (!interactionId) {
+        await fallbackToLocalBuilder('Antigravity ने interaction ID नहीं दिया।');
+        return;
+      }
+
+      appendConsoleLog('info', `Antigravity interaction ID: ${interactionId}. लाइव पोलिंग जारी है...`);
+      setBuildStatusLabel('Antigravity सैंडबॉक्स में कोड बना रहा है...');
+
+      const pollDeadline = Date.now() + 300_000;
+      const sleepAbortable = (ms: number) =>
+        new Promise<void>((resolve, reject) => {
+          const t = window.setTimeout(() => {
+            controller.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            window.clearTimeout(t);
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          };
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+        });
+
+      while (Date.now() < pollDeadline) {
+        await sleepAbortable(3000);
+        const statusRes = await fetch(`/api/antigravity/status/${encodeURIComponent(interactionId)}`, {
+          headers,
+          signal: controller.signal,
+        });
+        const statusData = await statusRes.json().catch(() => ({}));
+
+        if (Array.isArray(statusData?.steps) && statusData.steps.length > 0) {
+          setAgentSteps(statusData.steps);
+          const latestStep = statusData.steps[statusData.steps.length - 1];
+          if (latestStep?.label) setBuildStatusLabel(`Antigravity: ${latestStep.label}`);
+        }
+        if (typeof statusData?.thoughts === 'string' && statusData.thoughts.trim()) {
+          setAgentThoughts(statusData.thoughts.trim());
+        }
+
+        if (!statusRes.ok && statusRes.status >= 400 && statusRes.status !== 503 && statusRes.status !== 504) {
+          throw new Error(statusData?.error || `Antigravity status check failed (HTTP ${statusRes.status})`);
+        }
+
+        const st = String(statusData?.status || '').toLowerCase();
+        if (st === 'completed' || st === 'incomplete') {
+          if (statusData?.project) {
+            appendConsoleLog(
+              'info',
+              st === 'incomplete'
+                ? 'Antigravity ने आंशिक लेकिन चलाने योग्य प्रोजेक्ट लौटाया।'
+                : 'Antigravity प्रोजेक्ट सफलतापूर्वक लोड हो गया।'
+            );
+            applyBuiltProject(statusData.project as DevLabProject, finalPrompt, buildTarget);
+            return;
+          }
+          if (typeof statusData?.output === 'string' && /<!doctype\s+html|<html[\s>]/i.test(statusData.output)) {
+            const rawHtml = statusData.output.replace(/^```html?\s*/i, '').replace(/\s*```$/i, '').trim();
+            applyBuiltProject(
+              {
+                projectTitle: project?.projectTitle || finalPrompt.slice(0, 42) || 'Antigravity Project',
+                summary: 'Generated directly by Antigravity managed sandbox (gemini-4-hydrogen).',
+                target: buildTarget,
+                files: [{ path: 'index.html', language: 'html', content: rawHtml }],
+                previewHtml: rawHtml,
+                modelUsed: 'gemini-4-hydrogen',
+                providerUsed: 'Google Antigravity',
+              },
+              finalPrompt,
+              buildTarget
+            );
+            return;
+          }
+          await fallbackToLocalBuilder('Antigravity आउटपुट में runnable कोड नहीं मिला।');
+          return;
+        }
+
+        if (st === 'failed' || st === 'cancelled' || st === 'timed_out' || st === 'unknown') {
+          const reasonLabel =
+            st === 'timed_out'
+              ? 'Antigravity sandbox timed out'
+              : st === 'unknown'
+              ? 'Antigravity returned an unknown/missing status'
+              : `Antigravity sandbox ${st}`;
+          throw new Error(statusData?.error || reasonLabel);
+        }
+      }
+
+      await fallbackToLocalBuilder('Antigravity सैंडबॉक्स समय-सीमा (5 मिनट) पार हो गई।');
+    } catch (err: any) {
+      if (buildCanceledRef.current) {
+        appendConsoleLog('warn', 'Antigravity बिल्ड उपयोगकर्ता द्वारा रद्द किया गया।');
+        setBuildError('बिल्ड रद्द कर दिया गया।');
+        return;
+      }
+      await fallbackToLocalBuilder(`Antigravity त्रुटि: ${err?.message || 'unknown'}.`);
+    } finally {
+      if (!handedOffToLocal) {
+        setIsBuilding(false);
+        setBuildEngine(null);
+        setBuildStatusLabel('');
+      }
     }
   };
 
@@ -978,15 +1243,39 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 onClick={() => handleBuildProject(undefined, undefined, 'build')}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all active:scale-95"
               >
-                {isBuilding ? (
+                {isBuilding && buildEngine === 'local' ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>बिल्ड हो रहा है ({primaryModel === 'auto' ? 'Auto Cascade' : primaryModel})...</span>
+                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                    <span className="truncate">
+                      {buildStatusLabel || `बिल्ड हो रहा है...`} ({formatElapsed(buildElapsedSec)})
+                    </span>
                   </>
                 ) : (
                   <>
                     <Play className="w-3.5 h-3.5 fill-current" />
                     <span>{project ? 'प्रोजेक्ट रिजनरेट करें' : 'ऐप बिल्ड करें (Build App)'}</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={isBuilding || !promptInput.trim()}
+                onClick={handleRunAntigravity}
+                className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer transition-all active:scale-95 shrink-0"
+                title="Antigravity Managed Sandbox Agent (gemini-4-hydrogen — auto fallback enabled)"
+              >
+                {isBuilding && buildEngine === 'antigravity' ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-violet-100" />
+                    <span className="hidden sm:inline">Agent ({formatElapsed(buildElapsedSec)})</span>
+                    <span className="sm:hidden">{formatElapsed(buildElapsedSec)}</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5 text-violet-200" />
+                    <span className="hidden sm:inline">Antigravity Agent</span>
+                    <span className="sm:hidden">Agent</span>
                   </>
                 )}
               </button>
@@ -1061,6 +1350,48 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     अपडेट लागू करें
                   </button>
                 </div>
+              </div>
+            )}
+
+            {isBuilding && (
+              <div className="p-2.5 rounded-xl bg-[#0c101b] border border-emerald-500/35 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <RefreshCw className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
+                    <span className="text-[11px] font-semibold text-emerald-200 truncate">
+                      {buildStatusLabel || (buildEngine === 'antigravity' ? 'Antigravity सैंडबॉक्स सक्रिय...' : 'कोड बिल्ड हो रहा है...')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[10px] font-mono text-slate-300">
+                      {formatElapsed(buildElapsedSec)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelBuild}
+                      className="px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 hover:bg-rose-900 text-rose-200 text-[10px] font-semibold cursor-pointer transition-colors"
+                    >
+                      रद्द करें
+                    </button>
+                  </div>
+                </div>
+                {agentSteps.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {agentSteps.slice(-4).map((st, idx) => (
+                      <span
+                        key={`${st.type}-${idx}`}
+                        className="px-1.5 py-0.5 rounded bg-violet-950/70 border border-violet-500/30 text-[10px] text-violet-200 truncate max-w-[200px]"
+                      >
+                        {st.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {agentThoughts && (
+                  <p className="text-[10px] text-slate-400 line-clamp-2 leading-relaxed border-l-2 border-violet-500/40 pl-2">
+                    {agentThoughts.slice(-220)}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1600,6 +1931,53 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 <Minimize2 className="w-3.5 h-3.5" />
                 <span>बंद करें</span>
               </button>
+            )}
+
+            {project && projectValidation && (projectValidation.errors.length > 0 || projectValidation.warnings.length > 0) && (
+              <div
+                className={`w-full max-w-4xl mb-3 px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                  projectValidation.errors.length > 0
+                    ? 'bg-rose-950/55 border-rose-500/40 text-rose-100'
+                    : 'bg-amber-950/45 border-amber-500/35 text-amber-100'
+                }`}
+              >
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="font-semibold flex items-center gap-1.5">
+                    <Bug className={`w-3.5 h-3.5 shrink-0 ${projectValidation.errors.length > 0 ? 'text-rose-400' : 'text-amber-400'}`} />
+                    <span>
+                      {projectValidation.errors.length} error(s), {projectValidation.warnings.length} warning(s) detected before preview
+                    </span>
+                  </span>
+                  <div className="text-[10px] opacity-85 truncate">
+                    {[...projectValidation.errors, ...projectValidation.warnings]
+                      .slice(0, 3)
+                      .map((issue) => `${issue.file}${issue.line ? `:${issue.line}` : ''} — ${issue.message}`)
+                      .join(' | ')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBuilding}
+                  onClick={() => {
+                    const details = [...projectValidation.errors, ...projectValidation.warnings]
+                      .slice(0, 8)
+                      .map((issue) => `[${issue.severity}] ${issue.file}${issue.line ? `:${issue.line}` : ''}: ${issue.message}`)
+                      .join('\n');
+                    handleBuildProject(
+                      'दिए गए pre-preview validation errors और warnings ठीक करें और पूरा प्रोजेक्ट बिना किसी त्रुटि के चलाने योग्य बनाएं।',
+                      buildTarget,
+                      'fix',
+                      details
+                    );
+                  }}
+                  className={`px-2.5 py-1 rounded-lg disabled:opacity-50 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
+                    projectValidation.errors.length > 0 ? 'bg-rose-600 hover:bg-rose-500' : 'bg-amber-600 hover:bg-amber-500'
+                  }`}
+                >
+                  <Wrench className="w-3 h-3" />
+                  <span>Auto-Repair</span>
+                </button>
+              </div>
             )}
 
             {!project ? (

@@ -34,7 +34,7 @@ function nodeFallbackSanitizeRichHtml(input: string): string {
     .replace(/<base\b[^>]*>/gi, '')
     .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/href\s*=\s*(?:"javascript:[^"]*"|'javascript:[^']*'|javascript:[^\s>]+)/gi, 'href="#"');
+    .replace(/\b(href|src|action|formaction)\s*=\s*(?:"\s*(?:javascript|vbscript|data:\s*(?:text\/html|text\/javascript|application\/xhtml\+xml))[^"]*"|'\s*(?:javascript|vbscript|data:\s*(?:text\/html|text\/javascript|application\/xhtml\+xml))[^']*'|(?:javascript|vbscript|data:\s*(?:text\/html|text\/javascript|application\/xhtml\+xml))[^\s>]*)/gi, '$1="#"');
 }
 
 function nodeFallbackSanitizeCodeHighlightHtml(input: string): string {

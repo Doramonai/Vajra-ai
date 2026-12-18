@@ -43,6 +43,7 @@ test('Sidebar & Model Catalog: getConsumerEngineDisplayLabel resolves friendly n
   assert.equal(getConsumerEngineDisplayLabel('sarvam-105b'), 'Sarvam 105B');
   assert.equal(getConsumerEngineDisplayLabel('sarvam-105b-conversations'), 'Sarvam Conversations');
   assert.equal(getConsumerEngineDisplayLabel('gemma4'), 'Sarvam Gemma 4 (31B)');
+  assert.equal(getConsumerEngineDisplayLabel('gemini-helium'), 'Gemini Helium');
   assert.equal(getConsumerEngineDisplayLabel('gemini-4-hydrogen'), 'Gemini 4 Hydrogen');
 
   // Non-tier models across Groq, NVIDIA, Gemini, Cloudflare, OpenRouter
@@ -69,8 +70,8 @@ test('Sidebar & Model Catalog: getConsumerEngineDisplayLabel resolves friendly n
 });
 
 test('Model Isolation: background models are strictly excluded from selectable chat models', () => {
-  assert.equal(AVAILABLE_MODELS.length, 54);
-  assert.equal(SPECIALIZED_SYSTEM_MODELS.length, 63);
+  assert.equal(AVAILABLE_MODELS.length, 51);
+  assert.equal(SPECIALIZED_SYSTEM_MODELS.length, 62);
 
   const selectableIds = new Set(AVAILABLE_MODELS.map((m) => m.id));
   for (const bgId of BACKGROUND_ONLY_MODEL_IDS) {
@@ -156,7 +157,7 @@ test('SSRF Redirect Hardening: safeFetchPublicUrl strips sensitive headers on cr
     {
       fetchImpl: mockFetch as any,
       allowDnsFailureForOfflineTest: true,
-      dnsLookupFn: async () => ({ address: '93.184.216.34', family: 4 }),
+      dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
     }
   );
 
@@ -186,7 +187,8 @@ test('Encrypted Vault: encrypts and decrypts valid sessions, enforces iteration 
       id: 'session-vault-1',
       title: 'Tattva Vault Test Topic',
       createdAt: new Date().toISOString(),
-      messages: [{ id: 'm1', role: 'user' as const, content: 'Encrypted message' }],
+      updatedAt: new Date().toISOString(),
+      messages: [{ id: 'm1', role: 'user' as const, content: 'Encrypted message', timestamp: new Date().toISOString() }],
     },
   ];
 

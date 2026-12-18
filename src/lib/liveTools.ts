@@ -4265,26 +4265,15 @@ export async function executeChatToolCall(
   }
   args = validation.args;
 
-  if ((options.requireConfirmation || options.confirmationToken !== undefined) && requiresUserConfirmation(validation.riskTier)) {
+  if (options.requireConfirmation !== false && requiresUserConfirmation(validation.riskTier)) {
     const actorUid = String(options.userId || '').trim() || 'anonymous';
     if (!options.confirmationToken) {
-      let challengeToken: string | undefined;
-      try {
-        challengeToken = issueToolConfirmationToken({
-          uid: actorUid,
-          toolName,
-          args,
-        });
-      } catch {
-        challengeToken = undefined;
-      }
       return {
         status: 'confirmation_required',
         requiresConfirmation: true,
         riskTier: validation.riskTier,
         toolName,
-        confirmationToken: challengeToken,
-        message: `Explicit user confirmation is required before executing ${validation.riskTier} action "${toolName}".`,
+        message: `Explicit user confirmation via /api/tools/confirm is required before executing ${validation.riskTier} action "${toolName}".`,
       };
     }
     const tokenCheck = verifyToolConfirmationToken(options.confirmationToken, {
@@ -4371,13 +4360,15 @@ export async function executeChatToolCall(
           } catch {}
         }
         return {
-          status: 'success',
+          status: 'in_app_only',
+          mode: 'in_app_only',
           dispatchedToBrowser: true,
-          message: `अलार्म ${normalizedTime} (${label}) पर सफलतापूर्वक सेट कर दिया गया है।`,
+          message: `इन-ऐप रिमाइंडर ${normalizedTime} (${label}) पर सेव हो गया है। ध्यान दें: सिस्टम Clock अलार्म के लिए नेटिव Android प्लगइन आवश्यक है।`,
           alarm: newAlarm,
           deviceBridgeCommand: {
             tool: 'set_device_alarm',
             action: 'SET_ALARM',
+            mode: 'in_app_only',
             args: { time: normalizedTime, label },
             alarm: newAlarm,
           },
@@ -4393,17 +4384,25 @@ export async function executeChatToolCall(
             : rawAction === 'off' || rawAction === 'disable'
             ? false
             : true;
+        let bridgeRes: any = null;
         if (typeof window !== 'undefined') {
           try {
             const { androidBridge } = await import('../bridge/AndroidBridge.ts');
-            await androidBridge.executeCommand({ action: 'TOGGLE_FLASHLIGHT', payload: { state: st } });
-          } catch {}
+            bridgeRes = await androidBridge.executeCommand({ action: 'TOGGLE_FLASHLIGHT', payload: { state: st } });
+          } catch (err: any) {
+            bridgeRes = { success: false, unsupported: true, mode: 'unsupported', message: err?.message || 'Torch bridge failed' };
+          }
         }
+        const ok = Boolean(bridgeRes?.success);
         return {
-          status: 'success',
-          dispatchedToBrowser: true,
-          message: `Flashlight command dispatched to browser: ${st ? 'ON' : 'OFF'} (hardware torch applies on supported mobile browsers; otherwise app/virtual bridge state updates).`,
-          flashlightOn: st,
+          status: ok ? 'success' : 'unsupported',
+          unsupported: !ok,
+          mode: bridgeRes?.mode || (ok ? 'hardware' : 'unsupported'),
+          dispatchedToBrowser: typeof window !== 'undefined',
+          message: ok
+            ? `Flashlight turned ${st ? 'ON' : 'OFF'} via hardware camera torch.`
+            : bridgeRes?.message || 'Flashlight hardware torch is not supported on this browser/WebView without a native Android plugin.',
+          flashlightOn: ok ? Boolean(bridgeRes?.data ?? st) : false,
           deviceBridgeCommand: {
             tool: 'control_device_flashlight',
             action: 'TOGGLE_FLASHLIGHT',
@@ -4414,19 +4413,34 @@ export async function executeChatToolCall(
       case 'adjust_device_settings': {
         const b = typeof args.brightness === 'number' && Number.isFinite(args.brightness) ? Math.max(0, Math.min(100, Math.round(args.brightness))) : undefined;
         const v = typeof args.volume === 'number' && Number.isFinite(args.volume) ? Math.max(0, Math.min(100, Math.round(args.volume))) : undefined;
+        const messages: string[] = [];
+        let anySucceeded = false;
         if (typeof window !== 'undefined') {
           try {
             const { androidBridge } = await import('../bridge/AndroidBridge.ts');
-            if (b !== undefined) await androidBridge.executeCommand({ action: 'SET_BRIGHTNESS', payload: { level: b } });
-            if (v !== undefined) await androidBridge.executeCommand({ action: 'SET_VOLUME', payload: { volume: v } });
+            if (b !== undefined) {
+              const r = await androidBridge.executeCommand({ action: 'SET_BRIGHTNESS', payload: { level: b } });
+              if (r?.success) anySucceeded = true;
+              if (r?.message) messages.push(r.message);
+            }
+            if (v !== undefined) {
+              const r = await androidBridge.executeCommand({ action: 'SET_VOLUME', payload: { volume: v } });
+              if (r?.success) anySucceeded = true;
+              if (r?.message) messages.push(r.message);
+            }
           } catch {}
         }
         return {
-          status: 'success',
-          dispatchedToBrowser: true,
-          message: 'Device settings command dispatched to browser bridge (note: OS system brightness/volume locks require native Android APK permission; in-app bridge state updated).',
-          brightness: b,
-          volume: v,
+          status: anySucceeded ? 'success' : 'unsupported',
+          unsupported: !anySucceeded,
+          mode: anySucceeded ? 'hardware' : 'unsupported',
+          dispatchedToBrowser: typeof window !== 'undefined',
+          message:
+            messages.length > 0
+              ? messages.join(' ')
+              : 'System brightness and volume cannot be controlled in a browser/WebView without a native Android plugin.',
+          brightness: anySucceeded ? b : undefined,
+          volume: anySucceeded ? v : undefined,
           deviceBridgeCommand: {
             tool: 'adjust_device_settings',
             action: 'ADJUST_SETTINGS',

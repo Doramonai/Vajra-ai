@@ -10,31 +10,52 @@ jobs:
   security-audit-and-test:
     runs-on: ubuntu-latest
 
-    strategy:
-      matrix:
-        node-version: [18.x, 20.x]
-
     steps:
     - name: Checkout Repository
       uses: actions/checkout@v4
 
-    - name: Setup Node.js ${{ matrix.node-version }}
+    - name: Setup Node.js 20.x
       uses: actions/setup-node@v4
       with:
-        node-version: ${{ matrix.node-version }}
-        cache: 'npm'
+        node-version: '20.x'
+
+    - name: Setup Bun (matches repo bun.lock)
+      uses: oven-sh/setup-bun@v2
 
     - name: Install Dependencies
-      run: npm install
+      run: bun install --frozen-lockfile || npm install --legacy-peer-deps
 
     - name: Typecheck (TypeScript)
       run: npx tsc --noEmit
 
-    - name: Run Red-Team & Security Regression Test Suites
+    - name: Lint Check (report exact warning count)
       run: |
+        npx eslint . || true
+
+    - name: Run Focused & Security Regression Test Suites
+      run: |
+        npx tsx --test tests/antigravityStrict.test.ts
+        npx tsx --test tests/sandpackAndGame.test.ts
+        npx tsx --test tests/androidBridgeHonesty.test.ts
         npx tsx --test tests/redTeamSecurity.test.ts
         npx tsx --test tests/securityRegressionOwasp.test.ts
-        npx tsx --test tests/intentAndFixes.test.ts
+        npx tsx --test tests/decisionAndAntigravity.test.ts
+        npx tsx --test tests/supabaseAndRealThinking.test.ts
+        npx tsx --test tests/masterRepair.test.ts
+        npx tsx --test tests/sandpackAndRuntime.test.ts
+        npx tsx --test tests/omniagentMasterOverhaul.test.ts
+        npx tsx --test tests/phases10to18Regression.test.ts
+
+    - name: Production Build & Bundle Size Summary
+      run: |
+        npm run build
+        echo "=== JS Bundle Sizes (dist/assets) ==="
+        ls -lhS dist/assets/*.js 2>/dev/null || true
 
     - name: High-Level Vulnerability Audit
-      run: npm audit --audit-level=high || true
+      run: |
+        if [ -f package-lock.json ]; then
+          npm audit --audit-level=high
+        else
+          bun audit --audit-level=high || npm audit --audit-level=high || true
+        fi

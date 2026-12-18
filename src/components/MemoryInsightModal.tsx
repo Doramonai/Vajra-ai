@@ -17,9 +17,13 @@ import {
   Zap,
   Download,
   Loader2,
+  Pin,
+  Trash2,
+  Pencil,
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
+import { apiUrl } from '../lib/apiBase';
 import { downloadFromApi } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
@@ -29,6 +33,7 @@ interface MemoryItem {
   text: string;
   createdAt: string;
   sessionId?: string;
+  pinned?: boolean;
 }
 
 interface MemoryInsightModalProps {
@@ -56,6 +61,9 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
   const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
   const [externalChromaWarning, setExternalChromaWarning] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [busyMemoryId, setBusyMemoryId] = useState<string | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -135,7 +143,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
 
     try {
       const fbHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/memory/search', {
+      const res = await fetch(apiUrl('/api/memory/search'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -162,6 +170,83 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
       if (searchAbortRef.current === ctrl) {
         setIsSearching(false);
       }
+    }
+  };
+
+  const handleTogglePin = async (item: MemoryItem) => {
+    setBusyMemoryId(item.id);
+    setSearchError(null);
+    try {
+      const fbHeaders = await getFirebaseAuthHeaders();
+      const nextPinned = !Boolean(item.pinned);
+      const res = await fetch(apiUrl(`/api/memory/${encodeURIComponent(item.id)}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...fbHeaders },
+        body: JSON.stringify({ pinned: nextPinned }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setSearchError(data.error || 'स्मृति पिन अपडेट नहीं हो सकी।');
+        return;
+      }
+      setResults((prev) =>
+        prev
+          .map((m) => (m.id === item.id ? { ...m, pinned: nextPinned } : m))
+          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+      );
+    } catch (err: any) {
+      setSearchError(err?.message || 'Pin update failed');
+    } finally {
+      setBusyMemoryId(null);
+    }
+  };
+
+  const handleSaveEdit = async (itemId: string) => {
+    const trimmed = editingText.trim();
+    if (!trimmed) return;
+    setBusyMemoryId(itemId);
+    setSearchError(null);
+    try {
+      const fbHeaders = await getFirebaseAuthHeaders();
+      const res = await fetch(apiUrl(`/api/memory/${encodeURIComponent(itemId)}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...fbHeaders },
+        body: JSON.stringify({ text: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setSearchError(data.error || 'स्मृति अपडेट नहीं हो सकी।');
+        return;
+      }
+      setResults((prev) => prev.map((m) => (m.id === itemId ? { ...m, text: trimmed } : m)));
+      setEditingId(null);
+      setEditingText('');
+    } catch (err: any) {
+      setSearchError(err?.message || 'Memory edit failed');
+    } finally {
+      setBusyMemoryId(null);
+    }
+  };
+
+  const handleDeleteMemory = async (itemId: string) => {
+    setBusyMemoryId(itemId);
+    setSearchError(null);
+    try {
+      const fbHeaders = await getFirebaseAuthHeaders();
+      const res = await fetch(apiUrl(`/api/memory/${encodeURIComponent(itemId)}`), {
+        method: 'DELETE',
+        headers: { ...fbHeaders },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setSearchError(data.error || 'स्मृति डिलीट नहीं हो सकी।');
+        return;
+      }
+      setResults((prev) => prev.filter((m) => m.id !== itemId));
+    } catch (err: any) {
+      setSearchError(err?.message || 'Memory delete failed');
+    } finally {
+      setBusyMemoryId(null);
     }
   };
 
@@ -354,12 +439,83 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
                     </span>
                   </div>
 
-                  <p className="text-xs text-slate-200 leading-relaxed font-sans line-clamp-4">
-                    {item.text}
-                  </p>
+                  {editingId === item.id ? (
+                    <div className="space-y-2">
+                      <textarea
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        rows={3}
+                        className="w-full p-2 rounded-xl bg-[#111318] border border-violet-500/50 text-xs text-white focus:outline-none"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(null);
+                            setEditingText('');
+                          }}
+                          className="text-[10px] px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-700 text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyMemoryId === item.id}
+                          onClick={() => handleSaveEdit(item.id)}
+                          className="text-[10px] px-2.5 py-1 rounded-xl bg-violet-600 text-white font-semibold disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-200 leading-relaxed font-sans line-clamp-4">
+                      {item.text}
+                    </p>
+                  )}
 
-                  {onInsertIntoPrompt && (
-                    <div className="pt-1 flex items-center justify-end">
+                  <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyMemoryId === item.id}
+                        onClick={() => handleTogglePin(item)}
+                        className={`text-[10px] px-2 py-1 rounded-xl border flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
+                          item.pinned
+                            ? 'bg-amber-950/60 border-amber-500/50 text-amber-300'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-amber-300'
+                        }`}
+                        title={item.pinned ? 'Unpin memory' : 'Pin memory'}
+                      >
+                        <Pin className="w-3 h-3" />
+                        <span>{item.pinned ? 'Pinned' : 'Pin'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyMemoryId === item.id}
+                        onClick={() => {
+                          setEditingId(item.id);
+                          setEditingText(item.text);
+                        }}
+                        className="text-[10px] px-2 py-1 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-300 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                        title="Edit memory"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyMemoryId === item.id}
+                        onClick={() => handleDeleteMemory(item.id)}
+                        className="text-[10px] px-2 py-1 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-rose-300 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                        title="Delete memory"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+
+                    {onInsertIntoPrompt && (
                       <button
                         onClick={() => {
                           onInsertIntoPrompt(`मेरी पुरानी बात याद है: "${item.text.slice(0, 150)}..."`);
@@ -380,8 +536,8 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
                           </>
                         )}
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               ))}
           </div>

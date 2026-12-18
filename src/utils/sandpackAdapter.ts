@@ -268,10 +268,8 @@ export function buildSandpackConfigFromFiles(
     }
     let mappedPath = f.path.startsWith('/') ? f.path : `/${f.path}`;
     if (template === 'react-ts' || template === 'react') {
-      if (/^\/(?:src\/)?(?:App|main)\.(?:tsx|jsx|ts|js)$/i.test(mappedPath)) {
-        if (/App\./i.test(mappedPath)) {
-          mappedPath = template === 'react-ts' ? '/App.tsx' : '/App.js';
-        }
+      if (/^\/(?:src\/)?App\.(?:tsx|jsx|ts|js)$/i.test(mappedPath)) {
+        mappedPath = template === 'react-ts' ? '/App.tsx' : '/App.js';
       } else if (mappedPath.startsWith('/src/')) {
         mappedPath = `/${mappedPath.slice(5)}`;
       }
@@ -296,15 +294,27 @@ export function buildSandpackConfigFromFiles(
     sandpackFiles[mappedPath] = { code: f.content };
   }
 
+  const pickReactFallbackEntry = () => {
+    const candidates = clientFiles.filter(
+      (f) => !f.path.endsWith('.html') && !f.path.endsWith('.css') && !f.path.toLowerCase().endsWith('package.json')
+    );
+    return (
+      candidates.find((f) => /\.(?:tsx|jsx)$/i.test(f.path) && /export\s+default\b/.test(f.content || '')) ||
+      candidates.find((f) => looksLikeReactCode(f.content || '')) ||
+      candidates.find((f) => /\.(?:tsx|jsx)$/i.test(f.path)) ||
+      candidates[0]
+    );
+  };
+
   if (template === 'react-ts' && !sandpackFiles['/App.tsx']) {
-    const firstCode = clientFiles.find((f) => !f.path.endsWith('.html') && !f.path.endsWith('.css'))?.content || '';
-    if (firstCode) {
-      sandpackFiles['/App.tsx'] = { code: firstCode, active: true };
+    const entry = pickReactFallbackEntry();
+    if (entry?.content) {
+      sandpackFiles['/App.tsx'] = { code: entry.content, active: true };
     }
   } else if (template === 'react' && !sandpackFiles['/App.js']) {
-    const firstCode = clientFiles.find((f) => !f.path.endsWith('.html') && !f.path.endsWith('.css'))?.content || '';
-    if (firstCode) {
-      sandpackFiles['/App.js'] = { code: firstCode, active: true };
+    const entry = pickReactFallbackEntry();
+    if (entry?.content) {
+      sandpackFiles['/App.js'] = { code: entry.content, active: true };
     }
   } else if ((template === 'vanilla' || template === 'vanilla-ts') && !sandpackFiles['/index.js'] && !sandpackFiles['/index.ts']) {
     const firstJs = clientFiles.find((f) => /\.(?:js|ts)$/i.test(f.path));

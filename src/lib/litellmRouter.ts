@@ -34,6 +34,7 @@ export interface LiteLLMModelConfig {
     tpm?: number;
     timeout?: number; // connection & read timeout in ms
     max_retries?: number;
+    backgroundOnly?: boolean;
   };
 }
 
@@ -84,16 +85,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'openai/gpt-oss-safeguard-20b',
-      provider: 'groq',
-      friendly_name: 'GPT-OSS Safeguard 20B (Groq)',
-      timeout: 30000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
       model: 'qwen/qwen3.8-27b',
       provider: 'groq',
       friendly_name: 'Qwen 3.8 27B (Groq)',
@@ -110,6 +101,7 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       friendly_name: 'Nemotron 3.5 Decision 8B (NVIDIA)',
       timeout: 35000,
       max_retries: 2,
+      backgroundOnly: true,
     },
   },
   {
@@ -213,6 +205,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
     },
   },
   // Tier 3: Gemini Free-Tier Cascade
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'gemini-helium',
+      provider: 'gemini',
+      friendly_name: 'Gemini Helium (Fast & Smart)',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
   {
     model_name: 'general-chat',
     litellm_params: {
@@ -582,6 +584,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
+      model: 'gemini-helium',
+      provider: 'gemini',
+      friendly_name: 'Gemini Helium (Fast & Smart)',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'coding',
+    litellm_params: {
       model: 'gemini-4-hydrogen',
       provider: 'gemini',
       friendly_name: 'Gemini 4 Hydrogen',
@@ -846,6 +858,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'image-analysis',
     litellm_params: {
+      model: 'gemini-helium',
+      provider: 'gemini',
+      friendly_name: 'Gemini Helium (Fast & Smart)',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'image-analysis',
+    litellm_params: {
       model: 'gemini-4-hydrogen',
       provider: 'gemini',
       friendly_name: 'Gemini 4 Hydrogen',
@@ -1079,6 +1101,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'pdf-analysis',
     litellm_params: {
+      model: 'gemini-helium',
+      provider: 'gemini',
+      friendly_name: 'Gemini Helium (Fast & Smart)',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'pdf-analysis',
+    litellm_params: {
       model: 'gemini-4-hydrogen',
       provider: 'gemini',
       friendly_name: 'Gemini 4 Hydrogen',
@@ -1181,6 +1213,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'video-analysis',
     litellm_params: {
+      model: 'gemini-helium',
+      provider: 'gemini',
+      friendly_name: 'Gemini Helium (Fast & Smart)',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'video-analysis',
+    litellm_params: {
       model: 'gemini-4-hydrogen',
       provider: 'gemini',
       friendly_name: 'Gemini 4 Hydrogen',
@@ -1266,16 +1308,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'meta-llama/llama-prompt-guard-2-86m',
       provider: 'groq',
       friendly_name: 'Llama Guard 2 86M (Groq Security Shield)',
-      timeout: 5000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'security-guard',
-    litellm_params: {
-      model: 'openai/gpt-oss-safeguard-20b',
-      provider: 'groq',
-      friendly_name: 'GPT-OSS Safeguard 20B (Groq Security Shield)',
       timeout: 5000,
       max_retries: 2,
     },
@@ -1372,7 +1404,12 @@ export class LiteLLMSmartRouter {
     );
 
     // Deduplicate while preserving configured cascade priority and exclude background-only models
+    const backgroundMarkedIds = new Set(
+      LITELLM_MODEL_LIST.filter((m) => m.litellm_params.backgroundOnly).map((m) => m.litellm_params.model)
+    );
     const isBackgroundOnly = (id: string) =>
+      backgroundMarkedIds.has(id) ||
+      id === 'nvidia/nemotron-3.5-decision-8b' ||
       id.includes('prompt-guard') ||
       id.includes('whisper') ||
       id.includes('safety-guard') ||
@@ -1462,6 +1499,7 @@ export class LiteLLMSmartRouter {
     };
 
     const geminiPriorityOrder = [
+      'gemini-helium',
       'gemini-4-hydrogen',
       'gemini-3.8-flash',
       'gemini-3.6-flash',

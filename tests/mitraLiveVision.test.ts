@@ -214,7 +214,7 @@ test('VisionFrameTransport.analyzeFrame handles bounded retries on 503 and cance
   // Verify safe cancellation aborts in-flight fetch
   let aborted = false;
   const slowFetch: typeof fetch = (_input, init) =>
-    new Promise((_resolve, reject) => {
+    new Promise<Response>((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => {
         aborted = true;
         const err = new Error('The operation was aborted.');

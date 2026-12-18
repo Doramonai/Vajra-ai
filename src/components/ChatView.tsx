@@ -2777,7 +2777,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   }
                 }}
                 className="px-2.5 py-1 rounded-xl bg-[#111318] border border-[#262935] hover:border-slate-500 text-[10px] font-semibold text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                title="इंजन मोड बदलें (Auto Smart / Flash Engine / Deep Think Pro)"
+                title="इंजन मोड बदलें (Auto Smart / Gemini Helium / Sarvam / Hydrogen)"
               >
                 <Cpu className="w-3 h-3 text-cyan-400 shrink-0" />
                 <span>{activeEngineLabel}</span>

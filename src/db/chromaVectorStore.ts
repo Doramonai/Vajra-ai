@@ -181,6 +181,13 @@ export interface SupabasePersistenceResult {
   reason?: string;
 }
 
+export interface DurableUpsertResult<M = Record<string, any>> {
+  ok: boolean;
+  mode: 'supabase' | 'local_fallback';
+  error?: string;
+  doc?: ChromaVectorDocument<M>;
+}
+
 interface SupabaseTelemetryState {
   lastReadAt: string | null;
   lastWriteAt: string | null;
@@ -1087,6 +1094,70 @@ export class ChromaCollection<M = Record<string, any>> {
     return doc;
   }
 
+  public async upsertDurable(item: {
+    id: string;
+    text: string;
+    metadata?: M;
+    embedding?: number[];
+    embeddingModel?: string;
+    embeddingVersion?: string;
+  }): Promise<DurableUpsertResult<M>> {
+    let doc: ChromaVectorDocument<M>;
+    try {
+      doc = this._upsertLocal(item);
+    } catch (localErr: any) {
+      return {
+        ok: false,
+        mode: 'local_fallback',
+        error: localErr?.message || String(localErr),
+      };
+    }
+
+    const uid = extractDocumentUid(doc.metadata);
+    if (!uid || isDisallowedUserKey(uid)) {
+      return {
+        ok: false,
+        mode: 'local_fallback',
+        error: 'Valid authenticated userId/uid is required for durable Supabase persistence.',
+        doc,
+      };
+    }
+
+    const client = getSupabaseAdmin();
+    if (!client) {
+      return {
+        ok: false,
+        mode: 'local_fallback',
+        error: 'Supabase client is not configured; stored in local L1 cache only.',
+        doc,
+      };
+    }
+
+    try {
+      const res = await persistDocToSupabase(this.name, doc, uid, { requireDurable: true });
+      if (res.ok && res.mode === 'supabase') {
+        return {
+          ok: true,
+          mode: 'supabase',
+          doc,
+        };
+      }
+      return {
+        ok: false,
+        mode: 'local_fallback',
+        error: res.reason || 'Supabase persistence did not confirm durability.',
+        doc,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        mode: 'local_fallback',
+        error: err?.message || String(err),
+        doc,
+      };
+    }
+  }
+
   public async upsertBatchAsync(
     items: Array<{
       id: string;
@@ -1302,58 +1373,127 @@ export class ChromaCollection<M = Record<string, any>> {
     return out;
   }
 
-  public async getByUserAsync(userId: string): Promise<ChromaVectorDocument<M>[]> {
-    if (isDisallowedUserKey(userId)) return [];
-    const safeUid = userId.trim();
+  private hasLocalScopeDocs(scope: { userId?: string; sessionId?: string }): boolean {
+    const uid = typeof scope.userId === 'string' ? scope.userId.trim() : '';
+    const sid = typeof scope.sessionId === 'string' ? scope.sessionId.trim() : '';
+    if (uid) {
+      if (isDisallowedUserKey(uid)) return false;
+      if (sid) {
+        return this.getByUserSession(uid, sid).length > 0;
+      }
+      return this.countByUser(uid) > 0;
+    }
+    if (sid) {
+      return (this.sessionIndex.get(sid)?.size || 0) > 0;
+    }
+    return this.documents.size > 0;
+  }
+
+  public async ensureHydratedForScope(scope: {
+    userId?: string;
+    sessionId?: string;
+    forceRefresh?: boolean;
+  }): Promise<boolean> {
     const client = getSupabaseAdmin();
-    if (client) {
-      try {
-        const batchSize = 1000;
-        let from = 0;
-        let hasMore = true;
-        while (hasMore) {
-          let q: any = client.from('vector_memories').select('*').eq('uid', safeUid);
-          if (this.name) {
-            q = q.eq('collection_name', this.name);
+    if (!client) return false;
+
+    if (scope.userId !== undefined && isDisallowedUserKey(scope.userId)) {
+      return false;
+    }
+
+    const safeUid = typeof scope.userId === 'string' ? scope.userId.trim() : '';
+    const safeSid = typeof scope.sessionId === 'string' ? scope.sessionId.trim() : '';
+    if (!safeUid && !safeSid) return false;
+
+    // Treat in-memory index strictly as a fast L1 cache in front of Supabase
+    if (
+      !scope.forceRefresh &&
+      this.hasLocalScopeDocs({ userId: safeUid || undefined, sessionId: safeSid || undefined })
+    ) {
+      return false;
+    }
+
+    let hydratedAny = false;
+    try {
+      const batchSize = 1000;
+      let from = 0;
+      let hasMore = true;
+      while (hasMore) {
+        let q: any = client.from('vector_memories').select('*');
+        if (safeUid) {
+          q = q.eq('uid', safeUid);
+        }
+        if (this.name && typeof q.eq === 'function') {
+          q = q.eq('collection_name', this.name);
+        }
+        if (typeof q.range === 'function') {
+          q = q.range(from, from + batchSize - 1);
+        }
+        const { data, error } = await q;
+        if (error) {
+          recordSupabaseFailure('read', error.message, safeUid || undefined, this.name);
+          console.error(
+            `[ChromaDB Supabase] Failed to hydrate vector_memories (${safeUid ? `user "${safeUid}"` : `session "${safeSid}"`}):`,
+            error.message
+          );
+          if (process.env.STRICT_SUPABASE_DURABILITY === 'true') {
+            throw new Error(`[ChromaDB Supabase] Read failed: ${error.message}`);
           }
-          if (typeof q.range === 'function') {
-            q = q.range(from, from + batchSize - 1);
-          }
-          const { data, error } = await q;
-          if (error) {
-            recordSupabaseFailure('read', error.message);
-            console.error(`[ChromaDB Supabase] Failed to get vector_memories for user "${safeUid}":`, error.message);
-            if (process.env.STRICT_SUPABASE_DURABILITY === 'true') {
-              throw new Error(`[ChromaDB Supabase] Read failed: ${error.message}`);
-            }
-            break;
-          }
-          if (Array.isArray(data)) {
-            recordSupabaseSuccess('read');
-            for (const row of data) {
-              const doc = mapSupabaseRowToDocument<M>(row, this);
-              if (doc) {
-                this._mergeHydratedDocument(doc);
+          break;
+        }
+        if (Array.isArray(data)) {
+          recordSupabaseSuccess('read', safeUid || undefined, this.name);
+          for (const row of data) {
+            const doc = mapSupabaseRowToDocument<M>(row, this);
+            if (doc) {
+              if (!safeUid && safeSid) {
+                const meta: any = doc.metadata || {};
+                const docSid =
+                  typeof meta.conversationId === 'string' && meta.conversationId.trim()
+                    ? meta.conversationId.trim()
+                    : typeof meta.sessionId === 'string' && meta.sessionId.trim()
+                      ? meta.sessionId.trim()
+                      : '';
+                if (docSid !== safeSid) continue;
+              }
+              if (this._mergeHydratedDocument(doc)) {
+                hydratedAny = true;
               }
             }
-            if (data.length < batchSize || typeof q.range !== 'function') {
-              hasMore = false;
-            } else {
-              from += batchSize;
-            }
-          } else {
-            hasMore = false;
           }
-        }
-      } catch (err: any) {
-        const msg = err?.message || String(err);
-        recordSupabaseFailure('read', msg);
-        console.error(`[ChromaDB Supabase] Error reading Supabase for user "${safeUid}":`, msg);
-        if (process.env.STRICT_SUPABASE_DURABILITY === 'true') {
-          throw err;
+          if (data.length < batchSize || typeof q.range !== 'function') {
+            hasMore = false;
+          } else {
+            from += batchSize;
+          }
+        } else {
+          hasMore = false;
         }
       }
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      recordSupabaseFailure('read', msg, safeUid || undefined, this.name);
+      console.error(
+        `[ChromaDB Supabase] Error hydrating Supabase (${safeUid ? `user "${safeUid}"` : `session "${safeSid}"`}):`,
+        msg
+      );
+      if (process.env.STRICT_SUPABASE_DURABILITY === 'true') {
+        throw err;
+      }
     }
+    return hydratedAny;
+  }
+
+  public async getByUserAsync(
+    userId: string,
+    options?: { forceRefresh?: boolean }
+  ): Promise<ChromaVectorDocument<M>[]> {
+    if (isDisallowedUserKey(userId)) return [];
+    const safeUid = userId.trim();
+    await this.ensureHydratedForScope({
+      userId: safeUid,
+      forceRefresh: options?.forceRefresh,
+    });
     return this.getByUser(safeUid);
   }
 
@@ -1388,10 +1528,20 @@ export class ChromaCollection<M = Record<string, any>> {
     return out;
   }
 
-  public async getByUserSessionAsync(userId: string, sessionId: string): Promise<ChromaVectorDocument<M>[]> {
+  public async getByUserSessionAsync(
+    userId: string,
+    sessionId: string,
+    options?: { forceRefresh?: boolean }
+  ): Promise<ChromaVectorDocument<M>[]> {
     if (isDisallowedUserKey(userId)) return [];
-    await this.getByUserAsync(userId);
-    return this.getByUserSession(userId, sessionId);
+    const safeUid = userId.trim();
+    const safeSid = (sessionId || '').trim();
+    await this.ensureHydratedForScope({
+      userId: safeUid,
+      sessionId: safeSid || undefined,
+      forceRefresh: options?.forceRefresh,
+    });
+    return this.getByUserSession(safeUid, safeSid);
   }
 
   public findByContentHash(userId: string, contentHash: string): ChromaVectorDocument<M>[] {
@@ -1461,7 +1611,15 @@ export class ChromaCollection<M = Record<string, any>> {
     }
 
     const candidates = options.where ? baseDocs.filter(options.where) : baseDocs;
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0) {
+      if ((options.userId || options.sessionId) && getSupabaseAdmin()) {
+        void this.ensureHydratedForScope({
+          userId: options.userId,
+          sessionId: options.sessionId,
+        }).catch(() => {});
+      }
+      return [];
+    }
 
     if (!queryEmb) {
       if (options.queryText) {
@@ -1551,63 +1709,40 @@ export class ChromaCollection<M = Record<string, any>> {
     userId?: string;
     sessionId?: string;
     where?: (doc: ChromaVectorDocument<M>) => boolean;
+    forceRefresh?: boolean;
   }): Promise<ChromaQueryResult<M>[]> {
     if (options.userId !== undefined && isDisallowedUserKey(options.userId)) {
       return [];
     }
-    if (options.userId) {
-      const safeUid = options.userId.trim();
-      const client = getSupabaseAdmin();
-      if (client) {
-        try {
-          const batchSize = 1000;
-          let from = 0;
-          let hasMore = true;
-          while (hasMore) {
-            let q: any = client.from('vector_memories').select('*').eq('uid', safeUid);
-            if (this.name) {
-              q = q.eq('collection_name', this.name);
-            }
-            if (typeof q.range === 'function') {
-              q = q.range(from, from + batchSize - 1);
-            }
-            const { data, error } = await q;
-            if (error) {
-              recordSupabaseFailure('read', error.message);
-              console.error(`[ChromaDB Supabase] Failed to query vector_memories for user "${safeUid}":`, error.message);
-              if (process.env.STRICT_SUPABASE_DURABILITY === 'true') {
-                throw new Error(`[ChromaDB Supabase] Query failed: ${error.message}`);
-              }
-              break;
-            }
-            if (Array.isArray(data)) {
-              recordSupabaseSuccess('read');
-              for (const row of data) {
-                const doc = mapSupabaseRowToDocument<M>(row, this);
-                if (doc) {
-                  this._mergeHydratedDocument(doc);
-                }
-              }
-              if (data.length < batchSize || typeof q.range !== 'function') {
-                hasMore = false;
-              } else {
-                from += batchSize;
-              }
-            } else {
-              hasMore = false;
-            }
-          }
-        } catch (err: any) {
-          const msg = err?.message || String(err);
-          recordSupabaseFailure('read', msg);
-          console.error(`[ChromaDB Supabase] Error querying Supabase for user "${safeUid}":`, msg);
-          if (process.env.STRICT_SUPABASE_DURABILITY === 'true') {
-            throw err;
-          }
-        }
+    const hadLocalBefore = this.hasLocalScopeDocs({
+      userId: options.userId,
+      sessionId: options.sessionId,
+    });
+    if (options.userId || options.sessionId) {
+      await this.ensureHydratedForScope({
+        userId: options.userId,
+        sessionId: options.sessionId,
+        forceRefresh: options.forceRefresh,
+      });
+    }
+    const results = this.query(options);
+    if (
+      results.length === 0 &&
+      hadLocalBefore &&
+      !options.forceRefresh &&
+      (options.userId || options.sessionId) &&
+      getSupabaseAdmin()
+    ) {
+      const refreshed = await this.ensureHydratedForScope({
+        userId: options.userId,
+        sessionId: options.sessionId,
+        forceRefresh: true,
+      });
+      if (refreshed) {
+        return this.query(options);
       }
     }
-    return this.query(options);
+    return results;
   }
 
   public get(id: string): ChromaVectorDocument<M> | undefined {
@@ -2579,6 +2714,21 @@ export class ChromaClient {
     return true;
   }
 
+  public async upsertDurable<M = Record<string, any>>(
+    item: {
+      id: string;
+      text: string;
+      metadata?: M;
+      embedding?: number[];
+      embeddingModel?: string;
+      embeddingVersion?: string;
+    },
+    collectionName = 'memories'
+  ): Promise<DurableUpsertResult<M>> {
+    const col = this.getOrCreateCollection<M>(collectionName);
+    return await col.upsertDurable(item);
+  }
+
   public async queryVectorMemoriesAsync<M = Record<string, any>>(options: {
     uid: string;
     queryText?: string;
@@ -2751,3 +2901,78 @@ export async function deleteVectorMemoriesByUser(
 ): Promise<number> {
   return await chromaDb.deleteVectorMemoriesByUserAsync(uid, collectionName);
 }
+
+export async function upsertDurable<M = Record<string, any>>(
+  item: {
+    id: string;
+    text: string;
+    metadata?: M;
+    embedding?: number[];
+    embeddingModel?: string;
+    embeddingVersion?: string;
+  },
+  collectionName = 'memories'
+): Promise<DurableUpsertResult<M>> {
+  return await chromaDb.upsertDurable<M>(item, collectionName);
+}
+
+/**
+ * Reciprocal Rank Fusion (RRF) combiner for Hybrid RAG (Section 10).
+ * Fuses dense vector ranking and BM25/keyword ranking with standard smoothing constant k=60.
+ */
+export function computeReciprocalRankFusion<T extends { id: string }>(
+  vectorRanked: T[],
+  lexicalRanked: T[],
+  k = 60
+): Array<{ item: T; rrfScore: number; vectorRank: number | null; lexicalRank: number | null }> {
+  const safeK = Number.isFinite(k) && k > 0 ? k : 60;
+  const map = new Map<string, { item: T; rrfScore: number; vectorRank: number | null; lexicalRank: number | null }>();
+
+  vectorRanked.forEach((item, idx) => {
+    const rank = idx + 1;
+    const score = 1 / (safeK + rank);
+    const existing = map.get(item.id);
+    if (existing) {
+      existing.rrfScore += score;
+      existing.vectorRank = rank;
+    } else {
+      map.set(item.id, { item, rrfScore: score, vectorRank: rank, lexicalRank: null });
+    }
+  });
+
+  lexicalRanked.forEach((item, idx) => {
+    const rank = idx + 1;
+    const score = 1 / (safeK + rank);
+    const existing = map.get(item.id);
+    if (existing) {
+      existing.rrfScore += score;
+      existing.lexicalRank = rank;
+    } else {
+      map.set(item.id, { item, rrfScore: score, vectorRank: null, lexicalRank: rank });
+    }
+  });
+
+  return Array.from(map.values()).sort((a, b) => b.rrfScore - a.rrfScore);
+}
+
+/**
+ * Deduplicates near-identical retrieved chunks by normalized SHA-256 content hash
+ * before injecting context into LLM prompts (Section 10).
+ */
+export function deduplicateByContentHash<T extends { text: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const item of items) {
+    const normalized = String(item?.text || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!normalized) continue;
+    const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    unique.push(item);
+  }
+  return unique;
+}
+

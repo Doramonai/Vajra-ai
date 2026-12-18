@@ -72,7 +72,19 @@ export default defineConfig(() => {
       }),
     ],
     build: {
-      rolldownOptions: {},
+      rolldownOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (/[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react-vendor';
+            if (/[\\/](firebase|@firebase)[\\/]/.test(id)) return 'firebase-vendor';
+            if (/[\\/](@codesandbox|sandpack)[\\/]/.test(id)) return 'sandpack-vendor';
+            if (/[\\/](d3|leaflet|@vis\.gl)[\\/]/.test(id)) return 'maps-d3-vendor';
+            if (/[\\/](motion|framer-motion|lucide-react)[\\/]/.test(id)) return 'ui-motion-vendor';
+            return undefined;
+          },
+        },
+      },
     },
     resolve: {
       alias: {

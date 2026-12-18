@@ -2,21 +2,22 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Background Decision Engine powered by nvidia/nemotron-3.5-decision-8b
- * Non-generative structured decision model for:
- * 1. Zero-keyword semantic data-source routing (OFFLINE_LLM | WIKIPEDIA | WEB_SEARCH)
- * 2. Intent classification scoring with confidence thresholds
- * 3. Background safety, prompt-injection & sensitive-data triage
- * 4. Model-tier & tool-gating routing
+ * Background Decision Engine
+ * Primary: Google Gemini Decisions API (gemini-decision-2 via v1beta)
+ * Fallback 1: NVIDIA NIM (nvidia/nemotron-3.5-decision-8b)
+ * Fallback 2: Fast JSON classification via Groq (openai/gpt-oss-20b) or Gemini (gemini-3.5-flash-lite)
  */
 
-export const NVIDIA_BACKGROUND_DECISION_MODEL = 'nvidia/nemotron-3.5-decision-8b';
+import { NVIDIA_BACKGROUND_DECISION_MODEL } from './nvidiaGateway.ts';
+
+export const GEMINI_DECISION_MODEL = 'gemini-decision-2';
+export { NVIDIA_BACKGROUND_DECISION_MODEL };
 
 export interface BackgroundDecisionKeys {
+  geminiKey?: string;
   nvidiaKey?: string;
   groqKey?: string;
   openrouterKey?: string;
-  geminiKey?: string;
 }
 
 export interface BackgroundSafetyResult {
@@ -73,11 +74,63 @@ function extractJsonObjectFromText<T = any>(rawText: string): T | null {
   }
 }
 
+function isStructuredDecisionQuestionMap(obj: unknown): obj is Record<string, Record<string, any>> {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  const entries = Object.entries(obj as Record<string, any>);
+  if (entries.length === 0) return false;
+  return entries.every(
+    ([, val]) =>
+      Boolean(val) &&
+      typeof val === 'object' &&
+      !Array.isArray(val) &&
+      (val.type === 'noul' || val.type === 'choice' || val.type === 'score') &&
+      typeof val.instructions === 'string' &&
+      val.instructions.trim().length > 0
+  );
+}
+
+function buildGeminiDecisionQuestions(questions: string | Record<string, any>): Record<string, any> | null {
+  if (isStructuredDecisionQuestionMap(questions)) {
+    return questions;
+  }
+  if (typeof questions === 'string') {
+    const trimmed = questions.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isStructuredDecisionQuestionMap(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // plain-text question string
+    }
+    return {
+      decision: {
+        type: 'noul',
+        instructions: trimmed.slice(0, 2000),
+      },
+    };
+  }
+  if (questions && typeof questions === 'object') {
+    const serialized = JSON.stringify(questions).slice(0, 2000);
+    if (!serialized || serialized === '{}') return null;
+    return {
+      decision: {
+        type: 'noul',
+        instructions: serialized,
+      },
+    };
+  }
+  return null;
+}
+
 /**
  * Unified background decision runner with strict 1500ms timeout budget.
- * Tries nvidia/nemotron-3.5-decision-8b on NVIDIA NIM first, falling back to
- * OpenRouter, Groq openai/gpt-oss-20b, and Gemini Flash-Lite.
- * Never throws, never crashes, and never blocks user chat.
+ * Priority order:
+ * 1) Primary: Google Gemini Decisions API (gemini-decision-2 via v1beta) with multimodal support
+ * 2) Fallback 1: NVIDIA NIM (nvidia/nemotron-3.5-decision-8b)
+ * 3) Fallback 2: Fast JSON classification via Groq (openai/gpt-oss-20b) or Gemini (gemini-3.5-flash-lite)
+ * 4) Final Fallback: Clean null return if all fail or time out
  */
 export async function runBackgroundDecision<T = any>(
   state: any,
@@ -85,28 +138,55 @@ export async function runBackgroundDecision<T = any>(
   keys?: BackgroundDecisionKeys,
   timeoutMs: number = 1500
 ): Promise<T | null> {
-  const activeTimeout = Math.min(Math.max(300, timeoutMs), 3000);
+  const activeTimeout = Math.min(Math.max(50, timeoutMs), 3000);
   const deadline = Date.now() + activeTimeout;
 
-  const resolvedNvidia = (keys?.nvidiaKey || process.env.NVIDIA_API_KEY || '').trim();
-  const resolvedGroq = (keys?.groqKey || process.env.GROQ_API_KEY || '').trim();
-  const resolvedOpenRouter = (keys?.openrouterKey || process.env.OPENROUTER_API_KEY || '').trim();
-  const resolvedGemini = (keys?.geminiKey || process.env.GEMINI_API_KEY || '').trim();
+  const envGemini = typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY || '' : '';
+  const envNvidia = typeof process !== 'undefined' ? process.env?.NVIDIA_API_KEY || '' : '';
+  const envGroq = typeof process !== 'undefined' ? process.env?.GROQ_API_KEY || '' : '';
+  const resolvedGemini = (keys?.geminiKey || envGemini).trim();
+  const resolvedNvidia = (keys?.nvidiaKey || envNvidia).trim();
+  const resolvedGroq = (keys?.groqKey || envGroq).trim();
 
   const systemInstruction =
     'You are a high-speed non-generative structured decision engine. Analyze the provided state against the decision questions/rubric and output STRICT JSON only without explanation, markdown code blocks, or preamble.';
 
-  const statePayload =
-    typeof state === 'string'
-      ? state.slice(0, 4000)
-      : JSON.stringify(state || {}).slice(0, 4000);
+  let stateText = '';
+  let imageParts: Array<{ mimeType: string; data: string }> = [];
+
+  if (typeof state === 'string') {
+    stateText = state.slice(0, 4000);
+  } else if (state && typeof state === 'object') {
+    if (typeof state.text === 'string') {
+      stateText = state.text.slice(0, 4000);
+    } else if (typeof state.prompt === 'string') {
+      stateText = state.prompt.slice(0, 4000);
+    } else {
+      stateText = JSON.stringify(state).slice(0, 4000);
+    }
+    if (Array.isArray(state.images)) {
+      imageParts = state.images
+        .map((img: any) => {
+          if (typeof img === 'string') {
+            const m = img.match(/^data:(image\/[a-zA-Z+-]+);base64,(.+)$/);
+            if (m) return { mimeType: m[1], data: m[2] };
+            return { mimeType: 'image/jpeg', data: img };
+          }
+          if (img && typeof img.data === 'string') {
+            return { mimeType: img.mimeType || 'image/jpeg', data: img.data };
+          }
+          return null;
+        })
+        .filter(Boolean) as Array<{ mimeType: string; data: string }>;
+    }
+  }
 
   const questionPayload =
     typeof questions === 'string'
       ? questions
       : JSON.stringify(questions || {});
 
-  const promptContent = `[INPUT_STATE]\n${statePayload}\n\n[DECISION_QUESTION_AND_SCHEMA]\n${questionPayload}`;
+  const promptContent = `[INPUT_STATE]\n${stateText}\n\n[DECISION_QUESTION_AND_SCHEMA]\n${questionPayload}`;
 
   const executeWithRemainingBudget = async <R>(
     fn: (signal: AbortSignal) => Promise<R>
@@ -130,7 +210,38 @@ export async function runBackgroundDecision<T = any>(
     }
   };
 
-  // 1. Primary: NVIDIA NIM nvidia/nemotron-3.5-decision-8b
+  // 1. Primary: Google Gemini Decisions API (gemini-decision-2 via v1beta)
+  if (resolvedGemini && stateText.trim().length > 0) {
+    const geminiQuestions = buildGeminiDecisionQuestions(questions);
+    if (geminiQuestions) {
+      const result = await executeWithRemainingBudget(async (signal) => {
+        const bodyPayload: any = {
+          model: GEMINI_DECISION_MODEL,
+          input: imageParts.length > 0 ? { text: stateText, images: imageParts } : stateText,
+          questions: geminiQuestions,
+        };
+        const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': resolvedGemini,
+            'User-Agent': 'aistudio-build',
+          },
+          body: JSON.stringify(bodyPayload),
+          signal,
+        });
+        if (!resp.ok) return null;
+        const data: any = await resp.json().catch(() => null);
+        if (data?.answers && typeof data.answers === 'object' && Object.keys(data.answers).length > 0) {
+          return data.answers as T;
+        }
+        return null;
+      });
+      if (result) return result;
+    }
+  }
+
+  // 2. Fallback 1: NVIDIA NIM (nvidia/nemotron-3.5-decision-8b)
   if (resolvedNvidia) {
     const result = await executeWithRemainingBudget(async (signal) => {
       const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
@@ -152,7 +263,6 @@ export async function runBackgroundDecision<T = any>(
         signal,
       });
       if (!resp.ok) {
-        // Retry without response_format if rejected
         if (resp.status === 400) {
           const retryResp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
             method: 'POST',
@@ -185,38 +295,7 @@ export async function runBackgroundDecision<T = any>(
     if (result) return result;
   }
 
-  // 2. Fallback 1: OpenRouter with nemotron-3.5-decision-8b or verified free decision fallback
-  if (resolvedOpenRouter) {
-    const result = await executeWithRemainingBudget(async (signal) => {
-      const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resolvedOpenRouter}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'https://omniagent.local',
-          'X-Title': 'OmniAgent Background Decision',
-        },
-        body: JSON.stringify({
-          model: NVIDIA_BACKGROUND_DECISION_MODEL,
-          messages: [
-            { role: 'system', content: systemInstruction },
-            { role: 'user', content: promptContent },
-          ],
-          temperature: 0.05,
-          max_tokens: 280,
-          response_format: { type: 'json_object' },
-        }),
-        signal,
-      });
-      if (!resp.ok) return null;
-      const data: any = await resp.json().catch(() => null);
-      const raw = data?.choices?.[0]?.message?.content || '';
-      return extractJsonObjectFromText<T>(raw);
-    });
-    if (result) return result;
-  }
-
-  // 3. Fallback 2: Groq with openai/gpt-oss-20b or llama-3.1-8b-instant JSON mode
+  // 3. Fallback 2: Fast JSON classification via Groq (openai/gpt-oss-20b) or Gemini (gemini-3.5-flash-lite)
   if (resolvedGroq) {
     const result = await executeWithRemainingBudget(async (signal) => {
       const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -237,31 +316,7 @@ export async function runBackgroundDecision<T = any>(
         }),
         signal,
       });
-      if (!resp.ok) {
-        // Fallback to llama-3.1-8b-instant if gpt-oss-20b rejects
-        const fallbackResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resolvedGroq}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'llama-3.1-8b-instant',
-            messages: [
-              { role: 'system', content: systemInstruction },
-              { role: 'user', content: promptContent },
-            ],
-            temperature: 0.05,
-            max_tokens: 280,
-            response_format: { type: 'json_object' },
-          }),
-          signal,
-        });
-        if (!fallbackResp.ok) return null;
-        const fbData: any = await fallbackResp.json().catch(() => null);
-        const raw = fbData?.choices?.[0]?.message?.content || '';
-        return extractJsonObjectFromText<T>(raw);
-      }
+      if (!resp.ok) return null;
       const data: any = await resp.json().catch(() => null);
       const raw = data?.choices?.[0]?.message?.content || '';
       return extractJsonObjectFromText<T>(raw);
@@ -269,39 +324,32 @@ export async function runBackgroundDecision<T = any>(
     if (result) return result;
   }
 
-  // 4. Fallback 3: Gemini Flash-Lite with JSON output
   if (resolvedGemini) {
     const result = await executeWithRemainingBudget(async (signal) => {
-      const resp = await fetch(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': resolvedGemini,
+      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': resolvedGemini,
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: `${systemInstruction}\n\n${promptContent}` }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.05,
+            maxOutputTokens: 280,
           },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ role: 'user', parts: [{ text: promptContent }] }],
-            generationConfig: {
-              temperature: 0.05,
-              maxOutputTokens: 280,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal,
-        }
-      );
+        }),
+        signal,
+      });
       if (!resp.ok) return null;
       const data: any = await resp.json().catch(() => null);
-      const text =
-        data?.candidates?.[0]?.content?.parts
-          ?.map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
-          .join('') || '';
-      return extractJsonObjectFromText<T>(text);
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      return extractJsonObjectFromText<T>(raw);
     });
     if (result) return result;
   }
 
+  // 4. Final Fallback: Return null cleanly if all fail or time out
   return null;
 }

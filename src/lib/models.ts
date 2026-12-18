@@ -24,6 +24,7 @@ export interface SelectableModelItem {
   modelOrigin?: 'sarvam-native' | 'hosted-open-weight';
   backgroundOnly?: boolean;
   userSelectableInChat?: boolean;
+  contextWindow?: number;
   desc: string;
 }
 
@@ -63,14 +64,6 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'Groq 20B High-Speed Code Generation & Fast Chat Engine',
   },
   {
-    id: 'openai/gpt-oss-safeguard-20b',
-    name: 'GPT-OSS Safeguard 20B (Groq)',
-    tier: 'groq',
-    category: 'reasoning',
-    capabilities: ['reasoning', 'safety', 'classification', 'chat'],
-    desc: 'Groq OpenAI GPT-OSS Safeguard 20B Policy Classification & Trust/Safety Engine',
-  },
-  {
     id: 'qwen/qwen3.8-27b',
     name: 'Qwen 3.8 27B Vision (Groq)',
     tier: 'groq',
@@ -86,7 +79,9 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'nvidia',
     category: 'reasoning',
     capabilities: ['reasoning', 'decision', 'classification', 'routing'],
-    desc: 'NVIDIA Nemotron 3.5 Decision 8B — Specialized Structured Decisions & Intent Routing',
+    backgroundOnly: true,
+    userSelectableInChat: false,
+    desc: 'NVIDIA Nemotron 3.5 Decision 8B — Specialized Structured Decisions & Intent Routing (Background-Only)',
   },
   {
     id: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
@@ -176,6 +171,16 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'NVIDIA Kimi K3.1 Pro — Elite Full-Stack Coding, Reasoning & Vision',
   },
   // 3. Multimodal & Heavy Files Tier (Google Gemini Free-Tier Stack — Live Active Models)
+  {
+    id: 'gemini-helium',
+    name: 'Gemini Helium (Fast & Smart)',
+    tier: 'gemini',
+    category: 'reasoning',
+    capabilities: ['chat', 'reasoning', 'thinking', 'multimodal', 'coding', 'rag'],
+    supportsVision: true,
+    contextWindow: 1_048_576,
+    desc: 'Google Gemini Helium (Fast & Smart) — 1M Context, MINIMAL thinking for everyday chat & HIGH for coding/reasoning',
+  },
   {
     id: 'gemini-4-hydrogen',
     name: 'Gemini 4 Hydrogen',
@@ -447,31 +452,6 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'OpenRouter Free Liquid LFM-3 1.7B Lightweight Reasoning Engine',
   },
   {
-    id: 'x-ai/grok-2',
-    name: 'Grok 2 (OpenRouter Free)',
-    tier: 'openrouter',
-    category: 'reasoning',
-    capabilities: ['chat', 'reasoning', 'realtime'],
-    desc: 'OpenRouter Free xAI Grok 2 Advanced Conversational & Reasoning Engine',
-  },
-  {
-    id: 'x-ai/grok-2-vision',
-    name: 'Grok 2 Vision (OpenRouter Free)',
-    tier: 'openrouter',
-    category: 'reasoning',
-    capabilities: ['chat', 'reasoning', 'vision', 'image'],
-    supportsVision: true,
-    desc: 'OpenRouter Free xAI Grok 2 Vision Multimodal & Image Analysis Engine',
-  },
-  {
-    id: 'x-ai/grok-beta',
-    name: 'Grok Beta (OpenRouter Free)',
-    tier: 'openrouter',
-    category: 'chat',
-    capabilities: ['chat', 'fast'],
-    desc: 'OpenRouter Free xAI Grok Beta High-Speed Conversational Engine',
-  },
-  {
     id: 'openrouter/free',
     name: 'OpenRouter Free Auto (OpenRouter)',
     tier: 'openrouter',
@@ -704,14 +684,6 @@ export const SPECIALIZED_SYSTEM_MODELS: InternalSpecializedModelItem[] = [
     category: 'background-security',
     provider: 'Groq Security',
     desc: 'बैकग्राउंड मुख्य प्रॉम्प्ट इंजेक्शन व जेलब्रेक सुरक्षा शील्ड',
-    userSelectableInChat: false,
-  },
-  {
-    id: 'openai/gpt-oss-safeguard-20b',
-    name: 'GPT-OSS Safeguard 20B',
-    category: 'background-security',
-    provider: 'Groq Security',
-    desc: 'बैकग्राउंड कंटेंट सेफ्टी व पॉलिसी मॉडरेशन शील्ड',
     userSelectableInChat: false,
   },
   {
