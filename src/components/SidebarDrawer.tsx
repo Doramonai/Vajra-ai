@@ -49,6 +49,7 @@ import {
   Filter,
   CheckCircle2,
   ExternalLink,
+  Gauge,
 } from 'lucide-react';
 import {
   AVAILABLE_MODELS,
@@ -1218,6 +1219,26 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 >
                   <Cpu className="w-4 h-4 text-purple-400 flex-shrink-0" />
                   <span>नींव मॉडल स्टूडियो (Studio)</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    onNavigate('benchmark');
+                    onClose();
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl transition-all font-medium text-left ${
+                    currentScreen === 'benchmark'
+                      ? 'bg-cyan-950/80 text-cyan-200 font-bold border border-cyan-500/50 shadow-sm shadow-cyan-500/20'
+                      : 'text-slate-300 hover:bg-cyan-950/30 hover:text-cyan-200 border border-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Gauge className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                    <span>मॉडल बेंचमार्क (Model Benchmark)</span>
+                  </div>
+                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-cyan-600 text-slate-950 shadow-sm">
+                    LIVE
+                  </span>
                 </button>
 
                 {onOpenBriefing && (

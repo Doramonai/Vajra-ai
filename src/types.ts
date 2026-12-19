@@ -148,7 +148,27 @@ export type AppScreen =
   | 'gesture_diagnostic'
   | 'contacts'
   | 'classroom'
-  | 'dev_lab';
+  | 'dev_lab'
+  | 'benchmark';
+
+export interface ProviderBenchmarkMetric {
+  providerId: 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter' | 'sarvam';
+  providerName: string;
+  modelId: string;
+  modelName: string;
+  status: 'idle' | 'running' | 'success' | 'error';
+  ttftMs: number;
+  totalLatencyMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  tokensPerSec: number;
+  charsPerSec: number;
+  outputSnippet?: string;
+  fullOutput?: string;
+  error?: string;
+  circuitState?: 'CLOSED' | 'HALF_OPEN' | 'OPEN';
+  timestamp?: number;
+}
 
 
 export type ThemeAccent = 'violet' | 'amber' | 'cyan' | 'emerald';

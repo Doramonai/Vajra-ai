@@ -54,6 +54,7 @@ const YouTubeLabModal = lazy(() => import('./components/YouTubeLabModal').then((
 const MorningBriefingModal = lazy(() => import('./components/MorningBriefingModal').then((m) => ({ default: m.MorningBriefingModal })));
 const DevelopmentLab = lazy(() => import('./components/DevelopmentLab').then((m) => ({ default: m.DevelopmentLab })));
 const LibraryView = lazy(() => import('./components/LibraryView').then((m) => ({ default: m.LibraryView })));
+const ModelBenchmarkDashboard = lazy(() => import('./components/ModelBenchmarkDashboard').then((m) => ({ default: m.ModelBenchmarkDashboard })));
 
 const LazyScreenFallback: React.FC = () => (
   <div className="min-h-screen bg-[#08090C] flex flex-col p-4 sm:p-6 gap-4 animate-fadeIn">
@@ -2265,6 +2266,21 @@ function AppContent() {
             themeAccent={settings.themeAccent}
             appName={settings.appName}
             onBack={() => setCurrentScreen('chat')}
+          />
+        )}
+
+        {currentScreen === 'benchmark' && (
+          <ModelBenchmarkDashboard
+            onNavigate={setCurrentScreen}
+            themeAccent={settings.themeAccent}
+            language="hi"
+            onSendToChat={(text) => {
+              setChatPendingDraft({
+                text: `[Model Benchmark Output]:\n${text}`,
+                nonce: Date.now(),
+              });
+              setCurrentScreen('chat');
+            }}
           />
         )}
       </Suspense>

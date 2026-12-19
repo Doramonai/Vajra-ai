@@ -22747,6 +22747,74 @@ app.get('/api/health/manager', requireAdminMiddleware, async (req, res) => {
   });
 });
 
+// Provider Benchmark & Real-time Telemetry Summary Endpoint (Public-safe, zero secrets)
+app.get('/api/benchmark/summary', burstRateLimitMiddleware, async (req, res) => {
+  try {
+    const circuits = providerCircuitBreaker.getAllSnapshots();
+    const healthSnapshot = apiHealthManager.getSnapshot();
+    const routerReport = liteLLMRouter.getStatusReport();
+
+    const configured = {
+      groq: Boolean(resolveGroqApiKey(req.headers['x-groq-api-key'] as string | undefined)),
+      nvidia: Boolean(resolveNvidiaApiKey(req.headers['x-nvidia-api-key'] as string | undefined)),
+      gemini: Boolean(resolveGeminiApiKey(req.headers['x-gemini-api-key'] as string | undefined)),
+      cloudflare: Boolean(
+        resolveCloudflareCredentials(
+          req.headers['x-cloudflare-account-id'] as string | undefined,
+          req.headers['x-cloudflare-api-token'] as string | undefined
+        ).accountId
+      ),
+      openrouter: Boolean(resolveOpenRouterApiKey(req.headers['x-openrouter-api-key'] as string | undefined)),
+      sarvam: Boolean(resolveSarvamApiKey(req.headers['x-sarvam-api-key'] as string | undefined)),
+    };
+
+    const providers = [
+      { id: 'groq', name: 'Groq Cloud LPU', defaultModel: 'openai/gpt-oss-120b', speedTier: 'Ultra-Fast LPU (200-500 t/s)' },
+      { id: 'nvidia', name: 'NVIDIA NIM', defaultModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b', speedTier: 'High-Throughput (50-120 t/s)' },
+      { id: 'gemini', name: 'Google Gemini', defaultModel: 'gemini-helium', speedTier: 'Deep Reasoning (60-140 t/s)' },
+      { id: 'cloudflare', name: 'Cloudflare Workers AI', defaultModel: '@cf/google/gemma-4-26b-a4b-it', speedTier: 'Edge Serverless (30-70 t/s)' },
+      { id: 'openrouter', name: 'OpenRouter Free', defaultModel: 'openrouter/free', speedTier: 'Global Open-Weight (30-80 t/s)' },
+      { id: 'sarvam', name: 'Sarvam AI Indic', defaultModel: 'sarvam-105b', speedTier: 'Indic Multilingual (40-90 t/s)' },
+    ];
+
+    const providerMetrics = providers.map((p) => {
+      const state = healthSnapshot.providers[p.id as keyof typeof healthSnapshot.providers];
+      const circuit = circuits[p.id as keyof typeof circuits];
+      const candidateModels = AVAILABLE_MODELS.filter((m) => m.tier === p.id && m.id !== 'auto' && !m.backgroundOnly).map((m) => ({
+        id: m.id,
+        name: m.name,
+        category: m.category,
+        desc: m.desc,
+      }));
+
+      return {
+        id: p.id,
+        name: p.name,
+        defaultModel: p.defaultModel,
+        speedTier: p.speedTier,
+        configured: Boolean((configured as any)[p.id]),
+        circuitState: circuit?.state || 'CLOSED',
+        rollingLatencyMs: state?.rollingLatencyMs || 0,
+        totalRequests: state?.totalRequests || 0,
+        successfulRequests: state?.successfulRequests || 0,
+        failedRequests: state?.failedRequests || 0,
+        lastSuccessAt: state?.lastSuccessAt || null,
+        lastSuccessModel: state?.lastSuccessModel || null,
+        candidateModels,
+      };
+    });
+
+    res.json({
+      ok: true,
+      timestamp: new Date().toISOString(),
+      providerMetrics,
+      activeRouterFallbackOrder: routerReport?.providerHealth ? Object.keys(routerReport.providerHealth) : ['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter', 'sarvam'],
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: 'Failed to retrieve benchmark telemetry summary' });
+  }
+});
+
 // Phase 12 — Automatic Model Health Diagnostics (Admin-Only, Modes: STATIC | MOCK | LIVE)
 app.post('/api/admin/models/health-check', requireAuthMiddleware, requireAdminMiddleware, async (req, res) => {
   try {
