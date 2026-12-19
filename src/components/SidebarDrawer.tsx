@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { RobotAvatar } from './RobotAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
-import { ThemeAccent, AppScreen, ChatSession, MITRA_VOICE_PROFILES } from '../types';
+import { ThemeAccent, AppScreen, ChatSession, MITRA_VOICE_PROFILES, SARVAM_VOICE_PROFILES } from '../types';
 import { CONSUMER_ENGINE_TIERS, resolveConsumerEngineTier } from '../lib/consumerEngineTiers';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { useDebounce } from '../hooks/useDebounce';
@@ -87,7 +87,7 @@ interface SidebarDrawerProps {
   primaryModel?: string;
   thinkingLevel?: string;
   onModelChange?: (model: string) => void;
-  onSelectEngineTier?: (tier: { primaryModel: string; thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' }) => void;
+  onSelectEngineTier?: (tier: { primaryModel: string; thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' }) => void;
   searchGrounding?: boolean;
   onToggleSearchGrounding?: () => void;
   autoSpeak?: boolean;
@@ -914,11 +914,20 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       onChange={(e) => onVoiceChange(e.target.value)}
                       className="w-full bg-[#131620] border border-[#262935] focus:border-amber-500/70 rounded-xl px-2.5 py-2 text-[11px] text-slate-100 focus:outline-none cursor-pointer"
                     >
-                      {MITRA_VOICE_PROFILES.map((vp) => (
-                        <option key={vp.id} value={vp.id}>
-                          {vp.id} — {vp.tone} ({vp.gender === 'female' ? 'महिला' : 'पुरुष'})
-                        </option>
-                      ))}
+                      <optgroup label="Gemini HD Voices (30)">
+                        {MITRA_VOICE_PROFILES.map((vp) => (
+                          <option key={vp.id} value={vp.id}>
+                            {vp.id} — {vp.tone} ({vp.gender === 'female' ? 'महिला' : 'पुरुष'})
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Sarvam Bulbul v3 — भारतीय HD (26)">
+                        {SARVAM_VOICE_PROFILES.map((vp) => (
+                          <option key={vp.id} value={vp.id}>
+                            {vp.name} — Sarvam v3 ({vp.gender === 'female' ? 'महिला' : 'पुरुष'})
+                          </option>
+                        ))}
+                      </optgroup>
                     </select>
                   </div>
                 )}

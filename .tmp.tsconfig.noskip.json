@@ -1,1 +1,0 @@
-{"extends":"./tsconfig.json","compilerOptions":{"types":["node","vite/client","vite-plugin-pwa/client"],"strict":false,"strictNullChecks":false,"noEmit":true,"skipLibCheck":false},"exclude":["dist","tests"]}

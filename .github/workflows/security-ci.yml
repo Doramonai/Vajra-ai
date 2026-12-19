@@ -14,10 +14,10 @@ jobs:
     - name: Checkout Repository
       uses: actions/checkout@v4
 
-    - name: Setup Node.js 20.x
+    - name: Setup Node.js 22.x
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '22.x'
 
     - name: Setup Bun (matches repo bun.lock)
       uses: oven-sh/setup-bun@v2
@@ -28,13 +28,18 @@ jobs:
     - name: Typecheck (TypeScript)
       run: npx tsc --noEmit
 
-    - name: Lint Check (report exact warning count)
-      run: |
-        npx eslint . || true
+    - name: Lint Check (Strict Enforcement)
+      run: npx eslint .
 
     - name: Run Focused & Security Regression Test Suites
       run: |
-        npx tsx --test tests/antigravityStrict.test.ts
+        npx tsx --test tests/auditRoadmapFixes.test.ts
+        npx tsx --test tests/chatEmptyResponseFix.test.ts
+        npx tsx --test tests/multiInstanceRedis.test.ts
+        npx tsx --test tests/selfHealingFaultInjection.test.ts
+        npx tsx --test tests/evals/planningEval100.test.ts
+        npx tsx --test tests/widgetPreviewHardening.test.ts
+        npx tsx --test tests/sarvamBulbulTts.test.ts
         npx tsx --test tests/sandpackAndGame.test.ts
         npx tsx --test tests/androidBridgeHonesty.test.ts
         npx tsx --test tests/redTeamSecurity.test.ts
@@ -52,10 +57,19 @@ jobs:
         echo "=== JS Bundle Sizes (dist/assets) ==="
         ls -lhS dist/assets/*.js 2>/dev/null || true
 
+    - name: Secret Scan (Gitleaks)
+      uses: gitleaks/gitleaks-action@v2
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GITLEAKS_CONFIG: .gitleaks.toml
+
     - name: High-Level Vulnerability Audit
       run: |
         if [ -f package-lock.json ]; then
           npm audit --audit-level=high
+        elif [ -f bun.lock ] || [ -f bun.lockb ]; then
+          bun audit --audit-level=high
         else
-          bun audit --audit-level=high || npm audit --audit-level=high || true
+          echo "::error::Neither package-lock.json nor bun.lock/bun.lockb found — cannot run security vulnerability audit."
+          exit 1
         fi

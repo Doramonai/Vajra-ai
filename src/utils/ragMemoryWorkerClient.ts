@@ -10,6 +10,8 @@
 
 import { getFirebaseAuthHeaders } from '../lib/firebase';
 
+import { apiUrl } from '../lib/apiBase';
+
 class RagMemoryWorkerManager {
   private worker: Worker | null = null;
   private isSupported = typeof window !== 'undefined' && 'Worker' in window;
@@ -37,7 +39,7 @@ class RagMemoryWorkerManager {
     if (!this.worker || !this.isSupported) {
       // Fallback direct async fetch if Worker unavailable
       try {
-        const res = await fetch('/api/rag/memory', {
+        const res = await fetch(apiUrl('/api/rag/memory'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

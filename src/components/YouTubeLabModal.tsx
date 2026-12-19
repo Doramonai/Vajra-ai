@@ -20,6 +20,8 @@ import { ThemeAccent } from '../types';
 import { authenticatedFetch, toSafeIsoHeader } from '../lib/firebase';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
+import { apiUrl } from '../lib/apiBase';
+
 export interface YouTubeLabVideoItem {
   videoId: string;
   title: string;
@@ -200,7 +202,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
     setIsSearching(true);
     setSearchError(null);
     try {
-      const res = await authenticatedFetch(`/api/youtube/search?q=${encodeURIComponent(target)}&limit=8`);
+      const res = await authenticatedFetch(apiUrl(`/api/youtube/search?q=${encodeURIComponent(target)}&limit=8`));
       const data = await res.json();
       if (!res.ok || data.status !== 'success' || !Array.isArray(data.videos) || data.videos.length === 0) {
         setVideos([]);
@@ -246,7 +248,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
     const cached = transcriptCache[video.videoId];
     if (cached) return cached;
 
-    const res = await authenticatedFetch('/api/youtube/transcript', {
+    const res = await authenticatedFetch(apiUrl('/api/youtube/transcript'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url_or_id: video.watchUrl || video.videoId }),
@@ -295,9 +297,10 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
       const { headers, primaryModel, preferredLanguage, appName } = readSettingsContext();
       const contextDoc = buildVideoContextString(info);
 
-      const res = await fetch('/api/chat', {
+      const res = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
         headers,
+        signal: AbortSignal.timeout(45_000),
         body: JSON.stringify({
           prompt:
             'Summarize this YouTube video clearly in concise structured sections: 1) Quick Overview (2-3 lines), 2) Key Takeaways (bullet points), and 3) Practical Study Notes. Respond strictly based on the attached verified transcript/metadata without HTML or widget blocks.',
@@ -309,14 +312,15 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
           skipYouTubeDirectFastPath: true,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       const replyText = String(data?.text || data?.reply || '').trim();
       if (!res.ok || !replyText) {
         throw new Error(data?.error || 'AI Summary तैयार नहीं हो सका।');
       }
       setSummaryCache((prev) => ({ ...prev, [video.videoId]: replyText }));
     } catch (err: any) {
-      setTabError(err?.message || 'AI Summary लोड करने में समस्या आई।');
+      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      setTabError(isTimeout ? 'AI Summary अनुरोध समय-सीमा पार कर गया (45s)। कृपया पुनः प्रयास करें।' : err?.message || 'AI Summary लोड करने में समस्या आई।');
     } finally {
       setLoadingTab(null);
     }
@@ -366,9 +370,10 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
       const { headers, primaryModel, preferredLanguage, appName } = readSettingsContext();
       const contextDoc = buildVideoContextString(info);
 
-      const res = await fetch('/api/chat', {
+      const res = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
         headers,
+        signal: AbortSignal.timeout(45_000),
         body: JSON.stringify({
           prompt: `Answer the user's question about the YouTube video "${info.title}" concisely and accurately without HTML/widget code blocks:\n\n${question}`,
           documentText: contextDoc,
@@ -380,7 +385,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
           skipYouTubeDirectFastPath: true,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       const answer = String(data?.text || data?.reply || '').trim();
       if (!res.ok || !answer) {
         throw new Error(data?.error || 'AI उत्तर प्राप्त नहीं हो सका।');

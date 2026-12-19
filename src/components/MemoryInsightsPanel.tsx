@@ -27,6 +27,8 @@ import { downloadFromApi } from '../utils/fileDownload';
 import { motion, AnimatePresence } from 'motion/react';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface KnowledgeFragment {
   id: string;
   source: string;
@@ -87,7 +89,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
     try {
       const fbHeaders = await getFirebaseAuthHeaders();
       const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
-      const res = await fetch('/api/memory/search', {
+      const res = await fetch(apiUrl('/api/memory/search'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

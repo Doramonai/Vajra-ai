@@ -467,10 +467,12 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
       assert.equal(googleExpiredJson.requiresGoogleReauth, true);
     });
 
-    it('2.6: CSP disables inline event handlers (script-src-attr none) & data: scripts, and index.html loads /hmr-guard.js without inline script', async () => {
+    it('2.6: CSP disables inline event handlers (script-src-attr none) & data: scripts, and hmr-guard.js is dev-only', async () => {
       const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
-      assert.match(indexHtml, /<script src="\/hmr-guard\.js"><\/script>/);
+      const viteCfg = fs.readFileSync(path.join(process.cwd(), 'vite.config.ts'), 'utf8');
+      assert.ok(!indexHtml.includes('/hmr-guard.js'), 'Production index.html must not load dev-only /hmr-guard.js');
       assert.ok(!indexHtml.includes('vite:ws'), 'Inline Vite WS guard script should be extracted out of index.html');
+      assert.match(viteCfg, /apply:\s*'serve'/);
       assert.ok(fs.existsSync(path.join(process.cwd(), 'public/hmr-guard.js')));
 
       const res = await origFetch(`${baseUrl}/api/health`);

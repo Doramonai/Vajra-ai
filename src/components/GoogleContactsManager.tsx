@@ -32,6 +32,8 @@ import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { ThemeAccent, ChatSession } from '../types';
 import { ProgressBar } from './ProgressBar';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface GoogleContactsManagerProps {
   onBack: () => void;
   themeAccent?: ThemeAccent;
@@ -169,7 +171,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
     try {
       const prompt = `Write a professional email/message to ${aiDraftTarget.name} (${aiDraftTarget.jobTitle || 'Team Member'} at ${aiDraftTarget.organization || 'Workspace'}). Subject/Topic: ${aiDraftTopic.trim()}. Produce a polite, crisp, actionable email draft in clean Hindi/English with clear greeting and signature.`;
 
-      const res = await fetch('/api/chat', {
+      const res = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

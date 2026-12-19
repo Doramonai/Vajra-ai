@@ -13,6 +13,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import { isCapacitorOrAndroidWebView } from './apiBase';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -142,10 +143,12 @@ export function mapFirebaseAuthError(err: unknown): MappedFirebaseAuthError {
   }
 
   if (code === 'auth/operation-not-allowed') {
+    const inWebView = isCapacitorOrAndroidWebView();
     return {
       code,
-      message:
-        'यह साइन-इन प्रदाता Firebase Console में सक्रिय नहीं है। कृपया Google साइन-इन चुनें या एडमिन से संपर्क करें।',
+      message: inWebView
+        ? 'यह साइन-इन तरीका अभी Firebase Console में सक्रिय नहीं है। APK में बिना redirect hang के तुरंत लॉगिन के लिए Firebase Console → Authentication → Sign-in method में Email/Password चालू करें (native Google plugin लगाने के बाद ही APK Google Sign-In चलेगा)।'
+        : 'यह साइन-इन प्रदाता अभी Firebase Console में सक्रिय नहीं है। कृपया Firebase Console → Authentication → Sign-in method में इस तरीके (Email/Password या Google) को सक्रिय करें या एडमिन से संपर्क करें।',
       isCancelled: false,
       isPopupBlocked: false,
       isUnauthorizedDomain: false,

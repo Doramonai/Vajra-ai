@@ -30,6 +30,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface CodeSandboxProps {
   code: string;
   language: Language;
@@ -166,7 +168,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
     setActiveTab('sandbox');
     try {
       const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
-      const response = await fetch('/api/agent/simulate-code', {
+      const response = await fetch(apiUrl('/api/agent/simulate-code'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...fbHeaders },
         body: JSON.stringify({ code: editableCode }),
@@ -216,7 +218,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
           ? 'src/App.js'
           : 'index.js';
 
-        const response = await fetch('/api/devlab/build', {
+        const response = await fetch(apiUrl('/api/devlab/build'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

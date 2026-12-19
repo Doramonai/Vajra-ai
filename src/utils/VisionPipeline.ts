@@ -12,6 +12,7 @@
  */
 
 import { authenticatedFetch } from '../lib/firebase';
+import { apiUrl } from '../lib/apiBase';
 
 export type VisionSourceType = 'none' | 'camera' | 'screen';
 
@@ -587,7 +588,7 @@ export class VisionFrameTransport {
 
     while (attempt <= maxRetries) {
       try {
-        const res = await doFetch('/api/live/vision-analyze', {
+        const res = await doFetch(apiUrl('/api/live/vision-analyze'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

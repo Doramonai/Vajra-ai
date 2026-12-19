@@ -1,0 +1,39 @@
+groups:
+  - name: omniagent-slo-alerts
+    rules:
+      - alert: OmniAgentHigh5xxRate
+        expr: |
+          sum(rate(omniagent_http_responses_5xx_total[5m]))
+            /
+          clamp_min(sum(rate(omniagent_http_requests_total[5m])), 1) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+          service: omniagent
+        annotations:
+          summary: "OmniAgent 5xx error rate exceeded 2% over 5 minutes"
+          description: "Investigate server error logs, Sentry events, and upstream AI provider health."
+
+      - alert: OmniAgentChatHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(omniagent_http_request_duration_seconds_bucket{route="/api/chat"}[5m])) by (le)
+          ) > 5.0
+        for: 5m
+        labels:
+          severity: warning
+          service: omniagent
+        annotations:
+          summary: "OmniAgent /api/chat p95 latency exceeded 5 seconds"
+          description: "Check upstream Gemini/Groq/NVIDIA streaming latency and provider circuit breaker status."
+
+      - alert: OmniAgentMemoryLeakOrPressure
+        expr: omniagent_process_resident_memory_bytes > 1610612736
+        for: 10m
+        labels:
+          severity: warning
+          service: omniagent
+        annotations:
+          summary: "OmniAgent process RSS exceeded 1.5 GiB"
+          description: "Inspect active WebSocket/SSE sessions and heap snapshot."

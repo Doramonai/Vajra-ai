@@ -26,6 +26,7 @@ import {
   isSafePublicHttpUrl,
   assertSafePublicUrl,
   safeFetchPublicUrl,
+  wrapUntrustedExternalData,
 } from './securityShield.ts';
 import {
   issueToolConfirmationToken,
@@ -4320,17 +4321,40 @@ export async function executeChatToolCall(
         return await executeLiveMarketAndCommodityTool({
           query: typeof args.query === 'string' ? args.query : '',
         });
-      case 'web_search':
-        return await executeDuckDuckGoSearchTool({
+      case 'web_search': {
+        const searchOut = await executeDuckDuckGoSearchTool({
           query: typeof args.query === 'string' ? args.query : '',
           allowTavily: options.allowTavily === true,
         });
+        const wrappedResults = Array.isArray(searchOut.results)
+          ? searchOut.results.map((item) => ({
+              ...item,
+              title: wrapUntrustedExternalData(item.title || '', 'web-search-title'),
+              snippet: wrapUntrustedExternalData(item.snippet || '', 'web-search-snippet'),
+            }))
+          : searchOut.results;
+        return {
+          ...searchOut,
+          results: wrappedResults,
+          promptInjectionIsolated: true,
+        };
+      }
       case 'calculate_math':
         return executeCalculateMathTool(typeof args.expression === 'string' ? args.expression : String(args.expr || ''));
-      case 'fetch_webpage':
-        return await executeFetchWebpageTool({
+      case 'fetch_webpage': {
+        const pageOut = await executeFetchWebpageTool({
           url: typeof args.url === 'string' ? args.url : '',
         });
+        if (pageOut.status === 'success' && pageOut.content) {
+          return {
+            ...pageOut,
+            title: wrapUntrustedExternalData(pageOut.title || '', 'webpage-title'),
+            content: wrapUntrustedExternalData(pageOut.content, `webpage:${pageOut.finalUrl || pageOut.url}`),
+            promptInjectionIsolated: true,
+          };
+        }
+        return pageOut;
+      }
       case 'summarize_youtube':
         return await executeSummarizeYoutubeTool({
           url_or_id: typeof args.url_or_id === 'string' ? args.url_or_id : typeof args.url === 'string' ? args.url : '',

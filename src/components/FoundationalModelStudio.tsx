@@ -33,6 +33,8 @@ import {
   MessageSquare,
 } from 'lucide-react';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface FoundationalModelStudioProps {
   language: Language;
   userId?: string;
@@ -159,7 +161,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         }
       } catch {}
 
-      const response = await fetch('/api/foundational-model/decompose', {
+      const response = await fetch(apiUrl('/api/foundational-model/decompose'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -257,7 +259,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
       const fbHeaders = await getFirebaseAuthHeaders();
       const trimmedCtx = typeof errorCtx === 'string' ? errorCtx.trim() : '';
       if (!trimmedCtx) {
-        const scanRes = await fetch('/api/diagnostics/scan', { headers: fbHeaders });
+        const scanRes = await fetch(apiUrl('/api/diagnostics/scan'), { headers: fbHeaders });
         if (scanRes.status === 401 || scanRes.status === 403) {
           setHealingLog(
             language === 'hi'
@@ -277,7 +279,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         }
       }
 
-      const res = await fetch('/api/self-healing/auto-fix', {
+      const res = await fetch(apiUrl('/api/self-healing/auto-fix'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

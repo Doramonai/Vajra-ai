@@ -172,12 +172,14 @@ describe('Security Shield Hardening Unit & Middleware Suite', () => {
     assert.ok(cleaned.includes('const example = "javascript:void(0)";'));
   });
 
-  it('5. Same-origin CORS validates request host and x-forwarded-host without wildcard leaks', () => {
-    assert.equal(extractRequestHost({ 'x-forwarded-host': 'app.custom-domain.com, proxy.local', host: '127.0.0.1:3000' }), 'app.custom-domain.com');
-    assert.equal(isAllowedCorsOriginForRequest('https://app.custom-domain.com', { 'x-forwarded-host': 'app.custom-domain.com', host: '127.0.0.1:3000' }), true);
+  it('5. Same-origin CORS validates request host and gates x-forwarded-host on TRUST_PROXY', () => {
+    assert.equal(extractRequestHost({ 'x-forwarded-host': 'spoofed.attacker.com', host: '127.0.0.1:3000' }), '127.0.0.1:3000');
+    assert.equal(extractRequestHost({ 'x-forwarded-host': 'app.custom-domain.com, proxy.local', host: '127.0.0.1:3000' }, { trustProxy: true }), 'app.custom-domain.com');
+    assert.equal(isAllowedCorsOriginForRequest('https://app.custom-domain.com', { 'x-forwarded-host': 'app.custom-domain.com', host: '127.0.0.1:3000' }, undefined, { trustProxy: true }), true);
+    assert.equal(isAllowedCorsOriginForRequest('https://app.custom-domain.com', { 'x-forwarded-host': 'app.custom-domain.com', host: '127.0.0.1:3000' }), false);
     assert.equal(isAllowedCorsOriginForRequest('http://localhost:8080', { host: 'localhost:8080' }), true);
     assert.equal(isAllowedCorsOriginForRequest('https://evil-attacker.example', { host: 'app.custom-domain.com' }), false);
-    assert.equal(isAllowedCorsOriginForRequest('https://app.custom-domain.com.evil.com', { 'x-forwarded-host': 'app.custom-domain.com' }), false);
+    assert.equal(isAllowedCorsOriginForRequest('https://app.custom-domain.com.evil.com', { 'x-forwarded-host': 'app.custom-domain.com' }, undefined, { trustProxy: true }), false);
     assert.equal(isAllowedCorsOrigin('null'), false);
     assert.equal(isAllowedCorsOrigin('https://my-app-123.aistudio.google.com'), true);
   });
@@ -251,8 +253,9 @@ describe('Security Shield Hardening Unit & Middleware Suite', () => {
       }
     });
 
-    it('rejects >10MB JSON bodies globally (413) while permitting >10MB on media-heavy routes like /api/chat', async () => {
+    it('rejects >10MB JSON bodies globally (413) and rejects unauthenticated >256KB /api/chat bodies before buffering (413)', async () => {
       const over10MbPayload = JSON.stringify({ data: 'x'.repeat(11 * 1024 * 1024) });
+      const over256KbPayload = JSON.stringify({ data: 'x'.repeat(300 * 1024) });
 
       const standardRouteRes = await fetch(`${baseUrl}/api/non-media-probe`, {
         method: 'POST',
@@ -261,13 +264,22 @@ describe('Security Shield Hardening Unit & Middleware Suite', () => {
       });
       assert.equal(standardRouteRes.status, 413);
 
-      const chatRouteRes = await fetch(`${baseUrl}/api/chat`, {
+      const unauthChatRes = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: over256KbPayload,
+      });
+      assert.equal(unauthChatRes.status, 413);
+      const bodyJson: any = await unauthChatRes.json().catch(() => ({}));
+      assert.equal(bodyJson.code, 'PAYLOAD_TOO_LARGE');
+
+      const authChatProbeRes = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer probe-token-for-limit-check' },
         body: over10MbPayload,
       });
-      // Body parser must allow >10MB (under 60MB) so auth/validation runs instead of 413
-      assert.notEqual(chatRouteRes.status, 413);
+      // Pre-parser allows Bearer media requests above 10MB (up to 60MB) so auth verification rejects invalid token instead of 413
+      assert.notEqual(authChatProbeRes.status, 413);
     });
   });
 

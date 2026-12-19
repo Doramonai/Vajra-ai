@@ -1,0 +1,21 @@
+title = "OmniAgent Secret Scan Policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore build outputs, test fixtures with synthetic tokens, and template placeholders"
+paths = [
+  '''^\.env\.example$''',
+  '''^dist/''',
+  '''^node_modules/''',
+  '''^test-results/''',
+  '''^tests/.*\.test\.ts$''',
+]
+regexTarget = "match"
+regexes = [
+  '''your_.*_here''',
+  '''<strong-random-32\+-byte-secret>''',
+  '''<your-.*-key>''',
+  '''test-secret-.*''',
+]

@@ -3,6 +3,8 @@
  * Works reliably inside sandboxed iframes and Android WebViews where raw <a href="/api/..." download> fails.
  */
 
+import { apiUrl } from '../lib/apiBase';
+
 export interface DownloadResult {
   ok: boolean;
   filename: string;
@@ -44,7 +46,8 @@ export async function downloadFromApi(
   headers?: Record<string, string>
 ): Promise<DownloadResult> {
   try {
-    const res = await fetch(url, {
+    const targetUrl = url.startsWith('/api/') ? apiUrl(url) : url;
+    const res = await fetch(targetUrl, {
       method: 'GET',
       cache: 'no-store',
       headers,

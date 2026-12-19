@@ -28,13 +28,6 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import { verifyFirebaseIdToken, classifyFirebaseTokenError } from './src/lib/firebase-admin.ts';
 import {
-  ANTIGRAVITY_AGENT_ID,
-  ANTIGRAVITY_DEFAULT_MODEL,
-  runAntigravityAgent,
-  getAntigravityStatus,
-  extractDevLabProjectFromOutput,
-} from './src/lib/antigravityClient.ts';
-import {
   getUserProviderCredentials,
   getUserProviderCredentialsAsync,
   saveUserProviderCredentials,
@@ -47,6 +40,7 @@ import {
   type StoredProviderCredentials,
 } from './src/lib/userProviderSettingsStore.ts';
 import { SSEParser, type SSEEvent } from './src/lib/sseParser.ts';
+import { inspectOpenAiCompatHttp200Body } from './src/lib/chatStreamRecovery.ts';
 import {
   validateModelText,
   classifyModelError,
@@ -260,10 +254,43 @@ import {
   transcribeWithSarvamStt,
   synthesizeWithSarvamBulbulTts,
   isIndianRegionalLanguageHint,
+  isSarvamSpeakerId,
 } from './src/lib/sarvamGateway.ts';
 import { runtimeStore, RUNTIME_KEYS } from './src/server/state/runtimeStore.ts';
 import { createMemoryCrudRouter } from './src/server/routes/memory.ts';
 import { createDiagnosticsRouter } from './src/server/routes/diagnostics.ts';
+import { createDevLabRouter } from './src/server/routes/devlab.ts';
+import { createPublicToolsRouter } from './src/server/routes/publicTools.ts';
+import { createAdminSecurityRouter } from './src/server/routes/adminSecurity.ts';
+import { createClassroomRouter } from './src/server/routes/classroom.ts';
+import {
+  observabilityMiddleware,
+  renderPrometheusMetrics,
+  captureErrorTelemetry,
+} from './src/lib/observability.ts';
+import {
+  acquireIdempotencyKey as acquireRtIdempotencyKey,
+  completeIdempotencyKey as completeRtIdempotencyKey,
+  extractIdempotencyKey,
+  releaseIdempotencyKey as releaseRtIdempotencyKey,
+} from './src/server/state/idempotency.ts';
+import { buildAndPersistProviderHealthSnapshot } from './src/server/state/providerHealth.ts';
+
+function isMatchingAdminSecret(candidate: string): boolean {
+  const cleanCandidate = typeof candidate === 'string' ? candidate.trim() : '';
+  if (!cleanCandidate) return false;
+  const primary = (process.env.ADMIN_API_SECRET || '').trim();
+  if (primary && timingSafeCompare(cleanCandidate, primary)) return true;
+  const previousRaw = (process.env.ADMIN_API_SECRET_PREVIOUS || '').trim();
+  if (!previousRaw) return false;
+  for (const prev of previousRaw.split(',')) {
+    const cleanPrev = prev.trim();
+    if (cleanPrev && timingSafeCompare(cleanCandidate, cleanPrev)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function escapeHtmlBasic(input: string): string {
   return String(input || '')
@@ -566,9 +593,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// Slowloris & connection-exhaustion protection
+// Slowloris & connection-exhaustion protection (keep requestTimeout above 240s MAX_CHAT_REQUEST_DEADLINE_MS)
 server.headersTimeout = 15000;
-server.requestTimeout = 120000;
+server.requestTimeout = 300000;
 server.keepAliveTimeout = 65000;
 
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -947,18 +974,6 @@ const selfHealingAutoFixSchema = z
   })
   .passthrough();
 
-const devlabBuildSchema = z
-  .object({
-    prompt: z.string().min(1, 'Prompt is required to build a Dev Lab project.').max(100000),
-    buildTarget: z.string().max(40).optional(),
-    model: z.string().max(120).optional(),
-    existingFiles: z.array(z.any()).max(40).optional(),
-    projectName: z.string().max(160).optional(),
-    action: z.enum(['build', 'refine', 'fix']).optional(),
-    errorLogs: z.string().max(20000).optional(),
-  })
-  .passthrough();
-
 const meetingPrepSchema = z
   .object({
     personOrTopic: z.string().trim().min(1, 'Person or topic is required for meeting prep.').max(1000),
@@ -1059,6 +1074,7 @@ function pruneTimestampMap<T>(
 }
 
 app.use(httpLoggerMiddleware);
+app.use(observabilityMiddleware);
 
 app.use((req, res, next) => {
   const clientIp = getClientIp(req);
@@ -1086,7 +1102,9 @@ const helmetMiddlewareCache = new Map<string, express.RequestHandler>();
 
 function getDynamicHelmetMiddleware(): express.RequestHandler {
   const isStandaloneProd =
-    process.env.NODE_ENV === 'production' && process.env.ENABLE_PREVIEW_IFRAMES !== 'true';
+    process.env.NODE_ENV === 'production' &&
+    !process.env.K_SERVICE &&
+    process.env.ENABLE_PREVIEW_IFRAMES !== 'true';
   const extraAncestorsRaw = String(process.env.ALLOWED_FRAME_ANCESTORS || '').trim();
   const cacheKey = `${isStandaloneProd ? 'prod' : 'preview'}|${extraAncestorsRaw}`;
   const cached = helmetMiddlewareCache.get(cacheKey);
@@ -1108,6 +1126,7 @@ function getDynamicHelmetMiddleware(): express.RequestHandler {
         'https://*.usercontent.goog',
         'https://*.web.app',
         'https://*.firebaseapp.com',
+        'https://*.run.app',
         'http://localhost:*',
         'http://127.0.0.1:*',
         ...extraAncestors,
@@ -1123,6 +1142,7 @@ function getDynamicHelmetMiddleware(): express.RequestHandler {
     'https://apis.google.com',
     'https://accounts.google.com',
     'https://www.gstatic.com',
+    'https://challenges.cloudflare.com',
   ];
 
   const imgSrcDirectives = isStandaloneProd
@@ -1158,6 +1178,7 @@ function getDynamicHelmetMiddleware(): express.RequestHandler {
           'https://www.youtube-nocookie.com',
           'https://accounts.google.com',
           'https://*.firebaseapp.com',
+          'https://challenges.cloudflare.com',
         ],
         frameAncestors,
         formAction: ["'self'"],
@@ -1226,10 +1247,60 @@ const MEDIA_HEAVY_JSON_PATHS = new Set([
   '/chat',
   '/api/chat',
 ]);
+const UNAUTH_CHAT_BODY_LIMIT_BYTES = 256 * 1024; // 256 KB
+const DEFAULT_JSON_BODY_LIMIT_BYTES = 10 * 1024 * 1024; // 10 MB
+const AUTH_MEDIA_JSON_BODY_LIMIT_BYTES = 60 * 1024 * 1024; // 60 MB
+
+// Pre-parser Content-Length gate so oversized unauthenticated payloads are rejected (413) BEFORE buffering
+app.use((req, res, next) => {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH') {
+    return next();
+  }
+  const rawLength = req.headers['content-length'];
+  const contentLength = typeof rawLength === 'string' ? Number.parseInt(rawLength, 10) : NaN;
+  if (!Number.isFinite(contentLength) || contentLength <= 0) {
+    return next();
+  }
+  const normalizedPath = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
+  const isMediaHeavy = MEDIA_HEAVY_JSON_PATHS.has(normalizedPath);
+  const rawAuth = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'].trim() : '';
+  const hasBearerHeader = /^Bearer\s+.+/i.test(rawAuth);
+  const isChatPath = normalizedPath === '/chat' || normalizedPath === '/api/chat';
+
+  let maxBytes = DEFAULT_JSON_BODY_LIMIT_BYTES;
+  if (isChatPath && !hasBearerHeader) {
+    maxBytes = UNAUTH_CHAT_BODY_LIMIT_BYTES;
+  } else if (isMediaHeavy && hasBearerHeader) {
+    maxBytes = AUTH_MEDIA_JSON_BODY_LIMIT_BYTES;
+  }
+
+  if (contentLength > maxBytes) {
+    const requestId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
+    return res.status(413).json({
+      ok: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: 'PAYLOAD_TOO_LARGE',
+      requestId,
+      message:
+        isChatPath && !hasBearerHeader
+          ? 'Guest chat requests are limited to 256 KB. Sign in to attach larger files or media.'
+          : `Request body exceeds maximum allowed size (${Math.round(maxBytes / 1024)} KB).`,
+    });
+  }
+  return next();
+});
+
 const jsonParser10mb = express.json({ limit: '10mb' });
 const jsonParser60mb = express.json({ limit: '60mb' });
+const jsonParser256kb = express.json({ limit: '256kb' });
 app.use((req, res, next) => {
   const normalizedPath = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
+  const rawAuth = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'].trim() : '';
+  const hasBearerHeader = /^Bearer\s+.+/i.test(rawAuth);
+  if ((normalizedPath === '/chat' || normalizedPath === '/api/chat') && !hasBearerHeader) {
+    return jsonParser256kb(req, res, next);
+  }
   if (MEDIA_HEAVY_JSON_PATHS.has(normalizedPath)) {
     return jsonParser60mb(req, res, next);
   }
@@ -1348,8 +1419,7 @@ const verifyFirebaseAuthMiddleware = async (req: any, res: any, next: any) => {
     }
 
     if (rawInternal) {
-      const expectedSecret = (process.env.ADMIN_API_SECRET || '').trim();
-      if (expectedSecret && timingSafeCompare(rawInternal, expectedSecret)) {
+      if (isMatchingAdminSecret(rawInternal)) {
         const sysUser: AuthenticatedRequestUser = {
           uid: 'system-admin',
           email: 'admin@system.local',
@@ -1396,9 +1466,8 @@ const requireAuthMiddleware = (req: any, res: any, next: any) => {
 };
 
 const isAuthorizedAdminUser = (req: any): boolean => {
-  const expectedSecret = (process.env.ADMIN_API_SECRET || '').trim();
   const headerSecret = typeof req.headers['x-admin-secret'] === 'string' ? req.headers['x-admin-secret'].trim() : '';
-  if (expectedSecret && headerSecret && timingSafeCompare(headerSecret, expectedSecret)) {
+  if (headerSecret && isMatchingAdminSecret(headerSecret)) {
     return true;
   }
 
@@ -1430,10 +1499,9 @@ const isAuthorizedAdminUser = (req: any): boolean => {
 };
 
 const requireAdminMiddleware = (req: any, res: any, next: any) => {
-  const expectedSecret = (process.env.ADMIN_API_SECRET || '').trim();
   const headerSecret = typeof req.headers['x-admin-secret'] === 'string' ? req.headers['x-admin-secret'].trim() : '';
 
-  if (expectedSecret && headerSecret && timingSafeCompare(headerSecret, expectedSecret)) {
+  if (headerSecret && isMatchingAdminSecret(headerSecret)) {
     return next();
   }
 
@@ -1843,18 +1911,22 @@ function buildGeminiThinkingConfig(
   const explicitDeepChoice = rawUpper === 'HIGH' || rawUpper === 'XHIGH';
 
   if (isHelium) {
-    // Gemini Helium: "high" for balanced coding/reasoning, "minimal" for fast everyday chat queries.
+    // Gemini Helium supports all 5 thinking levels: minimal | low | medium | high | xhigh (default high).
     // Never pass legacy temperature/topP overrides alongside thinkingConfig for gemini-helium.
     const heliumLevel: ThinkingLevel =
-      isDeepThinkingMode || explicitDeepChoice
-        ? ThinkingLevel.HIGH
-        : rawUpper === 'MEDIUM'
-        ? ThinkingLevel.MEDIUM
+      rawUpper === 'XHIGH'
+        ? ('XHIGH' as ThinkingLevel)
+        : rawUpper === 'MINIMAL'
+        ? ((ThinkingLevel as any).MINIMAL ?? ('MINIMAL' as ThinkingLevel))
         : rawUpper === 'LOW'
         ? ThinkingLevel.LOW
-        : ((ThinkingLevel as any).MINIMAL ?? ('MINIMAL' as ThinkingLevel));
+        : rawUpper === 'MEDIUM'
+        ? ThinkingLevel.MEDIUM
+        : rawUpper === 'HIGH' || isDeepThinkingMode
+        ? ThinkingLevel.HIGH
+        : ThinkingLevel.HIGH;
     const heliumThoughts = Boolean(
-      includeThoughts && (isDeepThinkingMode || heliumLevel === ThinkingLevel.HIGH)
+      includeThoughts && (isDeepThinkingMode || heliumLevel === ThinkingLevel.HIGH || String(heliumLevel) === 'XHIGH')
     );
     return {
       thinkingLevel: heliumLevel,
@@ -6373,86 +6445,8 @@ app.post('/api/cache/clear', burstRateLimitMiddleware, requireAuthMiddleware, as
   res.json({ ok: true, message: 'Semantic cache flushed successfully.' });
 });
 
-// Dedicated Weather & GeoMap Endpoints (Open-Meteo + OSM Nominatim)
-app.get('/api/weather', async (req, res) => {
-  const t0 = Date.now();
-  const latParam = req.query.lat ?? req.query.latitude;
-  const lonParam = req.query.lon ?? req.query.longitude;
-  const location = (req.query.location as string) || (req.query.q as string) || '';
+// Weather, Geo, DateTime & Real-Time Lookup endpoints extracted to src/server/routes/publicTools.ts
 
-  const lat = typeof latParam === 'string' && latParam.trim() !== '' ? Number(latParam) : undefined;
-  const lon = typeof lonParam === 'string' && lonParam.trim() !== '' ? Number(lonParam) : undefined;
-  const hasCoords = typeof lat === 'number' && typeof lon === 'number' && Number.isFinite(lat) && Number.isFinite(lon);
-
-  const data = hasCoords
-    ? await executeGlobalWeatherTool({ latitude: lat, longitude: lon, location: location || undefined })
-    : await executeGlobalWeatherTool({ location: location || 'Delhi' });
-
-  if (data.status === 'error') {
-    apiHealthManager.recordFailure('open_meteo', 'open-meteo-forecast', data.error || 'Weather lookup failed', 404);
-    return res.status(404).json({ error: data.error || `Could not retrieve weather data for '${location || `${lat},${lon}`}'` });
-  }
-  apiHealthManager.recordSuccess('open_meteo', 'open-meteo-forecast', Date.now() - t0);
-  res.json(data);
-});
-
-app.get('/api/weather/geocode', async (req, res) => {
-  try {
-    const q = String(req.query.q || req.query.location || '').trim();
-    if (!q) {
-      return res.json({ ok: true, results: [] });
-    }
-    const results = await searchGlobalGeoLocations(q, 6);
-    res.json({ ok: true, results });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Geo search failed') });
-  }
-});
-
-app.get('/api/weather/reverse', async (req, res) => {
-  try {
-    const lat = Number(req.query.lat ?? req.query.latitude);
-    const lon = Number(req.query.lon ?? req.query.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-      return res.status(400).json({ ok: false, error: 'Valid lat and lon parameters required' });
-    }
-    const place = await reverseGeocodeCoordinates(lat, lon);
-    res.json({ ok: true, latitude: lat, longitude: lon, ...place });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Reverse geocode failed') });
-  }
-});
-
-// Dedicated Global Date & Time Endpoint (Python datetime + zoneinfo)
-app.get('/api/live/datetime', async (req, res) => {
-  const location = (req.query.location as string) || (req.query.city as string) || undefined;
-  const timezone = (req.query.timezone as string) || (req.query.tz as string) || undefined;
-  const data = await executePythonDateTimeTool({ location, timezone });
-  res.json(data);
-});
-
-// Dedicated Keyless Real-Time Tool Endpoints (Currency, Wikipedia, DuckDuckGo)
-app.get('/api/tools/currency', async (req, res) => {
-  const amount = req.query.amount ? Number(req.query.amount) : 1;
-  const from = typeof req.query.from === 'string' ? req.query.from : 'USD';
-  const to = typeof req.query.to === 'string' ? req.query.to : undefined;
-  const data = await executeFrankfurterCurrencyTool({ amount, from, to });
-  res.status(data.status === 'success' ? 200 : 400).json(data);
-});
-
-app.get('/api/tools/wikipedia', async (req, res) => {
-  const query = typeof req.query.q === 'string' ? req.query.q : '';
-  const lang = req.query.lang === 'hi' || req.query.lang === 'en' ? req.query.lang : undefined;
-  const data = await executeWikipediaTool({ query, lang });
-  res.status(data.status === 'success' ? 200 : 404).json(data);
-});
-
-app.get('/api/tools/search', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  const query = typeof req.query.q === 'string' ? req.query.q : '';
-  const allowTavily = req.query.tavily === 'true';
-  const data = await executeDuckDuckGoSearchTool({ query, allowTavily });
-  res.status(data.status === 'success' ? 200 : 400).json(data);
-});
 
 // Speech-to-Text Pipeline: Groq Whisper Large v3 Turbo -> NVIDIA Riva ASR (parakeet-tdt-0.6b / parakeet-ctc-1_1b-asr / canary-1b) -> Gemini 3.5 Transcribe (85+ langs + Speaker Diarization)
 app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
@@ -7701,29 +7695,31 @@ app.post(['/api/tts', '/tts'], burstRateLimitMiddleware, expensiveAiRateLimitMid
     const sarvamKey = resolveSarvamApiKey(
       (req.headers['x-sarvam-api-key'] as string) || req.body?.sarvamApiKey
     );
-    const voiceName = normalizeLiveVoice(voice);
+    const rawRequestedVoice = String(voice || '').trim();
+    const voiceName = normalizeLiveVoice(rawRequestedVoice);
+    const isExplicitSarvamVoice =
+      isSarvamSpeakerId(rawRequestedVoice) || isSarvamSpeakerId(req.body?.speaker);
 
     let base64Audio: string | undefined;
     let usedModel = 'gemini-3.8-flash-tts';
     let lastErrMessage = '';
 
-    // 0. Priority Tier: Sarvam Bulbul v3 TTS (when explicitly requested, bulbul:v3 selected, or Indian language with Sarvam key)
+    // 0. Priority Tier: Sarvam Bulbul v3 TTS (when explicitly requested, Sarvam voice selected, bulbul:v3 selected, or Indian language with Sarvam key)
     const isIndicTtsRequested =
       provider === 'sarvam' ||
       preferredTtsModel === 'bulbul:v3' ||
-      req.body?.speaker === 'anushka' ||
-      req.body?.speaker === 'abhilash' ||
+      isExplicitSarvamVoice ||
       (isIndianRegionalLanguageHint(clean, req.body?.language) && Boolean(sarvamKey));
 
     if (sarvamKey && isIndicTtsRequested) {
       try {
         const sarvamTts = await synthesizeWithSarvamBulbulTts(clean, sarvamKey, {
           preferredLanguage: req.body?.language,
-          voiceName,
-          speaker: req.body?.speaker,
+          voiceName: rawRequestedVoice || voiceName,
+          speaker: req.body?.speaker || (isSarvamSpeakerId(rawRequestedVoice) ? rawRequestedVoice : undefined),
         });
         if (sarvamTts && sarvamTts.audioBase64) {
-          console.info(`[TTS Pipeline] Served by provider=Sarvam model=${sarvamTts.modelId} latency=${Date.now() - t0}ms`);
+          console.info(`[TTS Pipeline] Served by provider=Sarvam model=${sarvamTts.modelId} speaker=${sarvamTts.speaker} latency=${Date.now() - t0}ms`);
           return res.json({
             ok: true,
             audioBase64: sarvamTts.audioBase64,
@@ -7732,7 +7728,7 @@ app.post(['/api/tts', '/tts'], burstRateLimitMiddleware, expensiveAiRateLimitMid
             modelId: sarvamTts.modelId,
             speaker: sarvamTts.speaker,
             languageCode: sarvamTts.languageCode,
-            voice: sarvamTts.speaker,
+            voice: `sarvam:${sarvamTts.speaker}`,
             cascadeFallback: false,
             latencyMs: Date.now() - t0,
           });
@@ -7858,11 +7854,11 @@ app.post(['/api/tts', '/tts'], burstRateLimitMiddleware, expensiveAiRateLimitMid
       try {
         const sarvamResult = await synthesizeWithSarvamBulbulTts(clean, sarvamKey, {
           preferredLanguage: req.body?.language,
-          voiceName,
-          speaker: req.body?.speaker,
+          voiceName: rawRequestedVoice || voiceName,
+          speaker: req.body?.speaker || (isSarvamSpeakerId(rawRequestedVoice) ? rawRequestedVoice : undefined),
         });
         if (sarvamResult && sarvamResult.audioBase64) {
-          console.info(`[TTS Pipeline] Served by provider=Sarvam (fallback) model=${sarvamResult.modelId} latency=${Date.now() - t0}ms`);
+          console.info(`[TTS Pipeline] Served by provider=Sarvam (fallback) model=${sarvamResult.modelId} speaker=${sarvamResult.speaker} latency=${Date.now() - t0}ms`);
           return res.json({
             ok: true,
             audioBase64: sarvamResult.audioBase64,
@@ -7871,7 +7867,7 @@ app.post(['/api/tts', '/tts'], burstRateLimitMiddleware, expensiveAiRateLimitMid
             modelId: sarvamResult.modelId,
             speaker: sarvamResult.speaker,
             languageCode: sarvamResult.languageCode,
-            voice: sarvamResult.speaker,
+            voice: `sarvam:${sarvamResult.speaker}`,
             cascadeFallback: true,
             latencyMs: Date.now() - t0,
           });
@@ -10816,7 +10812,7 @@ app.post('/api/media/upload-complete', burstRateLimitMiddleware, requireAuthMidd
 });
 
 // Direct Multimodal & Text Chat Endpoint with Strict Hybrid Routing & Fallback Cascade (/chat and /api/chat)
-app.post(['/chat', '/api/chat'], jsonParser60mb, burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, verifyTurnstileIfConfigured, async (req, res) => {
+app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, verifyTurnstileIfConfigured, async (req, res) => {
   const startTime = Date.now();
   const requestId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
   const attemptDiagnostics: SanitizedRequestDiagnostics[] = [];
@@ -10838,7 +10834,12 @@ app.post(['/chat', '/api/chat'], jsonParser60mb, burstRateLimitMiddleware, expen
   try {
     const parsedBody = chatRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsedBody.success) {
-      return res.status(400).json({ error: 'Invalid chat request payload', statusCode: 400 });
+      return res.status(400).json({
+        error: 'Invalid chat request payload',
+        statusCode: 400,
+        requestId,
+        details: parsedBody.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+      });
     }
     const body = parsedBody.data;
     const effectiveUserId = getAuthenticatedUserId(req);
@@ -11143,8 +11144,11 @@ app.post(['/chat', '/api/chat'], jsonParser60mb, burstRateLimitMiddleware, expen
 
     if (isStreamingRequested) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      req.setTimeout?.(0);
+      res.setTimeout?.(0);
       res.flushHeaders?.();
     }
 
@@ -13736,8 +13740,11 @@ row1_val1,row1_val2,row1_val3
 
       if (!res.headersSent) {
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        req.setTimeout?.(0);
+        res.setTimeout?.(0);
         res.flushHeaders?.();
         res.on('close', () => {
           if (!res.writableEnded) {
@@ -14130,7 +14137,8 @@ row1_val1,row1_val2,row1_val3
                   maxTok: number,
                   withTools: boolean,
                   toolChoiceMode: 'auto' | 'none' = 'auto',
-                  withQwenReasoning: boolean = includeQwenReasoning
+                  withQwenReasoning: boolean = includeQwenReasoning,
+                  useStream: boolean = true
                 ) => {
                   const controller = new AbortController();
                   const connectTimeoutMs = groqTuning.timeoutMs;
@@ -14153,7 +14161,7 @@ row1_val1,row1_val2,row1_val3
                     messages: safeMsgs,
                     temperature: groqTuning.temperature ?? 0.7,
                     max_tokens: boundedMaxTokens,
-                    stream: true,
+                    stream: useStream,
                   };
                   if (isQwenThinkingModel) {
                     if (!withQwenReasoning || hasImage || isShortCasualChat || !isDeepThinkingMode) {
@@ -14178,7 +14186,7 @@ row1_val1,row1_val2,row1_val3
                     headers: {
                       Authorization: `Bearer ${clientGroqKey}`,
                       'Content-Type': 'application/json',
-                      Accept: 'text/event-stream, application/json',
+                      Accept: useStream ? 'text/event-stream, application/json' : 'application/json',
                     },
                     body: JSON.stringify(reqPayload),
                     signal: controller.signal,
@@ -14272,6 +14280,57 @@ row1_val1,row1_val2,row1_val3
                   break;
                 }
 
+                const groqCtype = (groqRes.headers.get('content-type') || '').toLowerCase();
+                if (groqCtype.includes('application/json') || groqCtype.includes('text/html') || !groqRes.body) {
+                  const rawGroqBody = await groqRes.text().catch(() => '');
+                  const inspected = inspectOpenAiCompatHttp200Body(rawGroqBody);
+                  if (inspected.kind === 'choice') {
+                    const groqJsonFilter = createThinkTagFilter();
+                    const pushed = groqJsonFilter.push(inspected.text || '');
+                    const tail = groqJsonFilter.flush();
+                    const thought = `${inspected.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
+                    if (thought) {
+                      accumulatedThought += thought;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought,
+                        model: groqModel,
+                        provider: 'Groq',
+                        modelId: groqModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
+                    if (checked.valid) {
+                      const safeChunk = redactSecretPatterns(checked.normalized);
+                      if (inspected.finishReason) lastGroqFinishReason = inspected.finishReason;
+                      streamedAnyChunk = true;
+                      accumulatedText = safeChunk;
+                      emitProcessStep({
+                        id: `model-${groqModel}`,
+                        phase: detectedTask === 'coding' ? 'coding' : 'model',
+                        label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                        status: 'done',
+                        latencyMs: Date.now() - modelStartTime,
+                      });
+                      res.write(`data: ${JSON.stringify({ text: safeChunk, model: groqModel, provider: 'Groq', modelId: groqModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      break;
+                    }
+                  }
+                  const groqJsonErr = inspected.kind === 'error'
+                    ? inspected.message
+                    : inspected.kind === 'choice'
+                    ? 'Groq HTTP 200 JSON contained empty visible text'
+                    : inspected.error;
+                  const groqJsonCode = inspected.kind === 'error' ? inspected.code : 502;
+                  liteLLMRouter.recordFailure(groqModel, groqJsonErr, groqJsonCode);
+                  apiHealthManager.recordFailure('groq', groqModel, groqJsonErr, groqJsonCode);
+                  lastFallbackFrom = groqModel;
+                  lastFallbackReason = groqJsonErr;
+                  break;
+                }
+
                 const reader = groqRes.body?.getReader();
                 if (!reader) {
                   liteLLMRouter.recordFailure(groqModel, 'Failed to obtain response stream reader', 500);
@@ -14301,6 +14360,7 @@ row1_val1,row1_val2,row1_val3
                     })}\n\n`);
                   },
                   onText: (cleanDelta) => {
+                    if (!streamedAnyChunk && !cleanDelta.trim()) return;
                     if (!streamedAnyChunk) {
                       emitProcessStep({
                         id: `model-${groqModel}`,
@@ -14474,6 +14534,53 @@ row1_val1,row1_val2,row1_val3
                   ];
                   continue;
                 }
+
+                // 1x non-stream fallback on the SAME Groq model if SSE yielded 0 visible chunks on clean retry
+                if (!streamedAnyChunk && !isClientDisconnected && cleanAttempt === 1) {
+                  const nsGroqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, false, 'auto', false, false);
+                  if (nsGroqRes.ok) {
+                    const rawGroqNs = await nsGroqRes.text().catch(() => '');
+                    const groqNsInspected = inspectOpenAiCompatHttp200Body(rawGroqNs);
+                    if (groqNsInspected.kind === 'choice') {
+                      if (groqNsInspected.finishReason) {
+                        lastGroqFinishReason = groqNsInspected.finishReason;
+                      }
+                      const groqNsFilter = createThinkTagFilter();
+                      const groqNsPushed = groqNsFilter.push(groqNsInspected.text || '');
+                      const groqNsTail = groqNsFilter.flush();
+                      const groqNsThought = `${groqNsInspected.reasoning || ''}${groqNsPushed.thoughts || ''}${groqNsTail.thoughts || ''}`;
+                      if (groqNsThought) {
+                        accumulatedThought += groqNsThought;
+                        res.write(`data: ${JSON.stringify({
+                          type: 'thought_delta',
+                          thought: groqNsThought,
+                          model: groqModel,
+                          provider: 'Groq',
+                          modelId: groqModel,
+                          friendlyName: successfulFriendlyName,
+                          thinkingLevel: upperThinkingLevel,
+                        })}\n\n`);
+                      }
+                      const groqNsChecked = validateModelText(`${groqNsPushed.texts || ''}${groqNsTail.texts || ''}`);
+                      if (groqNsChecked.valid) {
+                        const safeGroqNs = redactSecretPatterns(groqNsChecked.normalized);
+                        streamedAnyChunk = true;
+                        accumulatedText = safeGroqNs;
+                        emitProcessStep({
+                          id: `model-${groqModel}`,
+                          phase: detectedTask === 'coding' ? 'coding' : 'model',
+                          label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                          status: 'done',
+                          latencyMs: Date.now() - modelStartTime,
+                        });
+                        res.write(`data: ${JSON.stringify({ text: safeGroqNs, model: groqModel, provider: 'Groq', modelId: groqModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    } else if (groqNsInspected.kind === 'error') {
+                      lastFallbackFrom = groqModel;
+                      lastFallbackReason = groqNsInspected.message;
+                    }
+                  }
+                }
                 break;
               }
             }
@@ -14568,6 +14675,23 @@ row1_val1,row1_val2,row1_val3
                 rawText: accumulatedText,
                 finishReason: lastGroqFinishReason,
               });
+              if (!safeGroqText.trim()) {
+                streamedAnyChunk = false;
+                accumulatedText = '';
+                const emptyAfterSanitize = 'Groq output became empty after security sanitization';
+                liteLLMRouter.recordFailure(groqModel, emptyAfterSanitize, 500);
+                apiHealthManager.recordFailure('groq', groqModel, emptyAfterSanitize, 500);
+                lastFallbackFrom = groqModel;
+                lastFallbackReason = emptyAfterSanitize;
+                emitProcessStep({
+                  id: `model-${groqModel}`,
+                  phase: 'model',
+                  label: `${groqFriendly} (${emptyAfterSanitize}) — अगले मॉडल पर शिफ्ट`,
+                  status: 'fallback',
+                  latencyMs: Date.now() - modelStartTime,
+                });
+                continue;
+              }
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -14611,6 +14735,7 @@ row1_val1,row1_val2,row1_val3
               return true;
             }
             streamedAnyChunk = false;
+            accumulatedText = '';
             const groqEmptyReason = lastFallbackReason || 'Zero visible chunks returned from Groq stream';
             liteLLMRouter.recordFailure(groqModel, groqEmptyReason, 500);
             apiHealthManager.recordFailure('groq', groqModel, groqEmptyReason, 500);
@@ -14842,6 +14967,54 @@ row1_val1,row1_val2,row1_val3
                     sanitizedHeaders: sanitizeHeaders(req.headers),
                     error: `HTTP ${nvRes.status}: ${errBody.slice(0, 150)}`,
                   });
+                  break;
+                }
+
+                const nvCtype = (nvRes.headers.get('content-type') || '').toLowerCase();
+                if (nvCtype.includes('application/json') || nvCtype.includes('text/html') || !nvRes.body) {
+                  const rawNvBody = await nvRes.text().catch(() => '');
+                  const inspectedNv = inspectOpenAiCompatHttp200Body(rawNvBody);
+                  if (inspectedNv.kind === 'choice') {
+                    const nvJsonFilter = createThinkTagFilter();
+                    const pushed = nvJsonFilter.push(inspectedNv.text || '');
+                    const tail = nvJsonFilter.flush();
+                    const thought = `${inspectedNv.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
+                    if (thought) {
+                      accumulatedThought += thought;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought,
+                        model: nvModel,
+                        provider: 'NVIDIA NIM',
+                        modelId: nvModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
+                    if (checked.valid) {
+                      const safeChunk = redactSecretPatterns(checked.normalized);
+                      if (inspectedNv.finishReason) lastNvFinishReason = inspectedNv.finishReason;
+                      streamedAnyChunk = true;
+                      accumulatedText = safeChunk;
+                      emitProcessStep({
+                        id: `model-${nvModel}`,
+                        phase: hasImage ? 'media' : detectedTask === 'coding' ? 'coding' : 'model',
+                        label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                        status: 'done',
+                        latencyMs: Date.now() - modelStartTime,
+                      });
+                      res.write(`data: ${JSON.stringify({ text: safeChunk, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      break;
+                    }
+                  }
+                  const nvJsonErr = inspectedNv.kind === 'error'
+                    ? inspectedNv.message
+                    : inspectedNv.kind === 'choice'
+                    ? 'NVIDIA HTTP 200 JSON contained empty visible text'
+                    : inspectedNv.error;
+                  lastNvidiaHttpErr = nvJsonErr;
+                  if (inspectedNv.kind === 'error') lastNvidiaHttpStatus = inspectedNv.code;
                   break;
                 }
 
@@ -15207,6 +15380,23 @@ row1_val1,row1_val2,row1_val3
                 rawText: accumulatedText,
                 finishReason: lastNvFinishReason,
               });
+              if (!safeNvText.trim()) {
+                streamedAnyChunk = false;
+                accumulatedText = '';
+                const emptyNvSanitized = 'NVIDIA output became empty after security sanitization';
+                liteLLMRouter.recordFailure(nvModel, emptyNvSanitized, 500);
+                apiHealthManager.recordFailure('nvidia', nvModel, emptyNvSanitized, 500, { skipCircuitTrip: true });
+                lastFallbackFrom = nvModel;
+                lastFallbackReason = emptyNvSanitized;
+                emitProcessStep({
+                  id: `model-${nvModel}`,
+                  phase: 'model',
+                  label: `${nvFriendly} (${emptyNvSanitized}) — अगले मॉडल पर शिफ्ट`,
+                  status: 'fallback',
+                  latencyMs: Date.now() - modelStartTime,
+                });
+                continue;
+              }
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -15250,6 +15440,7 @@ row1_val1,row1_val2,row1_val3
               return true;
             }
             streamedAnyChunk = false;
+            accumulatedText = '';
             const emptyReason = lastNvidiaHttpErr || 'NVIDIA stream closed without answer content';
             liteLLMRouter.recordFailure(nvModel, emptyReason, lastNvidiaHttpStatus || 500);
             apiHealthManager.recordFailure('nvidia', nvModel, emptyReason, lastNvidiaHttpStatus || 500, { skipCircuitTrip: true });
@@ -15698,6 +15889,7 @@ row1_val1,row1_val2,row1_val3
               if (retryWithoutThinkingNeeded || !streamedAnyChunk || !accumulatedText.trim()) {
                 const hadStreamedChunks = streamedAnyChunk;
                 streamedAnyChunk = false;
+                accumulatedText = '';
                 const emptyMsg = !hadStreamedChunks ? 'Empty stream response' : 'Stream finished with empty text output';
                 liteLLMRouter.recordFailure(modelName, emptyMsg, 500);
                 apiHealthManager.recordFailure('gemini', modelName, emptyMsg, 500, { skipCircuitTrip: true });
@@ -15867,6 +16059,17 @@ row1_val1,row1_val2,row1_val3
               rawText: accumulatedText,
               finishReason: lastGemFinishReason,
             });
+            if (!safeGeminiText.trim()) {
+              streamedAnyChunk = false;
+              accumulatedText = '';
+              const emptyGemSanitized = 'Gemini output became empty after security sanitization';
+              liteLLMRouter.recordFailure(modelName, emptyGemSanitized, 500);
+              apiHealthManager.recordFailure('gemini', modelName, emptyGemSanitized, 500, { skipCircuitTrip: true });
+              lastFallbackFrom = modelName;
+              lastFallbackReason = emptyGemSanitized;
+              emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} से खाली/अधूरा उत्तर — अगले मॉडल पर शिफ्ट`, status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
+              continue;
+            }
             archiveTurnToChroma(
               effectiveUserId,
               effectiveSessionId,
@@ -16426,6 +16629,21 @@ row1_val1,row1_val2,row1_val3
                 rawText: accumulatedText,
                 finishReason: lastCfFinishReason,
               });
+              if (!safeCfText.trim()) {
+                streamedAnyChunk = false;
+                accumulatedText = '';
+                apiHealthManager.recordFailure('cloudflare', cfModel, 'Cloudflare output became empty after security sanitization', 500);
+                lastFallbackFrom = cfModel;
+                lastFallbackReason = 'Cloudflare output became empty after security sanitization';
+                emitProcessStep({
+                  id: `model-${cfModel}`,
+                  phase: 'model',
+                  label: `${cfModel.split('/').pop()} से खाली आउटपुट — अगले मॉडल पर शिफ्ट`,
+                  status: 'fallback',
+                  latencyMs: Date.now() - cfStart,
+                });
+                continue;
+              }
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -16458,6 +16676,7 @@ row1_val1,row1_val2,row1_val3
               return true;
             }
             streamedAnyChunk = false;
+            accumulatedText = '';
             if (!cfHandledErrorLogged) {
               apiHealthManager.recordFailure('cloudflare', cfModel, 'Cloudflare stream returned empty visible content', 500);
               lastFallbackFrom = cfModel;
@@ -16698,6 +16917,59 @@ row1_val1,row1_val2,row1_val3
                     sanitizedHeaders: sanitizeHeaders(req.headers),
                     error: `HTTP ${orRes.status}: ${errBody.slice(0, 150)}`,
                   });
+                  break;
+                }
+
+                const orCtype = (orRes.headers.get('content-type') || '').toLowerCase();
+                if (orCtype.includes('application/json') || orCtype.includes('text/html') || !orRes.body) {
+                  const rawOrBody = await orRes.text().catch(() => '');
+                  const inspectedOr = inspectOpenAiCompatHttp200Body(rawOrBody);
+                  if (inspectedOr.kind === 'choice') {
+                    const orJsonFilter = createThinkTagFilter();
+                    const pushed = orJsonFilter.push(inspectedOr.text || '');
+                    const tail = orJsonFilter.flush();
+                    const thought = `${inspectedOr.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
+                    if (thought) {
+                      roundThought += thought;
+                      accumulatedThought += thought;
+                      res.write(`data: ${JSON.stringify({
+                        type: 'thought_delta',
+                        thought,
+                        model: orModel,
+                        provider: 'OpenRouter',
+                        modelId: orModel,
+                        friendlyName: successfulFriendlyName,
+                        thinkingLevel: upperThinkingLevel,
+                      })}\n\n`);
+                    }
+                    const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
+                    if (checked.valid) {
+                      const safeChunk = redactSecretPatterns(checked.normalized);
+                      if (inspectedOr.finishReason) lastOrFinishReason = inspectedOr.finishReason;
+                      streamedAnyChunk = true;
+                      accumulatedText = safeChunk;
+                      emitProcessStep({
+                        id: `model-${orModel}`,
+                        phase: hasImage ? 'media' : detectedTask === 'coding' ? 'coding' : 'model',
+                        label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                        status: 'done',
+                        latencyMs: Date.now() - modelStartTime,
+                      });
+                      res.write(`data: ${JSON.stringify({ text: safeChunk, model: orModel, provider: 'OpenRouter', modelId: orModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      break;
+                    }
+                  }
+                  const orJsonErr = inspectedOr.kind === 'error'
+                    ? inspectedOr.message
+                    : inspectedOr.kind === 'choice'
+                    ? 'OpenRouter HTTP 200 JSON contained empty visible text'
+                    : inspectedOr.error;
+                  const orJsonCode = inspectedOr.kind === 'error' ? inspectedOr.code : 502;
+                  roundEmptyReason = orJsonErr;
+                  liteLLMRouter.recordFailure(orModel, orJsonErr, orJsonCode);
+                  apiHealthManager.recordFailure('openrouter', orModel, orJsonErr, orJsonCode, { skipCircuitTrip: orJsonCode !== 401 && orJsonCode !== 403 });
+                  lastFallbackFrom = orModel;
+                  lastFallbackReason = orJsonErr;
                   break;
                 }
 
@@ -17103,6 +17375,22 @@ row1_val1,row1_val2,row1_val3
                 rawText: accumulatedText,
                 finishReason: lastOrFinishReason,
               });
+              if (!safeOrText.trim()) {
+                streamedAnyChunk = false;
+                accumulatedText = '';
+                const emptyOrSanitized = 'OpenRouter output became empty after security sanitization';
+                liteLLMRouter.recordFailure(orModel, emptyOrSanitized, 500);
+                lastFallbackFrom = orModel;
+                lastFallbackReason = emptyOrSanitized;
+                emitProcessStep({
+                  id: `model-${orModel}`,
+                  phase: 'model',
+                  label: `${orFriendly} से खाली आउटपुट (${emptyOrSanitized}) — अगले :free मॉडल पर शिफ्ट`,
+                  status: 'fallback',
+                  latencyMs: Date.now() - modelStartTime,
+                });
+                continue;
+              }
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -17146,6 +17434,7 @@ row1_val1,row1_val2,row1_val3
               return true;
             }
             streamedAnyChunk = false;
+            accumulatedText = '';
             const finalReason = roundEmptyReason || (accumulatedThought ? 'Reasoning tokens exhausted without final answer content' : 'OpenRouter stream returned no answer content');
             liteLLMRouter.recordFailure(orModel, finalReason, orFatalStatus || 500);
             lastFallbackFrom = orModel;
@@ -17338,6 +17627,56 @@ row1_val1,row1_val2,row1_val3
                   latencyMs: Date.now() - modelStartTime,
                 });
                 break;
+              }
+
+              const sarvamCtype = (sarvamRes.headers.get('content-type') || '').toLowerCase();
+              if (sarvamCtype.includes('application/json') || sarvamCtype.includes('text/html') || !sarvamRes.body) {
+                const rawSarvamBody = await sarvamRes.text().catch(() => '');
+                const inspectedSv = inspectOpenAiCompatHttp200Body(rawSarvamBody);
+                if (inspectedSv.kind === 'choice') {
+                  const svJsonFilter = createThinkTagFilter();
+                  const pushed = svJsonFilter.push(inspectedSv.text || '');
+                  const tail = svJsonFilter.flush();
+                  const thought = `${inspectedSv.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
+                  if (thought) {
+                    accumulatedThought += thought;
+                    res.write(`data: ${JSON.stringify({
+                      type: 'thought_delta',
+                      thought,
+                      model: sarvamModel,
+                      provider: 'Sarvam',
+                      modelId: sarvamModel,
+                      friendlyName: sarvamFriendly,
+                      thinkingLevel: upperThinkingLevel,
+                    })}\n\n`);
+                  }
+                  const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
+                  if (checked.valid) {
+                    const safeChunk = redactSecretPatterns(checked.normalized);
+                    if (inspectedSv.finishReason) lastSarvamFinishReason = inspectedSv.finishReason;
+                    streamedAnyChunk = true;
+                    accumulatedSarvamText = safeChunk;
+                    emitProcessStep({
+                      id: `model-${sarvamModel}`,
+                      phase: detectedTask === 'coding' ? 'coding' : 'model',
+                      label: `${sarvamFriendly} से उत्तर प्राप्त हो रहा है...`,
+                      status: 'done',
+                      latencyMs: Date.now() - modelStartTime,
+                    });
+                    res.write(`data: ${JSON.stringify({ text: safeChunk, model: sarvamModel, provider: 'Sarvam', modelId: sarvamModel, friendlyName: sarvamFriendly })}\n\n`);
+                    break;
+                  }
+                }
+                const svJsonErr = inspectedSv.kind === 'error'
+                  ? inspectedSv.message
+                  : inspectedSv.kind === 'choice'
+                  ? 'Sarvam HTTP 200 JSON contained empty visible text'
+                  : inspectedSv.error;
+                lastFallbackFrom = sarvamModel;
+                lastFallbackReason = svJsonErr;
+                lastSarvamErrBody = svJsonErr;
+                apiHealthManager.recordFailure('sarvam', sarvamModel, svJsonErr, inspectedSv.kind === 'error' ? inspectedSv.code : 502, { skipCircuitTrip: true });
+                continue;
               }
 
               const reader = sarvamRes.body?.getReader();
@@ -17581,6 +17920,21 @@ row1_val1,row1_val2,row1_val3
                 rawText: accumulatedSarvamText,
                 finishReason: lastSarvamFinishReason,
               });
+              if (!safeText.trim()) {
+                streamedAnyChunk = false;
+                accumulatedSarvamText = '';
+                lastFallbackFrom = sarvamModel;
+                lastFallbackReason = 'Sarvam output became empty after security sanitization';
+                apiHealthManager.recordFailure('sarvam', sarvamModel, lastFallbackReason, 500, { skipCircuitTrip: true });
+                emitProcessStep({
+                  id: `model-${sarvamModel}`,
+                  phase: 'model',
+                  label: `${sarvamFriendly} से खाली/अधूरा आउटपुट — अगले मॉडल पर शिफ्ट`,
+                  status: 'fallback',
+                  latencyMs: Date.now() - modelStartTime,
+                });
+                continue;
+              }
               archiveTurnToChroma(
                 effectiveUserId,
                 effectiveSessionId,
@@ -17612,6 +17966,7 @@ row1_val1,row1_val2,row1_val3
               return true;
             }
             streamedAnyChunk = false;
+            accumulatedSarvamText = '';
             if (!lastSarvamErrStatus) {
               lastFallbackFrom = sarvamModel;
               lastFallbackReason = lastSarvamErrBody || 'Sarvam stream returned empty visible content';
@@ -17708,37 +18063,42 @@ row1_val1,row1_val2,row1_val3
       const noticeText = isDeadlineAborted
         ? '⚠️ अनुरोध की अधिकतम समय सीमा समाप्त हो गई। कृपया पुनः प्रयास करें।'
         : '⚠️ सभी AI मॉडल वर्तमान में अत्यधिक मांग या कोटा सीमा पर हैं। कृपया कुछ क्षणों बाद पुनः प्रयास करें या सेटिंग्स में अपनी निजी API Key दर्ज करें।';
-      res.write(`data: ${JSON.stringify({
-        text: noticeText,
-        model: 'Capacity Notice',
-        provider: 'System',
-        modelId: 'system-capacity',
-        friendlyName: 'System Notice',
-        allProvidersFailed: true,
-        statusCode: isDeadlineAborted ? 504 : 503,
-        errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
-      })}\n\n`);
-      res.write(
-        `data: ${JSON.stringify({
-          done: true,
-          allProvidersFailed: true,
-          statusCode: isDeadlineAborted ? 504 : 503,
-          errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
+      const sanitizedFallbackDetail = lastFallbackReason ? redactSecretPatterns(sanitizeErrorMessage(lastFallbackReason)) : undefined;
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify({
+          text: noticeText,
           model: 'Capacity Notice',
           provider: 'System',
           modelId: 'system-capacity',
           friendlyName: 'System Notice',
-          fullText: noticeText,
-          sources: researchSources,
-          processSteps,
-          thoughtSummary: accumulatedThought || undefined,
-          thinkingLevel: requestedThinkingLevel || 'MEDIUM',
-          securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-          latencyMs: Date.now() - startTime,
-          diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
-        })}\n\n`
-      );
-      res.end();
+          allProvidersFailed: true,
+          fallbackReason: sanitizedFallbackDetail,
+          statusCode: isDeadlineAborted ? 504 : 503,
+          errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
+        })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({
+            done: true,
+            allProvidersFailed: true,
+            statusCode: isDeadlineAborted ? 504 : 503,
+            errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
+            fallbackReason: sanitizedFallbackDetail,
+            model: 'Capacity Notice',
+            provider: 'System',
+            modelId: 'system-capacity',
+            friendlyName: 'System Notice',
+            fullText: noticeText,
+            sources: researchSources,
+            processSteps,
+            thoughtSummary: accumulatedThought || undefined,
+            thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+            securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
+            latencyMs: Date.now() - startTime,
+            diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
+          })}\n\n`
+        );
+        res.end();
+      }
       return;
       } finally {
         stopSseKeepAlive();
@@ -20799,6 +21159,9 @@ app.post('/api/generate-image', burstRateLimitMiddleware, expensiveAiRateLimitMi
   const redactedBody = redactSecretsForLog(req.body);
   console.log(`Sanitized Headers: ${JSON.stringify(sanitizedHeaders, null, 2)}`);
 
+  const requestId = String((req as any).requestId || (req as any).id || '');
+  let imgIdemKey: string | undefined;
+  let imgIdemFingerprint: string | undefined;
   try {
     const parsedBody = generateImageSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsedBody.success) {
@@ -20807,8 +21170,48 @@ app.post('/api/generate-image', burstRateLimitMiddleware, expensiveAiRateLimitMi
       return res.status(400).json({
         status: 'error',
         errorType: 'payload',
+        requestId,
         rawError: err,
+        details: parsedBody.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
       });
+    }
+
+    const rawIdemHeader = extractIdempotencyKey(req);
+    if (rawIdemHeader) {
+      const uid = getAuthenticatedUserId(req) || 'anonymous';
+      const idem = await acquireRtIdempotencyKey('generate_image', uid, rawIdemHeader, parsedBody.data);
+      if (idem.action === 'conflict') {
+        return res.status(409).json({
+          status: 'error',
+          errorType: 'conflict',
+          requestId,
+          rawError: 'Idempotency-Key conflict: image request payload mismatch.',
+        });
+      }
+      if (idem.action === 'in_progress') {
+        return res.status(409).json({
+          status: 'error',
+          errorType: 'duplicate',
+          requestId,
+          rawError: 'Duplicate image generation request with this Idempotency-Key is already in progress.',
+        });
+      }
+      if (idem.action === 'replay') {
+        res.setHeader('x-idempotent-replay', 'true');
+        return res.status(idem.httpStatus || 200).json(idem.body);
+      }
+      imgIdemKey = idem.storageKey;
+      imgIdemFingerprint = idem.fingerprint;
+      const origJson = res.json.bind(res);
+      res.json = ((payload: any) => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          void completeRtIdempotencyKey(imgIdemKey, imgIdemFingerprint, res.statusCode, payload);
+        } else {
+          void releaseRtIdempotencyKey(imgIdemKey);
+        }
+        imgIdemKey = undefined;
+        return origJson(payload);
+      }) as typeof res.json;
     }
 
     const { prompt, aspectRatio = '1:1', apiKey: customKey, image, sourceImage, strength } = parsedBody.data;
@@ -20905,470 +21308,7 @@ app.post('/api/generate-image', burstRateLimitMiddleware, expensiveAiRateLimitMi
   }
 });
 
-// Standalone Replit + Google AI Studio Style Development Lab Builder Endpoint
-app.post('/api/devlab/build', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  const startTime = Date.now();
-  try {
-    const parsed = devlabBuildSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
-    if (!parsed.success) {
-      return res.status(400).json({ ok: false, error: 'Prompt is required to build a Dev Lab project.' });
-    }
-    const {
-      prompt,
-      buildTarget = 'mobile_apk',
-      model = 'auto',
-      existingFiles = [],
-      projectName,
-      action = 'build',
-      errorLogs = '',
-    } = parsed.data;
-
-    if (!prompt.trim()) {
-      return res.status(400).json({ ok: false, error: 'Prompt is required to build a Dev Lab project.' });
-    }
-
-    const cleanPrompt = prompt.trim();
-    const scopedCreds = await resolveRequestScopedCredentialsAsync(req);
-    const resolvedNvidiaKey = resolveNvidiaApiKey(scopedCreds.customNvidiaKey);
-    const clientGroqKey = resolveGroqApiKey(scopedCreds.customGroqKey);
-    const resolvedGeminiKey = resolveGeminiApiKey(scopedCreds.customGeminiKey);
-
-    const devlabClientAbort = new AbortController();
-    const abortDevlab = () => {
-      try {
-        devlabClientAbort.abort();
-      } catch {}
-    };
-    req.on('aborted', abortDevlab);
-    req.on('close', () => {
-      if (!req.complete && !res.writableEnded) abortDevlab();
-    });
-    res.on('close', () => {
-      if (!res.writableEnded) abortDevlab();
-    });
-
-    const devlabCfCredsPre = resolveCloudflareCredentials(
-      scopedCreds.customCfAccountId,
-      scopedCreds.customCfApiToken
-    );
-    // Llama Safety Guard check
-    if (clientGroqKey || devlabCfCredsPre.accountId) {
-      const guardResult = await inspectPromptWithLlamaGuard(cleanPrompt, clientGroqKey, devlabCfCredsPre).catch(() => null);
-      if (guardResult && guardResult.isSafe === false) {
-        return res.status(400).json({
-          ok: false,
-          error: `प्रॉम्प्ट सुरक्षा नीति द्वारा अस्वीकृत (${guardResult.modelUsed || 'Safety Guard'})। कृपया वैध सॉफ़्टवेयर इंजीनियरिंग प्रॉम्प्ट दर्ज करें।`,
-          code: 'PROMPT_BLOCKED',
-        });
-      }
-    }
-
-    const validTargets = new Set(['mobile_apk', 'web_app', 'fullstack', 'game_3d', 'slides', 'widget']);
-    const target = validTargets.has(buildTarget) ? buildTarget : 'web_app';
-
-    const isGameRequest =
-      target === 'game_3d' ||
-      /\b(?:game|arcade|shooter|racing|puzzle|platformer|rpg|tetris|snake|pong|chess|tic[\s-]?tac|flappy|breakout|brick|pacman|runner|survivor|zombie|spaceship|fighting|2d\s+game|3d\s+game|phaser|tower\s+defense)\b/i.test(
-        cleanPrompt
-      );
-
-    const isReactOrSandpackRequest =
-      /\b(?:react|tsx|jsx|lucide-react|recharts|framer-motion|phaser|tailwind\s+dashboard|multi-file)\b/i.test(
-        cleanPrompt
-      ) ||
-      (Array.isArray(existingFiles) &&
-        existingFiles.some((f: any) => /\.(?:tsx|jsx)$/i.test(String(f?.path || ''))));
-
-    const targetSpec =
-      target === 'mobile_apk'
-        ? 'Mobile-first Android App UI ready for Capacitor/Gradle APK bundling (viewport-fit, touch controls, responsive cards, localStorage persistence, working interactive buttons/charts).'
-        : target === 'game_3d'
-        ? '4K PBR Three.js r170 ES Module 3D Scene or Game Engine using <script type="importmap"> (RoomEnvironment IBL on all devices, ACESFilmicToneMapping, PCFSoftShadowMap, EffectComposer + UnrealBloomPass + OutputPass with Software-GL SwiftShader/llvmpipe afterDraw guard, webglcontextlost/webglcontextrestored recovery, composite 3-12 part THREE.Group models, OrbitControls, smooth camera presets, and ONE collapsible bottom HUD dock with zero backdrop-filter over WebGL).'
-        : target === 'slides'
-        ? 'Interactive Presentation Deck with a JSON `slides` array (`[{ "title": "...", "bullets": ["..."] }]`, 5-8 slides) AND a runnable 16:9 interactive HTML slide viewer in `previewHtml`.'
-        : target === 'fullstack'
-        ? 'Replit/AI-Studio Grade Full-Stack / React Application with multiple clean project files (`src/App.tsx`, `styles.css`, `package.json`, `index.html`, `server.ts`, `README.md`) AND a complete self-contained runnable HTML preview UI in `previewHtml`.'
-        : target === 'widget'
-        ? 'Interactive Calculator / Chart.js 2D Graph or Cartesian Function Plotter / 3D Three.js or Canvas Simulation widget in a crisp runnable single-file HTML document.'
-        : 'Modern responsive Interactive Web Application in dark-slate aesthetic (#08090C / #111318) with Tailwind CSS styling and complete runnable code with zero TODOs or stubs.';
-
-    const gameRulesBlock = isGameRequest
-      ? `
-PRO GAME RUNTIME & GAME-FEEL RULES (MANDATORY FOR THIS GAME REQUEST):
-- Complete Playable Loop: Crisp Start Screen overlay (title, controls hint, glowing "Play / Start Game" button), live HUD (Score, Best Score stored safely in try/catch localStorage, Health/Lives, Level/Wave, Combo/Multiplier, Pause & Sound Mute toggles), and a polished Game Over / Victory screen with final score, stats, and 1-click "Play Again / Restart" button that cleanly resets ALL state, arrays, projectiles, and timers.
-- Responsive Canvas Scaling: Auto-size <canvas> smoothly to fill desktop & mobile viewports using ResizeObserver/window resize with clamped devicePixelRatio (Math.min(devicePixelRatio || 1, 2)) and delta-time capped animation loop (Math.min(dt, 0.05)). Never leave a 0x0 or clipped canvas.
-- Tight Controls & Juice: Smooth acceleration/friction, accurate hitbox/circle collision detection, screen shake on hit, particle explosions/sparks, floating score popups, progressive wave difficulty, and crisp visual contrast (dark neon/atmospheric background + vibrant foreground entities).
-- Dual Controls (Keyboard + Mobile Touch): Bind BOTH keyboard controls (WASD / Arrow Keys / Space / P pause, calling e.preventDefault() on game keys) AND responsive Mobile On-Screen Touch Controls (>=44px hit targets, pointerdown/pointerup/touchstart with touch-action: none) so the game plays effortlessly on phones and desktops.
-- Zero Broken Assets: Use self-contained HTML5 <canvas> procedural graphics + synthesized Web Audio API sound effects (safe AudioContext unlocked on first user gesture inside try/catch) OR verified Three.js r170 ESM CDN / Phaser via Sandpack. NEVER reference dead local file paths like "/assets/player.png" or external .mp3 URLs.`
-      : '';
-
-    const reactSandpackBlock = isReactOrSandpackRequest
-      ? `
-REACT / SANDPACK MULTI-FILE RULES:
-- Include runnable "src/App.tsx" (default export React component), "styles.css", and valid "package.json" (listing exact packages imported such as "lucide-react", "recharts", "framer-motion", "canvas-confetti", "three", "phaser") inside "files" so Sandpack Live Runtime bundles and hot-reloads cleanly in the browser, PLUS a valid self-contained "previewHtml".`
-      : '';
-
-    const existingSummary =
-      Array.isArray(existingFiles) && existingFiles.length > 0
-        ? `\nExisting files to refine/upgrade:\n${existingFiles
-            .slice(0, 8)
-            .map((f: any) => `--- ${f.path} ---\n${String(f.content || '').slice(0, action === 'build' ? 5000 : 12000)}`)
-            .join('\n')}`
-        : '';
-
-    const errorSummary = errorLogs
-      ? `\nRuntime Console / Debug Diagnostics To Fix:\n${String(errorLogs).slice(0, 3500)}`
-      : action === 'fix'
-      ? '\nDebug Mode Active: Audit all HTML tags, DOM element IDs, CSS styling, JavaScript event bindings, TypeScript imports, canvas sizing, and Three.js importmap so the preview runs cleanly with zero errors.'
-      : '';
-
-    const systemPrompt = `You are OmniAgent Development Labs — a world-class Replit + Google AI Studio full-stack software architect, 4K 3D WebGL engineer, Pro 2D/3D Game developer, and Android APK studio.
-Task Mode: ${action === 'fix' ? 'BUG FIX & REPAIR (Analyze errors, repair syntax/DOM/React/Three.js/module issues, and deliver working code with zero console errors or blank screens)' : action === 'refine' ? 'CODE REFINEMENT (Upgrade features cleanly while preserving working code)' : 'PROJECT BUILD (Write complete, deeply engineered, production-grade code — never minimal demos)'}
-Build target: ${target} (${targetSpec})
-${projectName ? `Existing project name: ${projectName}` : ''}
-
-Respond with ONLY valid JSON matching this exact schema (no markdown commentary outside JSON):
-{
-  "projectTitle": "Short Crisp App Title",
-  "summary": "1-2 clear sentences describing what was built or repaired",
-  "target": "${target}",
-  "files": [
-    { "path": "index.html", "language": "html", "content": "<!DOCTYPE html>..." }
-  ],
-  "previewHtml": "<!DOCTYPE html>...complete self-contained runnable HTML + <style> + <script>...",
-  "slides": []
-}
-
-CRITICAL QUALITY RULES:
-1. "previewHtml" MUST be a complete single-file runnable HTML document with inline <style> and <script> (CDN links allowed: Tailwind https://cdn.tailwindcss.com, Chart.js https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js; for 3D use Three.js r170 ES Modules <script type="importmap"> FIRST in <head> BEFORE <script type="module"> mapping "three" -> "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" and "three/addons/" -> "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/").
-2. For 3D / Three.js scenes (including game_3d): build composite multi-part \`THREE.Group\` subjects (3–12 parts with varied roughness/metalness, NO bare single primitives), set \`setPixelRatio(Math.min(devicePixelRatio || 1, 2))\`, \`ACESFilmicToneMapping\`, \`PCFSoftShadowMap\`, \`RoomEnvironment\` IBL via \`PMREMGenerator\` on ALL devices, 3-point lighting + \`FogExp2\`, \`EffectComposer\` + \`UnrealBloomPass\` + \`OutputPass\` with Software-GL SwiftShader/llvmpipe guard + \`webglcontextlost\`/\`webglcontextrestored\` handlers + styled fallback if WebGL fails, \`OrbitControls\` with \`enableDamping = true\`, \`THREE.Clock().getDelta()\`, \`ResizeObserver\`, and ONE collapsible bottom Cinema HUD dock (zero \`backdrop-filter\` over WebGL, ZERO pulsing dots).
-3. Modern responsive visual polish: sleek dark slate UI (#08090C, #111318, rich accents), crisp typography, balanced spacing, smooth hover/focus states, responsive mobile+desktop layout, zero alert()/confirm(), zero placeholder comments like "// TODO" or "...", zero stub functions. Wrap all fetch/network/storage/audio/API calls in try/catch blocks.
-4. Double-check every single DOM ID, variable name, closing brace, event listener, and script tag before outputting. Every button, slider, tab, form, and chart inside previewHtml MUST work immediately when clicked. Keep "previewHtml" 100% self-contained without broken local script paths.
-5. For target "slides", populate "slides" with 5-8 crisp slides AND include an interactive slide viewer in "previewHtml".
-6. Include complete modular files in "files" ("index.html", "styles.css", "app.js", plus "server.ts", "src/App.tsx", "package.json", "README.md" for fullstack/React, or "manifest.webmanifest" for mobile_apk).${gameRulesBlock}${reactSandpackBlock}`;
-
-    const userMessage = `${action === 'fix' ? 'Fix broken code / runtime error / blank preview' : 'Build request'}: ${cleanPrompt}${errorSummary}${existingSummary}`;
-    const nvidiaChatList = [...NVIDIA_CHAT_MODELS] as string[];
-    const requestedModel = typeof model === 'string' && model.trim() ? model.trim() : 'auto';
-
-    const parseDevLabOutputSafely = (rawText: string) => {
-      const result = extractDevLabProjectFromOutput(
-        rawText,
-        target,
-        projectName || cleanPrompt.slice(0, 48)
-      );
-      return {
-        isUsable: result.isUsable,
-        projectTitle: result.projectTitle,
-        summary: result.summary,
-        files: result.files,
-        previewHtml: result.previewHtml,
-        slides: result.slides,
-      };
-    };
-
-    const isExplicitCloudflare =
-      requestedModel !== 'auto' && requestedModel.startsWith('@cf/');
-    const isExplicitGroq =
-      requestedModel !== 'auto' &&
-      !isExplicitCloudflare &&
-      (GROQ_CHAT_MODELS.includes(requestedModel) || requestedModel.startsWith('openai/') || requestedModel.startsWith('qwen/'));
-    const isExplicitNvidia =
-      requestedModel !== 'auto' &&
-      !isExplicitCloudflare &&
-      (nvidiaChatList.includes(requestedModel) ||
-        requestedModel.startsWith('nvidia/') ||
-        requestedModel.startsWith('poolside/') ||
-        requestedModel.startsWith('minimaxai/') ||
-        requestedModel.startsWith('meta/') ||
-        requestedModel.startsWith('stepfun-ai/') ||
-        requestedModel.startsWith('mistralai/') ||
-        requestedModel.startsWith('moonshotai/'));
-    const isExplicitGemini =
-      requestedModel !== 'auto' && (requestedModel.startsWith('gemini-') || CASCADE_MODELS.includes(requestedModel));
-
-    const isComplexBuild = Boolean(
-      isGameRequest ||
-        target === 'game_3d' ||
-        target === 'fullstack' ||
-        isReactOrSandpackRequest ||
-        action === 'fix'
-    );
-
-    const devlabCfCreds = resolveCloudflareCredentials(
-      scopedCreds.customCfAccountId,
-      scopedCreds.customCfApiToken
-    );
-    let tierOrder: Array<'groq' | 'nvidia' | 'gemini' | 'cloudflare'> =
-      isComplexBuild && resolvedGeminiKey
-        ? ['gemini', 'nvidia', 'groq', 'cloudflare']
-        : ['groq', 'nvidia', 'gemini', 'cloudflare'];
-    let groqOrder = [...GROQ_CHAT_MODELS];
-    let nvidiaOrder = ['poolside/laguna-xs-2.1', ...nvidiaChatList.filter((m) => m !== 'poolside/laguna-xs-2.1')];
-    let geminiOrder = [...CASCADE_MODELS];
-    let cloudflareOrder: string[] = [...CLOUDFLARE_CHAT_MODELS];
-
-    if (isExplicitGroq) {
-      tierOrder = ['groq', 'nvidia', 'gemini', 'cloudflare'];
-      groqOrder = [requestedModel, ...groqOrder.filter((m) => m !== requestedModel)];
-    } else if (isExplicitNvidia) {
-      tierOrder = ['nvidia', 'gemini', 'groq', 'cloudflare'];
-      nvidiaOrder = [requestedModel, ...nvidiaOrder.filter((m) => m !== requestedModel)];
-    } else if (isExplicitGemini) {
-      tierOrder = ['gemini', 'nvidia', 'groq', 'cloudflare'];
-      geminiOrder = [requestedModel, ...geminiOrder.filter((m) => m !== requestedModel)];
-    } else if (isExplicitCloudflare) {
-      tierOrder = ['cloudflare', 'groq', 'nvidia', 'gemini'];
-      cloudflareOrder = [requestedModel, ...cloudflareOrder.filter((m) => m !== requestedModel)];
-    }
-
-    const totalBuildDeadline = startTime + 225_000;
-    const remainingBudgetMs = () => Math.max(0, totalBuildDeadline - Date.now());
-    const attemptLogs: string[] = [];
-
-    let builtProject: ReturnType<typeof parseDevLabOutputSafely> | null = null;
-    let modelUsed = '';
-    let providerUsed = '';
-
-    for (const tier of tierOrder) {
-      if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
-
-      if (tier === 'groq' && clientGroqKey) {
-        for (const m of groqOrder) {
-          if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
-          const perCallTimeout = Math.min(75_000, remainingBudgetMs());
-          const callGroqOnce = async (maxTokens: number) => {
-            const ctrl = new AbortController();
-            const onAbort = () => ctrl.abort();
-            devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
-            const t = setTimeout(() => ctrl.abort(), perCallTimeout);
-            try {
-              return await fetch('https://api.groq.com/openai/v1/chat/completions', {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${clientGroqKey}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  model: m,
-                  messages: [
-                    { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userMessage },
-                  ],
-                  temperature: 0.3,
-                  max_tokens: maxTokens,
-                }),
-                signal: ctrl.signal,
-              });
-            } finally {
-              clearTimeout(t);
-              devlabClientAbort.signal.removeEventListener('abort', onAbort);
-            }
-          };
-          try {
-            let r = await callGroqOnce(16000);
-            if (r.status === 400 && !devlabClientAbort.signal.aborted) {
-              r = await callGroqOnce(8192);
-            }
-            if (r.ok) {
-              const j: any = await r.json();
-              const content = j?.choices?.[0]?.message?.content;
-              if (content && String(content).trim()) {
-                const candidate = parseDevLabOutputSafely(String(content));
-                if (candidate.isUsable) {
-                  builtProject = candidate;
-                  modelUsed = m;
-                  providerUsed = 'Groq';
-                } else {
-                  attemptLogs.push(`Groq ${m}: unusable/truncated output`);
-                }
-              } else {
-                attemptLogs.push(`Groq ${m}: empty content`);
-              }
-            } else {
-              attemptLogs.push(`Groq ${m}: HTTP ${r.status}`);
-            }
-          } catch (e: any) {
-            attemptLogs.push(`Groq ${m}: ${String(e?.message || e).slice(0, 60)}`);
-          }
-        }
-      } else if (tier === 'nvidia' && resolvedNvidiaKey) {
-        for (const m of nvidiaOrder) {
-          if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
-          const perCallTimeout = Math.min(120_000, remainingBudgetMs());
-          const callNvidiaOnce = async (maxTokens: number) => {
-            const ctrl = new AbortController();
-            const onAbort = () => ctrl.abort();
-            devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
-            const t = setTimeout(() => ctrl.abort(), perCallTimeout);
-            try {
-              return await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${resolvedNvidiaKey}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  model: m,
-                  messages: [
-                    { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userMessage },
-                  ],
-                  temperature: 0.3,
-                  max_tokens: maxTokens,
-                }),
-                signal: ctrl.signal,
-              });
-            } finally {
-              clearTimeout(t);
-              devlabClientAbort.signal.removeEventListener('abort', onAbort);
-            }
-          };
-          try {
-            let r = await callNvidiaOnce(16384);
-            if (r.status === 400 && !devlabClientAbort.signal.aborted) {
-              r = await callNvidiaOnce(8192);
-            }
-            if (r.ok) {
-              const j: any = await r.json();
-              const content = j?.choices?.[0]?.message?.content;
-              if (content && String(content).trim()) {
-                const candidate = parseDevLabOutputSafely(String(content));
-                if (candidate.isUsable) {
-                  builtProject = candidate;
-                  modelUsed = m;
-                  providerUsed = 'NVIDIA NIM';
-                } else {
-                  attemptLogs.push(`NVIDIA ${m}: unusable/truncated output`);
-                }
-              } else {
-                attemptLogs.push(`NVIDIA ${m}: empty content`);
-              }
-            } else {
-              attemptLogs.push(`NVIDIA ${m}: HTTP ${r.status}`);
-            }
-          } catch (e: any) {
-            attemptLogs.push(`NVIDIA ${m}: ${String(e?.message || e).slice(0, 60)}`);
-          }
-        }
-      } else if (tier === 'gemini' && resolvedGeminiKey) {
-        const ai = getAiClient(resolvedGeminiKey);
-        for (const m of geminiOrder) {
-          if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
-          const isFlagshipReasoning = m === 'gemini-helium' || m === 'gemini-4-hydrogen';
-          const timeoutMs = Math.min(isFlagshipReasoning ? 180_000 : 95_000, remainingBudgetMs());
-          const desiredLevel = m === 'gemini-helium'
-            ? 'HIGH'
-            : isFlagshipReasoning
-            ? (isComplexBuild ? 'HIGH' : 'MEDIUM')
-            : 'LOW';
-          const runGeminiBuild = async (level: string, ms: number) => {
-            const cfg: any = {
-              systemInstruction: systemPrompt,
-              safetySettings: RELAXED_SAFETY_SETTINGS,
-              maxOutputTokens: isFlagshipReasoning ? 32768 : 16384,
-            };
-            const thinkCfg = buildGeminiThinkingConfig(m, level, false, level === 'HIGH');
-            if (thinkCfg) cfg.thinkingConfig = thinkCfg;
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            try {
-              return await Promise.race([
-                ai.models.generateContent({ model: m, contents: userMessage, config: cfg }),
-                new Promise<never>((_, rej) => {
-                  timer = setTimeout(() => rej(new Error(`Timeout after ${Math.round(ms / 1000)}s on ${m}`)), ms);
-                }),
-              ]);
-            } finally {
-              if (timer) clearTimeout(timer);
-            }
-          };
-          try {
-            let resp = await runGeminiBuild(desiredLevel, timeoutMs);
-            let rawOut = resp?.text ? resp.text.trim() : '';
-            let candidate = rawOut ? parseDevLabOutputSafely(rawOut) : null;
-            if ((!candidate || !candidate.isUsable) && isFlagshipReasoning && desiredLevel === 'HIGH' && !devlabClientAbort.signal.aborted && remainingBudgetMs() > 35_000) {
-              const retryLevel = m === 'gemini-helium' ? 'MINIMAL' : 'MEDIUM';
-              attemptLogs.push(`Gemini ${m} (HIGH): retrying with ${retryLevel}`);
-              resp = await runGeminiBuild(retryLevel, Math.min(90_000, remainingBudgetMs()));
-              rawOut = resp?.text ? resp.text.trim() : '';
-              candidate = rawOut ? parseDevLabOutputSafely(rawOut) : null;
-            }
-            if (candidate && candidate.isUsable) {
-              builtProject = candidate;
-              modelUsed = m;
-              providerUsed = 'Google Gemini';
-            } else {
-              attemptLogs.push(`Gemini ${m}: ${rawOut ? 'unusable/truncated output' : 'empty response'}`);
-            }
-          } catch (e: any) {
-            attemptLogs.push(`Gemini ${m}: ${String(e?.message || e).slice(0, 80)}`);
-          }
-        }
-      } else if (tier === 'cloudflare' && devlabCfCreds.accountId && devlabCfCreds.apiToken) {
-        for (const m of cloudflareOrder) {
-          if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
-          try {
-            const r = await callCloudflareChatModel(
-              m,
-              [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: userMessage },
-              ],
-              devlabCfCreds,
-              {
-                maxTokens: 8192,
-                temperature: 0.3,
-                timeoutMs: Math.min(65_000, remainingBudgetMs()),
-                stream: false,
-                disableThinking: true,
-              }
-            );
-            if (r.ok) {
-              const j: any = await r.json().catch(() => ({}));
-              const content = extractCloudflareTextFromJson(j);
-              if (content && content.trim()) {
-                const candidate = parseDevLabOutputSafely(content.trim());
-                if (candidate.isUsable) {
-                  builtProject = candidate;
-                  modelUsed = m;
-                  providerUsed = 'Cloudflare Workers AI';
-                } else {
-                  attemptLogs.push(`Cloudflare ${m}: unusable/truncated output`);
-                }
-              }
-            } else {
-              attemptLogs.push(`Cloudflare ${m}: HTTP ${r.status}`);
-            }
-          } catch (e: any) {
-            attemptLogs.push(`Cloudflare ${m}: ${String(e?.message || e).slice(0, 60)}`);
-          }
-        }
-      }
-    }
-
-    if (!builtProject) {
-      if (attemptLogs.length > 0) {
-        console.warn('[DevLab Build Failed Attempts]:', attemptLogs.slice(0, 8).join(' | '));
-      }
-      return res.status(503).json({
-        ok: false,
-        error: 'सभी AI मॉडल वर्तमान में व्यस्त हैं या वैध प्रोजेक्ट आउटपुट नहीं दे सके। कृपया पुनः प्रयास करें।',
-        diagnostics: attemptLogs.slice(0, 5),
-      });
-    }
-
-    return res.json({
-      ok: true,
-      project: {
-        projectTitle: builtProject.projectTitle,
-        summary: builtProject.summary || `${target} project built by ${modelUsed}.`,
-        target,
-        files: builtProject.files,
-        previewHtml: builtProject.previewHtml,
-        slides: builtProject.slides,
-        modelUsed,
-        providerUsed,
-        latencyMs: Date.now() - startTime,
-      },
-    });
-  } catch (err: any) {
-    return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Dev Lab build error') });
-  }
-});
+// /api/devlab/build extracted to src/server/routes/devlab.ts
 
 // PDF Document Export Endpoint (/export/pdf and /api/export/pdf)
 function generateStandardPdfBuffer(title: string, content: string, brandEnglishName: string = 'Tattva AI'): Buffer {
@@ -22174,213 +22114,7 @@ async function resolveRequestScopedCredentialsAsync(req: any) {
   return resolveRequestScopedCredentials(req, userStored);
 }
 
-// Antigravity Managed Sandbox Agent (v1beta / antigravity-preview-09-2026)
-interface AntigravityOwnershipRecord {
-  set: Set<string>;
-  meta: Map<string, { target: string; title: string; startedAt: number }>;
-  expiresAt: number;
-}
-const userAntigravityOwnership = new Map<string, AntigravityOwnershipRecord>();
-function trackAntigravityOwnership(
-  userId: string,
-  interactionId: string,
-  meta?: { target?: string; title?: string }
-) {
-  const now = Date.now();
-  for (const [uid, rec] of userAntigravityOwnership.entries()) {
-    if (rec.expiresAt < now) userAntigravityOwnership.delete(uid);
-  }
-  let rec = userAntigravityOwnership.get(userId);
-  if (!rec) {
-    rec = { set: new Set(), meta: new Map(), expiresAt: now + 3_600_000 };
-    userAntigravityOwnership.set(userId, rec);
-  }
-  rec.set.add(interactionId);
-  rec.meta.set(interactionId, {
-    target: meta?.target || 'web_app',
-    title: meta?.title || 'Antigravity Project',
-    startedAt: now,
-  });
-  rec.expiresAt = now + 3_600_000;
-  void runtimeStore.set(
-    RUNTIME_KEYS.antigravityOwnership(userId),
-    {
-      ids: Array.from(rec.set),
-      meta: Array.from(rec.meta.entries()),
-      expiresAt: rec.expiresAt,
-    },
-    3600
-  );
-}
-function getAntigravityOwnershipMeta(userId: string, interactionId: string) {
-  const rec = userAntigravityOwnership.get(userId);
-  if (!rec || rec.expiresAt < Date.now() || !rec.set.has(interactionId)) {
-    return null;
-  }
-  return rec.meta.get(interactionId) || { target: 'web_app', title: 'Antigravity Project', startedAt: Date.now() };
-}
-
-const antigravityRunSchema = z.object({
-  instruction: z.string().min(1).max(32000),
-  images: z.array(z.any()).max(4).optional(),
-  background: z.boolean().optional(),
-  buildTarget: z.string().max(40).optional(),
-  projectName: z.string().max(160).optional(),
-  existingFiles: z.array(z.any()).max(20).optional(),
-});
-
-app.post('/api/antigravity/run', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  try {
-    const parsed = antigravityRunSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ ok: false, error: 'Invalid Antigravity run request' });
-    }
-    const userId = getAuthenticatedUserId(req) || 'anonymous';
-    const scopedCreds = await resolveRequestScopedCredentialsAsync(req);
-    const geminiKey = resolveGeminiApiKey(scopedCreds.customGeminiKey);
-
-    const buildTarget = parsed.data.buildTarget || '';
-    const projectName = parsed.data.projectName || '';
-    const existingFiles = Array.isArray(parsed.data.existingFiles) ? parsed.data.existingFiles : [];
-
-    // Build a structured DevLab prompt when invoked from Development Labs so the agent returns runnable JSON/code.
-    let agentInstruction = parsed.data.instruction.trim();
-    if (buildTarget) {
-      const filesSnippet =
-        existingFiles.length > 0
-          ? `\n\nExisting project files to upgrade:\n${existingFiles
-              .slice(0, 6)
-              .map((f: any) => `--- ${String(f?.path || 'file')} ---\n${String(f?.content || '').slice(0, 6000)}`)
-              .join('\n')}`
-          : '';
-      agentInstruction = `You are building a complete, production-quality "${buildTarget}" project${projectName ? ` named "${projectName}"` : ''} for OmniAgent Development Labs.
-Request: ${agentInstruction}${filesSnippet}
-
-Requirements:
-- Write deeply engineered, complete, bug-free, playable/interactive code (no TODOs, no stubs, no placeholder alerts).
-- For games: include start screen, crisp gameplay/controls (keyboard + mobile touch), score & localStorage high score, sound effects via Web Audio API in try/catch, particles/juice, responsive DPR-scaled canvas, pause & restart.
-- For 3D scenes: use Three.js r170 ES modules with importmap, RoomEnvironment IBL, ACESFilmicToneMapping, PCFSoftShadowMap, composite THREE.Group models, OrbitControls, ResizeObserver, and WebGL error fallback.
-- For websites/full-stack: polished dark-slate responsive UI, real interactivity, complete modular files (index.html, styles.css, app.js, and src/App.tsx / server.ts / package.json if full-stack).
-- NEVER include any API keys or secrets in the output.
-- Return ONLY a valid JSON object matching:
-{"projectTitle":"Short Title","summary":"1-2 sentences","target":"${buildTarget}","files":[{"path":"index.html","language":"html","content":"<!DOCTYPE html>..."}],"previewHtml":"<!DOCTYPE html>...self-contained runnable HTML...","slides":[]}
-Ensure "previewHtml" is 100% self-contained with inline <style> and <script> (CDNs allowed) and zero unclosed <script> tags.`;
-    }
-
-    const result = await runAntigravityAgent({
-      apiKey: geminiKey,
-      instruction: agentInstruction,
-      images: parsed.data.images,
-      background: parsed.data.background ?? true,
-    });
-    if (!result.ok) {
-      const statusCode =
-        result.httpStatus && result.httpStatus >= 400 && result.httpStatus < 600 ? result.httpStatus : 503;
-      return res.status(statusCode).json({
-        ok: false,
-        fallbackSuggested: 'local_agent',
-        error: result.error || 'Antigravity sandbox unavailable',
-      });
-    }
-    if (result.interactionId) {
-      trackAntigravityOwnership(userId, result.interactionId, {
-        target: buildTarget || 'web_app',
-        title: projectName || parsed.data.instruction.trim().slice(0, 48),
-      });
-    }
-
-    const parsedProject =
-      result.status === 'completed' && result.output
-        ? (() => {
-            const p = extractDevLabProjectFromOutput(
-              result.output,
-              buildTarget || 'web_app',
-              projectName || parsed.data.instruction.trim().slice(0, 48)
-            );
-            return p.isUsable
-              ? {
-                  projectTitle: p.projectTitle,
-                  summary: p.summary,
-                  target: p.target,
-                  files: p.files,
-                  previewHtml: p.previewHtml,
-                  slides: p.slides,
-                  modelUsed: ANTIGRAVITY_DEFAULT_MODEL,
-                  providerUsed: 'Google Antigravity',
-                }
-              : undefined;
-          })()
-        : undefined;
-
-    return res.json({
-      ok: true,
-      interactionId: result.interactionId,
-      environmentId: result.environmentId,
-      status: result.status,
-      model: ANTIGRAVITY_DEFAULT_MODEL,
-      agent: ANTIGRAVITY_AGENT_ID,
-      output: result.output,
-      thoughts: result.thoughts,
-      steps: result.steps,
-      project: parsedProject,
-    });
-  } catch (err: any) {
-    return res.status(500).json({
-      ok: false,
-      fallbackSuggested: 'local_agent',
-      error: sanitizeErrorMessage(err, 'Antigravity execution failed'),
-    });
-  }
-});
-
-app.get('/api/antigravity/status/:id', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  try {
-    const interactionId = req.params.id;
-    const userId = getAuthenticatedUserId(req) || 'anonymous';
-    const meta = getAntigravityOwnershipMeta(userId, interactionId);
-    if (!meta) {
-      return res.status(403).json({ ok: false, error: 'Forbidden: Interaction not found or not owned by user' });
-    }
-    const scopedCreds = await resolveRequestScopedCredentialsAsync(req);
-    const geminiKey = resolveGeminiApiKey(scopedCreds.customGeminiKey);
-    const statusRes = await getAntigravityStatus(geminiKey, interactionId);
-
-    const parsedProject =
-      statusRes.ok && (statusRes.status === 'completed' || statusRes.status === 'incomplete') && statusRes.output
-        ? (() => {
-            const p = extractDevLabProjectFromOutput(statusRes.output, meta.target, meta.title);
-            return p.isUsable
-              ? {
-                  projectTitle: p.projectTitle,
-                  summary: p.summary,
-                  target: p.target,
-                  files: p.files,
-                  previewHtml: p.previewHtml,
-                  slides: p.slides,
-                  modelUsed: ANTIGRAVITY_DEFAULT_MODEL,
-                  providerUsed: 'Google Antigravity',
-                  latencyMs: Date.now() - meta.startedAt,
-                }
-              : undefined;
-          })()
-        : undefined;
-
-    const httpStatus = statusRes.ok
-      ? 200
-      : statusRes.httpStatus && statusRes.httpStatus >= 400 && statusRes.httpStatus < 600
-      ? statusRes.httpStatus
-      : 502;
-
-    return res.status(httpStatus).json({
-      ...statusRes,
-      model: ANTIGRAVITY_DEFAULT_MODEL,
-      agent: ANTIGRAVITY_AGENT_ID,
-      project: parsedProject,
-    });
-  } catch (err: any) {
-    return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Failed to poll Antigravity status') });
-  }
-});
+// Free-tier DevLab routes live in src/server/routes/devlab.ts
 
 // Master Autonomous Agent Execution Route
 app.post('/api/agent/run', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
@@ -22510,144 +22244,6 @@ app.post('/api/agent/run', burstRateLimitMiddleware, expensiveAiRateLimitMiddlew
   }
 });
 
-const simulateCodeRequestSchema = z.object({
-  code: z.string().trim().min(1).max(32000),
-  language: z.string().trim().min(1).max(40).default('javascript'),
-});
-
-// Quick code simulator endpoint (authenticated, scoped-key aware, honest failures)
-app.post('/api/agent/simulate-code', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  try {
-    const parsedReq = simulateCodeRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
-    if (!parsedReq.success) {
-      return res.status(400).json({
-        ok: false,
-        status: 'error',
-        error: 'Valid non-empty code string is required.',
-      });
-    }
-
-    const { code, language } = parsedReq.data;
-    const scoped = await resolveRequestScopedCredentialsAsync(req);
-    const effectiveGeminiKey = resolveGeminiApiKey(scoped.customGeminiKey);
-    const effectiveGroqKey = resolveGroqApiKey(scoped.customGroqKey);
-    const effectiveNvidiaKey = resolveNvidiaApiKey(scoped.customNvidiaKey);
-
-    if (!effectiveGeminiKey && !effectiveGroqKey && !effectiveNvidiaKey) {
-      return res.status(503).json({
-        ok: false,
-        status: 'error',
-        error: 'No AI code simulation provider key is configured for this request.',
-      });
-    }
-
-    const prompt = `Analyze and trace the expected execution of this ${language} code without fabricating outputs.
-Return ONLY valid JSON with this format:
-{
-  "output": "Simulated output logs or return value",
-  "status": "success" | "error",
-  "complexity": { "time": "O(...)", "space": "O(...)" },
-  "securityScore": "Safe" | "Warning" | "Critical",
-  "analysis": "Brief 1-2 sentence analysis"
-}
-Code:
-\`\`\`${language}
-${code.slice(0, 8000)}
-\`\`\``;
-
-    let parsed: any = null;
-    if (effectiveGeminiKey) {
-      const ai = getAiClient(effectiveGeminiKey);
-      for (const mName of ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']) {
-        try {
-          const response = await ai.models.generateContent({
-            model: mName,
-            contents: prompt,
-            config: {
-              responseMimeType: 'application/json',
-            },
-          });
-          parsed = extractJsonObjectSafe(response.text || '');
-          if (parsed && typeof parsed.output === 'string') break;
-        } catch {
-          // try next model
-        }
-      }
-    }
-
-    if (!parsed && effectiveGroqKey) {
-      try {
-        const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${effectiveGroqKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: 'openai/gpt-oss-120b',
-            messages: [{ role: 'user', content: prompt }],
-            reasoning_effort: 'low',
-            temperature: 0.2,
-            max_tokens: 1000,
-          }),
-          signal: AbortSignal.timeout(15000),
-        });
-        if (gRes.ok) {
-          const j: any = await gRes.json();
-          parsed = extractJsonObjectSafe(stripThinkTags(String(j?.choices?.[0]?.message?.content || '')));
-        }
-      } catch {
-        // cascade next
-      }
-    }
-
-    if (!parsed && effectiveNvidiaKey) {
-      try {
-        const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${effectiveNvidiaKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-            messages: [{ role: 'user', content: prompt }],
-            temperature: 0.2,
-            max_tokens: 1000,
-          }),
-          signal: AbortSignal.timeout(15000),
-        });
-        if (nvRes.ok) {
-          const j: any = await nvRes.json();
-          parsed = extractJsonObjectSafe(stripThinkTags(String(j?.choices?.[0]?.message?.content || '')));
-        }
-      } catch {
-        // exhausted
-      }
-    }
-
-    if (!parsed || typeof parsed.output !== 'string') {
-      return res.status(503).json({
-        ok: false,
-        status: 'error',
-        error: 'Code simulation providers are currently unavailable or returned invalid JSON.',
-      });
-    }
-
-    return res.json({
-      ok: true,
-      output: String(parsed.output),
-      status: parsed.status === 'error' ? 'error' : 'success',
-      complexity: parsed.complexity && typeof parsed.complexity === 'object'
-        ? parsed.complexity
-        : { time: 'Unknown', space: 'Unknown' },
-      securityScore: ['Safe', 'Warning', 'Critical'].includes(parsed.securityScore)
-        ? parsed.securityScore
-        : 'Warning',
-      analysis: typeof parsed.analysis === 'string' ? parsed.analysis : 'Trace analysis completed.',
-    });
-  } catch (err: any) {
-    return res.status(500).json({
-      ok: false,
-      status: 'error',
-      error: sanitizeErrorMessage(err, 'Code simulation failed'),
-    });
-  }
-});
 
 // Foundational AI Model: Multi-Part Instruction Decomposition & Logical Reasoning Engine
 app.post('/api/foundational-model/decompose', burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
@@ -23122,10 +22718,32 @@ app.get('/api/health/manager', requireAdminMiddleware, async (req, res) => {
   syncServerHealthManagerAuth(req);
 
   const dbHealth = await checkDatabaseHealth();
+  const routerReport = liteLLMRouter.getStatusReport();
+  const requestId = String((req as any).requestId || (req as any).id || '');
+  const providerHealth = await buildAndPersistProviderHealthSnapshot({
+    configuredProviders: {
+      groq: Boolean(resolveGroqApiKey(req.headers['x-groq-api-key'] as string | undefined)),
+      nvidia: Boolean(resolveNvidiaApiKey(req.headers['x-nvidia-api-key'] as string | undefined)),
+      gemini: Boolean(resolveGeminiApiKey(req.headers['x-gemini-api-key'] as string | undefined)),
+      cloudflare: Boolean(
+        resolveCloudflareCredentials(
+          req.headers['x-cloudflare-account-id'] as string | undefined,
+          req.headers['x-cloudflare-api-token'] as string | undefined
+        ).accountId
+      ),
+      openrouter: Boolean(resolveOpenRouterApiKey(req.headers['x-openrouter-api-key'] as string | undefined)),
+      sarvam: Boolean(resolveSarvamApiKey(req.headers['x-sarvam-api-key'] as string | undefined)),
+    },
+    circuitSnapshots: providerCircuitBreaker.getAllSnapshots(),
+    routerHealth: routerReport.providerHealth,
+  });
   res.json({
+    requestId,
     healthManager: apiHealthManager.getSnapshot(),
-    router: liteLLMRouter.getStatusReport(),
+    providerHealth,
+    router: routerReport,
     chromaDb: dbHealth,
+    runtimeStore: runtimeStore.getStats(),
   });
 });
 
@@ -23943,7 +23561,7 @@ Return JSON strictly:
   "codeHotfix": "// Targeted fix suggestion for the exact file/line"
 }`;
 
-    let result = null;
+    let result: any = null;
 
     // 1. PRIMARY TIER: GPT OSS 120B Commander for real-fault analysis
     if (clientGroqKey) {
@@ -24049,270 +23667,7 @@ Return JSON strictly:
   }
 });
 
-// Classroom Proxy Routes (strictly separated Firebase Auth + Google Workspace OAuth header + safe courseId)
-const SAFE_CLASSROOM_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
-
-function extractGoogleWorkspaceOAuthToken(req: express.Request): {
-  token: string | null;
-  error?: string;
-} {
-  const rawHeader = req.headers['x-google-oauth-token'] ?? req.headers['x-workspace-oauth-token'];
-  const token = Array.isArray(rawHeader) ? String(rawHeader[0] || '').trim() : String(rawHeader || '').trim();
-  if (!token) {
-    return {
-      token: null,
-      error: 'Google Workspace OAuth access token required in x-google-oauth-token header.',
-    };
-  }
-  if (token.length > 4096 || /\s/.test(token) || /[\x00-\x1f\x7f]/.test(token)) {
-    return {
-      token: null,
-      error: 'Malformed Google Workspace OAuth access token.',
-    };
-  }
-  // Never allow a Firebase/OIDC 3-segment JWT to be forwarded to Google Classroom APIs
-  if (token.split('.').length === 3 && token.startsWith('eyJ')) {
-    return {
-      token: null,
-      error: 'Invalid token type: x-google-oauth-token must be a Google OAuth access token, not a Firebase ID token.',
-    };
-  }
-  return { token };
-}
-
-const googleTokenInfoCache = new Map<string, { email?: string; scopes: string[]; expiresAtMs: number; cachedAtMs: number }>();
-
-async function verifyGoogleWorkspaceOAuthTokenBinding(
-  req: express.Request,
-  token: string
-): Promise<{ ok: true } | { ok: false; status: number; errorCode: string; error: string }> {
-  const shouldVerifyTokenInfo =
-    process.env.VERIFY_GOOGLE_OAUTH_TOKENINFO === 'true' ||
-    (process.env.NODE_ENV === 'production' && process.env.VERIFY_GOOGLE_OAUTH_TOKENINFO !== 'false');
-  if (!shouldVerifyTokenInfo) {
-    return { ok: true };
-  }
-
-  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-  const now = Date.now();
-  const cached = googleTokenInfoCache.get(tokenHash);
-  let info = cached && now < cached.cachedAtMs + 30_000 && now < cached.expiresAtMs ? cached : null;
-
-  if (!info) {
-    try {
-      const tiRes = await fetch('https://oauth2.googleapis.com/tokeninfo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-        body: new URLSearchParams({ access_token: token }).toString(),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!tiRes.ok) {
-        return {
-          ok: false,
-          status: 401,
-          errorCode: 'GOOGLE_OAUTH_INVALID',
-          error: 'Google OAuth access token failed verification or expired.',
-        };
-      }
-      const tiData: any = await tiRes.json().catch(() => null);
-      if (!tiData || typeof tiData !== 'object') {
-        return {
-          ok: false,
-          status: 401,
-          errorCode: 'GOOGLE_OAUTH_INVALID',
-          error: 'Google OAuth tokeninfo returned malformed response.',
-        };
-      }
-      const expiresInSec = Number(tiData.expires_in || tiData.exp ? Number(tiData.expires_in || 3600) : 3600);
-      if (!Number.isFinite(expiresInSec) || expiresInSec <= 0) {
-        return {
-          ok: false,
-          status: 401,
-          errorCode: 'GOOGLE_OAUTH_EXPIRED',
-          error: 'Google OAuth access token is expired.',
-        };
-      }
-      const scopes = String(tiData.scope || '').split(/\s+/).filter(Boolean);
-      const email = typeof tiData.email === 'string' ? tiData.email.trim().toLowerCase() : undefined;
-      info = {
-        email,
-        scopes,
-        expiresAtMs: now + Math.min(3600, expiresInSec) * 1000,
-        cachedAtMs: now,
-      };
-      if (googleTokenInfoCache.size > 500) googleTokenInfoCache.clear();
-      googleTokenInfoCache.set(tokenHash, info);
-    } catch (err: any) {
-      if (process.env.VERIFY_GOOGLE_OAUTH_TOKENINFO === 'true') {
-        return {
-          ok: false,
-          status: 503,
-          errorCode: 'GOOGLE_OAUTH_VERIFICATION_UNAVAILABLE',
-          error: 'Could not verify Google OAuth token binding.',
-        };
-      }
-      return { ok: true };
-    }
-  }
-
-  const fbEmail = typeof (req as any).firebaseUser?.email === 'string'
-    ? (req as any).firebaseUser.email.trim().toLowerCase()
-    : '';
-  if (fbEmail && info.email && fbEmail !== info.email) {
-    return {
-      ok: false,
-      status: 403,
-      errorCode: 'GOOGLE_OAUTH_ACCOUNT_MISMATCH',
-      error: 'Google Workspace OAuth account does not match signed-in Firebase user.',
-    };
-  }
-  if (info.scopes.length > 0 && !info.scopes.some((s) => s.includes('classroom'))) {
-    return {
-      ok: false,
-      status: 403,
-      errorCode: 'GOOGLE_OAUTH_SCOPE_MISSING',
-      error: 'Google Workspace OAuth token lacks required Classroom permissions.',
-    };
-  }
-  return { ok: true };
-}
-
-async function handleClassroomProxyError(response: Response, res: express.Response) {
-  const data = await response.json().catch(() => ({} as any));
-  const rawMessage =
-    typeof data?.error?.message === 'string'
-      ? data.error.message
-      : typeof data?.error === 'string'
-      ? data.error
-      : `Google Classroom API error (${response.status})`;
-  if (response.status === 401 || response.status === 403) {
-    return res.status(response.status).json({
-      ok: false,
-      errorCategory: 'GOOGLE_OAUTH_ERROR',
-      errorCode: response.status === 401 ? 'GOOGLE_OAUTH_EXPIRED' : 'GOOGLE_OAUTH_FORBIDDEN',
-      requiresGoogleReauth: true,
-      error: sanitizeErrorMessage(rawMessage, 'Google Classroom authorization expired or lacks permission.'),
-    });
-  }
-  return res.status(response.status).json({
-    ok: false,
-    errorCategory: 'CLASSROOM_API_ERROR',
-    error: sanitizeErrorMessage(rawMessage, 'Google Classroom request failed'),
-  });
-}
-
-app.get('/api/classroom/courses', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  const oauth = extractGoogleWorkspaceOAuthToken(req);
-  if (!oauth.token) {
-    return res.status(401).json({
-      ok: false,
-      errorCategory: 'GOOGLE_OAUTH_ERROR',
-      errorCode: 'GOOGLE_OAUTH_TOKEN_MISSING',
-      requiresGoogleReauth: true,
-      error: oauth.error,
-    });
-  }
-  const binding = await verifyGoogleWorkspaceOAuthTokenBinding(req, oauth.token);
-  if (!binding.ok) {
-    const failedBinding = binding as { ok: false; status: number; errorCode: string; error: string };
-    return res.status(failedBinding.status).json({
-      ok: false,
-      errorCategory: 'GOOGLE_OAUTH_ERROR',
-      errorCode: failedBinding.errorCode,
-      requiresGoogleReauth: true,
-      error: failedBinding.error,
-    });
-  }
-  try {
-    const response = await fetch('https://classroom.googleapis.com/v1/courses?courseStates=ACTIVE', {
-      headers: { Authorization: `Bearer ${oauth.token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!response.ok) return await handleClassroomProxyError(response, res);
-    const data = await response.json();
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courses fetch failed') });
-  }
-});
-
-app.get('/api/classroom/courses/:courseId/courseWork', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  const { courseId } = req.params;
-  if (!SAFE_CLASSROOM_ID_REGEX.test(courseId || '')) {
-    return res.status(400).json({ ok: false, error: 'Invalid courseId parameter' });
-  }
-  const oauth = extractGoogleWorkspaceOAuthToken(req);
-  if (!oauth.token) {
-    return res.status(401).json({
-      ok: false,
-      errorCategory: 'GOOGLE_OAUTH_ERROR',
-      errorCode: 'GOOGLE_OAUTH_TOKEN_MISSING',
-      requiresGoogleReauth: true,
-      error: oauth.error,
-    });
-  }
-  const binding = await verifyGoogleWorkspaceOAuthTokenBinding(req, oauth.token);
-  if (!binding.ok) {
-    const failedBinding = binding as { ok: false; status: number; errorCode: string; error: string };
-    return res.status(failedBinding.status).json({
-      ok: false,
-      errorCategory: 'GOOGLE_OAUTH_ERROR',
-      errorCode: failedBinding.errorCode,
-      requiresGoogleReauth: true,
-      error: failedBinding.error,
-    });
-  }
-  try {
-    const response = await fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/courseWork`, {
-      headers: { Authorization: `Bearer ${oauth.token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!response.ok) return await handleClassroomProxyError(response, res);
-    const data = await response.json();
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courseWork fetch failed') });
-  }
-});
-
-app.get('/api/classroom/courses/:courseId/announcements', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
-  const { courseId } = req.params;
-  if (!SAFE_CLASSROOM_ID_REGEX.test(courseId || '')) {
-    return res.status(400).json({ ok: false, error: 'Invalid courseId parameter' });
-  }
-  const oauth = extractGoogleWorkspaceOAuthToken(req);
-  if (!oauth.token) {
-    return res.status(401).json({
-      ok: false,
-      errorCategory: 'GOOGLE_OAUTH_ERROR',
-      errorCode: 'GOOGLE_OAUTH_TOKEN_MISSING',
-      requiresGoogleReauth: true,
-      error: oauth.error,
-    });
-  }
-  const binding = await verifyGoogleWorkspaceOAuthTokenBinding(req, oauth.token);
-  if (!binding.ok) {
-    const failedBinding = binding as { ok: false; status: number; errorCode: string; error: string };
-    return res.status(failedBinding.status).json({
-      ok: false,
-      errorCategory: 'GOOGLE_OAUTH_ERROR',
-      errorCode: failedBinding.errorCode,
-      requiresGoogleReauth: true,
-      error: failedBinding.error,
-    });
-  }
-  try {
-    const response = await fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(courseId)}/announcements`, {
-      headers: { Authorization: `Bearer ${oauth.token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!response.ok) return await handleClassroomProxyError(response, res);
-    const data = await response.json();
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom announcements fetch failed') });
-  }
-});
+// Classroom proxy routes extracted to /src/server/routes/classroom.ts (mounted below)
 
 // ============================================================================
 // 15. MITRA LIVE MULTIMODAL SOCKET.IO HANDLERS
@@ -24338,11 +23693,10 @@ const isValidAuthenticatedWsUid = (uid: unknown): uid is string => {
 
 io.use(async (socket, next) => {
   try {
-    const expectedSecret = (process.env.ADMIN_API_SECRET || '').trim();
     const internalHdr = typeof socket.handshake.headers?.['x-internal-token'] === 'string'
       ? socket.handshake.headers['x-internal-token'].trim()
       : '';
-    if (expectedSecret && internalHdr && timingSafeCompare(internalHdr, expectedSecret)) {
+    if (internalHdr && isMatchingAdminSecret(internalHdr)) {
       socket.data.uid = 'system-admin';
       socket.data.isAuthenticated = true;
       return next();
@@ -25783,6 +25137,67 @@ app.use(
     getAuthenticatedUserId,
   })
 );
+app.use(
+  '/api',
+  createDevLabRouter({
+    burstRateLimitMiddleware,
+    expensiveAiRateLimitMiddleware,
+    requireAuthMiddleware,
+    resolveRequestScopedCredentialsAsync,
+    resolveGeminiApiKey,
+    resolveGroqApiKey,
+    resolveNvidiaApiKey,
+    resolveCloudflareCredentials,
+    inspectPromptWithLlamaGuard,
+    callCloudflareChatModel,
+    extractCloudflareTextFromJson,
+    getAiClient,
+    buildGeminiThinkingConfig,
+    extractJsonObjectSafe,
+    stripThinkTags,
+    RELAXED_SAFETY_SETTINGS,
+    CASCADE_MODELS,
+    GROQ_CHAT_MODELS,
+    NVIDIA_CHAT_MODELS,
+    CLOUDFLARE_CHAT_MODELS,
+  })
+);
+app.use(
+  createPublicToolsRouter({
+    burstRateLimitMiddleware,
+    requireAuthMiddleware,
+    recordWeatherSuccess: (ms) => apiHealthManager.recordSuccess('open_meteo', 'open-meteo-forecast', ms),
+    recordWeatherFailure: (msg, code) => apiHealthManager.recordFailure('open_meteo', 'open-meteo-forecast', msg, code),
+  })
+);
+app.use(
+  '/api/classroom',
+  createClassroomRouter({
+    burstRateLimitMiddleware,
+    requireAuthMiddleware,
+  })
+);
+app.use(
+  '/api/admin',
+  createAdminSecurityRouter({
+    requireAuthMiddleware,
+    requireAdminMiddleware,
+    burstRateLimitMiddleware,
+    getClientIp,
+    getAuthenticatedUserId,
+  })
+);
+app.get(
+  '/metrics',
+  (req, res, next) => {
+    if (process.env.METRICS_PUBLIC === 'true') return next();
+    return requireAdminMiddleware(req, res, next);
+  },
+  (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+    res.send(renderPrometheusMetrics());
+  }
+);
 
 // Global Express Error Boundary Middleware (preserves CORS headers & prevents unhandled crashes)
 app.use('/api', (req, res) => {
@@ -25799,15 +25214,19 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  const requestId = String((req as any).requestId || (req as any).id || '');
+  const traceId = String((req as any).traceId || '');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Accept, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret'
+    'Content-Type, Authorization, Accept, x-request-id, Idempotency-Key, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret'
   );
   const status = typeof err?.status === 'number' ? err.status : err?.type === 'entity.parse.failed' ? 400 : 500;
-  logger.error({ method: req.method, url: req.originalUrl, status, err: sanitizeErrorMessage(err) }, 'Express Error Boundary');
+  captureErrorTelemetry('express-error-boundary', err, { requestId, traceId, statusCode: status, route: req.originalUrl });
+  logger.error({ requestId, traceId, method: req.method, url: req.originalUrl, status, err: sanitizeErrorMessage(err) }, 'Express Error Boundary');
   if (res.headersSent) return;
   res.status(status).json({
     ok: false,
+    requestId,
     error: err?.type === 'entity.parse.failed' ? 'Malformed JSON request body' : sanitizeErrorMessage(err) || 'Internal server error',
   });
 });
@@ -25860,7 +25279,10 @@ async function startServer() {
       '[Supabase] Startup vector hydration failed cleanly; continuing with local cache'
     );
   }
-  if (process.env.NODE_ENV !== 'production') {
+  const isExplicitDev = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
+  const isEffectiveProduction =
+    process.env.NODE_ENV === 'production' || (!isExplicitDev && Boolean(process.env.K_SERVICE));
+  if (!isEffectiveProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -25970,15 +25392,23 @@ process.on('beforeExit', () => {
     // ignore
   }
 });
+let unhandledRejectionCount = 0;
 process.on('unhandledRejection', (reason) => {
-  logger.error({ err: sanitizeErrorMessage(reason) }, '[Unhandled Rejection Guard]');
+  unhandledRejectionCount += 1;
+  logger.error(
+    { err: sanitizeErrorMessage(reason), unhandledRejectionCount },
+    '[Unhandled Rejection Guard]'
+  );
 });
 process.on('uncaughtException', (err) => {
-  logger.error({ err: sanitizeErrorMessage(err) }, '[Uncaught Exception Guard]');
+  logger.fatal({ err: sanitizeErrorMessage(err) }, '[Uncaught Exception Guard] Flushing state and exiting with code 1');
   try {
     chromaDb.flushSync();
   } catch {
-    // ignore
+    // ignore flush error during fatal exit
+  }
+  if (!isTestRunner) {
+    process.exit(1);
   }
 });
 

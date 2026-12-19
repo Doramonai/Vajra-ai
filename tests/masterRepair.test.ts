@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Regression tests for the OmniAgent Master Repair:
- * - Phase 1: antigravityClient.ts schema (top-level background), no fake IDs, no silent 'completed' defaults, HTTP 404 => ok:false
  * - Phase 2: SandpackRunner computeSandpackFilesKey hashes contents & dependency versions
  * - Phase 3: projectValidator.ts pre-preview checks with line numbers
  * - Phase 4: AndroidBridge.ts honest unsupported/in_app_only behavior & no mockFiles
@@ -13,128 +12,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  runAntigravityAgent,
-  getAntigravityStatus,
-} from '../src/lib/antigravityClient.ts';
 import { validateDevLabProject } from '../src/utils/projectValidator.ts';
 import { androidBridge } from '../src/bridge/AndroidBridge.ts';
 import { apiUrl, getApiBaseUrl } from '../src/lib/apiBase.ts';
 
-function mockFetchOnce(fn: typeof fetch): () => void {
-  const original = globalThis.fetch;
-  globalThis.fetch = fn;
-  return () => {
-    globalThis.fetch = original;
-  };
-}
-
-describe('Phase 1 — antigravityClient.ts schema & truthful failure handling', () => {
-  it('sends background at top level of requestBody (NOT inside agent_config)', async () => {
-    let capturedBody: any = null;
-    const restore = mockFetchOnce(async (input, init) => {
-      const rawBody =
-        input instanceof Request
-          ? await input.clone().text()
-          : String(init?.body || '{}');
-      capturedBody = JSON.parse(rawBody || '{}');
-      return new Response(
-        JSON.stringify({ id: 'inter-123', status: 'running' }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    });
-    try {
-      const res = await runAntigravityAgent({
-        apiKey: 'test-key-123',
-        instruction: 'Build a snake game',
-        background: true,
-      });
-      assert.equal(res.ok, true);
-      assert.equal(res.interactionId, 'inter-123');
-      assert.equal(res.status, 'running');
-      assert.equal(capturedBody.background, true);
-      assert.equal('background' in (capturedBody.agent_config || {}), false);
-    } finally {
-      restore();
-    }
-  });
-
-  it('returns ok:false + fallbackSuggested when interaction ID is missing (no fake agi_ ID)', async () => {
-    const restore = mockFetchOnce(async () => {
-      return new Response(JSON.stringify({ status: 'running' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
-    try {
-      const res = await runAntigravityAgent({
-        apiKey: 'test-key-123',
-        instruction: 'Build a calculator',
-        background: true,
-      });
-      assert.equal(res.ok, false);
-      assert.equal(res.interactionId, undefined);
-      assert.equal(res.fallbackSuggested, 'local_agent');
-      assert.match(res.error || '', /missing interaction id/i);
-    } finally {
-      restore();
-    }
-  });
-
-  it('does NOT default missing status to completed in runAntigravityAgent', async () => {
-    const restore = mockFetchOnce(async () => {
-      return new Response(JSON.stringify({ id: 'inter-456' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
-    try {
-      const res = await runAntigravityAgent({
-        apiKey: 'test-key-123',
-        instruction: 'Build a timer',
-        background: false,
-      });
-      assert.equal(res.ok, false);
-      assert.equal(res.status, 'unknown');
-    } finally {
-      restore();
-    }
-  });
-
-  it('NEVER treats HTTP 404 as success in getAntigravityStatus', async () => {
-    const restore = mockFetchOnce(async () => {
-      return new Response(JSON.stringify({ error: { message: 'Not found' } }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
-    try {
-      const res = await getAntigravityStatus('test-key-123', 'inter-missing');
-      assert.equal(res.ok, false);
-      assert.equal(res.status, 'failed');
-      assert.equal(res.httpStatus, 404);
-      assert.match(res.error || '', /404/);
-    } finally {
-      restore();
-    }
-  });
-
-  it('returns ok:false + status:unknown when getAntigravityStatus omits status', async () => {
-    const restore = mockFetchOnce(async () => {
-      return new Response(JSON.stringify({ id: 'inter-789', outputs: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
-    try {
-      const res = await getAntigravityStatus('test-key-123', 'inter-789');
-      assert.equal(res.ok, false);
-      assert.equal(res.status, 'unknown');
-    } finally {
-      restore();
-    }
-  });
-});
 
 describe('Phase 2 — SandpackRunner.tsx computeSandpackFilesKey', () => {
   it('changes key when file content changes and when dependency version changes', async () => {
@@ -258,6 +139,6 @@ describe('Phase 5 — apiBase.ts relative fallback', () => {
   it('returns relative /api paths when VITE_API_BASE_URL is unset', () => {
     assert.equal(getApiBaseUrl(), '');
     assert.equal(apiUrl('/api/users/sync'), '/api/users/sync');
-    assert.equal(apiUrl('api/antigravity/run'), '/api/antigravity/run');
+    assert.equal(apiUrl('api/devlab/build'), '/api/devlab/build');
   });
 });

@@ -348,3 +348,41 @@ export async function verifyFirebaseIdToken(
     throw err;
   }
 }
+
+let testSetCustomClaimsFn: ((uid: string, claims: Record<string, any>) => Promise<void>) | null = null;
+
+export function setFirebaseCustomClaimsSetterForTests(
+  fn: ((uid: string, claims: Record<string, any>) => Promise<void>) | null
+): void {
+  if (!isTestEnvironment()) {
+    throw new Error('Test custom claims override is forbidden outside test execution.');
+  }
+  testSetCustomClaimsFn = fn;
+}
+
+/**
+ * Sets Firebase Auth Custom User Claims (`admin`, `role`) via Firebase Admin SDK.
+ * Takes effect on next ID token refresh (`getIdToken(true)`).
+ */
+export async function setUserAdminClaims(
+  uid: string,
+  claims: { admin: boolean; role?: 'admin' | 'user' | 'auditor' }
+): Promise<{ uid: string; claims: Record<string, any> }> {
+  const cleanUid = typeof uid === 'string' ? uid.trim() : '';
+  if (!cleanUid || cleanUid.length > 160) {
+    throw new Error('Valid target UID is required');
+  }
+  const normalizedClaims = {
+    admin: Boolean(claims.admin),
+    role: claims.role || (claims.admin ? 'admin' : 'user'),
+    claimsUpdatedAt: new Date().toISOString(),
+  };
+
+  if (testSetCustomClaimsFn && isTestEnvironment()) {
+    await testSetCustomClaimsFn(cleanUid, normalizedClaims);
+    return { uid: cleanUid, claims: normalizedClaims };
+  }
+
+  await adminAuth.setCustomUserClaims(cleanUid, normalizedClaims);
+  return { uid: cleanUid, claims: normalizedClaims };
+}

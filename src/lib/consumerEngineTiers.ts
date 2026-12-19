@@ -13,7 +13,7 @@ export interface ConsumerEngineTier {
   label: string;
   subtitle: string;
   primaryModel: string;
-  thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+  thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
 }
 
 export const CONSUMER_ENGINE_TIERS: ConsumerEngineTier[] = [

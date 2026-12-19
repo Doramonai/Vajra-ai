@@ -23,6 +23,8 @@ import { LatencyChart } from './LatencyChart';
 import { getFirebaseAuthHeaders, toSafeIsoHeader } from '../lib/firebase';
 import { downloadFromApi } from '../utils/fileDownload';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface SelfHealingConsoleProps {
   onBack: () => void;
   themeAccent?: ThemeAccent;
@@ -116,9 +118,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       const fbHeaders = await getFirebaseAuthHeaders();
       const customHeaders = { ...fbHeaders, ...getCustomKeyHeaders() };
       const [statusRes, mgrRes, scanRes] = await Promise.all([
-        fetch('/api/self-healing/status', { headers: customHeaders }),
-        fetch('/api/health/manager', { headers: customHeaders }).catch(() => null),
-        fetch('/api/diagnostics/scan', { headers: customHeaders }).catch(() => null),
+        fetch(apiUrl('/api/self-healing/status'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }),
+        fetch(apiUrl('/api/health/manager'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
+        fetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(20_000) }).catch(() => null),
       ]);
       if (statusRes.status === 401 || statusRes.status === 403) {
         setAuthRequiredNotice('🔒 सेल्फ-हीलिंग व सिस्टम डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए सुरक्षित है। कृपया एडमिन खाते से साइन-इन करें।');
@@ -146,8 +148,11 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         const updated = [...prev, { time: now, value: roundtripLatency }];
         return updated.slice(-25);
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to fetch self-healing status:', err);
+      if (!silent) {
+        setAuthRequiredNotice(`डायग्नोस्टिक्स स्टेटस लोड नहीं हो सका: ${err?.name === 'TimeoutError' ? 'अनुरोध समय-सीमा पार हो गई (15s)' : err?.message || 'नेटवर्क त्रुटि'}`);
+      }
     } finally {
       if (!silent) setIsLoading(false);
     }
@@ -161,7 +166,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       const customHeaders = { ...fbHeaders, ...getCustomKeyHeaders() };
 
       // Run a live file & env scan first so we never trigger simulated alerts
-      const scanRes = await fetch('/api/diagnostics/scan', { headers: customHeaders });
+      const scanRes = await fetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(25_000) });
       if (scanRes.status === 401 || scanRes.status === 403) {
         setAuthRequiredNotice('🔒 सिस्टम डायग्नोस्टिक्स व ऑटो-हीलिंग केवल अधिकृत एडमिन खाते के लिए सुरक्षित है।');
         return;
@@ -188,12 +193,13 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         return;
       }
 
-      const res = await fetch('/api/self-healing/auto-fix', {
+      const res = await fetch(apiUrl('/api/self-healing/auto-fix'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...customHeaders,
         },
+        signal: AbortSignal.timeout(45_000),
         body: JSON.stringify({
           component: testComponent,
           errorContext: explicitErr,
@@ -219,6 +225,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       await fetchStatus(true);
     } catch (err: any) {
       console.error('Auto fix error:', err);
+      setAuthRequiredNotice(
+        `ऑटो-फ़िक्स विफल: ${err?.name === 'TimeoutError' ? 'अनुरोध समय-सीमा पार हो गई (45s)।' : err?.message || 'नेटवर्क त्रुटि'}`
+      );
     } finally {
       setIsFixing(false);
     }
@@ -232,13 +241,14 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
 
     try {
       const fbHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/self-healing/execute-app-heal', {
+      const res = await fetch(apiUrl('/api/self-healing/execute-app-heal'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...fbHeaders,
           ...getCustomKeyHeaders(),
         },
+        signal: AbortSignal.timeout(25_000),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

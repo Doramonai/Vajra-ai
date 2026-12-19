@@ -5,9 +5,8 @@ import {
   summarizeSelectorStatuses,
   type ModelSelectorStatusContext,
 } from '../lib/modelSelectorStatus';
-import { AppSettings, ThemeAccent, PersonaMode, MITRA_VOICE_PROFILES, ChatSession } from '../types';
-import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
-import { getPreferredVoice, setPreferredVoice, stopSpeech } from '../utils/voiceEngine';
+import { AppSettings, ThemeAccent, PersonaMode, MITRA_VOICE_PROFILES, SARVAM_VOICE_PROFILES, ALL_TTS_VOICE_PROFILES, isSarvamTtsVoiceId, ChatSession } from '../types';
+import { getPreferredTtsVoice, normalizeSelectableTtsVoice, setPreferredVoice, stopSpeech } from '../utils/voiceEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageSettingsPage } from './LanguageSettingsPage';
 import { getLanguageDisplayLabel } from '../data/languages';
@@ -47,6 +46,8 @@ import {
 import { BatteryStatusWidget } from './AndroidAutomationBridge';
 import { PhoneNotificationDeviceControl } from './PhoneNotificationDeviceControl';
 import { GestureOnboardingModal } from './GestureOnboardingModal';
+
+import { apiUrl } from '../lib/apiBase';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -392,16 +393,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const showCfTokenTimerRef = useRef<any>(null);
   const chromaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Voice & Gemini HD TTS Preview States
+  // Voice & Gemini HD + Sarvam Bulbul v3 TTS Preview States
   const [voiceFilter, setVoiceFilter] = useState<'all' | 'female' | 'male'>('all');
-  const [previewingVoice, setPreviewingVoice] = useState<AllowedLiveVoice | null>(null);
+  const [voiceProviderFilter, setVoiceProviderFilter] = useState<'all' | 'gemini' | 'sarvam'>('all');
+  const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  const activePreferredVoice: AllowedLiveVoice = normalizeLiveVoice(
-    settings.preferredVoice || getPreferredVoice()
+  const activePreferredVoice: string = normalizeSelectableTtsVoice(
+    settings.preferredVoice || getPreferredTtsVoice()
   );
   const activeVoiceProfile =
-    MITRA_VOICE_PROFILES.find((v) => v.id === activePreferredVoice) || MITRA_VOICE_PROFILES[0];
+    ALL_TTS_VOICE_PROFILES.find((v) => v.id === activePreferredVoice) || MITRA_VOICE_PROFILES[0];
 
   const stopPreviewAudio = () => {
     stopSpeech();
@@ -430,12 +432,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
   }, []);
 
-  const handleSelectPreferredVoice = (voiceId: AllowedLiveVoice) => {
+  const handleSelectPreferredVoice = (voiceId: string) => {
     const normalized = setPreferredVoice(voiceId);
     onUpdateSettings({ preferredVoice: normalized });
   };
 
-  const handlePreviewVoice = async (voiceId: AllowedLiveVoice, e?: React.MouseEvent) => {
+  const handlePreviewVoice = async (voiceId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const wasSame = previewingVoice === voiceId;
     stopPreviewAudio();
@@ -448,18 +450,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       };
       const safeGemini = toSafeIsoHeader(settings.geminiApiKey);
       const safeGroq = toSafeIsoHeader(settings.groqApiKey);
+      const safeSarvam = toSafeIsoHeader(settings.sarvamApiKey);
       if (safeGemini.length > 5) {
         headers['x-gemini-api-key'] = safeGemini;
       }
       if (safeGroq.length > 5) {
         headers['x-groq-api-key'] = safeGroq;
       }
-      const res = await authenticatedFetch('/api/tts', {
+      if (safeSarvam.length > 5) {
+        headers['x-sarvam-api-key'] = safeSarvam;
+      }
+      const isSarvam = isSarvamTtsVoiceId(voiceId);
+      const sarvamSpeaker = isSarvam ? voiceId.replace(/^sarvam:/, '') : undefined;
+      const displayLabel = sarvamSpeaker ? sarvamSpeaker.charAt(0).toUpperCase() + sarvamSpeaker.slice(1) : voiceId;
+      const res = await authenticatedFetch(apiUrl('/api/tts'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          text: `नमस्ते दोस्त! मैं ${resolveActiveBrandIdentity(settings.appName).shortName} हूँ, और आप मेरी ${voiceId} आवाज़ सुन रहे हैं।`,
+          text: `नमस्ते दोस्त! मैं ${resolveActiveBrandIdentity(settings.appName).shortName} हूँ, और आप मेरी ${displayLabel} आवाज़ सुन रहे हैं।`,
           voice: voiceId,
+          ...(isSarvam ? { provider: 'sarvam', model: 'bulbul:v3', speaker: sarvamSpeaker, language: 'hi-IN' } : {}),
         }),
       });
       const data = await res.json();
@@ -560,7 +570,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsLoadingHealth(true);
     try {
       const headers = buildCustomKeyHeaders();
-      const res = await authenticatedFetch('/api/health/manager', { headers });
+      const res = await authenticatedFetch(apiUrl('/api/health/manager'), { headers });
       if (res.ok) {
         const data = await res.json();
         setHealthManagerData(data);
@@ -595,7 +605,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
 
     try {
-      const res = await authenticatedFetch('/api/user/provider-settings', { headers });
+      const res = await authenticatedFetch(apiUrl('/api/user/provider-settings'), { headers });
       if (res.ok) {
         const data = await res.json();
         applyServerProviderStatus(data);
@@ -633,7 +643,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return { persistedOnServer: false };
     }
     try {
-      const res = await authenticatedFetch('/api/user/provider-settings', {
+      const res = await authenticatedFetch(apiUrl('/api/user/provider-settings'), {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -917,7 +927,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setOpenrouterPingResult({ status: 'loading', message: 'OpenRouter पिंग जांच जारी...' });
     try {
       const customKey = openrouterKeyInput.trim() || settings.openrouterApiKey || '';
-      const res = await authenticatedFetch('/api/ping/openrouter', {
+      const res = await authenticatedFetch(apiUrl('/api/ping/openrouter'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -988,7 +998,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSarvamPingResult({ status: 'loading', message: 'Sarvam AI पिंग जांच जारी...' });
     try {
       const customKey = sarvamKeyInput.trim() || settings.sarvamApiKey || '';
-      const res = await authenticatedFetch('/api/ping/sarvam', {
+      const res = await authenticatedFetch(apiUrl('/api/ping/sarvam'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1018,7 +1028,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setGeminiPingResult({ status: 'loading', message: 'Gemini कनेक्टिविटी जांची जा रही है...' });
     try {
       const customKey = apiKeyInput.trim() || settings.geminiApiKey || '';
-      const res = await authenticatedFetch('/api/ping/gemini', {
+      const res = await authenticatedFetch(apiUrl('/api/ping/gemini'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...buildCustomKeyHeaders() },
         body: JSON.stringify({ apiKey: customKey || undefined }),
@@ -1046,7 +1056,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setGroqPingResult({ status: 'loading', message: 'Groq कनेक्टिविटी जांची जा रही है...' });
     try {
       const customKey = groqKeyInput.trim() || settings.groqApiKey || '';
-      const res = await authenticatedFetch('/api/ping/groq', {
+      const res = await authenticatedFetch(apiUrl('/api/ping/groq'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...buildCustomKeyHeaders() },
         body: JSON.stringify({ apiKey: customKey || undefined }),
@@ -1074,7 +1084,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setNvidiaPingResult({ status: 'loading', message: 'NVIDIA NIM कनेक्टिविटी जांची जा रही है...' });
     try {
       const customKey = nvidiaKeyInput.trim() || settings.nvidiaApiKey || '';
-      const res = await authenticatedFetch('/api/ping/nvidia', {
+      const res = await authenticatedFetch(apiUrl('/api/ping/nvidia'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...buildCustomKeyHeaders() },
         body: JSON.stringify({ apiKey: customKey || undefined }),
@@ -1108,7 +1118,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const safeCfAccount = toSafeIsoHeader(cfAccountIdInput.trim() || settings.cloudflareAccountId);
       const safeCfToken = toSafeIsoHeader(cfApiTokenInput.trim() || settings.cloudflareApiToken);
 
-      const res = await authenticatedFetch('/api/ping/cloudflare', {
+      const res = await authenticatedFetch(apiUrl('/api/ping/cloudflare'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -1138,7 +1148,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsTestingModels(true);
     try {
       const headers = buildCustomKeyHeaders();
-      const res = await authenticatedFetch('/api/diagnose-models', { headers });
+      const res = await authenticatedFetch(apiUrl('/api/diagnose-models'), { headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const classified = classifyClientApiFailure(res.status, data);
@@ -1172,7 +1182,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         'Content-Type': 'application/json',
         ...buildCustomKeyHeaders(),
       };
-      const res = await authenticatedFetch('/api/diagnose-generate-image', {
+      const res = await authenticatedFetch(apiUrl('/api/diagnose-generate-image'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ prompt: 'A magnificent royal Bengal tiger' }),
@@ -2066,16 +2076,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              Gemini 4 Hydrogen व अन्य समर्थित मॉडल्स के लिए तर्क की गहराई (Low, Medium, High, X-High) खुद से नियंत्रित करें:
+              {settings.primaryModel === 'gemini-helium'
+                ? 'Gemini Helium के लिए सभी 5 थिंकिंग लेवल (Minimal → X-High, डिफ़ॉल्ट High) सक्रिय हैं:'
+                : 'Gemini Helium, Gemini 4 Hydrogen व समर्थित मॉडल्स के लिए तर्क की गहराई खुद चुनें:'}
             </p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1">
               {[
-                { id: 'LOW', label: 'Low', desc: 'Minimal latency' },
-                { id: 'MEDIUM', label: 'Medium', desc: 'Balanced default' },
-                { id: 'HIGH', label: 'High', desc: 'Deep analysis' },
-                { id: 'XHIGH', label: 'X-High', desc: 'Max depth (Hydrogen)' },
+                { id: 'MINIMAL', label: 'Minimal', desc: 'Fastest (Helium)' },
+                { id: 'LOW', label: 'Low', desc: 'Low latency' },
+                { id: 'MEDIUM', label: 'Medium', desc: 'Balanced' },
+                { id: 'HIGH', label: 'High', desc: 'Default (Helium)' },
+                { id: 'XHIGH', label: 'X-High', desc: 'Max reasoning' },
               ].map((lvl) => {
-                const isLvlActive = (settings.thinkingLevel || 'MEDIUM') === lvl.id;
+                const isLvlActive = (settings.thinkingLevel || (settings.primaryModel === 'gemini-helium' ? 'HIGH' : 'MEDIUM')) === lvl.id;
                 return (
                   <button
                     key={lvl.id}
@@ -2731,23 +2744,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* Gender Filter Tabs */}
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-[11px] font-semibold text-slate-300">
-              पसंदीदा आवाज़ चुनें ({MITRA_VOICE_PROFILES.length} Real Voices)
-            </span>
-            <div className="flex items-center gap-1">
+          {/* Provider & Gender Filter Tabs */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-semibold text-slate-300">
+                पसंदीदा आवाज़ चुनें ({ALL_TTS_VOICE_PROFILES.length} Real Voices — Gemini + Sarvam Bulbul v3)
+              </span>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { key: 'all', label: `सभी (${ALL_TTS_VOICE_PROFILES.length})` },
+                    { key: 'gemini', label: `Gemini (${MITRA_VOICE_PROFILES.length})` },
+                    { key: 'sarvam', label: `Sarvam v3 (${SARVAM_VOICE_PROFILES.length})` },
+                  ] as const
+                ).map((pTab) => (
+                  <button
+                    key={pTab.key}
+                    type="button"
+                    onClick={() => setVoiceProviderFilter(pTab.key)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                      voiceProviderFilter === pTab.key
+                        ? pTab.key === 'sarvam'
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                          : 'bg-cyan-500 text-slate-950 border-cyan-400'
+                        : 'bg-[#08090C] border-[#262935] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {pTab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-1">
               {(
                 [
-                  { key: 'all', label: `सभी (${MITRA_VOICE_PROFILES.length})` },
-                  {
-                    key: 'female',
-                    label: `महिला (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'female').length})`,
-                  },
-                  {
-                    key: 'male',
-                    label: `पुरुष (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'male').length})`,
-                  },
+                  { key: 'all', label: 'सभी' },
+                  { key: 'female', label: 'महिला' },
+                  { key: 'male', label: 'पुरुष' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -2766,17 +2800,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* 30 Voices Selector Grid */}
+          {/* Combined Gemini HD + Sarvam Bulbul v3 Selector Grid */}
           <div
             data-testid="settings-voices-grid"
             className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-64 overflow-y-auto custom-scrollbar pr-0.5"
           >
-            {MITRA_VOICE_PROFILES.filter(
-              (vp) => voiceFilter === 'all' || vp.gender === voiceFilter
+            {ALL_TTS_VOICE_PROFILES.filter(
+              (vp) =>
+                (voiceProviderFilter === 'all' || (vp.provider || 'gemini') === voiceProviderFilter) &&
+                (voiceFilter === 'all' || vp.gender === voiceFilter)
             ).map((vp) => {
-              const vId = vp.id as AllowedLiveVoice;
+              const vId = vp.id;
               const isSelected = activePreferredVoice === vId;
               const isPreviewing = previewingVoice === vId;
+              const isSarvam = vp.provider === 'sarvam';
               return (
                 <div
                   key={vp.id}
@@ -2791,16 +2828,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }}
                   className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
                     isSelected
-                      ? 'bg-amber-500/15 border-amber-400/70 shadow-sm'
+                      ? isSarvam
+                        ? 'bg-emerald-500/15 border-emerald-400/70 shadow-sm'
+                        : 'bg-amber-500/15 border-amber-400/70 shadow-sm'
                       : 'bg-[#08090C] border-[#262935] hover:border-slate-500'
                   }`}
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      {isSelected && <Check className="w-3 h-3 text-amber-400 shrink-0" />}
-                      <span className="text-xs font-bold text-white truncate">{vp.id}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-slate-300 border border-white/10 shrink-0">
-                        {vp.tone}
+                      {isSelected && <Check className={`w-3 h-3 shrink-0 ${isSarvam ? 'text-emerald-400' : 'text-amber-400'}`} />}
+                      <span className="text-xs font-bold text-white truncate">{isSarvam ? vp.name : vp.id}</span>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 ${isSarvam ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : 'bg-white/5 text-slate-300 border-white/10'}`}>
+                        {isSarvam ? 'Sarvam v3' : vp.tone}
                       </span>
                     </div>
                     <p className="text-[10px] text-slate-400 truncate mt-0.5">{vp.description}</p>

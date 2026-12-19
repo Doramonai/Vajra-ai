@@ -25,7 +25,18 @@ export interface SelectableModelItem {
   backgroundOnly?: boolean;
   userSelectableInChat?: boolean;
   contextWindow?: number;
+  maxOutputTokens?: number;
+  thinkingLevels?: readonly string[];
+  defaultThinkingLevel?: string;
+  ignoreCustomSampling?: boolean;
   desc: string;
+}
+
+export const GEMINI_HELIUM_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export type GeminiHeliumThinkingLevel = (typeof GEMINI_HELIUM_THINKING_LEVELS)[number];
+
+export function supportsGeminiHeliumThinking(modelId?: string): boolean {
+  return String(modelId || '').trim().toLowerCase() === 'gemini-helium';
 }
 
 export interface InternalSpecializedModelItem {
@@ -179,7 +190,11 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     capabilities: ['chat', 'reasoning', 'thinking', 'multimodal', 'coding', 'rag'],
     supportsVision: true,
     contextWindow: 1_048_576,
-    desc: 'Google Gemini Helium (Fast & Smart) — 1M Context, MINIMAL thinking for everyday chat & HIGH for coding/reasoning',
+    maxOutputTokens: 65_536,
+    thinkingLevels: GEMINI_HELIUM_THINKING_LEVELS,
+    defaultThinkingLevel: 'high',
+    ignoreCustomSampling: true,
+    desc: 'Google Gemini Helium (Fast & Smart) — 1M Context, 65K output, 5 thinking levels (minimal–xhigh, default high)',
   },
   {
     id: 'gemini-4-hydrogen',

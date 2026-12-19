@@ -107,13 +107,14 @@ test('Sandpack Adapter: detects Phaser/Three npm JS snippets for Sandpack and re
 
 test('Security & CSP: server.ts allows Sandpack frames while keeping objectSrc none, and preview iframes omit allow-same-origin', () => {
   const serverCode = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
+  const devlabCode = fs.readFileSync(path.join(ROOT, 'src/server/routes/devlab.ts'), 'utf8');
   assert.match(serverCode, /https:\/\/\*\.codesandbox\.io/);
   assert.match(serverCode, /https:\/\/\*\.csb\.app/);
   assert.match(serverCode, /objectSrc:\s*\[\s*["']'none'["']\s*\]/);
   assert.match(serverCode, /baseUri:\s*\[\s*["']'self'["']\s*\]/);
-  assert.match(serverCode, /WASD\s*\/\s*Arrow/);
-  assert.match(serverCode, /Mobile On-Screen Touch (?:Buttons|Controls)/i);
-  assert.match(serverCode, /Auto-Fix|auto-fix|action:\s*['"]fix['"]|existingFiles/i);
+  assert.match(devlabCode, /WASD\s*\/\s*Arrow/);
+  assert.match(devlabCode, /Mobile On-Screen Touch (?:Buttons|Controls)/i);
+  assert.match(devlabCode, /Auto-Fix|auto-fix|action:\s*['"]fix['"]|existingFiles/i);
 
   const previewFiles = [
     'src/components/CodeSandbox.tsx',

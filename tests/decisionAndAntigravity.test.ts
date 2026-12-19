@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Unit Tests for Gemini Decisions API (gemini-decision-2) and Antigravity Sandbox Agent
+ * Unit Tests for Gemini Decisions API (gemini-decision-2) and Free-Tier DevLab Parser
  */
 
 import { describe, it } from 'node:test';
@@ -10,17 +10,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runBackgroundDecision, GEMINI_DECISION_MODEL } from '../src/lib/decisionEngine.ts';
-import {
-  runAntigravityAgent,
-  getAntigravityStatus,
-  ANTIGRAVITY_AGENT_ID,
-  ANTIGRAVITY_DEFAULT_MODEL,
-  buildAntigravityCreatePayload,
-  extractAntigravityResponse,
-  extractDevLabProjectFromOutput,
-} from '../src/lib/antigravityClient.ts';
+import { extractDevLabProjectFromOutput } from '../src/lib/devlabParser.ts';
 
-describe('Decision Engine and Antigravity Agent Tests', () => {
+describe('Decision Engine and DevLab Tests (Paid Antigravity Removed)', () => {
   describe('1. gemini-decision-2 & Background Decision Engine', () => {
     it('exports GEMINI_DECISION_MODEL as gemini-decision-2', () => {
       assert.equal(GEMINI_DECISION_MODEL, 'gemini-decision-2');
@@ -37,71 +29,7 @@ describe('Decision Engine and Antigravity Agent Tests', () => {
     });
   });
 
-  describe('2. Antigravity Sandbox Agent Client (gemini-4-hydrogen)', () => {
-    it('uses official antigravity-preview-09-2026 and free-tier gemini-4-hydrogen defaults', () => {
-      assert.equal(ANTIGRAVITY_AGENT_ID, 'antigravity-preview-09-2026');
-      assert.equal(ANTIGRAVITY_DEFAULT_MODEL, 'gemini-4-hydrogen');
-      assert.ok(!ANTIGRAVITY_DEFAULT_MODEL.includes('argon'));
-      assert.ok(!ANTIGRAVITY_DEFAULT_MODEL.includes('carbon'));
-    });
-
-    it('builds spec-compliant Interactions API payload with environment remote and top-level background/store', () => {
-      const textPayload = buildAntigravityCreatePayload({
-        instruction: 'Build a neon space shooter game',
-        background: true,
-      });
-      assert.equal(textPayload.agent, 'antigravity-preview-09-2026');
-      assert.equal(textPayload.environment, 'remote');
-      assert.equal(textPayload.background, true);
-      assert.equal(textPayload.store, true);
-      assert.equal(textPayload.agent_config.type, 'antigravity');
-      assert.equal(textPayload.agent_config.model, 'gemini-4-hydrogen');
-      assert.equal(textPayload.model, undefined);
-      assert.equal(textPayload.generation_config, undefined);
-      assert.equal(textPayload.agent_config.background, undefined);
-      assert.equal(textPayload.input, 'Build a neon space shooter game');
-
-      const multimodalPayload = buildAntigravityCreatePayload({
-        instruction: 'Clone this UI',
-        images: [{ mimeType: 'image/png', data: 'data:image/png;base64,iVBORw0KGgo=' }],
-      });
-      assert.ok(Array.isArray(multimodalPayload.input));
-      assert.equal(multimodalPayload.input[0].type, 'text');
-      assert.equal(multimodalPayload.input[1].type, 'image');
-      assert.equal(multimodalPayload.input[1].mime_type, 'image/png');
-      assert.equal(multimodalPayload.input[1].data, 'iVBORw0KGgo=');
-    });
-
-    it('extracts and concatenates all model_output steps, thoughts, tool steps, and statuses', () => {
-      const extracted = extractAntigravityResponse({
-        id: 'inter_123',
-        environment_id: 'env_456',
-        status: 'in_progress',
-        steps: [
-          { type: 'thought', summary: [{ type: 'text', text: 'Planning game loop' }] },
-          { type: 'code_execution_call', arguments: { language: 'python' } },
-          { type: 'model_output', content: [{ type: 'text', text: 'Part A.' }] },
-          { type: 'model_output', content: [{ type: 'text', text: 'Part B.' }] },
-        ],
-        output_text: 'Part B.',
-      });
-      assert.equal(extracted.id, 'inter_123');
-      assert.equal(extracted.environmentId, 'env_456');
-      assert.equal(extracted.status, 'in_progress');
-      assert.equal(extracted.thoughts, 'Planning game loop');
-      assert.equal(extracted.output, 'Part A.\nPart B.');
-      assert.equal(extracted.steps.length, 2);
-      assert.equal(extracted.steps[1].type, 'code_execution_call');
-
-      const incomplete = extractAntigravityResponse({
-        id: 'inter_999',
-        status: 'incomplete',
-        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Partial output' }] }],
-      });
-      assert.equal(incomplete.status, 'incomplete');
-      assert.equal(incomplete.output, 'Partial output');
-    });
-
+  describe('2. Free-Tier DevLab Project Parser (devlabParser.ts)', () => {
     it('extracts runnable DevLab projects from JSON and fenced HTML, rejecting unclosed script tags', () => {
       const jsonProject = extractDevLabProjectFromOutput(
         JSON.stringify({
@@ -133,54 +61,26 @@ describe('Decision Engine and Antigravity Agent Tests', () => {
       );
       assert.equal(truncated.isUsable, false);
     });
-
-    it('requires API key and returns fallbackSuggested on missing key', async () => {
-      const result = await runAntigravityAgent({
-        apiKey: '',
-        instruction: 'Test instruction for antigravity',
-      });
-      assert.equal(result.ok, false);
-      assert.equal(result.fallbackSuggested, 'local_agent');
-      assert.ok(result.error?.includes('API key required'));
-    });
-
-    it('requires non-empty instruction', async () => {
-      const result = await runAntigravityAgent({
-        apiKey: 'test_key',
-        instruction: '   ',
-      });
-      assert.equal(result.ok, false);
-      assert.equal(result.fallbackSuggested, 'local_agent');
-    });
-
-    it('validates status poll parameters safely', async () => {
-      const statusResult = await getAntigravityStatus('', '');
-      assert.equal(statusResult.ok, false);
-      assert.equal(typeof statusResult.error, 'string');
-    });
   });
 
   describe('3. server.ts & DevelopmentLab Regression Guards', () => {
     const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+    const devlabSrc = fs.readFileSync(path.resolve('src/server/routes/devlab.ts'), 'utf8');
 
     it('preserves ThinkingLevel.MEDIUM mapping for gemini-4-hydrogen', () => {
       assert.ok(serverSrc.includes('ThinkingLevel.MEDIUM'));
       assert.ok(serverSrc.includes("rawUpper === 'MEDIUM'"));
     });
 
-    it('protects both Antigravity routes with auth and rate-limit middleware', () => {
-      assert.match(
-        serverSrc,
-        /app\.post\('\/api\/antigravity\/run',\s*burstRateLimitMiddleware,[\s\S]{0,80}?requireAuthMiddleware/
-      );
-      assert.match(
-        serverSrc,
-        /app\.get\('\/api\/antigravity\/status\/:id',\s*burstRateLimitMiddleware,\s*requireAuthMiddleware/
-      );
+    it('confirms paid v1beta/interactions Antigravity agent is completely removed', () => {
+      assert.equal(fs.existsSync(path.resolve('src/lib/antigravityClient.ts')), false);
+      assert.equal(fs.existsSync(path.resolve('src/server/routes/antigravity.ts')), false);
+      assert.ok(!serverSrc.includes("'/api/antigravity'"));
+      assert.ok(!serverSrc.includes('createAntigravityRouter'));
     });
 
     it('configures extended timeout (>= 180s) for gemini-4-hydrogen DevLab builds', () => {
-      assert.match(serverSrc, /180_000|180000/);
+      assert.match(devlabSrc, /180_000|180000/);
     });
 
     it('configures gemini-helium with 1M context, minimal/high thinking, no temperature override, and GOOGLE_API_KEY support', async () => {
@@ -193,8 +93,15 @@ describe('Decision Engine and Antigravity Agent Tests', () => {
       assert.equal(helium.tier, 'gemini');
       assert.equal(helium.contextWindow, 1_048_576);
 
-      const chatCfg = buildGeminiThinkingConfig('gemini-helium', undefined, false, false);
-      assert.equal(String(chatCfg.thinkingLevel).toUpperCase(), 'MINIMAL');
+      const defaultCfg = buildGeminiThinkingConfig('gemini-helium', undefined, false, false);
+      assert.equal(String(defaultCfg.thinkingLevel).toUpperCase(), 'HIGH');
+
+      const minimalCfg = buildGeminiThinkingConfig('gemini-helium', 'MINIMAL', false, false);
+      assert.equal(String(minimalCfg.thinkingLevel).toUpperCase(), 'MINIMAL');
+
+      const xhighCfg = buildGeminiThinkingConfig('gemini-helium', 'XHIGH', true, false);
+      assert.equal(String(xhighCfg.thinkingLevel).toUpperCase(), 'XHIGH');
+      assert.equal(xhighCfg.includeThoughts, true);
 
       const codeCfg = buildGeminiThinkingConfig('gemini-helium', 'HIGH', true, true);
       assert.equal(String(codeCfg.thinkingLevel).toUpperCase(), 'HIGH');

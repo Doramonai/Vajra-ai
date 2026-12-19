@@ -192,13 +192,25 @@ test('CORS Allowlist: Allows AI Studio, Google, and localhost origins while reje
   assert.equal(isAllowedCorsOrigin(null), true); // Non-browser / same-origin direct request
 });
 
-test('CORS Request Host & WebSocket Upgrade Shield: Supports same-origin preview/forwarded hosts and blocks foreign browser origins', () => {
+test('CORS Request Host & WebSocket Upgrade Shield: Supports same-origin preview/trusted forwarded hosts and blocks foreign/spoofed origins', () => {
+  assert.equal(
+    isAllowedCorsOriginForRequest(
+      'https://preview-user2.custom-host.example',
+      {
+        'x-forwarded-host': 'preview-user2.custom-host.example:443',
+        host: '127.0.0.1:3000',
+      },
+      undefined,
+      { trustProxy: true }
+    ),
+    true
+  );
   assert.equal(
     isAllowedCorsOriginForRequest('https://preview-user2.custom-host.example', {
       'x-forwarded-host': 'preview-user2.custom-host.example:443',
       host: '127.0.0.1:3000',
     }),
-    true
+    false
   );
   assert.equal(
     isAllowedCorsOriginForRequest('https://internal-preview.example.dev', {

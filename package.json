@@ -3,15 +3,23 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "dev": "NODE_ENV=development tsx server.ts",
+    "start": "NODE_ENV=production node server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "tsx --test tests/*.test.ts",
+    "test:evals": "tsx --test tests/evals/*.test.ts",
+    "test:load": "tsx scripts/load-smoke.ts",
+    "bench:pgvector": "tsx tests/benchmarks/pgvectorBenchmark.ts",
+    "ops:rotate-secrets": "tsx scripts/rotate-secrets.ts",
+    "ops:backup-drill": "tsx scripts/backup-restore-drill.ts",
     "test:e2e": "tsx tests/browser/e2e.playwright.ts",
     "test:e2e:install": "playwright install chromium"
   },

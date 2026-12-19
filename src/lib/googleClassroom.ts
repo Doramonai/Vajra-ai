@@ -10,6 +10,7 @@ import {
   GOOGLE_WORKSPACE_SCOPES,
 } from './googleDocs';
 import { getFirebaseAuthHeaders, toSafeIsoHeader } from './firebase';
+import { apiUrl } from './apiBase';
 
 export const GOOGLE_CLASSROOM_SCOPES = GOOGLE_WORKSPACE_SCOPES;
 
@@ -66,7 +67,7 @@ async function fetchClassroomProxy(path: string, googleOAuthToken: string, fallb
 
   const doRequest = async (forceRefresh = false) => {
     const fbHeaders = await getFirebaseAuthHeaders({ forceRefresh }).catch(() => ({}));
-    return fetch(path, {
+    return fetch(apiUrl(path), {
       headers: {
         ...fbHeaders,
         'x-google-oauth-token': safeOAuth,

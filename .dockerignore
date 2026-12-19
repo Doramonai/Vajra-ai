@@ -1,0 +1,16 @@
+node_modules
+dist
+.git
+.github
+.env
+.env.*
+!.env.example
+.aistudio
+.gmp_cache
+.tmp.*
+.chroma-vector-store.json*
+.user-provider-settings.json*
+public/assets/aistudio
+tests
+*.md
+!DEPLOYMENT.md

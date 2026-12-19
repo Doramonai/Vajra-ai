@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   User as FirebaseUser,
+  GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -113,6 +115,31 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const LOCAL_STORAGE_USER_KEY = 'tattva_authenticated_user';
+const REDIRECT_RESULT_TIMEOUT_MS = 2500;
+const NATIVE_PLUGIN_REQUIRED_CODE = 'auth/native-plugin-required';
+const NATIVE_PLUGIN_MISSING_MESSAGE =
+  'Android APK में Google Sign-In के लिए native Firebase Authentication plugin इंस्टॉल नहीं है (redirect WebView में hang हो जाता है)। कृपया अभी APK के अंदर Email / Password से तुरंत लॉगिन करें, या Google Sign-In के लिए लाइव वेब ऐप / PWA ब्राउज़र में खोलें।';
+
+interface NativeGoogleSignInResult {
+  credential?: {
+    idToken?: string | null;
+    accessToken?: string | null;
+  };
+  idToken?: string | null;
+  accessToken?: string | null;
+}
+
+function getNativeGoogleSignInFn(): (() => Promise<NativeGoogleSignInResult>) | null {
+  if (typeof window === 'undefined') return null;
+  const fn = (window as any).Capacitor?.Plugins?.FirebaseAuthentication?.signInWithGoogle;
+  return typeof fn === 'function' ? fn.bind((window as any).Capacitor.Plugins.FirebaseAuthentication) : null;
+}
+
+function createNativePluginMissingError(): Error & { code?: string } {
+  const err = new Error(NATIVE_PLUGIN_MISSING_MESSAGE) as Error & { code?: string };
+  err.code = NATIVE_PLUGIN_REQUIRED_CODE;
+  return err;
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AppUser | null>(() => {
@@ -328,24 +355,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // 1. Resolve OAuth redirect return & safety hydration timeout
   useEffect(() => {
     let isMounted = true;
+    let redirectTimeoutId: ReturnType<typeof setTimeout> | undefined;
     const safetyTimer = setTimeout(() => {
       if (isMounted) setPersistenceChecked(true);
     }, 3500);
 
     const resolveRedirectAndPersistence = async () => {
       try {
-        const redirectResult = await getRedirectResult(auth).catch((err) => {
-          const mapped = mapFirebaseAuthError(err);
-          if (!mapped.isCancelled && isMounted) {
-            setFirebaseAuthIssue({
-              code: mapped.code,
-              message: mapped.message,
-              requiresReauth: false,
-              timestamp: new Date().toISOString(),
-            });
-          }
-          return null;
+        const timeoutPromise = new Promise<null>((resolve) => {
+          redirectTimeoutId = setTimeout(() => resolve(null), REDIRECT_RESULT_TIMEOUT_MS);
         });
+        const redirectPromise = getRedirectResult(auth)
+          .catch((err) => {
+            const mapped = mapFirebaseAuthError(err);
+            if (!mapped.isCancelled && isMounted) {
+              setFirebaseAuthIssue({
+                code: mapped.code,
+                message: mapped.message,
+                requiresReauth: false,
+                timestamp: new Date().toISOString(),
+              });
+            }
+            return null;
+          })
+          .finally(() => {
+            if (redirectTimeoutId !== undefined) {
+              clearTimeout(redirectTimeoutId);
+              redirectTimeoutId = undefined;
+            }
+          });
+
+        const redirectResult = await Promise.race([redirectPromise, timeoutPromise]);
         if (redirectResult?.user && isMounted) {
           const token = await redirectResult.user.getIdToken().catch(() => null);
           if (isMounted) setIdToken(token);
@@ -360,6 +400,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       isMounted = false;
       clearTimeout(safetyTimer);
+      if (redirectTimeoutId !== undefined) {
+        clearTimeout(redirectTimeoutId);
+      }
     };
   }, []);
 
@@ -458,8 +501,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const buildMappedAuthError = (err: unknown): Error & { code?: string } => {
+    const existingCode = String((err as { code?: string } | null)?.code || '');
+    if (existingCode === NATIVE_PLUGIN_REQUIRED_CODE) {
+      return err as Error & { code?: string };
+    }
+
     const mapped = mapFirebaseAuthError(err);
-    const rawCode = String((err as { code?: string } | null)?.code || mapped.code || '').toLowerCase();
+    const rawCode = String(existingCode || mapped.code || '').toLowerCase();
     const rawMsg = String((err as { message?: string } | null)?.message || mapped.message || '').toLowerCase();
     const isWebViewOAuthIssue =
       isCapacitorOrAndroidWebView() ||
@@ -479,10 +527,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return wrapped;
   };
 
+  // Native Capacitor Google Sign-In bridge (avoids hanging WebView redirects)
+  const signInWithNativeCapacitorGoogle = async (): Promise<AppUser> => {
+    const nativeSignIn = getNativeGoogleSignInFn();
+    if (!nativeSignIn) {
+      const missingErr = createNativePluginMissingError();
+      setFirebaseAuthIssue({
+        code: NATIVE_PLUGIN_REQUIRED_CODE,
+        message: missingErr.message,
+        requiresReauth: false,
+        timestamp: new Date().toISOString(),
+      });
+      throw missingErr;
+    }
+
+    const prevUid = auth.currentUser?.uid || null;
+    const nativeRes = await nativeSignIn();
+    const idToken = nativeRes?.credential?.idToken || nativeRes?.idToken || null;
+    const accessToken = nativeRes?.credential?.accessToken || nativeRes?.accessToken || undefined;
+    if (!idToken && !accessToken) {
+      throw new Error(
+        'Native Google Sign-In से ID Token प्राप्त नहीं हुआ। कृपया Email / Password से लॉगिन करें या लाइव वेब ऐप / PWA में प्रयास करें।'
+      );
+    }
+
+    const credential = GoogleAuthProvider.credential(idToken, accessToken);
+    const result = await signInWithCredential(auth, credential);
+    const fbUser = result.user;
+    if (prevUid && prevUid !== fbUser.uid) {
+      clearWorkspaceSession();
+      setInMemoryAccessToken(null, fbUser);
+    }
+    prevFirebaseUidRef.current = fbUser.uid;
+    const token = await fbUser.getIdToken().catch(() => null);
+    setIdToken(token);
+
+    const appUser: AppUser = {
+      id: fbUser.uid,
+      email: fbUser.email,
+      displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Google User',
+      photoUrl: fbUser.photoURL,
+      provider: 'google',
+      emailVerified: fbUser.emailVerified,
+    };
+    setUser(appUser);
+    setFirebaseAuthIssue(null);
+    localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
+    await syncUserToDatabase(appUser, token);
+    return appUser;
+  };
+
   // Google OAuth Sign In via Built-In Firebase Auth (with Account Picker enabled)
   const signInWithGoogle = async (): Promise<AppUser> => {
     setIsLoading(true);
     try {
+      if (isCapacitorOrAndroidWebView()) {
+        return await signInWithNativeCapacitorGoogle();
+      }
+
       const prevUid = auth.currentUser?.uid || null;
       const result = await signInWithPopup(auth, googleAuthProvider);
       const fbUser = result.user;
@@ -526,6 +628,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGoogleRedirect = async (): Promise<void> => {
     setIsLoading(true);
     try {
+      if (isCapacitorOrAndroidWebView()) {
+        clearWorkspaceSession();
+        setInMemoryAccessToken(null, null);
+        await signInWithNativeCapacitorGoogle();
+        setIsLoading(false);
+        return;
+      }
+
       clearWorkspaceSession();
       setInMemoryAccessToken(null, null);
       await signInWithRedirect(auth, googleAuthProvider);

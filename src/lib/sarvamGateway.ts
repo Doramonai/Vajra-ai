@@ -5,7 +5,7 @@
  * Sarvam AI Gateway (6th Full-Stack Pillar)
  * - Chat Completions (`sarvam-105b`, `sarvam-105b-conversations`, `deepseekv4.1-flash-1017`, `glm5.3-flash`)
  * - Speech-to-Text (`saaras:v4` -> `saarika:v2.5`)
- * - Bulbul v3 Text-to-Speech (`bulbul:v3` with `anushka` / `abhilash`)
+ * - Bulbul v3 Text-to-Speech (`bulbul:v3` with official speakers: `aditya`, `simran`, `shubh`, `priya`, etc.)
  *
  * API keys are NEVER hardcoded — resolved exclusively from request header `x-sarvam-api-key`,
  * user-saved encrypted store, or `process.env.SARVAM_API_KEY`.
@@ -192,8 +192,93 @@ export async function fetchSarvamServedModels(
 
 export const SARVAM_STT_MODELS = ['saaras:v4', 'saarika:v2.5'] as const;
 export const SARVAM_TTS_MODEL = 'bulbul:v3';
-export type SarvamSpeaker = 'anushka' | 'abhilash';
-export type SarvamLanguageCode = 'hi-IN' | 'en-IN';
+
+/**
+ * Official Sarvam AI `bulbul:v3` named speaker catalog (verified from docs.sarvam.ai).
+ * Legacy `bulbul:v2` names (`anushka`, `abhilash`, etc.) are rejected by `bulbul:v3`.
+ */
+export const SARVAM_BULBUL_V3_SPEAKERS = [
+  'shubh',
+  'aditya',
+  'simran',
+  'ritu',
+  'priya',
+  'neha',
+  'pooja',
+  'kavya',
+  'ishita',
+  'shreya',
+  'roopa',
+  'tanya',
+  'shruti',
+  'suhani',
+  'kavitha',
+  'rupali',
+  'amelia',
+  'sophia',
+  'rahul',
+  'rohan',
+  'amit',
+  'dev',
+  'ratan',
+  'varun',
+  'manan',
+  'sumit',
+  'kabir',
+  'aayan',
+  'ashutosh',
+  'advait',
+  'anand',
+  'tarun',
+  'sunny',
+  'mani',
+  'gokul',
+  'vijay',
+  'mohit',
+  'rehan',
+  'soham',
+] as const;
+
+export type SarvamSpeaker = (typeof SARVAM_BULBUL_V3_SPEAKERS)[number];
+export type SarvamLanguageCode = 'hi-IN' | 'en-IN' | 'bn-IN' | 'ta-IN' | 'te-IN' | 'mr-IN' | 'gu-IN' | 'kn-IN' | 'ml-IN' | 'pa-IN' | 'od-IN';
+
+const SARVAM_SPEAKER_SET = new Set<string>(SARVAM_BULBUL_V3_SPEAKERS);
+
+/** Friendly/legacy aliases mapped cleanly to valid `bulbul:v3` speakers */
+const SARVAM_LEGACY_SPEAKER_ALIASES: Record<string, SarvamSpeaker> = {
+  anushka: 'simran',
+  abhilash: 'aditya',
+  seema: 'simran',
+  sima: 'simran',
+  manisha: 'priya',
+  vidya: 'ritu',
+  arya: 'kavya',
+  karun: 'rahul',
+  hitesh: 'shubh',
+  meera: 'pooja',
+  pavithra: 'kavitha',
+  maitreyi: 'shreya',
+  arvind: 'aditya',
+  amol: 'amit',
+  amartya: 'dev',
+};
+
+export function isSarvamSpeakerId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const cleaned = value.trim().toLowerCase().replace(/^sarvam:/, '');
+  return SARVAM_SPEAKER_SET.has(cleaned) || Object.prototype.hasOwnProperty.call(SARVAM_LEGACY_SPEAKER_ALIASES, cleaned);
+}
+
+export function normalizeSarvamSpeaker(value: unknown): SarvamSpeaker | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.trim().toLowerCase().replace(/^sarvam:/, '');
+  if (!cleaned) return null;
+  if (SARVAM_SPEAKER_SET.has(cleaned)) return cleaned as SarvamSpeaker;
+  if (Object.prototype.hasOwnProperty.call(SARVAM_LEGACY_SPEAKER_ALIASES, cleaned)) {
+    return SARVAM_LEGACY_SPEAKER_ALIASES[cleaned];
+  }
+  return null;
+}
 
 const MALE_VOICE_NAMES = new Set([
   'fenrir',
@@ -208,7 +293,34 @@ const MALE_VOICE_NAMES = new Set([
   'achird',
   'sadachbia',
   'sadaltager',
+  'enceladus',
+  'iapetus',
+  'umbriel',
+  'algieba',
   'abhilash',
+  'aditya',
+  'shubh',
+  'rahul',
+  'rohan',
+  'amit',
+  'dev',
+  'ratan',
+  'varun',
+  'manan',
+  'sumit',
+  'kabir',
+  'aayan',
+  'ashutosh',
+  'advait',
+  'anand',
+  'tarun',
+  'sunny',
+  'mani',
+  'gokul',
+  'vijay',
+  'mohit',
+  'rehan',
+  'soham',
 ]);
 
 const SARVAM_STT_LANGUAGE_MAP: Record<string, string> = {
@@ -308,24 +420,42 @@ export function resolveSarvamTtsParams(
 } {
   const cleanText = String(text || '').trim().slice(0, 1000);
   const langLower = String(preferredLanguage || '').trim().toLowerCase();
-  const hasIndicScript = /[\u0900-\u097F]/.test(cleanText);
+  const hasDevanagari = /[\u0900-\u097F]/.test(cleanText);
   const hasHinglishTokens = /\b(?:namaste|kaise|kya|haan|nahi|shukriya|batao|bataiye|dost|mitra|tattva|vajra|mera|aap|theek)\b/i.test(
     cleanText
   );
 
   let target_language_code: SarvamLanguageCode = 'en-IN';
-  if (langLower.startsWith('hi') || langLower === 'hindi' || langLower === 'hinglish' || hasIndicScript || hasHinglishTokens) {
+  if (/^bn/i.test(langLower) || /[\u0980-\u09FF]/.test(cleanText)) target_language_code = 'bn-IN';
+  else if (/^ta/i.test(langLower) || /[\u0B80-\u0BFF]/.test(cleanText)) target_language_code = 'ta-IN';
+  else if (/^te/i.test(langLower) || /[\u0C00-\u0C7F]/.test(cleanText)) target_language_code = 'te-IN';
+  else if (/^mr/i.test(langLower)) target_language_code = 'mr-IN';
+  else if (/^gu/i.test(langLower) || /[\u0A80-\u0AFF]/.test(cleanText)) target_language_code = 'gu-IN';
+  else if (/^kn/i.test(langLower) || /[\u0C80-\u0CFF]/.test(cleanText)) target_language_code = 'kn-IN';
+  else if (/^ml/i.test(langLower) || /[\u0D00-\u0D7F]/.test(cleanText)) target_language_code = 'ml-IN';
+  else if (/^pa/i.test(langLower) || /[\u0A00-\u0A7F]/.test(cleanText)) target_language_code = 'pa-IN';
+  else if (/^(?:or|od)/i.test(langLower) || /[\u0B00-\u0B7F]/.test(cleanText)) target_language_code = 'od-IN';
+  else if (
+    langLower.startsWith('hi') ||
+    langLower === 'hindi' ||
+    langLower === 'hinglish' ||
+    hasDevanagari ||
+    hasHinglishTokens
+  ) {
     target_language_code = 'hi-IN';
   }
 
-  let speaker: SarvamSpeaker = 'anushka';
-  const reqSpeaker = String(explicitSpeaker || '').trim().toLowerCase();
-  if (reqSpeaker === 'abhilash' || reqSpeaker === 'anushka') {
-    speaker = reqSpeaker;
+  let speaker: SarvamSpeaker = 'simran';
+  const normalizedExplicit = normalizeSarvamSpeaker(explicitSpeaker);
+  const normalizedVoice = normalizeSarvamSpeaker(voiceName);
+  if (normalizedExplicit) {
+    speaker = normalizedExplicit;
+  } else if (normalizedVoice) {
+    speaker = normalizedVoice;
   } else {
-    const lowerVoice = String(voiceName || '').trim().toLowerCase();
+    const lowerVoice = String(voiceName || '').trim().toLowerCase().replace(/^sarvam:/, '');
     if (MALE_VOICE_NAMES.has(lowerVoice)) {
-      speaker = 'abhilash';
+      speaker = 'aditya';
     }
   }
 
@@ -532,42 +662,58 @@ export async function synthesizeWithSarvamBulbulTts(
   );
   if (!params.sanitizedText) return null;
 
-  const res = await fetch(SARVAM_TTS_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'api-subscription-key': sarvamKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
+  const callSarvamOnce = async (speakerId: SarvamSpeaker) => {
+    const payload: Record<string, unknown> = {
       text: params.sanitizedText,
       target_language_code: params.target_language_code,
       model: params.model,
-      speaker: params.speaker,
-    }),
-    signal: AbortSignal.timeout(14000),
-  });
+      speaker: speakerId,
+      pace: 1.0,
+    };
+    const res = await fetch(SARVAM_TTS_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': sarvamKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(14000),
+    });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Sarvam Bulbul TTS HTTP ${res.status}: ${errText.slice(0, 140)}`);
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false as const, status: res.status, errText };
+    }
+
+    const data: any = await res.json().catch(() => ({}));
+    const audioBase64 =
+      Array.isArray(data?.audios) && typeof data.audios[0] === 'string'
+        ? data.audios[0].trim()
+        : '';
+
+    if (!audioBase64) {
+      return { ok: false as const, status: 502, errText: 'empty audio payload' };
+    }
+
+    return { ok: true as const, audioBase64, speaker: speakerId };
+  };
+
+  let attempt = await callSarvamOnce(params.speaker);
+  // If API rejects a specific speaker with HTTP 400, retry once with official default `shubh`
+  if (!attempt.ok && attempt.status === 400 && /speaker/i.test(attempt.errText) && params.speaker !== 'shubh') {
+    attempt = await callSarvamOnce('shubh');
   }
 
-  const data: any = await res.json().catch(() => ({}));
-  const audioBase64 =
-    Array.isArray(data?.audios) && typeof data.audios[0] === 'string'
-      ? data.audios[0].trim()
-      : '';
-
-  if (!audioBase64) {
-    throw new Error('Sarvam Bulbul TTS returned empty audio payload');
+  if (!attempt.ok) {
+    throw new Error(`Sarvam Bulbul TTS HTTP ${attempt.status}: ${attempt.errText.slice(0, 140)}`);
   }
 
   return {
-    audioBase64,
+    audioBase64: attempt.audioBase64,
     mimeType: 'audio/wav',
-    engine: `Sarvam Bulbul v3 (${params.speaker})`,
+    engine: `Sarvam Bulbul v3 (${attempt.speaker})`,
     modelId: SARVAM_TTS_MODEL,
-    speaker: params.speaker,
+    speaker: attempt.speaker,
     languageCode: params.target_language_code,
   };
 }

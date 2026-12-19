@@ -70,6 +70,8 @@ import { SandpackRunner } from './SandpackRunner';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
+import { apiUrl } from '../lib/apiBase';
+
 export const TATTVA_QUIZ_FEEDBACK_EVENT = 'tattva:quiz_feedback';
 
 export interface QuizFeedbackEventDetail {
@@ -459,7 +461,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   const handlePrintPdf = async () => {
     const safeFilenameBase = artifact.title.replace(/[^a-z0-9\u0900-\u097F_-]/gi, '_').toLowerCase() || 'tattva_document';
     try {
-      const res = await authenticatedFetch('/api/export/pdf', {
+      const res = await authenticatedFetch(apiUrl('/api/export/pdf'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -586,7 +588,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     setIsAutoFixing(true);
     try {
       const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
-      const res = await fetch('/api/devlab/build', {
+      const res = await fetch(apiUrl('/api/devlab/build'), {
         method: 'POST',
         headers: { ...buildSettingsHeaders(), ...fbHeaders },
         body: JSON.stringify({
@@ -1108,7 +1110,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       setYtLoading(action);
       try {
         if (action === 'transcript') {
-          const res = await authenticatedFetch('/api/youtube/transcript', {
+          const res = await authenticatedFetch(apiUrl('/api/youtube/transcript'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url_or_id: watchUrl || safeVideoId }),
@@ -1128,7 +1130,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           });
           setYtActivePanel('transcript');
         } else if (action === 'summary') {
-          const res = await authenticatedFetch('/api/youtube/analyze', {
+          const res = await authenticatedFetch(apiUrl('/api/youtube/analyze'), {
             method: 'POST',
             headers: buildSettingsHeaders(),
             body: JSON.stringify({ url_or_id: watchUrl || safeVideoId, mode: 'summary' }),
@@ -1151,7 +1153,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           setYtSummary(data.summary);
           setYtActivePanel('summary');
         } else {
-          const res = await authenticatedFetch('/api/youtube/analyze', {
+          const res = await authenticatedFetch(apiUrl('/api/youtube/analyze'), {
             method: 'POST',
             headers: buildSettingsHeaders(),
             body: JSON.stringify({
@@ -1797,7 +1799,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                                 try {
                                   const fbHeaders = await getFirebaseAuthHeaders();
                                   if (!fbHeaders['Authorization']) return;
-                                  await fetch('/api/memory/weak-topic', {
+                                  await fetch(apiUrl('/api/memory/weak-topic'), {
                                     method: 'POST',
                                     headers: {
                                       'Content-Type': 'application/json',

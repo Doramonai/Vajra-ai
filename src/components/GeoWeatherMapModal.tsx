@@ -32,6 +32,8 @@ import type {
   HourlyForecastItem,
 } from '../lib/liveTools';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface GeoWeatherMapModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -168,7 +170,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
         });
         if (labelHint) params.set('location', labelHint);
 
-        const res = await fetch(`/api/weather?${params.toString()}`, { cache: 'no-store' });
+        const res = await fetch(apiUrl(`/api/weather?${params.toString()}`), { cache: 'no-store' });
         const data: GlobalWeatherResult = await res.json();
         if (!res.ok || data.status === 'error') {
           throw new Error(data.error || 'Open-Meteo weather lookup failed');
@@ -199,7 +201,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
       setErrorMsg(null);
       setShowSuggestions(false);
       try {
-        const res = await fetch(`/api/weather?location=${encodeURIComponent(cleaned)}`, {
+        const res = await fetch(apiUrl(`/api/weather?location=${encodeURIComponent(cleaned)}`), {
           cache: 'no-store',
         });
         const data: GlobalWeatherResult = await res.json();
@@ -307,7 +309,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
     }
     setSearchingGeo(true);
     try {
-      const res = await fetch(`/api/weather/geocode?q=${encodeURIComponent(trimmed)}`, {
+      const res = await fetch(apiUrl(`/api/weather/geocode?q=${encodeURIComponent(trimmed)}`), {
         cache: 'no-store',
       });
       if (res.ok) {

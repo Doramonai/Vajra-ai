@@ -105,7 +105,7 @@ export function isAppBuildIntent(prompt: string): boolean {
   }
 
   const appMarkers =
-    /\b(?:(?:build|create|generate|make|develop)\s+(?:an?\s+|me\s+)?(?:full[\s-]?stack\s+)?(?:app|application|website|web\s*app|webapp|dashboard|saas|portal|android\s*apk|mobile\s*app|tool|clone|platform|software)|(?:app|website|web\s*app|dashboard)\s+(?:generator|stack|banao|bana\s*do|generate)|generator\s+app|app\s+for\s+me|full[\s-]?stack|react\s+project|express\s+server|landing\s*page\s+app|dev\s*lab)\b/i;
+    /\b(?:(?:build|create|generate|make|develop)\s+(?:an?\s+|me\s+)?(?:[\w-]+\s+){0,3}(?:app|application|website|web\s*app|webapp|dashboard|saas|portal|android\s*apk|mobile\s*app|clone|platform|software)|(?:app|website|web\s*app|dashboard)\s+(?:generator|stack|banao|bana\s*do|generate)|generator\s+app|app\s+for\s+me|full[\s-]?stack|react\s+project|express\s+server|landing\s*page\s+app|dev\s*lab)\b/i;
   const hindiAppMarkers =
     /(?:फुल[\s-]?स्टैक|वेब\s*ऐप|वेब\s*एप|मोबाइल\s*(?:ऐप|एप)|एंड्रॉइड\s*(?:ऐप|एप|एपीके)|(?:ऐप|एप)\s*(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|जनरेट|जेनरेट|स्टैक)|(?:जनरेटर|जेनरेटर)\s*(?:ऐप|एप)|वेबसाइट\s*(?:बनाओ|बना\s*दो|जनरेट|जेनरेट)|डैशबोर्ड\s*(?:बनाओ|बना\s*दो)|ऐप\s+स्टैक)/i;
   return appMarkers.test(lower) || hindiAppMarkers.test(clean);
@@ -135,11 +135,11 @@ export function isCalculationIntent(prompt: string): boolean {
   // Do not treat plotting/graphing requests as plain calculations
   if (isGraphOrChartIntent(clean) || is3DGraphOrSurfaceIntent(clean)) return false;
 
-  const mathExpr = /^\s*[\d(][\d\s+\-*/().%^]+[\d)]\s*=?\s*\??\s*$/;
+  const mathExpr = /^\s*(?:what\s+is\s+)?[\d(][\d\s+\-*/().%^]+[\d)]\s*=?\s*\??\s*$/i;
   if (mathExpr.test(clean)) return true;
 
   const calcKeywords =
-    /\b(?:calculate|compute|calculator|converter|emi|sip|bmi|gst|cagr|compound\s*interest|simple\s*interest|amortization|percentage|percent\s+of|kitna\s+hoga|hisab|square\s+root|sqrt|factorial|derivative|integral|differentiate|integrate|solve\s+(?:for|equation|this)?|simplify|factorize|evaluate|convert\s+\d+(?:\.\d+)?\s*(?:usd|inr|eur|gbp|km|m|cm|kg|g|miles|lbs|c|f))\b/i;
+    /\b(?:calculate|compute|calculator|converter|emi|sip|bmi|gst|cagr|compound\s*interest|simple\s*interest|amortization|percentage|percent\s+of|kitna\s+hoga|hisab|square\s+root|sqrt|factorial|derivative|integral|differentiate|integrate|standard\s+deviation|variance|solve\s+(?:for|equation|this)?|simplify|factorize|evaluate|convert\s+\d+(?:\.\d+)?\s*(?:usd|inr|eur|gbp|km|m|cm|kg|g|miles|lbs|c|f))\b/i;
   const hindiCalcKeywords =
     /(?:कैलकुलेटर|कन्वर्टर|गणना|हिसाब\s*(?:लगाओ|करो|बताओ|दो)|कितने\s*प्रतिशत|कितना\s*(?:ब्याज|प्रतिशत|होगा)|ब्याज\s*निकालो|समीकरण\s*हल|अवकलन|समाकलन|गुणा|भाग|जोड़|घटाना)/i;
   return calcKeywords.test(lower) || hindiCalcKeywords.test(clean);

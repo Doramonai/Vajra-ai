@@ -6,14 +6,34 @@
 
 import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
 import { authenticatedFetch } from '../lib/firebase';
+import { apiUrl } from '../lib/apiBase';
+import { isSarvamTtsVoiceId } from '../types';
 
 export const PREFERRED_VOICE_STORAGE_KEY = 'mitra_live_voice';
+export const PREFERRED_TTS_VOICE_STORAGE_KEY = 'mitra_tts_voice';
 export const VOICE_CHANGED_EVENT = 'mitra:voice_changed';
 
-export const getPreferredVoice = (): AllowedLiveVoice => {
+const SARVAM_MALE_SET = new Set([
+  'aditya', 'shubh', 'rahul', 'rohan', 'amit', 'dev', 'ratan', 'varun',
+  'manan', 'sumit', 'kabir', 'aayan', 'ashutosh', 'advait', 'anand',
+  'tarun', 'sunny', 'mani', 'gokul', 'vijay', 'mohit', 'rehan', 'soham',
+]);
+
+export const normalizeSelectableTtsVoice = (voice: unknown): string => {
+  if (typeof voice === 'string' && isSarvamTtsVoiceId(voice)) {
+    return voice.trim().toLowerCase();
+  }
+  return normalizeLiveVoice(voice);
+};
+
+export const getPreferredTtsVoice = (): string => {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      return normalizeLiveVoice(window.localStorage.getItem(PREFERRED_VOICE_STORAGE_KEY));
+      const storedTts = window.localStorage.getItem(PREFERRED_TTS_VOICE_STORAGE_KEY);
+      if (storedTts && isSarvamTtsVoiceId(storedTts)) {
+        return storedTts.trim().toLowerCase();
+      }
+      return normalizeLiveVoice(storedTts || window.localStorage.getItem(PREFERRED_VOICE_STORAGE_KEY));
     }
   } catch {
     // ignore storage errors
@@ -21,21 +41,40 @@ export const getPreferredVoice = (): AllowedLiveVoice => {
   return 'Kore';
 };
 
-export const setPreferredVoice = (voice: unknown): AllowedLiveVoice => {
-  const normalized = normalizeLiveVoice(voice);
+export const getPreferredVoice = (): AllowedLiveVoice => {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(PREFERRED_VOICE_STORAGE_KEY, normalized);
+      const storedLive = window.localStorage.getItem(PREFERRED_VOICE_STORAGE_KEY);
+      return normalizeLiveVoice(storedLive);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'Kore';
+};
+
+export const setPreferredVoice = (voice: unknown): string => {
+  const normalizedTts = normalizeSelectableTtsVoice(voice);
+  const isSarvam = isSarvamTtsVoiceId(normalizedTts);
+  const liveFallback: AllowedLiveVoice = isSarvam
+    ? SARVAM_MALE_SET.has(normalizedTts.replace(/^sarvam:/, ''))
+      ? 'Puck'
+      : 'Kore'
+    : (normalizedTts as AllowedLiveVoice);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PREFERRED_TTS_VOICE_STORAGE_KEY, normalizedTts);
+      window.localStorage.setItem(PREFERRED_VOICE_STORAGE_KEY, liveFallback);
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
-        new CustomEvent(VOICE_CHANGED_EVENT, { detail: { voice: normalized } })
+        new CustomEvent(VOICE_CHANGED_EVENT, { detail: { voice: normalizedTts, liveVoice: liveFallback } })
       );
     }
   } catch {
     // ignore storage/event errors
   }
-  return normalized;
+  return normalizedTts;
 };
 
 export interface SpeechOptions {
@@ -273,9 +312,26 @@ function getStoredGroqKeyFallback(): string | undefined {
   return undefined;
 }
 
+function getStoredSarvamKeyFallback(): string | undefined {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem('tatva_ai_settings');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.sarvamApiKey === 'string' && parsed.sarvamApiKey.trim().length > 5) {
+          return parsed.sarvamApiKey.trim();
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return undefined;
+}
+
 async function fetchGeminiTtsAudio(
   chunk: string,
-  voice: AllowedLiveVoice,
+  voice: string,
   signal: AbortSignal,
   customGeminiKey?: string,
   customGroqKey?: string
@@ -293,14 +349,22 @@ async function fetchGeminiTtsAudio(
     if (effectiveGroqKey) {
       headers['x-groq-api-key'] = effectiveGroqKey;
     }
+    const effectiveSarvamKey = getStoredSarvamKeyFallback();
+    if (effectiveSarvamKey) {
+      headers['x-sarvam-api-key'] = effectiveSarvamKey;
+    }
 
-    const res = await authenticatedFetch('/api/tts', {
+    const isSarvam = isSarvamTtsVoiceId(voice);
+    const sarvamSpeaker = isSarvam ? voice.trim().toLowerCase().replace(/^sarvam:/, '') : undefined;
+
+    const res = await authenticatedFetch(apiUrl('/api/tts'), {
       method: 'POST',
       headers,
       signal,
       body: JSON.stringify({
         text: chunk,
         voice,
+        ...(isSarvam ? { provider: 'sarvam', model: 'bulbul:v3', speaker: sarvamSpeaker } : {}),
       }),
     });
 
@@ -430,7 +494,7 @@ export const speakTextSequence = async (text: string, options: SpeechOptions = {
   activeOptions = options;
   options.onStart?.();
 
-  const targetVoice = normalizeLiveVoice(options.voice || getPreferredVoice());
+  const targetVoice = normalizeSelectableTtsVoice(options.voice || getPreferredTtsVoice());
   const playbackRate = options.rate ?? 1.0;
 
   try {

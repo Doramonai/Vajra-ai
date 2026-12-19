@@ -1,6 +1,8 @@
 # TATTVA AI • MITRA AI • VAJRA AI (OmniAgent) — Deployment & Security Guide
 
-## 1. Required Production Environment Variables
+## 1. Required Production Environment Variables (Node.js >= 22.18.0)
+
+Native `npm start` runs `NODE_ENV=production node server.ts` using Node.js type-stripping, so **Node.js `>=22.18.0`** is required.
 
 Configure these variables in your hosting environment or `.env` (never commit real secrets into Git):
 
@@ -11,11 +13,20 @@ PORT=3000
 # Mandatory fail-closed encryption & admin secrets in production
 SETTINGS_ENCRYPTION_SECRET=<strong-random-32+-byte-secret>
 ADMIN_API_SECRET=<strong-random-32+-byte-secret>
+TOOL_CONFIRMATION_SECRET=<strong-random-32+-byte-secret>
 
 # Reverse proxy safety (enable ONLY when behind a trusted load balancer/proxy)
 TRUST_PROXY=false
 
-# Persistent data file paths (configure onto persistent mounted volume in production)
+# Explicit CORS & Live WebSocket origin allow-list (disables wildcard defaults when set)
+ALLOWED_ORIGINS=https://your-app.example.com
+
+# Optional guest chat bot protection (authenticated users bypass Turnstile)
+TURNSTILE_SECRET_KEY=<optional-cloudflare-turnstile-secret>
+VITE_TURNSTILE_SITE_KEY=<optional-cloudflare-turnstile-site-key>
+
+# Persistent data file paths (must be listed in PERSIST_ALLOWED_ROOTS in production!)
+PERSIST_ALLOWED_ROOTS=/var/data/omniagent
 CHROMA_PERSIST_PATH=/var/data/omniagent/.chroma-vector-store.json
 USER_PROVIDER_SETTINGS_PATH=/var/data/omniagent/.user-provider-settings.json
 
@@ -24,6 +35,7 @@ GEMINI_API_KEY=<your-gemini-api-key>
 GROQ_API_KEY=<your-groq-api-key>
 NVIDIA_API_KEY=<your-nvidia-api-key>
 OPENROUTER_API_KEY=<your-openrouter-api-key>
+SARVAM_API_KEY=<your-sarvam-api-key>
 TAVILY_API_KEY=<optional-tavily-search-key>
 CLOUDFLARE_ACCOUNT_ID=<optional-cloudflare-account-id>
 CLOUDFLARE_API_TOKEN=<optional-cloudflare-api-token>
@@ -60,8 +72,55 @@ Run twice to generate distinct values for `SETTINGS_ENCRYPTION_SECRET` and `ADMI
 
 ```bash
 npm run typecheck
+npm run lint
 npm test
+npm run test:evals
+npm run bench:pgvector
+npm run ops:backup-drill
 npm run build
 npm run test:e2e
 npm start
 ```
+
+---
+
+## 4. Zero-Downtime Secret Rotation & SIEM / Custom Claims (S7)
+
+- **AES-256-GCM Settings Key Rotation**:
+  1. Keep your retiring secret in `SETTINGS_ENCRYPTION_SECRET_PREVIOUS` (comma-separated if multiple) and place the new secret in `SETTINGS_ENCRYPTION_SECRET`.
+  2. Deploy or run `npm run ops:rotate-secrets` (or `POST /api/admin/security/rotate-local-settings`). Existing user records decrypt seamlessly with the previous key and are atomically re-encrypted with the new key (`.pre-rotation.*.bak` preserved).
+- **Admin API Secret Rotation**:
+  Set `ADMIN_API_SECRET_PREVIOUS=<old-secret>` alongside `ADMIN_API_SECRET=<new-secret>` during rollout, then remove `ADMIN_API_SECRET_PREVIOUS` once callers rotate.
+- **Firebase Admin Custom Claims & SIEM**:
+  - Assign/revoke claims via `POST /api/admin/custom-claims` (`{ "uid": "<uid>", "admin": true, "role": "admin" }`).
+  - Forward security alerts to your SIEM collector by setting `SIEM_WEBHOOK_URL` and `SIEM_WEBHOOK_SECRET` (HMAC SHA-256 signed in `x-siem-signature`). Inspect recent events at `GET /api/admin/siem/events`.
+
+---
+
+## 5. Firebase Client API Key Referrer Restriction (S12)
+
+Public `VITE_FIREBASE_API_KEY` values identify the Firebase project in client bundles and **must** be restricted in **Google Cloud Console → APIs & Services → Credentials**:
+1. Select the Browser API key used by Firebase Auth.
+2. Under **Application restrictions**, select **Websites** and add only your production origin(s), e.g. `https://your-app.example.com/*` and `https://*.firebaseapp.com/*`.
+3. Under **API restrictions**, restrict the key exclusively to **Identity Toolkit API** and **Token Service API** (plus Firebase Installations if used).
+
+---
+
+## 6. Database (`pgvector` HNSW), Observability (P4) & Load Testing (R6/P7)
+
+- **Supabase `pgvector` HNSW**: Apply `supabase/migrations/001_init_memory_tables.sql` followed by `supabase/migrations/002_pgvector_hnsw_hybrid.sql`, then benchmark with `npm run bench:pgvector`.
+- **Observability & Alerts**:
+  - Every response carries W3C `traceparent` + `x-trace-id`.
+  - Scrape Prometheus metrics from `GET /metrics` (admin-protected by default, or set `METRICS_PUBLIC=true` on private VPC networks) using alert rules in `ops/prometheus-alerts.yml`.
+  - Optional OpenTelemetry / Sentry export: set `OTEL_EXPORTER_OTLP_ENDPOINT` and `SENTRY_DSN`.
+- **Load & Backup Drills**:
+  - Local 50-VU concurrency smoke test: `npm run test:load`
+  - Remote `k6` 60-VU test: `k6 run -e BASE_URL=https://staging.example.com tests/load/k6-omniagent-load.js`
+  - Encrypted restore drill: `npm run ops:backup-drill`
+
+---
+
+## 7. Secret Manager & 10% Canary Rollout (P6 / P8)
+
+Use `ops/cloudrun-deploy-canary.sh` (or trigger `.github/workflows/deploy-canary.yml`) to deploy a tagged `canary` revision bound to Google Cloud Secret Manager (`--set-secrets`), probe `/healthz` + `/readyz`, and shift 10% traffic before full promotion.
+

@@ -25,6 +25,8 @@ import { triggerBlobDownload } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { authenticatedFetch } from '../lib/firebase';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface MessageItemProps {
   message: ChatMessage;
   language: Language;
@@ -58,7 +60,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     if (isExportingPdf) return;
     setIsExportingPdf(true);
     try {
-      const res = await authenticatedFetch('/api/export/pdf', {
+      const res = await authenticatedFetch(apiUrl('/api/export/pdf'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

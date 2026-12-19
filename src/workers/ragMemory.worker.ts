@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/apiBase';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -22,7 +23,7 @@ self.onmessage = async (event: MessageEvent) => {
       };
 
       // Perform asynchronous non-blocking fetch to backend Chroma Vector DB RAG endpoint
-      const response = await fetch('/api/rag/memory', {
+      const response = await fetch(apiUrl('/api/rag/memory'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ prompt, ...(sessionId ? { sessionId } : {}) }),

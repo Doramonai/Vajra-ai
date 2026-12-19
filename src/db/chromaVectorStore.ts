@@ -20,7 +20,24 @@ import path from 'node:path';
 import { resolveContainedPath } from '../lib/securityShield.ts';
 import { getSupabaseAdmin, type SupabaseClient } from '../lib/supabaseAdmin.ts';
 
-const ALLOWED_STORE_ROOTS = [process.cwd(), '/tmp', os.tmpdir()];
+function getAllowedStoreRoots(): string[] {
+  const roots = [process.cwd(), '/tmp', os.tmpdir()];
+  const extra = (process.env.PERSIST_ALLOWED_ROOTS || '').trim();
+  if (extra) {
+    for (const entry of extra.split(',')) {
+      const cleaned = entry.trim();
+      if (cleaned) roots.push(path.resolve(cleaned));
+    }
+  }
+  return Array.from(new Set(roots));
+}
+
+function isSupabaseConfiguredForPersistence(): boolean {
+  return Boolean(
+    (process.env.SUPABASE_URL || '').trim() &&
+      (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  );
+}
 
 function isTestRunnerEnv(): boolean {
   if (process.env.NODE_ENV === 'test') return true;
@@ -30,18 +47,31 @@ function isTestRunnerEnv(): boolean {
   return false;
 }
 
-function resolveSafePrimaryStorePath(): string {
+export function resolveSafePrimaryStorePath(
+  configuredPath: string | undefined = process.env.CHROMA_PERSIST_PATH,
+  options: { nodeEnv?: string; allowedRoots?: string[]; supabaseConfigured?: boolean } = {}
+): string {
   const defaultPath = path.join(process.cwd(), '.chroma-vector-store.json');
-  const raw = (process.env.CHROMA_PERSIST_PATH || '').trim();
+  const raw = (configuredPath || '').trim();
   if (!raw) {
-    if (isTestRunnerEnv()) {
+    if (isTestRunnerEnv() && options.nodeEnv !== 'production') {
       return path.join(os.tmpdir(), `chroma-test-store-${process.pid}.json`);
     }
     return defaultPath;
   }
-  const check = resolveContainedPath(raw, ALLOWED_STORE_ROOTS);
+  const allowedRoots = options.allowedRoots ?? getAllowedStoreRoots();
+  const check = resolveContainedPath(raw, allowedRoots);
   if (check.safe && check.resolvedPath) {
     return check.resolvedPath;
+  }
+  const message = `[ChromaVectorStore] ERROR: Configured CHROMA_PERSIST_PATH ("${raw}") is outside allowed persistence roots [${allowedRoots.join(', ')}]. Set PERSIST_ALLOWED_ROOTS to include its directory.`;
+  console.error(message);
+  const effectiveEnv = options.nodeEnv ?? process.env.NODE_ENV;
+  const hasSupabase = options.supabaseConfigured ?? isSupabaseConfiguredForPersistence();
+  if (effectiveEnv === 'production' && !hasSupabase) {
+    throw new Error(
+      `${message} Refusing to fall back to ephemeral local storage in production without Supabase configured.`
+    );
   }
   return defaultPath;
 }
@@ -2028,7 +2058,7 @@ export class ChromaClient {
 
   constructor(customStorePath?: string) {
     if (customStorePath) {
-      const check = resolveContainedPath(customStorePath, ALLOWED_STORE_ROOTS);
+      const check = resolveContainedPath(customStorePath, getAllowedStoreRoots());
       if (!check.safe || !check.resolvedPath) {
         throw new Error(check.reason || 'Blocked unsafe ChromaDB storage path.');
       }
@@ -2296,7 +2326,7 @@ export class ChromaClient {
       const targetPrimary = this.customStorePath || PRIMARY_STORE_PATH;
       const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 32) || 'safety';
       const safetyPath = `${targetPrimary}.${safeLabel}.bak`;
-      const check = resolveContainedPath(safetyPath, ALLOWED_STORE_ROOTS);
+      const check = resolveContainedPath(safetyPath, getAllowedStoreRoots());
       if (!check.safe || !check.resolvedPath) return null;
       const envelope = this.buildSnapshotEnvelope();
       this.atomicWriteFileSync(check.resolvedPath, JSON.stringify(envelope), false);
@@ -2431,7 +2461,7 @@ export class ChromaClient {
     const primaryPath = this.activePath || this.customStorePath || PRIMARY_STORE_PATH;
     const backupPath = `${primaryPath}.bak`;
     const targetPath = kind === 'backup' ? backupPath : primaryPath;
-    const containedCheck = resolveContainedPath(targetPath, ALLOWED_STORE_ROOTS);
+    const containedCheck = resolveContainedPath(targetPath, getAllowedStoreRoots());
     if (!containedCheck.safe || !containedCheck.resolvedPath) {
       throw new Error(containedCheck.reason || 'Blocked unsafe ChromaDB export path.');
     }

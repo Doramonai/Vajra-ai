@@ -119,7 +119,12 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
       }
       const parsed = patchMemorySchema.safeParse(req.body);
       if (!parsed.success) {
-        return res.status(400).json({ ok: false, error: 'Invalid memory update payload' });
+        return res.status(400).json({
+          ok: false,
+          requestId: String((req as any).requestId || (req as any).id || ''),
+          error: 'Invalid memory update payload',
+          details: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+        });
       }
       if (
         parsed.data.text === undefined &&

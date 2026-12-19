@@ -65,6 +65,8 @@ import { validateDevLabProject } from '../utils/projectValidator';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from '../lib/libraryStore';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface DevelopmentLabProps {
   appName: string;
   themeAccent: ThemeAccent;
@@ -308,7 +310,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const [isBuilding, setIsBuilding] = useState(false);
   const [buildError, setBuildError] = useState<string | null>(null);
   const [buildStatusLabel, setBuildStatusLabel] = useState<string>('');
-  const [buildEngine, setBuildEngine] = useState<'local' | 'antigravity' | null>(null);
+  const [buildEngine, setBuildEngine] = useState<'local' | null>(null);
   const [buildElapsedSec, setBuildElapsedSec] = useState<number>(0);
   const [agentSteps, setAgentSteps] = useState<Array<{ type: string; label: string }>>([]);
   const [agentThoughts, setAgentThoughts] = useState<string>('');
@@ -500,7 +502,17 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const livePreviewHtml = useMemo(() => {
     if (!project) return '';
     const htmlFile = project.files.find((f) => f.path.endsWith('.html'));
-    let raw = htmlFile ? htmlFile.content : project.previewHtml || '';
+    const previewCandidate = (project.previewHtml || '').trim();
+    const htmlCandidate = (htmlFile?.content || '').trim();
+    const previewIsSelfContained =
+      previewCandidate.length > 180 &&
+      /<script\b/i.test(previewCandidate) &&
+      !/<script[^>]*src=["'][^"']*\/src\/main\.tsx?["']/i.test(previewCandidate);
+    // Prefer complete self-contained previewHtml unless the user edited htmlFile into a fuller document
+    const usePreviewHtml =
+      Boolean(previewCandidate) &&
+      (previewIsSelfContained || !htmlCandidate || previewCandidate.length > htmlCandidate.length * 1.15);
+    let raw = usePreviewHtml ? previewCandidate : htmlCandidate || previewCandidate;
 
     const reactAppFile = project.files.find(
       (f) =>
@@ -525,22 +537,34 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     });
 
     // Strip relative <link href="...css"> & <script src="...js"> pointing to inlined project files (never strip external https:// CDN links!)
+    let strippedCssRef = false;
     if (cssFiles.length > 0) {
       const cssNames = new Set(cssFiles.map((f) => f.path.split('/').pop()?.toLowerCase()));
       raw = raw.replace(/<link[^>]*href=["'](?!https?:\/\/|\/\/)([^"']+)["'][^>]*>/gi, (tag, href) => {
         const base = String(href).split('?')[0].split('/').pop()?.toLowerCase();
-        return base && cssNames.has(base) ? '' : tag;
+        if (base && cssNames.has(base)) {
+          strippedCssRef = true;
+          return '';
+        }
+        return tag;
       });
     }
+    let strippedJsRef = false;
     if (jsFiles.length > 0) {
       const jsNames = new Set(jsFiles.map((f) => f.path.split('/').pop()?.toLowerCase()));
       raw = raw.replace(/<script[^>]*src=["'](?!https?:\/\/|\/\/)([^"']+)["'][^>]*>\s*<\/script>/gi, (tag, src) => {
         const base = String(src).split('?')[0].split('/').pop()?.toLowerCase();
-        return base && jsNames.has(base) ? '' : tag;
+        if (base && jsNames.has(base)) {
+          strippedJsRef = true;
+          return '';
+        }
+        return tag;
       });
     }
 
-    if (cssFiles.length > 0) {
+    // Only inline external CSS/JS files when referenced or when raw lacks inline style/script (avoids duplicate const/let SyntaxError!)
+    const shouldInlineCss = cssFiles.length > 0 && (strippedCssRef || (!usePreviewHtml && !/<style\b/i.test(raw)));
+    if (shouldInlineCss) {
       const combinedCss = cssFiles.map((c) => `/* ${c.path} */\n${c.content}`).join('\n\n');
       const cssTag = `<style id="__devlab_bundled_css">\n${combinedCss}\n</style>`;
       if (raw.includes('</head>')) {
@@ -550,7 +574,8 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       }
     }
 
-    if (jsFiles.length > 0) {
+    const shouldInlineJs = jsFiles.length > 0 && (strippedJsRef || (!usePreviewHtml && !/<script\b(?![^>]*\bsrc=)/i.test(raw)));
+    if (shouldInlineJs) {
       const combinedJs = jsFiles.map((j) => `// ${j.path}\n${j.content}`).join('\n\n');
       const hasModuleSyntax = /\bimport\s+[\w{*\s,]+\s+from\s+['"]/.test(combinedJs);
       const jsTag = `<script id="__devlab_bundled_js"${hasModuleSyntax ? ' type="module"' : ''}>\n${combinedJs}\n</script>`;
@@ -700,7 +725,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
         ? (combinedErrs || 'Manual debug/audit requested: check for blank canvas/screen, broken DOM IDs, missing ES module importmap, or runtime JS syntax errors.')
         : undefined;
 
-      const res = await fetch('/api/devlab/build', {
+      const res = await fetch(apiUrl('/api/devlab/build'), {
         method: 'POST',
         headers,
         signal: controller.signal,
@@ -746,175 +771,6 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       setIsBuilding(false);
       setBuildEngine(null);
       setBuildStatusLabel('');
-    }
-  };
-
-  const handleRunAntigravity = async () => {
-    const finalPrompt = promptInput.trim();
-    if (!finalPrompt || isBuilding) return;
-
-    buildAbortRef.current?.abort();
-    buildCanceledRef.current = false;
-    const controller = new AbortController();
-    buildAbortRef.current = controller;
-
-    setIsBuilding(true);
-    setBuildEngine('antigravity');
-    setBuildStatusLabel('Antigravity सैंडबॉक्स (gemini-4-hydrogen) शुरू हो रहा है...');
-    setBuildError(null);
-    setAgentSteps([{ type: 'init', label: 'Starting managed sandbox (gemini-4-hydrogen)' }]);
-    setAgentThoughts('');
-    appendConsoleLog('info', 'Antigravity Sandbox Agent (antigravity-preview-09-2026 / gemini-4-hydrogen) शुरू हुआ...');
-
-    let handedOffToLocal = false;
-    const fallbackToLocalBuilder = async (reason: string) => {
-      if (buildCanceledRef.current) return;
-      appendConsoleLog('warn', `${reason} लोकल बिल्डर (Gemini 4 Hydrogen / NVIDIA / Groq) पर स्विच कर रहे हैं...`);
-      handedOffToLocal = true;
-      await handleBuildProject(finalPrompt, buildTarget, 'build', undefined, { bypassBusyGuard: true });
-    };
-
-    try {
-      const headers = await collectDevLabHeaders();
-      const runRes = await fetch('/api/antigravity/run', {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          instruction: finalPrompt,
-          background: true,
-          buildTarget,
-          projectName: project?.projectTitle || undefined,
-          existingFiles: project?.files?.slice(0, 8) || [],
-        }),
-      });
-      const runData = await runRes.json().catch(() => ({}));
-
-      if (!runRes.ok || !runData.ok) {
-        if (
-          runData?.fallbackSuggested === 'local_agent' ||
-          runRes.status === 429 ||
-          runRes.status === 403 ||
-          runRes.status === 503 ||
-          runRes.status === 504
-        ) {
-          await fallbackToLocalBuilder(`Antigravity उपलब्ध नहीं (${runData?.error || `HTTP ${runRes.status}`}).`);
-          return;
-        }
-        throw new Error(runData?.error || `Antigravity run failed (HTTP ${runRes.status})`);
-      }
-
-      if (Array.isArray(runData.steps) && runData.steps.length > 0) setAgentSteps(runData.steps);
-      if (runData.thoughts) setAgentThoughts(String(runData.thoughts));
-
-      if (runData.status === 'completed' && runData.project) {
-        appendConsoleLog('info', 'Antigravity प्रोजेक्ट तुरंत तैयार हो गया।');
-        applyBuiltProject(runData.project as DevLabProject, finalPrompt, buildTarget);
-        return;
-      }
-
-      const interactionId = runData.interactionId;
-      if (!interactionId) {
-        await fallbackToLocalBuilder('Antigravity ने interaction ID नहीं दिया।');
-        return;
-      }
-
-      appendConsoleLog('info', `Antigravity interaction ID: ${interactionId}. लाइव पोलिंग जारी है...`);
-      setBuildStatusLabel('Antigravity सैंडबॉक्स में कोड बना रहा है...');
-
-      const pollDeadline = Date.now() + 300_000;
-      const sleepAbortable = (ms: number) =>
-        new Promise<void>((resolve, reject) => {
-          const t = window.setTimeout(() => {
-            controller.signal.removeEventListener('abort', onAbort);
-            resolve();
-          }, ms);
-          const onAbort = () => {
-            window.clearTimeout(t);
-            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
-          };
-          controller.signal.addEventListener('abort', onAbort, { once: true });
-        });
-
-      while (Date.now() < pollDeadline) {
-        await sleepAbortable(3000);
-        const statusRes = await fetch(`/api/antigravity/status/${encodeURIComponent(interactionId)}`, {
-          headers,
-          signal: controller.signal,
-        });
-        const statusData = await statusRes.json().catch(() => ({}));
-
-        if (Array.isArray(statusData?.steps) && statusData.steps.length > 0) {
-          setAgentSteps(statusData.steps);
-          const latestStep = statusData.steps[statusData.steps.length - 1];
-          if (latestStep?.label) setBuildStatusLabel(`Antigravity: ${latestStep.label}`);
-        }
-        if (typeof statusData?.thoughts === 'string' && statusData.thoughts.trim()) {
-          setAgentThoughts(statusData.thoughts.trim());
-        }
-
-        if (!statusRes.ok && statusRes.status >= 400 && statusRes.status !== 503 && statusRes.status !== 504) {
-          throw new Error(statusData?.error || `Antigravity status check failed (HTTP ${statusRes.status})`);
-        }
-
-        const st = String(statusData?.status || '').toLowerCase();
-        if (st === 'completed' || st === 'incomplete') {
-          if (statusData?.project) {
-            appendConsoleLog(
-              'info',
-              st === 'incomplete'
-                ? 'Antigravity ने आंशिक लेकिन चलाने योग्य प्रोजेक्ट लौटाया।'
-                : 'Antigravity प्रोजेक्ट सफलतापूर्वक लोड हो गया।'
-            );
-            applyBuiltProject(statusData.project as DevLabProject, finalPrompt, buildTarget);
-            return;
-          }
-          if (typeof statusData?.output === 'string' && /<!doctype\s+html|<html[\s>]/i.test(statusData.output)) {
-            const rawHtml = statusData.output.replace(/^```html?\s*/i, '').replace(/\s*```$/i, '').trim();
-            applyBuiltProject(
-              {
-                projectTitle: project?.projectTitle || finalPrompt.slice(0, 42) || 'Antigravity Project',
-                summary: 'Generated directly by Antigravity managed sandbox (gemini-4-hydrogen).',
-                target: buildTarget,
-                files: [{ path: 'index.html', language: 'html', content: rawHtml }],
-                previewHtml: rawHtml,
-                modelUsed: 'gemini-4-hydrogen',
-                providerUsed: 'Google Antigravity',
-              },
-              finalPrompt,
-              buildTarget
-            );
-            return;
-          }
-          await fallbackToLocalBuilder('Antigravity आउटपुट में runnable कोड नहीं मिला।');
-          return;
-        }
-
-        if (st === 'failed' || st === 'cancelled' || st === 'timed_out' || st === 'unknown') {
-          const reasonLabel =
-            st === 'timed_out'
-              ? 'Antigravity sandbox timed out'
-              : st === 'unknown'
-              ? 'Antigravity returned an unknown/missing status'
-              : `Antigravity sandbox ${st}`;
-          throw new Error(statusData?.error || reasonLabel);
-        }
-      }
-
-      await fallbackToLocalBuilder('Antigravity सैंडबॉक्स समय-सीमा (5 मिनट) पार हो गई।');
-    } catch (err: any) {
-      if (buildCanceledRef.current) {
-        appendConsoleLog('warn', 'Antigravity बिल्ड उपयोगकर्ता द्वारा रद्द किया गया।');
-        setBuildError('बिल्ड रद्द कर दिया गया।');
-        return;
-      }
-      await fallbackToLocalBuilder(`Antigravity त्रुटि: ${err?.message || 'unknown'}.`);
-    } finally {
-      if (!handedOffToLocal) {
-        setIsBuilding(false);
-        setBuildEngine(null);
-        setBuildStatusLabel('');
-      }
     }
   };
 
@@ -1258,28 +1114,6 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 )}
               </button>
 
-              <button
-                type="button"
-                disabled={isBuilding || !promptInput.trim()}
-                onClick={handleRunAntigravity}
-                className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer transition-all active:scale-95 shrink-0"
-                title="Antigravity Managed Sandbox Agent (gemini-4-hydrogen — auto fallback enabled)"
-              >
-                {isBuilding && buildEngine === 'antigravity' ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-violet-100" />
-                    <span className="hidden sm:inline">Agent ({formatElapsed(buildElapsedSec)})</span>
-                    <span className="sm:hidden">{formatElapsed(buildElapsedSec)}</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5 text-violet-200" />
-                    <span className="hidden sm:inline">Antigravity Agent</span>
-                    <span className="sm:hidden">Agent</span>
-                  </>
-                )}
-              </button>
-
               {project && (
                 <>
                   <button
@@ -1359,7 +1193,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <RefreshCw className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
                     <span className="text-[11px] font-semibold text-emerald-200 truncate">
-                      {buildStatusLabel || (buildEngine === 'antigravity' ? 'Antigravity सैंडबॉक्स सक्रिय...' : 'कोड बिल्ड हो रहा है...')}
+                      {buildStatusLabel || 'कोड बिल्ड हो रहा है...'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">

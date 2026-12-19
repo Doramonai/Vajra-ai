@@ -439,6 +439,39 @@ const __createMotionProxy = () => new Proxy({}, {
 }
 
 /**
+ * Rewrites inline HTML event handler attributes (onclick, onchange, oninput, onsubmit, etc.)
+ * outside <script>/<style> blocks into data-oa-on* attributes so iframe srcDoc documents
+ * inheriting strict `script-src-attr 'none'` CSP remain interactive via a safe delegated dispatcher.
+ */
+export function rewriteInlineEventHandlers(html: string): string {
+  if (!html || !/\bon(?:click|change|input|submit|keydown|keyup|mouseover|mouseout)\s*=/i.test(html)) {
+    return html;
+  }
+  // Split into protected blocks (<script>...</script>, <style>...</style>, comments) and normal markup
+  const parts = html.split(/(<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>|<!--[\s\S]*?-->)/gi);
+  for (let i = 0; i < parts.length; i += 2) {
+    parts[i] = parts[i].replace(
+      /<([a-zA-Z][\w:-]*)(\s[^<>]*?)>/g,
+      (fullTag, tagName, attrs) => {
+        if (!/\bon(?:click|change|input|submit|keydown|keyup|mouseover|mouseout)\s*=/i.test(attrs)) {
+          return fullTag;
+        }
+        const rewrittenAttrs = attrs.replace(
+          /\s(on(?:click|change|input|submit|keydown|keyup|mouseover|mouseout))\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+          (_m: string, attrName: string, dq?: string, sq?: string, bare?: string) => {
+            const rawVal = dq ?? sq ?? bare ?? '';
+            const safeAttr = `data-oa-${attrName.toLowerCase()}`;
+            return ` ${safeAttr}="${rawVal.replace(/"/g, '&quot;')}"`;
+          }
+        );
+        return `<${tagName}${rewrittenAttrs}>`;
+      }
+    );
+  }
+  return parts.join('');
+}
+
+/**
  * Prepares any model-generated HTML/JS/CSS/Three.js/React/Chart widget into a hardened,
  * responsive, non-collapsing, self-diagnosing standalone document safe for `<iframe srcDoc>`.
  */
@@ -455,6 +488,9 @@ export function prepareRunnableHtmlDocument(
 
   // Strip stray closing backticks if model appended ``` inside raw HTML
   code = code.replace(/^```(?:html|xml|svg|widget[^\r\n]*)?\r?\n?/i, '').replace(/\r?\n?```\s*$/i, '').trim();
+
+  // Rewrite inline event attributes before embedding so inherited `script-src-attr 'none'` never kills buttons
+  code = rewriteInlineEventHandlers(code);
 
   // If the snippet is un-wrapped JSX/TSX code instead of HTML, convert it cleanly
   if (
@@ -992,6 +1028,208 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
     });
   })();
 
+  // Safe history.pushState / replaceState & document.cookie shims for opaque srcDoc origins (prevents SecurityError crashes)
+  try {
+    if (window.history) {
+      var origPush = window.history.pushState;
+      var origReplace = window.history.replaceState;
+      window.history.pushState = function() {
+        try { return origPush.apply(window.history, arguments); } catch (e) { return undefined; }
+      };
+      window.history.replaceState = function() {
+        try { return origReplace.apply(window.history, arguments); } catch (e) { return undefined; }
+      };
+    }
+  } catch (e) {}
+  try {
+    var _testCookie = document.cookie;
+    void _testCookie;
+  } catch (cookieErr) {
+    try {
+      var _memCookie = '';
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get: function() { return _memCookie; },
+        set: function(v) { _memCookie = String(v || ''); }
+      });
+    } catch (defCookieErr) {}
+  }
+
+  // Safe CSP-compliant delegated dispatcher for rewritten data-oa-on* inline handlers (zero eval / new Function)
+  function _parseOaLiteral(tok, el, ev) {
+    var t = String(tok || '').trim();
+    if (!t) return undefined;
+    if (t === 'this') return el;
+    if (t === 'event' || t === 'e') return ev;
+    if (t === 'true') return true;
+    if (t === 'false') return false;
+    if (t === 'null') return null;
+    if (t === 'undefined') return undefined;
+    if (/^-?\\d+(?:\\.\\d+)?$/.test(t)) return Number(t);
+    var sq = t.match(/^'([\\s\\S]*)'$/);
+    if (sq) return sq[1].replace(/\\\\'/g, "'");
+    var dq = t.match(/^"([\\s\\S]*)"$/);
+    if (dq) return dq[1].replace(/\\\\"/g, '"');
+    return undefined;
+  }
+  function _splitOaArgs(rawArgs) {
+    var out = [];
+    var cur = '';
+    var quote = null;
+    for (var i = 0; i < rawArgs.length; i++) {
+      var ch = rawArgs[i];
+      if (quote) {
+        cur += ch;
+        if (ch === quote && rawArgs[i - 1] !== '\\\\') quote = null;
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+        cur += ch;
+      } else if (ch === ',') {
+        if (cur.trim()) out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+  function _resolveOaTarget(expr, el) {
+    var s = String(expr || '').trim();
+    if (s === 'this') return el;
+    if (s === 'document.body') return document.body;
+    if (s === 'document.documentElement') return document.documentElement;
+    var byId = s.match(/^document\\.getElementById\\(\\s*(['"])([^'"]+)\\1\\s*\\)$/);
+    if (byId) return document.getElementById(byId[2]);
+    var byQs = s.match(/^document\\.querySelector\\(\\s*(['"])([^'"]+)\\1\\s*\\)$/);
+    if (byQs) { try { return document.querySelector(byQs[2]); } catch (e) { return null; } }
+    return null;
+  }
+  function _runOaHandler(code, el, ev) {
+    var statements = String(code || '').split(/;(?=(?:[^'"]*['"][^'"]*['"])*[^'"]*$)/);
+    var returnVal;
+    for (var i = 0; i < statements.length; i++) {
+      var stmt = statements[i].trim();
+      if (!stmt) continue;
+      if (stmt === 'return false') { if (ev && ev.preventDefault) ev.preventDefault(); returnVal = false; continue; }
+      if (stmt === 'event.preventDefault()' || stmt === 'e.preventDefault()') { if (ev && ev.preventDefault) ev.preventDefault(); continue; }
+      if (stmt === 'event.stopPropagation()' || stmt === 'e.stopPropagation()') { if (ev && ev.stopPropagation) ev.stopPropagation(); continue; }
+      var returnCall = stmt.match(/^return\\s+([\\s\\S]+)$/);
+      if (returnCall) stmt = returnCall[1].trim();
+
+      // location.hash = '#section'
+      var hashM = stmt.match(/^(?:window\\.)?location\\.hash\\s*=\\s*(['"])#?([^'"]+)\\1$/);
+      if (hashM) {
+        var hashEl = document.getElementById(hashM[2]);
+        if (hashEl && hashEl.scrollIntoView) hashEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        continue;
+      }
+      // target.classList.toggle/add/remove('cls')
+      var clsM = stmt.match(/^(.+?)\\.classList\\.(toggle|add|remove)\\(\\s*(['"])([^'"]+)\\3\\s*\\)$/);
+      if (clsM) {
+        var clsTarget = _resolveOaTarget(clsM[1], el);
+        if (clsTarget && clsTarget.classList) clsTarget.classList[clsM[2]](clsM[4]);
+        continue;
+      }
+      // target.scrollIntoView(...)
+      var scrollM = stmt.match(/^(.+?)\\.scrollIntoView\\(([\\s\\S]*)\\)$/);
+      if (scrollM) {
+        var scrollTarget = _resolveOaTarget(scrollM[1], el);
+        if (scrollTarget && scrollTarget.scrollIntoView) scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        continue;
+      }
+      // target.style.prop = 'val'
+      var styleM = stmt.match(/^(.+?)\\.style\\.([a-zA-Z]+)\\s*=\\s*(['"])([^'"]*)\\3$/);
+      if (styleM) {
+        var stTarget = _resolveOaTarget(styleM[1], el);
+        if (stTarget && stTarget.style) stTarget.style[styleM[2]] = styleM[4];
+        continue;
+      }
+      // Simple function call: fnName(arg1, arg2) or window.fnName(...)
+      var fnM = stmt.match(/^(?:window\\.)?([a-zA-Z_$][\\w$]*)\\s*\\(([\\s\\S]*)\\)$/);
+      if (fnM) {
+        var fnName = fnM[1];
+        var args = _splitOaArgs(fnM[2]).map(function(a) { return _parseOaLiteral(a, el, ev); });
+        if (fnName === 'alert') { window.alert(args[0]); continue; }
+        if (fnName === 'scrollTo') { window.scrollTo({ top: Number(args[0]) || 0, behavior: 'smooth' }); continue; }
+        if (fnName === 'print') { try { window.print(); } catch (e) {} continue; }
+        if (typeof window[fnName] === 'function') {
+          try {
+            var res = window[fnName].apply(el, args);
+            if (res === false && returnCall) returnVal = false;
+          } catch (fnErr) {
+            forward('error', ['Handler error in ' + fnName + ': ' + (fnErr && fnErr.message ? fnErr.message : fnErr)]);
+            showBanner('Button Error: ', (fnErr && fnErr.message) ? fnErr.message : String(fnErr), '#450a0a', '#ef4444', '#fecaca', true);
+          }
+        } else {
+          forward('warn', ['Inline handler referenced undefined function: ' + fnName]);
+        }
+        continue;
+      }
+      forward('warn', ['Inline handler skipped under strict CSP: ' + stmt.slice(0, 80)]);
+    }
+    return returnVal;
+  }
+
+  ['click', 'change', 'input', 'submit', 'keydown', 'keyup', 'mouseover', 'mouseout'].forEach(function(evtName) {
+    document.addEventListener(evtName, function(ev) {
+      var target = ev.target;
+      while (target && target !== document) {
+        if (target.getAttribute) {
+          var handlerCode = target.getAttribute('data-oa-on' + evtName);
+          if (handlerCode) {
+            if (evtName === 'submit') ev.preventDefault();
+            var r = _runOaHandler(handlerCode, target, ev);
+            if (r === false && ev.preventDefault) ev.preventDefault();
+            return;
+          }
+        }
+        target = target.parentNode;
+      }
+    }, true);
+  });
+
+  // White-screen navigation guard for <a href> inside srcDoc iframes
+  document.addEventListener('click', function(ev) {
+    var node = ev.target;
+    while (node && node.tagName !== 'A') node = node.parentNode;
+    if (!node || !node.getAttribute) return;
+    var href = (node.getAttribute('href') || '').trim();
+    if (!href || href === '#') {
+      ev.preventDefault();
+      return;
+    }
+    if (href.charAt(0) === '#') {
+      ev.preventDefault();
+      var anchorId = href.slice(1);
+      var dest = document.getElementById(anchorId) || document.querySelector('[name="' + anchorId.replace(/"/g, '') + '"]');
+      if (dest && dest.scrollIntoView) {
+        dest.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
+    if (/^(?:javascript:|data:)/i.test(href)) {
+      ev.preventDefault();
+      return;
+    }
+    if (/^(?:https?:\\/\\/|mailto:|tel:)/i.test(href)) {
+      node.setAttribute('target', '_blank');
+      node.setAttribute('rel', 'noopener noreferrer');
+      return;
+    }
+    // Block relative navigation (about.html, /contact, ./page) that blanks srcDoc into a white screen
+    ev.preventDefault();
+    showBanner('Preview Navigation: ', 'अधूरा/लोकल लिंक ("' + href + '") प्रीव्यू को वाइट स्क्रीन होने से बचाने के लिए रोका गया।', '#0f172a', '#38bdf8', '#e0f2fe', true);
+  }, true);
+
+  // Prevent un-handled <form> submits from reloading srcDoc into a blank white page
+  document.addEventListener('submit', function(ev) {
+    if (!ev.defaultPrevented) {
+      ev.preventDefault();
+      showBanner('Form Preview: ', 'फ़ॉर्म सबमिट हो गया (प्रीव्यू को रीलोड होने से बचाया गया)।', '#0f172a', '#22c55e', '#dcfce7', true);
+    }
+  }, false);
+
   // DOMContentLoaded & window.onload safeguard for srcDoc iframes
   var origDocAdd = document.addEventListener;
   document.addEventListener = function(type, listener, options) {
@@ -1059,6 +1297,8 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
     if (autoHide) setTimeout(function(){ if (b && b.parentNode) b.remove(); }, 4500);
   };
   window.alert = function(msg){ showBanner('Notice: ', msg, '#0f172a', '#06b6d4', '#cffafe', true); };
+  window.confirm = function(msg){ showBanner('Confirm (auto-OK in preview): ', msg, '#0f172a', '#38bdf8', '#e0f2fe', true); return true; };
+  window.prompt = function(msg, def){ showBanner('Prompt (preview fallback): ', msg, '#0f172a', '#a855f7', '#f3e8ff', true); return typeof def === 'string' ? def : ''; };
   window.addEventListener('error', function(e) {
     if (e && e.target && (e.target.tagName === 'IMG' || e.target.tagName === 'LINK' || e.target.tagName === 'AUDIO' || e.target.tagName === 'VIDEO')) {
       // Harmless asset missing (optional texture/audio/icon) - ignore so UI doesn't spoil

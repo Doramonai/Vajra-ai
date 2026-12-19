@@ -1,0 +1,791 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modular Development Labs & Code Simulator Router (v20)
+ * Exposes authenticated, rate-limited endpoints:
+ * - POST /api/devlab/build
+ * - POST /api/agent/simulate-code
+ */
+
+import express from 'express';
+import { z } from 'zod';
+import { extractDevLabProjectFromOutput } from '../../lib/devlabParser.ts';
+import type { CloudflareCredentials } from '../../lib/cloudflareGateway.ts';
+import { sanitizeErrorMessage } from '../../lib/securityShield.ts';
+import {
+  acquireIdempotencyKey,
+  completeIdempotencyKey,
+  extractIdempotencyKey,
+  releaseIdempotencyKey,
+} from '../state/idempotency.ts';
+
+export const devlabBuildSchema = z
+  .object({
+    prompt: z.string().min(1, 'Prompt is required to build a Dev Lab project.').max(100000),
+    buildTarget: z.string().max(40).optional(),
+    model: z.string().max(120).optional(),
+    existingFiles: z.array(z.any()).max(40).optional(),
+    projectName: z.string().max(160).optional(),
+    action: z.enum(['build', 'refine', 'fix']).optional(),
+    errorLogs: z.string().max(20000).optional(),
+  })
+  .passthrough();
+
+export const simulateCodeRequestSchema = z.object({
+  code: z.string().trim().min(1).max(32000),
+  language: z.string().trim().min(1).max(40).default('javascript'),
+});
+
+export interface DevLabScopedCredentials {
+  customGeminiKey?: string;
+  customGroqKey?: string;
+  customNvidiaKey?: string;
+  customCfAccountId?: string;
+  customCfApiToken?: string;
+}
+
+export interface DevLabRouterDeps {
+  burstRateLimitMiddleware: express.RequestHandler;
+  expensiveAiRateLimitMiddleware: express.RequestHandler;
+  requireAuthMiddleware: express.RequestHandler;
+  resolveRequestScopedCredentialsAsync: (req: express.Request) => Promise<DevLabScopedCredentials>;
+  resolveGeminiApiKey: (customKey?: string) => string;
+  resolveGroqApiKey: (customKey?: string) => string;
+  resolveNvidiaApiKey: (customKey?: string) => string;
+  resolveCloudflareCredentials: (accountId?: string, apiToken?: string) => CloudflareCredentials;
+  inspectPromptWithLlamaGuard: (
+    prompt: string,
+    clientGroqKey?: string,
+    clientCfCreds?: CloudflareCredentials
+  ) => Promise<{ isSafe: boolean; modelUsed?: string } | null>;
+  callCloudflareChatModel: (
+    model: string,
+    messages: Array<{ role: string; content: any }>,
+    creds: CloudflareCredentials,
+    options?: {
+      maxTokens?: number;
+      temperature?: number;
+      timeoutMs?: number;
+      stream?: boolean;
+      disableThinking?: boolean;
+    }
+  ) => Promise<Response>;
+  extractCloudflareTextFromJson: (j: any) => string;
+  getAiClient: (apiKey: string) => any;
+  buildGeminiThinkingConfig: (
+    model: string,
+    requestedLevel?: string,
+    includeThoughts?: boolean,
+    allowHigh?: boolean
+  ) => any;
+  extractJsonObjectSafe: (rawText: string) => any | null;
+  stripThinkTags: (text: string) => string;
+  RELAXED_SAFETY_SETTINGS: any;
+  CASCADE_MODELS: string[];
+  GROQ_CHAT_MODELS: string[];
+  NVIDIA_CHAT_MODELS: readonly string[];
+  CLOUDFLARE_CHAT_MODELS: readonly string[];
+}
+
+export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
+  const router = express.Router();
+
+  // Standalone Replit + Google AI Studio Style Development Lab Builder Endpoint
+  router.post(
+    '/devlab/build',
+    deps.burstRateLimitMiddleware,
+    deps.expensiveAiRateLimitMiddleware,
+    deps.requireAuthMiddleware,
+    async (req, res) => {
+      const startTime = Date.now();
+      const requestId = String((req as any).requestId || (req as any).id || '');
+      let idemStorageKey: string | undefined;
+      let idemFingerprint: string | undefined;
+      try {
+        const parsed = devlabBuildSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            ok: false,
+            requestId,
+            error: 'Prompt is required to build a Dev Lab project.',
+            details: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+          });
+        }
+        const {
+          prompt,
+          buildTarget = 'mobile_apk',
+          model = 'auto',
+          existingFiles = [],
+          projectName,
+          action = 'build',
+          errorLogs = '',
+        } = parsed.data;
+
+        if (!prompt.trim()) {
+          return res.status(400).json({
+            ok: false,
+            requestId,
+            error: 'Prompt is required to build a Dev Lab project.',
+            details: [{ path: 'prompt', message: 'Prompt cannot be empty.' }],
+          });
+        }
+
+        const rawIdemKey = extractIdempotencyKey(req);
+        if (rawIdemKey) {
+          const userId = String((req as any).user?.uid || (req as any).userId || 'anonymous');
+          const idem = await acquireIdempotencyKey('devlab_build', userId, rawIdemKey, parsed.data);
+          if (idem.action === 'conflict') {
+            return res.status(409).json({
+              ok: false,
+              requestId,
+              error: 'Idempotency-Key conflict: request payload mismatch.',
+            });
+          }
+          if (idem.action === 'in_progress') {
+            return res.status(409).json({
+              ok: false,
+              duplicate: true,
+              requestId,
+              error: 'Duplicate Dev Lab build with this Idempotency-Key is already in progress.',
+            });
+          }
+          if (idem.action === 'replay') {
+            res.setHeader('x-idempotent-replay', 'true');
+            return res.status(idem.httpStatus || 200).json(idem.body);
+          }
+          idemStorageKey = idem.storageKey;
+          idemFingerprint = idem.fingerprint;
+          const origJson = res.json.bind(res);
+          res.json = ((payload: any) => {
+            void completeIdempotencyKey(idemStorageKey, idemFingerprint, res.statusCode, payload);
+            idemStorageKey = undefined;
+            return origJson(payload);
+          }) as typeof res.json;
+        }
+
+        const cleanPrompt = prompt.trim();
+        const scopedCreds = await deps.resolveRequestScopedCredentialsAsync(req);
+        const resolvedNvidiaKey = deps.resolveNvidiaApiKey(scopedCreds.customNvidiaKey);
+        const clientGroqKey = deps.resolveGroqApiKey(scopedCreds.customGroqKey);
+        const resolvedGeminiKey = deps.resolveGeminiApiKey(scopedCreds.customGeminiKey);
+
+        const devlabClientAbort = new AbortController();
+        const abortDevlab = () => {
+          try {
+            devlabClientAbort.abort();
+          } catch {}
+        };
+        req.on('aborted', abortDevlab);
+        req.on('close', () => {
+          if (!req.complete && !res.writableEnded) abortDevlab();
+        });
+        res.on('close', () => {
+          if (!res.writableEnded) abortDevlab();
+        });
+
+        const devlabCfCredsPre = deps.resolveCloudflareCredentials(
+          scopedCreds.customCfAccountId,
+          scopedCreds.customCfApiToken
+        );
+        // Llama Safety Guard check
+        if (clientGroqKey || devlabCfCredsPre.accountId) {
+          const guardResult = await deps
+            .inspectPromptWithLlamaGuard(cleanPrompt, clientGroqKey, devlabCfCredsPre)
+            .catch(() => null);
+          if (guardResult && guardResult.isSafe === false) {
+            return res.status(400).json({
+              ok: false,
+              error: `प्रॉम्प्ट सुरक्षा नीति द्वारा अस्वीकृत (${guardResult.modelUsed || 'Safety Guard'})। कृपया वैध सॉफ़्टवेयर इंजीनियरिंग प्रॉम्प्ट दर्ज करें।`,
+              code: 'PROMPT_BLOCKED',
+            });
+          }
+        }
+
+        const validTargets = new Set(['mobile_apk', 'web_app', 'fullstack', 'game_3d', 'slides', 'widget']);
+        const target = validTargets.has(buildTarget) ? buildTarget : 'web_app';
+
+        const isGameRequest =
+          target === 'game_3d' ||
+          /\b(?:game|arcade|shooter|racing|puzzle|platformer|rpg|tetris|snake|pong|chess|tic[\s-]?tac|flappy|breakout|brick|pacman|runner|survivor|zombie|spaceship|fighting|2d\s+game|3d\s+game|phaser|tower\s+defense)\b/i.test(
+            cleanPrompt
+          );
+
+        const isReactOrSandpackRequest =
+          /\b(?:react|tsx|jsx|lucide-react|recharts|framer-motion|phaser|tailwind\s+dashboard|multi-file)\b/i.test(
+            cleanPrompt
+          ) ||
+          (Array.isArray(existingFiles) &&
+            existingFiles.some((f: any) => /\.(?:tsx|jsx)$/i.test(String(f?.path || ''))));
+
+        const targetSpec =
+          target === 'mobile_apk'
+            ? 'Mobile-first Android App UI ready for Capacitor/Gradle APK bundling (viewport-fit, touch controls, responsive cards, localStorage persistence, working interactive buttons/charts).'
+            : target === 'game_3d'
+            ? '4K PBR Three.js r170 ES Module 3D Scene or Game Engine using <script type="importmap"> (RoomEnvironment IBL on all devices, ACESFilmicToneMapping, PCFSoftShadowMap, EffectComposer + UnrealBloomPass + OutputPass with Software-GL SwiftShader/llvmpipe afterDraw guard, webglcontextlost/webglcontextrestored recovery, composite 3-12 part THREE.Group models, OrbitControls, smooth camera presets, and ONE collapsible bottom HUD dock with zero backdrop-filter over WebGL).'
+            : target === 'slides'
+            ? 'Interactive Presentation Deck with a JSON `slides` array (`[{ "title": "...", "bullets": ["..."] }]`, 5-8 slides) AND a runnable 16:9 interactive HTML slide viewer in `previewHtml`.'
+            : target === 'fullstack'
+            ? 'Replit/AI-Studio Grade Full-Stack / React Application with multiple clean project files (`src/App.tsx`, `styles.css`, `package.json`, `index.html`, `server.ts`, `README.md`) AND a complete self-contained runnable HTML preview UI in `previewHtml`.'
+            : target === 'widget'
+            ? 'Interactive Calculator / Chart.js 2D Graph or Cartesian Function Plotter / 3D Three.js or Canvas Simulation widget in a crisp runnable single-file HTML document.'
+            : 'Modern responsive Interactive Web Application in dark-slate aesthetic (#08090C / #111318) with Tailwind CSS styling and complete runnable code with zero TODOs or stubs.';
+
+        const gameRulesBlock = isGameRequest
+          ? `
+PRO GAME RUNTIME & GAME-FEEL RULES (MANDATORY FOR THIS GAME REQUEST):
+- Complete Playable Loop: Crisp Start Screen overlay (title, controls hint, glowing "Play / Start Game" button), live HUD (Score, Best Score stored safely in try/catch localStorage, Health/Lives, Level/Wave, Combo/Multiplier, Pause & Sound Mute toggles), and a polished Game Over / Victory screen with final score, stats, and 1-click "Play Again / Restart" button that cleanly resets ALL state, arrays, projectiles, and timers.
+- Responsive Canvas Scaling: Auto-size <canvas> smoothly to fill desktop & mobile viewports using ResizeObserver/window resize with clamped devicePixelRatio (Math.min(devicePixelRatio || 1, 2)) and delta-time capped animation loop (Math.min(dt, 0.05)). Never leave a 0x0 or clipped canvas.
+- Tight Controls & Juice: Smooth acceleration/friction, accurate hitbox/circle collision detection, screen shake on hit, particle explosions/sparks, floating score popups, progressive wave difficulty, and crisp visual contrast (dark neon/atmospheric background + vibrant foreground entities).
+- Dual Controls (Keyboard + Mobile Touch): Bind BOTH keyboard controls (WASD / Arrow Keys / Space / P pause, calling e.preventDefault() on game keys) AND responsive Mobile On-Screen Touch Controls (>=44px hit targets, pointerdown/pointerup/touchstart with touch-action: none) so the game plays effortlessly on phones and desktops.
+- Zero Broken Assets: Use self-contained HTML5 <canvas> procedural graphics + synthesized Web Audio API sound effects (safe AudioContext unlocked on first user gesture inside try/catch) OR verified Three.js r170 ESM CDN / Phaser via Sandpack. NEVER reference dead local file paths like "/assets/player.png" or external .mp3 URLs.`
+          : '';
+
+        const reactSandpackBlock = isReactOrSandpackRequest
+          ? `
+REACT / SANDPACK MULTI-FILE RULES:
+- Include runnable "src/App.tsx" (default export React component), "styles.css", and valid "package.json" (listing exact packages imported such as "lucide-react", "recharts", "framer-motion", "canvas-confetti", "three", "phaser") inside "files" so Sandpack Live Runtime bundles and hot-reloads cleanly in the browser, PLUS a valid self-contained "previewHtml".`
+          : '';
+
+        const existingSummary =
+          Array.isArray(existingFiles) && existingFiles.length > 0
+            ? `\nExisting files to refine/upgrade:\n${existingFiles
+                .slice(0, 8)
+                .map((f: any) => `--- ${f.path} ---\n${String(f.content || '').slice(0, action === 'build' ? 5000 : 12000)}`)
+                .join('\n')}`
+            : '';
+
+        const errorSummary = errorLogs
+          ? `\nRuntime Console / Debug Diagnostics To Fix:\n${String(errorLogs).slice(0, 3500)}`
+          : action === 'fix'
+          ? '\nDebug Mode Active: Audit all HTML tags, DOM element IDs, CSS styling, JavaScript event bindings, TypeScript imports, canvas sizing, and Three.js importmap so the preview runs cleanly with zero errors.'
+          : '';
+
+        const systemPrompt = `You are OmniAgent Development Labs — a world-class Replit + Google AI Studio full-stack software architect, 4K 3D WebGL engineer, Pro 2D/3D Game developer, and Android APK studio.
+Task Mode: ${action === 'fix' ? 'BUG FIX & REPAIR (Analyze errors, repair syntax/DOM/React/Three.js/module issues, and deliver working code with zero console errors or blank screens)' : action === 'refine' ? 'CODE REFINEMENT (Upgrade features cleanly while preserving working code)' : 'PROJECT BUILD (Write complete, deeply engineered, production-grade code — never minimal demos)'}
+Build target: ${target} (${targetSpec})
+${projectName ? `Existing project name: ${projectName}` : ''}
+
+Respond with ONLY valid JSON matching this exact schema (no markdown commentary outside JSON):
+{
+  "projectTitle": "Short Crisp App Title",
+  "summary": "1-2 clear sentences describing what was built or repaired",
+  "target": "${target}",
+  "files": [
+    { "path": "index.html", "language": "html", "content": "<!DOCTYPE html>..." }
+  ],
+  "previewHtml": "<!DOCTYPE html>...complete self-contained runnable HTML + <style> + <script>...",
+  "slides": []
+}
+
+CRITICAL QUALITY RULES:
+1. "previewHtml" MUST be a complete single-file runnable HTML document with inline <style> and <script> (CDN links allowed: Tailwind https://cdn.tailwindcss.com, Chart.js https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js; for 3D use Three.js r170 ES Modules <script type="importmap"> FIRST in <head> BEFORE <script type="module"> mapping "three" -> "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" and "three/addons/" -> "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/").
+2. STRICT CSP & INTERACTIVITY SAFETY (MANDATORY): NEVER use inline HTML event attributes such as \`onclick="..."\`, \`onchange="..."\`, \`oninput="..."\`, \`onsubmit="..."\`, or \`onkeydown="..."\` — our secure preview sandbox blocks inline event attributes! ALWAYS bind every button, tab, modal, menu, toggle, slider, and form inside \`<script>\` using \`addEventListener(...)\` after checking elements exist. NEVER leave dead links (\`href="#"\`, \`href="about.html"\`, \`href="/contact"\`) — use \`href="#section-id"\` with smooth \`scrollIntoView\` or button listeners. ALWAYS call \`e.preventDefault()\` on every \`<form>\` submit and show inline success feedback.
+3. For 3D / Three.js scenes (including game_3d): build composite multi-part \`THREE.Group\` subjects (3–12 parts with varied roughness/metalness, NO bare single primitives), set \`setPixelRatio(Math.min(devicePixelRatio || 1, 2))\`, \`ACESFilmicToneMapping\`, \`PCFSoftShadowMap\`, \`RoomEnvironment\` IBL via \`PMREMGenerator\` on ALL devices, 3-point lighting + \`FogExp2\`, \`EffectComposer\` + \`UnrealBloomPass\` + \`OutputPass\` with Software-GL SwiftShader/llvmpipe guard + \`webglcontextlost\`/\`webglcontextrestored\` handlers + styled fallback if WebGL fails, \`OrbitControls\` with \`enableDamping = true\`, \`THREE.Clock().getDelta()\`, \`ResizeObserver\`, and ONE collapsible bottom Cinema HUD dock (zero \`backdrop-filter\` over WebGL, ZERO pulsing dots).
+4. PORTFOLIO / LANDING PAGE / DASHBOARD ART DIRECTION: Use a distinctive editorial design system (CSS variables, crisp typography hierarchy, generous whitespace, high-contrast buttons & text, mobile-responsive layout). Include real interactive state — sticky navbar with working mobile menu drawer, hero with working CTA buttons, filterable project/card grid + working detail modal (closeable via button, backdrop, and Escape), skills/metrics section, working dark/light theme toggle, validated contact form with inline confirmation banner, and footer. Never output bare wireframe HTML, unstyled text, or fake buttons.
+5. Zero \`alert()\`/\`confirm()\`/\`prompt()\`, zero placeholder comments like "// TODO" or "...", zero stub functions. Wrap all fetch/network/storage/history/audio/API calls in \`try/catch\`. Double-check every DOM ID, variable name, closing brace, and closing \`</script>\` tag so JSON and HTML never truncate.
+6. For target "slides", populate "slides" with 5-8 crisp slides AND include an interactive slide viewer in "previewHtml".
+7. Include clean modular files in "files" (e.g., "index.html", "styles.css", "app.js", plus "server.ts", "src/App.tsx", "package.json", "README.md" for fullstack/React, or "manifest.webmanifest" for mobile_apk). Keep "files" concise and valid — do NOT put duplicate broken local \`<script src="app.js">\` tags inside "previewHtml".${gameRulesBlock}${reactSandpackBlock}`;
+
+        const userMessage = `${action === 'fix' ? 'Fix broken code / runtime error / blank preview' : 'Build request'}: ${cleanPrompt}${errorSummary}${existingSummary}`;
+        const nvidiaChatList = [...deps.NVIDIA_CHAT_MODELS] as string[];
+        const requestedModel = typeof model === 'string' && model.trim() ? model.trim() : 'auto';
+
+        const parseDevLabOutputSafely = (rawText: string) => {
+          const result = extractDevLabProjectFromOutput(
+            rawText,
+            target,
+            projectName || cleanPrompt.slice(0, 48)
+          );
+          return {
+            isUsable: result.isUsable,
+            projectTitle: result.projectTitle,
+            summary: result.summary,
+            files: result.files,
+            previewHtml: result.previewHtml,
+            slides: result.slides,
+          };
+        };
+
+        const isExplicitCloudflare = requestedModel !== 'auto' && requestedModel.startsWith('@cf/');
+        const isExplicitGroq =
+          requestedModel !== 'auto' &&
+          !isExplicitCloudflare &&
+          (deps.GROQ_CHAT_MODELS.includes(requestedModel) ||
+            requestedModel.startsWith('openai/') ||
+            requestedModel.startsWith('qwen/'));
+        const isExplicitNvidia =
+          requestedModel !== 'auto' &&
+          !isExplicitCloudflare &&
+          (nvidiaChatList.includes(requestedModel) ||
+            requestedModel.startsWith('nvidia/') ||
+            requestedModel.startsWith('poolside/') ||
+            requestedModel.startsWith('minimaxai/') ||
+            requestedModel.startsWith('meta/') ||
+            requestedModel.startsWith('stepfun-ai/') ||
+            requestedModel.startsWith('mistralai/') ||
+            requestedModel.startsWith('moonshotai/'));
+        const isExplicitGemini =
+          requestedModel !== 'auto' &&
+          (requestedModel.startsWith('gemini-') || deps.CASCADE_MODELS.includes(requestedModel));
+
+        const isRichUiRequest =
+          /\b(?:portfolio|landing\s*page|website|web\s*app|dashboard|saas|e-?commerce|store|shop|agency|resume|cv|blog|portal|clone|admin\s*panel|analytics)\b/i.test(
+            cleanPrompt
+          ) || /पोर्टफोलियो|वेबसाइट|लैंडिंग|डैशबोर्ड|ऐप/.test(cleanPrompt);
+
+        const isComplexBuild = Boolean(
+          isGameRequest ||
+            isRichUiRequest ||
+            target === 'game_3d' ||
+            target === 'fullstack' ||
+            target === 'web_app' ||
+            isReactOrSandpackRequest ||
+            action === 'fix'
+        );
+
+        const devlabCfCreds = deps.resolveCloudflareCredentials(
+          scopedCreds.customCfAccountId,
+          scopedCreds.customCfApiToken
+        );
+
+        let tierOrder: Array<'groq' | 'nvidia' | 'gemini' | 'cloudflare'> =
+          isComplexBuild && resolvedGeminiKey
+            ? ['gemini', 'nvidia', 'groq', 'cloudflare']
+            : ['groq', 'nvidia', 'gemini', 'cloudflare'];
+        let groqOrder = [...deps.GROQ_CHAT_MODELS];
+        let nvidiaOrder = ['poolside/laguna-xs-2.1', ...nvidiaChatList.filter((m) => m !== 'poolside/laguna-xs-2.1')];
+        let geminiOrder = [...deps.CASCADE_MODELS];
+        let cloudflareOrder: string[] = [...deps.CLOUDFLARE_CHAT_MODELS];
+
+        if (isExplicitGroq) {
+          tierOrder = ['groq', 'nvidia', 'gemini', 'cloudflare'];
+          groqOrder = [requestedModel, ...groqOrder.filter((m) => m !== requestedModel)];
+        } else if (isExplicitNvidia) {
+          tierOrder = ['nvidia', 'gemini', 'groq', 'cloudflare'];
+          nvidiaOrder = [requestedModel, ...nvidiaOrder.filter((m) => m !== requestedModel)];
+        } else if (isExplicitGemini) {
+          tierOrder = ['gemini', 'nvidia', 'groq', 'cloudflare'];
+          geminiOrder = [requestedModel, ...geminiOrder.filter((m) => m !== requestedModel)];
+        } else if (isExplicitCloudflare) {
+          tierOrder = ['cloudflare', 'groq', 'nvidia', 'gemini'];
+          cloudflareOrder = [requestedModel, ...cloudflareOrder.filter((m) => m !== requestedModel)];
+        }
+
+        const totalBuildDeadline = startTime + 225_000;
+        const remainingBudgetMs = () => Math.max(0, totalBuildDeadline - Date.now());
+        const attemptLogs: string[] = [];
+
+        let builtProject: ReturnType<typeof parseDevLabOutputSafely> | null = null;
+        let modelUsed = '';
+        let providerUsed = '';
+
+        for (const tier of tierOrder) {
+          if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
+
+          if (tier === 'groq' && clientGroqKey) {
+            for (const m of groqOrder) {
+              if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
+              const perCallTimeout = Math.min(75_000, remainingBudgetMs());
+              const callGroqOnce = async (maxTokens: number) => {
+                const ctrl = new AbortController();
+                const onAbort = () => ctrl.abort();
+                devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
+                const t = setTimeout(() => ctrl.abort(), perCallTimeout);
+                try {
+                  return await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${clientGroqKey}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      model: m,
+                      messages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userMessage },
+                      ],
+                      temperature: 0.3,
+                      max_tokens: maxTokens,
+                    }),
+                    signal: ctrl.signal,
+                  });
+                } finally {
+                  clearTimeout(t);
+                  devlabClientAbort.signal.removeEventListener('abort', onAbort);
+                }
+              };
+              try {
+                let r = await callGroqOnce(16000);
+                if (r.status === 400 && !devlabClientAbort.signal.aborted) {
+                  r = await callGroqOnce(8192);
+                }
+                if (r.ok) {
+                  const j: any = await r.json();
+                  const content = j?.choices?.[0]?.message?.content;
+                  if (content && String(content).trim()) {
+                    const candidate = parseDevLabOutputSafely(String(content));
+                    if (candidate.isUsable) {
+                      builtProject = candidate;
+                      modelUsed = m;
+                      providerUsed = 'Groq';
+                    } else {
+                      attemptLogs.push(`Groq ${m}: unusable/truncated output`);
+                    }
+                  } else {
+                    attemptLogs.push(`Groq ${m}: empty content`);
+                  }
+                } else {
+                  attemptLogs.push(`Groq ${m}: HTTP ${r.status}`);
+                }
+              } catch (e: any) {
+                attemptLogs.push(`Groq ${m}: ${String(e?.message || e).slice(0, 60)}`);
+              }
+            }
+          } else if (tier === 'nvidia' && resolvedNvidiaKey) {
+            for (const m of nvidiaOrder) {
+              if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
+              const perCallTimeout = Math.min(120_000, remainingBudgetMs());
+              const callNvidiaOnce = async (maxTokens: number) => {
+                const ctrl = new AbortController();
+                const onAbort = () => ctrl.abort();
+                devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
+                const t = setTimeout(() => ctrl.abort(), perCallTimeout);
+                try {
+                  return await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${resolvedNvidiaKey}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      model: m,
+                      messages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userMessage },
+                      ],
+                      temperature: 0.3,
+                      max_tokens: maxTokens,
+                    }),
+                    signal: ctrl.signal,
+                  });
+                } finally {
+                  clearTimeout(t);
+                  devlabClientAbort.signal.removeEventListener('abort', onAbort);
+                }
+              };
+              try {
+                let r = await callNvidiaOnce(16384);
+                if (r.status === 400 && !devlabClientAbort.signal.aborted) {
+                  r = await callNvidiaOnce(8192);
+                }
+                if (r.ok) {
+                  const j: any = await r.json();
+                  const content = j?.choices?.[0]?.message?.content;
+                  if (content && String(content).trim()) {
+                    const candidate = parseDevLabOutputSafely(String(content));
+                    if (candidate.isUsable) {
+                      builtProject = candidate;
+                      modelUsed = m;
+                      providerUsed = 'NVIDIA NIM';
+                    } else {
+                      attemptLogs.push(`NVIDIA ${m}: unusable/truncated output`);
+                    }
+                  } else {
+                    attemptLogs.push(`NVIDIA ${m}: empty content`);
+                  }
+                } else {
+                  attemptLogs.push(`NVIDIA ${m}: HTTP ${r.status}`);
+                }
+              } catch (e: any) {
+                attemptLogs.push(`NVIDIA ${m}: ${String(e?.message || e).slice(0, 60)}`);
+              }
+            }
+          } else if (tier === 'gemini' && resolvedGeminiKey) {
+            const ai = deps.getAiClient(resolvedGeminiKey);
+            for (const m of geminiOrder) {
+              if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
+              const isFlagshipReasoning = m === 'gemini-helium' || m === 'gemini-4-hydrogen';
+              const timeoutMs = Math.min(isFlagshipReasoning ? 180_000 : 95_000, remainingBudgetMs());
+              const desiredLevel =
+                m === 'gemini-helium'
+                  ? 'HIGH'
+                  : isFlagshipReasoning
+                  ? isComplexBuild
+                    ? 'HIGH'
+                    : 'MEDIUM'
+                  : 'LOW';
+              const runGeminiBuild = async (level: string, ms: number) => {
+                const cfg: any = {
+                  systemInstruction: systemPrompt,
+                  safetySettings: deps.RELAXED_SAFETY_SETTINGS,
+                  maxOutputTokens: m === 'gemini-helium' ? 65536 : isFlagshipReasoning ? 32768 : 16384,
+                };
+                const thinkCfg = deps.buildGeminiThinkingConfig(m, level, false, level === 'HIGH');
+                if (thinkCfg) cfg.thinkingConfig = thinkCfg;
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                  return await Promise.race([
+                    ai.models.generateContent({ model: m, contents: userMessage, config: cfg }),
+                    new Promise<never>((_, rej) => {
+                      timer = setTimeout(
+                        () => rej(new Error(`Timeout after ${Math.round(ms / 1000)}s on ${m}`)),
+                        ms
+                      );
+                    }),
+                  ]);
+                } finally {
+                  if (timer) clearTimeout(timer);
+                }
+              };
+              try {
+                let resp = await runGeminiBuild(desiredLevel, timeoutMs);
+                let rawOut = resp?.text ? resp.text.trim() : '';
+                let candidate = rawOut ? parseDevLabOutputSafely(rawOut) : null;
+                if (
+                  (!candidate || !candidate.isUsable) &&
+                  isFlagshipReasoning &&
+                  desiredLevel === 'HIGH' &&
+                  !devlabClientAbort.signal.aborted &&
+                  remainingBudgetMs() > 35_000
+                ) {
+                  const retryLevel = 'MEDIUM';
+                  attemptLogs.push(`Gemini ${m} (HIGH): retrying with ${retryLevel}`);
+                  resp = await runGeminiBuild(retryLevel, Math.min(120_000, remainingBudgetMs()));
+                  rawOut = resp?.text ? resp.text.trim() : '';
+                  candidate = rawOut ? parseDevLabOutputSafely(rawOut) : null;
+                }
+                if (candidate && candidate.isUsable) {
+                  builtProject = candidate;
+                  modelUsed = m;
+                  providerUsed = 'Google Gemini';
+                } else {
+                  attemptLogs.push(`Gemini ${m}: ${rawOut ? 'unusable/truncated output' : 'empty response'}`);
+                }
+              } catch (e: any) {
+                attemptLogs.push(`Gemini ${m}: ${String(e?.message || e).slice(0, 80)}`);
+              }
+            }
+          } else if (tier === 'cloudflare' && devlabCfCreds.accountId && devlabCfCreds.apiToken) {
+            for (const m of cloudflareOrder) {
+              if (builtProject || devlabClientAbort.signal.aborted || remainingBudgetMs() < 8_000) break;
+              try {
+                const r = await deps.callCloudflareChatModel(
+                  m,
+                  [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userMessage },
+                  ],
+                  devlabCfCreds,
+                  {
+                    maxTokens: 8192,
+                    temperature: 0.3,
+                    timeoutMs: Math.min(65_000, remainingBudgetMs()),
+                    stream: false,
+                    disableThinking: true,
+                  }
+                );
+                if (r.ok) {
+                  const j: any = await r.json().catch(() => ({}));
+                  const content = deps.extractCloudflareTextFromJson(j);
+                  if (content && content.trim()) {
+                    const candidate = parseDevLabOutputSafely(content.trim());
+                    if (candidate.isUsable) {
+                      builtProject = candidate;
+                      modelUsed = m;
+                      providerUsed = 'Cloudflare Workers AI';
+                    } else {
+                      attemptLogs.push(`Cloudflare ${m}: unusable/truncated output`);
+                    }
+                  }
+                } else {
+                  attemptLogs.push(`Cloudflare ${m}: HTTP ${r.status}`);
+                }
+              } catch (e: any) {
+                attemptLogs.push(`Cloudflare ${m}: ${String(e?.message || e).slice(0, 60)}`);
+              }
+            }
+          }
+        }
+
+        if (!builtProject) {
+          if (attemptLogs.length > 0) {
+            console.warn('[DevLab Build Failed Attempts]:', attemptLogs.slice(0, 8).join(' | '));
+          }
+          await releaseIdempotencyKey(idemStorageKey);
+          return res.status(503).json({
+            ok: false,
+            requestId,
+            error: 'सभी AI मॉडल वर्तमान में व्यस्त हैं या वैध प्रोजेक्ट आउटपुट नहीं दे सके। कृपया पुनः प्रयास करें।',
+            diagnostics: attemptLogs.slice(0, 5),
+          });
+        }
+
+        return res.json({
+          ok: true,
+          requestId,
+          project: {
+            projectTitle: builtProject.projectTitle,
+            summary: builtProject.summary || `${target} project built by ${modelUsed}.`,
+            target,
+            files: builtProject.files,
+            previewHtml: builtProject.previewHtml,
+            slides: builtProject.slides,
+            modelUsed,
+            providerUsed,
+            latencyMs: Date.now() - startTime,
+          },
+        });
+      } catch (err: any) {
+        await releaseIdempotencyKey(idemStorageKey);
+        return res.status(500).json({ ok: false, requestId, error: sanitizeErrorMessage(err, 'Dev Lab build error') });
+      }
+    }
+  );
+
+  // Quick code simulator endpoint (authenticated, scoped-key aware, honest failures)
+  router.post(
+    '/agent/simulate-code',
+    deps.burstRateLimitMiddleware,
+    deps.expensiveAiRateLimitMiddleware,
+    deps.requireAuthMiddleware,
+    async (req, res) => {
+      try {
+        const parsedReq = simulateCodeRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+        if (!parsedReq.success) {
+          return res.status(400).json({
+            ok: false,
+            status: 'error',
+            requestId: String((req as any).requestId || (req as any).id || ''),
+            error: 'Valid non-empty code string is required.',
+            details: parsedReq.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+          });
+        }
+
+        const { code, language } = parsedReq.data;
+        const scoped = await deps.resolveRequestScopedCredentialsAsync(req);
+        const effectiveGeminiKey = deps.resolveGeminiApiKey(scoped.customGeminiKey);
+        const effectiveGroqKey = deps.resolveGroqApiKey(scoped.customGroqKey);
+        const effectiveNvidiaKey = deps.resolveNvidiaApiKey(scoped.customNvidiaKey);
+
+        if (!effectiveGeminiKey && !effectiveGroqKey && !effectiveNvidiaKey) {
+          return res.status(503).json({
+            ok: false,
+            status: 'error',
+            error: 'No AI code simulation provider key is configured for this request.',
+          });
+        }
+
+        const prompt = `Analyze and trace the expected execution of this ${language} code without fabricating outputs.
+Return ONLY valid JSON with this format:
+{
+  "output": "Simulated output logs or return value",
+  "status": "success" | "error",
+  "complexity": { "time": "O(...)", "space": "O(...)" },
+  "securityScore": "Safe" | "Warning" | "Critical",
+  "analysis": "Brief 1-2 sentence analysis"
+}
+Code:
+\`\`\`${language}
+${code.slice(0, 8000)}
+\`\`\``;
+
+        let parsed: any = null;
+        if (effectiveGeminiKey) {
+          const ai = deps.getAiClient(effectiveGeminiKey);
+          for (const mName of [
+            'gemini-helium',
+            'gemini-4-hydrogen',
+            'gemini-3.8-flash',
+            'gemini-3.6-flash',
+            'gemini-3.5-flash-lite',
+            'gemini-3.1-flash-lite',
+          ]) {
+            try {
+              const response = await ai.models.generateContent({
+                model: mName,
+                contents: prompt,
+                config: {
+                  responseMimeType: 'application/json',
+                },
+              });
+              parsed = deps.extractJsonObjectSafe(response.text || '');
+              if (parsed && typeof parsed.output === 'string') break;
+            } catch {
+              // try next model
+            }
+          }
+        }
+
+        if (!parsed && effectiveGroqKey) {
+          try {
+            const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${effectiveGroqKey}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: 'openai/gpt-oss-120b',
+                messages: [{ role: 'user', content: prompt }],
+                reasoning_effort: 'low',
+                temperature: 0.2,
+                max_tokens: 1000,
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (gRes.ok) {
+              const j: any = await gRes.json();
+              parsed = deps.extractJsonObjectSafe(deps.stripThinkTags(String(j?.choices?.[0]?.message?.content || '')));
+            }
+          } catch {
+            // cascade next
+          }
+        }
+
+        if (!parsed && effectiveNvidiaKey) {
+          try {
+            const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${effectiveNvidiaKey}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+                messages: [{ role: 'user', content: prompt }],
+                temperature: 0.2,
+                max_tokens: 1000,
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (nvRes.ok) {
+              const j: any = await nvRes.json();
+              parsed = deps.extractJsonObjectSafe(deps.stripThinkTags(String(j?.choices?.[0]?.message?.content || '')));
+            }
+          } catch {
+            // exhausted
+          }
+        }
+
+        if (!parsed || typeof parsed.output !== 'string') {
+          return res.status(503).json({
+            ok: false,
+            status: 'error',
+            error: 'Code simulation providers are currently unavailable or returned invalid JSON.',
+          });
+        }
+
+        return res.json({
+          ok: true,
+          output: String(parsed.output),
+          status: parsed.status === 'error' ? 'error' : 'success',
+          complexity:
+            parsed.complexity && typeof parsed.complexity === 'object'
+              ? parsed.complexity
+              : { time: 'Unknown', space: 'Unknown' },
+          securityScore: ['Safe', 'Warning', 'Critical'].includes(parsed.securityScore)
+            ? parsed.securityScore
+            : 'Warning',
+          analysis: typeof parsed.analysis === 'string' ? parsed.analysis : 'Trace analysis completed.',
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          ok: false,
+          status: 'error',
+          error: sanitizeErrorMessage(err, 'Code simulation failed'),
+        });
+      }
+    }
+  );
+
+  return router;
+}

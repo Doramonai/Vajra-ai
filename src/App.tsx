@@ -18,6 +18,23 @@ import { getFirebaseAuthHeaders, toSafeIsoHeader, toSafeCredentialHeader } from 
 import { routeAutoHybridCascade, routeAutoHybridCascadeAsync } from './lib/cascadeManager';
 import { AuthModal } from './components/AuthModal';
 import { LoginView } from './components/LoginView';
+import { ModelArenaModal } from './components/ModelArenaModal';
+import { QuickSwitcherModal } from './components/QuickSwitcherModal';
+import {
+  cacheRecentConversations,
+  loadCachedConversations,
+  enqueueOfflineMessage,
+  getOfflineQueue,
+  removeOfflineQueuedMessage,
+  type OfflineQueuedMessage,
+} from './lib/offlineCache';
+import { exportChatAsMarkdown, exportChatAsHtml } from './lib/chatExport';
+import { SSEParser } from './lib/sseParser';
+import {
+  extractErrorTextFromPayload,
+  parseNonSseChatResponse,
+  resolveEmptyChatResponseMessage,
+} from './lib/chatStreamRecovery';
 
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const PrivacyPolicyView = lazy(() => import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView })));
@@ -113,6 +130,8 @@ const DEFAULT_INITIAL_SESSION: ChatSession = {
 };
 
 import { storage } from './lib/storage';
+
+import { apiUrl } from './lib/apiBase';
 
 // ... (existing imports)
 
@@ -221,7 +240,9 @@ function AppContent() {
           ...DEFAULT_SETTINGS,
           ...parsed,
           searchGrounding: parsed.searchGrounding === true,
-          preferredVoice: normalizeLiveVoice(parsed.preferredVoice || getPreferredVoice()),
+          preferredVoice: (parsed.preferredVoice && String(parsed.preferredVoice).startsWith('sarvam:'))
+            ? String(parsed.preferredVoice).trim().toLowerCase()
+            : normalizeLiveVoice(parsed.preferredVoice || getPreferredVoice()),
         };
       }
     } catch {
@@ -233,6 +254,12 @@ function AppContent() {
   const [sessions, setSessions] = useState<ChatSession[]>([DEFAULT_INITIAL_SESSION]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(INITIAL_SESSION_ID);
   const [loaded, setLoaded] = useState(false);
+  const [showModelArena, setShowModelArena] = useState(false);
+  const [arenaInitialPrompt, setArenaInitialPrompt] = useState('');
+  const [showQuickSwitcher, setShowQuickSwitcher] = useState(false);
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedMessage[]>([]);
+  const [isFlushingOfflineQueue, setIsFlushingOfflineQueue] = useState(false);
+  const flushingQueueRef = useRef(false);
 
   // Sync active theme accent to root CSS variables
   useEffect(() => {
@@ -242,7 +269,11 @@ function AppContent() {
   // Keep AppSettings preferredVoice synchronized when changed inside Mitra Live or Chat
   useEffect(() => {
     const handleExternalVoiceChange = (e: any) => {
-      const nextVoice = normalizeLiveVoice(e?.detail?.voice || getPreferredVoice());
+      const rawNext = e?.detail?.voice;
+      const nextVoice =
+        typeof rawNext === 'string' && rawNext.startsWith('sarvam:')
+          ? rawNext.trim().toLowerCase()
+          : normalizeLiveVoice(rawNext || getPreferredVoice());
       setSettings((prev) =>
         prev.preferredVoice === nextVoice ? prev : { ...prev, preferredVoice: nextVoice }
       );
@@ -325,11 +356,24 @@ function AppContent() {
             setCurrentSessionId(savedSessions[0].id);
           }
         } else {
-          setSessions([DEFAULT_INITIAL_SESSION]);
-          setCurrentSessionId(INITIAL_SESSION_ID);
+          const cached = await loadCachedConversations(sessionStorageScope);
+          if (cached && cached.length > 0) {
+            setSessions(cached);
+            setCurrentSessionId(savedId && cached.some((s) => s.id === savedId) ? savedId : cached[0].id);
+          } else {
+            setSessions([DEFAULT_INITIAL_SESSION]);
+            setCurrentSessionId(INITIAL_SESSION_ID);
+          }
         }
+        const pendingQueue = await getOfflineQueue(sessionStorageScope);
+        if (!cancelled) setOfflineQueue(pendingQueue);
       } catch (e) {
         console.error('Failed to load sessions from IndexedDB', e);
+        const cached = await loadCachedConversations(sessionStorageScope);
+        if (!cancelled && cached && cached.length > 0) {
+          setSessions(cached);
+          setCurrentSessionId(cached[0].id);
+        }
       } finally {
         if (!cancelled) setLoaded(true);
       }
@@ -348,6 +392,28 @@ function AppContent() {
   useEffect(() => {
     safeStorageSet('tatva_ai_settings', settings);
   }, [settings]);
+  // Mirror recent conversations into localforage IndexedDB offline cache
+  useEffect(() => {
+    if (!loaded || sessions.length === 0) return;
+    const t = setTimeout(() => {
+      void cacheRecentConversations(sessionStorageScope, sessions);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [loaded, sessions, sessionStorageScope]);
+  // Global Ctrl+K / Cmd+K shortcut for Quick Switcher command palette
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowQuickSwitcher((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setShowQuickSwitcher(false);
+        setShowModelArena(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Warn user before leaving if an AI stream or autonomous build is actively running
   useEffect(() => {
@@ -543,7 +609,7 @@ function AppContent() {
     attachmentInput?:
       | { data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }
       | Array<{ data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }>,
-    options?: { councilMode?: boolean; crossVerify?: boolean }
+    options?: { councilMode?: boolean; crossVerify?: boolean; turnstileToken?: string }
   ) => {
     const rawAttachments = (Array.isArray(attachmentInput) ? attachmentInput : attachmentInput ? [attachmentInput] : []).filter(
       (a): a is NonNullable<typeof a> =>
@@ -551,6 +617,36 @@ function AppContent() {
     );
     const primaryAttachment = rawAttachments[0];
     if (!text && rawAttachments.length === 0) return;
+    // Honest offline queue: never fake-send when device has no internet
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const queued = await enqueueOfflineMessage(sessionStorageScope, {
+        sessionId: currentSessionId,
+        prompt: text,
+        attachments:
+          rawAttachments.length > 0
+            ? rawAttachments.map((a) => ({
+                data: a.data || '',
+                ...(a.fileUri ? { fileUri: a.fileUri } : {}),
+                mimeType: a.mimeType,
+                name: a.name,
+                ...(a.size ? { size: a.size } : {}),
+                ...(a.previewUrl ? { previewUrl: a.previewUrl } : {}),
+              }))
+            : undefined,
+        crossVerify: options?.crossVerify,
+      });
+      setOfflineQueue((prev) => [...prev, queued]);
+      const offlineTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const pendingNoticeMsg: MobileChatMessage = {
+        id: `offline-pending-${queued.id}`,
+        role: 'user',
+        content: text,
+        timestamp: offlineTime,
+        error: 'ऑफलाइन कतार में सुरक्षित — इंटरनेट आने पर स्वतः भेजा जाएगा (Not sent yet)',
+      };
+      setMessages((prev) => [...prev, pendingNoticeMsg], text || undefined, true, currentSessionId);
+      return;
+    }
     if (isSendingRef.current) return;
 
     const targetSessionId = currentSessionId;
@@ -757,7 +853,7 @@ function AppContent() {
         const editAbort = new AbortController();
         activeStreamAbortRef.current = editAbort;
         const editTimer = setTimeout(() => editAbort.abort(), 90000);
-        const res = await fetch('/api/generate-image', {
+        const res = await fetch(apiUrl('/api/generate-image'), {
           method: 'POST',
           headers: editHeaders,
           body: JSON.stringify(reqBody),
@@ -939,6 +1035,7 @@ function AppContent() {
         'x-cloudflare-account-id': toSafeCredentialHeader(settings.cloudflareAccountId),
         'x-cloudflare-api-token': toSafeCredentialHeader(settings.cloudflareApiToken),
         'x-sarvam-api-key': toSafeCredentialHeader(settings.sarvamApiKey),
+        ...(options?.turnstileToken ? { 'cf-turnstile-response': options.turnstileToken } : {}),
         ...getAuthHeaders(),
         ...fbHeaders,
       };
@@ -991,11 +1088,12 @@ function AppContent() {
         preferredLanguage: settings.preferredLanguage || 'auto',
         stream: true,
         councilMode: options?.councilMode === true,
+        ...(options?.turnstileToken ? { turnstileToken: options.turnstileToken } : {}),
       };
       const requestBody = JSON.stringify(bodyObj);
       const crossVerifyPromise =
         options?.crossVerify === true && !hasImage && text.trim().length > 0
-          ? fetch('/api/chat/cross-verify', {
+          ? fetch(apiUrl('/api/chat/cross-verify'), {
               method: 'POST',
               headers: {
                 ...requestHeaders,
@@ -1015,7 +1113,7 @@ function AppContent() {
       // Bounded retry loop with Exponential Backoff + Jitter for 429 & 5xx
       while (attempt <= MAX_RETRIES) {
         try {
-          res = await fetch('/api/chat', {
+          res = await fetch(apiUrl('/api/chat'), {
             method: 'POST',
             headers: requestHeaders,
             body: requestBody,
@@ -1128,270 +1226,234 @@ function AppContent() {
       let detectedFallbackReason: string | undefined = undefined;
       let sseStreamError: string | undefined = undefined;
 
+      const flushActiveBubble = () => {
+        lastStreamFlushAtRef.current = performance.now();
+        setStreamingReply({
+          sessionId: targetSessionId,
+          message: {
+            ...initialAiMessage,
+            content: fullAccumulated,
+            modelName: detectedModel,
+            provider: detectedProvider || undefined,
+            modelId: detectedModelId || undefined,
+            friendlyName: detectedFriendlyName || undefined,
+            latencyMs: detectedLatencyMs,
+            generatedImageUrl: detectedImageUrl,
+            processSteps: detectedProcessSteps.length > 0 ? [...detectedProcessSteps] : undefined,
+            thoughtSummary: accumulatedThought || undefined,
+            thinkingLevel: detectedThinkingLevel,
+            isStreaming: true,
+          },
+        });
+      };
+
+      const scheduleStreamUiFlush = () => {
+        // Batch streaming token flushes (~40ms + RAF) and update ONLY the active assistant bubble
+        if (rafIdRef.current !== null || flushTimerRef.current !== null) return;
+        const elapsed = performance.now() - lastStreamFlushAtRef.current;
+        const delay = Math.max(0, 40 - elapsed);
+        const triggerRaf = () => {
+          flushTimerRef.current = null;
+          rafIdRef.current = requestAnimationFrame(() => {
+            rafIdRef.current = null;
+            flushActiveBubble();
+          });
+        };
+        if (delay <= 4) {
+          triggerRaf();
+        } else {
+          flushTimerRef.current = setTimeout(triggerRaf, delay);
+        }
+      };
+
+      const applyDeviceBridgeCommands = (commands: any[]) => {
+        commands.forEach((cmd: any) => {
+          if (cmd?.tool === 'set_device_alarm') {
+            upsertDeviceAlarm({
+              time: cmd.args?.time || cmd.alarm?.time || '07:00',
+              label: cmd.args?.label || cmd.alarm?.label || `${resolveActiveBrandIdentity(settings.appName).englishName} Alarm`,
+              enabled: true,
+            });
+          } else if (cmd?.tool === 'control_device_flashlight') {
+            const rawState = cmd.args?.state;
+            const action = String(cmd.args?.action || '').toLowerCase();
+            const desiredState =
+              typeof rawState === 'boolean'
+                ? rawState
+                : action === 'off' || action === 'disable'
+                ? false
+                : action === 'on' || action === 'enable'
+                ? true
+                : undefined;
+            executeAndroidBridgeIntent({
+              type: 'TOGGLE_HARDWARE',
+              action: desiredState === false ? 'DISABLE' : desiredState === true ? 'ENABLE' : 'TOGGLE',
+              target: 'Flashlight',
+              value: desiredState,
+            }).catch(() => {});
+          } else if (cmd?.tool === 'adjust_device_settings') {
+            if (typeof cmd.args?.brightness === 'number') {
+              executeAndroidBridgeIntent({
+                type: 'BRIGHTNESS_CONTROL',
+                action: 'SET',
+                target: 'Display',
+                value: cmd.args.brightness,
+              }).catch(() => {});
+            }
+            if (typeof cmd.args?.volume === 'number') {
+              executeAndroidBridgeIntent({
+                type: 'VOLUME_CONTROL',
+                action: 'SET',
+                target: 'Audio',
+                value: cmd.args.volume,
+              }).catch(() => {});
+            }
+          }
+        });
+      };
+
+      const processParsedSseEvent = (parsed: any) => {
+        if (!parsed || typeof parsed !== 'object') return;
+        if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
+        if (parsed.provider) detectedProvider = parsed.provider;
+        if (parsed.modelId) detectedModelId = parsed.modelId;
+        if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
+        if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
+
+        if (parsed.type === 'process_step' && parsed.step) {
+          const incomingStep = parsed.step as ChatProcessStep;
+          const existingIdx = detectedProcessSteps.findIndex((s) => s.id === incomingStep.id);
+          if (existingIdx >= 0) {
+            detectedProcessSteps[existingIdx] = incomingStep;
+          } else {
+            detectedProcessSteps.push(incomingStep);
+          }
+          scheduleStreamUiFlush();
+        } else if (parsed.type === 'thought_delta' && parsed.thought) {
+          accumulatedThought += parsed.thought;
+          if (parsed.model) detectedModel = parsed.model;
+          if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
+          scheduleStreamUiFlush();
+        } else if (parsed.type === 'device_bridge_command' || parsed.deviceBridgeCommand) {
+          const cmd = parsed.command || parsed.deviceBridgeCommand || parsed.payload || parsed;
+          applyDeviceBridgeCommands([cmd]);
+        } else if (parsed.type === 'phone_quick_action' && parsed.action) {
+          const pqa = parsed.action;
+          if (pqa.action === 'flashlight') {
+            executeAndroidBridgeIntent({
+              type: 'TOGGLE_HARDWARE',
+              action: pqa.flashlightState ? 'ENABLE' : 'DISABLE',
+              target: 'Flashlight',
+              value: Boolean(pqa.flashlightState),
+            }).catch(() => {});
+          } else if (pqa.action === 'vibrate' && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            try {
+              navigator.vibrate(pqa.durationMs || 200);
+            } catch {}
+          }
+        }
+
+        const eventErr = extractErrorTextFromPayload(parsed, {
+          allowMessageWhenEmpty: !fullAccumulated.trim() && !parsed.text && !parsed.fullText && !parsed.reply,
+        });
+        if (eventErr && (!fullAccumulated.trim() || parsed.partial)) {
+          sseStreamError = eventErr;
+        }
+
+        const deltaText = typeof parsed.text === 'string' ? parsed.text : '';
+        if (deltaText) {
+          fullAccumulated += deltaText;
+          if (parsed.model) detectedModel = parsed.model;
+          scheduleStreamUiFlush();
+        }
+        if (parsed.done) {
+          if (typeof parsed.fullText === 'string' && parsed.fullText.trim()) {
+            fullAccumulated = parsed.fullText;
+          }
+          if (parsed.model) detectedModel = parsed.model;
+          if (parsed.provider) detectedProvider = parsed.provider;
+          if (parsed.modelId) detectedModelId = parsed.modelId;
+          if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
+          if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
+          if (parsed.sources) detectedSources = parsed.sources;
+          if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
+          if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
+          if (typeof parsed.isFallback === 'boolean') detectedIsFallback = parsed.isFallback;
+          if (parsed.fallbackFrom) detectedFallbackFrom = parsed.fallbackFrom;
+          if (parsed.fallbackReason) detectedFallbackReason = parsed.fallbackReason;
+          if (Array.isArray(parsed.processSteps)) detectedProcessSteps = parsed.processSteps;
+          if (typeof parsed.thoughtSummary === 'string' && parsed.thoughtSummary) {
+            accumulatedThought = parsed.thoughtSummary;
+          }
+        }
+      };
+
       // Process Readable Stream (Server-Sent Events / Chunked Stream)
       if (contentType.includes('text/event-stream') && res.body) {
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
-        let streamBuffer = '';
+        const sseParser = new SSEParser();
 
-        const flushActiveBubble = () => {
-          lastStreamFlushAtRef.current = performance.now();
-          setStreamingReply({
-            sessionId: targetSessionId,
-            message: {
-              ...initialAiMessage,
-              content: fullAccumulated,
-              modelName: detectedModel,
-              provider: detectedProvider || undefined,
-              modelId: detectedModelId || undefined,
-              friendlyName: detectedFriendlyName || undefined,
-              latencyMs: detectedLatencyMs,
-              generatedImageUrl: detectedImageUrl,
-              processSteps: detectedProcessSteps.length > 0 ? [...detectedProcessSteps] : undefined,
-              thoughtSummary: accumulatedThought || undefined,
-              thinkingLevel: detectedThinkingLevel,
-              isStreaming: true,
-            },
-          });
-        };
-
-        const scheduleStreamUiFlush = () => {
-          // Batch streaming token flushes (~40ms + RAF) and update ONLY the active assistant bubble
-          if (rafIdRef.current !== null || flushTimerRef.current !== null) return;
-          const elapsed = performance.now() - lastStreamFlushAtRef.current;
-          const delay = Math.max(0, 40 - elapsed);
-          const triggerRaf = () => {
-            flushTimerRef.current = null;
-            rafIdRef.current = requestAnimationFrame(() => {
-              rafIdRef.current = null;
-              flushActiveBubble();
-            });
-          };
-          if (delay <= 4) {
-            triggerRaf();
-          } else {
-            flushTimerRef.current = setTimeout(triggerRaf, delay);
+        const consumeSseEvents = (events: ReturnType<SSEParser['push']>) => {
+          for (const ev of events) {
+            const dataStr = ev.data.trim();
+            if (!dataStr || dataStr === '[DONE]') continue;
+            try {
+              processParsedSseEvent(JSON.parse(dataStr));
+            } catch {
+              // Ignore partial/malformed JSON fragments
+            }
           }
         };
 
         while (true) {
           const { done, value } = await reader.read();
           if (done) {
-            streamBuffer += decoder.decode();
-            if (streamBuffer.trim()) {
-              streamBuffer += '\n';
-            } else {
-              break;
-            }
-          } else {
-            streamBuffer += decoder.decode(value, { stream: true });
+            const tail = decoder.decode();
+            if (tail) consumeSseEvents(sseParser.push(tail));
+            consumeSseEvents(sseParser.finish());
+            break;
           }
-
-          const lines = streamBuffer.split(/\r?\n/);
-          streamBuffer = done ? '' : (lines.pop() || '');
-
-          for (const line of lines) {
-            const trimmedLine = line.trim();
-            if (!trimmedLine || !trimmedLine.startsWith('data:')) continue;
-            const dataStr = trimmedLine.slice(5).trim();
-            if (!dataStr || dataStr === '[DONE]') continue;
-
-            try {
-              const parsed = JSON.parse(dataStr);
-              if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
-              if (parsed.provider) detectedProvider = parsed.provider;
-              if (parsed.modelId) detectedModelId = parsed.modelId;
-              if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
-              if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
-
-              if (parsed.type === 'process_step' && parsed.step) {
-                const incomingStep = parsed.step as ChatProcessStep;
-                const existingIdx = detectedProcessSteps.findIndex((s) => s.id === incomingStep.id);
-                if (existingIdx >= 0) {
-                  detectedProcessSteps[existingIdx] = incomingStep;
-                } else {
-                  detectedProcessSteps.push(incomingStep);
-                }
-                scheduleStreamUiFlush();
-              } else if (parsed.type === 'thought_delta' && parsed.thought) {
-                accumulatedThought += parsed.thought;
-                if (parsed.model) detectedModel = parsed.model;
-                if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
-                scheduleStreamUiFlush();
-              } else if (parsed.type === 'device_bridge_command' || parsed.deviceBridgeCommand) {
-                const cmd = parsed.command || parsed.deviceBridgeCommand || parsed.payload || parsed;
-                if (cmd?.tool === 'set_device_alarm') {
-                  upsertDeviceAlarm({
-                    time: cmd.args?.time || cmd.alarm?.time || '07:00',
-                    label: cmd.args?.label || cmd.alarm?.label || `${resolveActiveBrandIdentity(settings.appName).englishName} Alarm`,
-                    enabled: true,
-                  });
-                } else if (cmd?.tool === 'control_device_flashlight') {
-                  const rawState = cmd.args?.state;
-                  const action = String(cmd.args?.action || '').toLowerCase();
-                  const desiredState =
-                    typeof rawState === 'boolean'
-                      ? rawState
-                      : action === 'off' || action === 'disable'
-                      ? false
-                      : action === 'on' || action === 'enable'
-                      ? true
-                      : undefined;
-                  executeAndroidBridgeIntent({
-                    type: 'TOGGLE_HARDWARE',
-                    action: desiredState === false ? 'DISABLE' : desiredState === true ? 'ENABLE' : 'TOGGLE',
-                    target: 'Flashlight',
-                    value: desiredState,
-                  }).catch(() => {});
-                } else if (cmd?.tool === 'adjust_device_settings') {
-                  if (typeof cmd.args?.brightness === 'number') {
-                    executeAndroidBridgeIntent({
-                      type: 'BRIGHTNESS_CONTROL',
-                      action: 'SET',
-                      target: 'Display',
-                      value: cmd.args.brightness,
-                    }).catch(() => {});
-                  }
-                  if (typeof cmd.args?.volume === 'number') {
-                    executeAndroidBridgeIntent({
-                      type: 'VOLUME_CONTROL',
-                      action: 'SET',
-                      target: 'Audio',
-                      value: cmd.args.volume,
-                    }).catch(() => {});
-                  }
-                }
-              } else if (parsed.type === 'phone_quick_action' && parsed.action) {
-                const pqa = parsed.action;
-                if (pqa.action === 'flashlight') {
-                  executeAndroidBridgeIntent({
-                    type: 'TOGGLE_HARDWARE',
-                    action: pqa.flashlightState ? 'ENABLE' : 'DISABLE',
-                    target: 'Flashlight',
-                    value: Boolean(pqa.flashlightState),
-                  }).catch(() => {});
-                } else if (pqa.action === 'vibrate' && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-                  try {
-                    navigator.vibrate(pqa.durationMs || 200);
-                  } catch {}
-                }
-              }
-
-              if (parsed.error && !fullAccumulated.trim()) {
-                sseStreamError = typeof parsed.error === 'string'
-                  ? parsed.error
-                  : (parsed.error?.message || 'AI model stream error');
-              } else if (parsed.streamError && parsed.partial && fullAccumulated.trim()) {
-                sseStreamError = typeof parsed.streamError === 'string'
-                  ? parsed.streamError
-                  : undefined;
-              }
-              if (parsed.text) {
-                fullAccumulated += parsed.text;
-                if (parsed.model) detectedModel = parsed.model;
-                scheduleStreamUiFlush();
-              }
-              if (parsed.done) {
-                if (parsed.fullText) fullAccumulated = parsed.fullText;
-                if (parsed.model) detectedModel = parsed.model;
-                if (parsed.provider) detectedProvider = parsed.provider;
-                if (parsed.modelId) detectedModelId = parsed.modelId;
-                if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
-                if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
-                if (parsed.sources) detectedSources = parsed.sources;
-                if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
-                if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
-                if (typeof parsed.isFallback === 'boolean') detectedIsFallback = parsed.isFallback;
-                if (parsed.fallbackFrom) detectedFallbackFrom = parsed.fallbackFrom;
-                if (parsed.fallbackReason) detectedFallbackReason = parsed.fallbackReason;
-                if (Array.isArray(parsed.processSteps)) detectedProcessSteps = parsed.processSteps;
-                if (typeof parsed.thoughtSummary === 'string' && parsed.thoughtSummary) {
-                  accumulatedThought = parsed.thoughtSummary;
-                }
-              }
-            } catch {
-              // Ignore partial JSON chunks
-            }
-          }
-          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          if (chunk) consumeSseEvents(sseParser.push(chunk));
         }
       } else {
-        // Fallback for standard JSON or text response (never blindly call res.json() on HTML!)
+        // Fallback for standard JSON, buffered SSE (stripped headers), or plain text response
         const rawBody = await res.text();
-        let data: any = null;
-        try {
-          data = JSON.parse(rawBody);
-        } catch {
-          // Check if response is HTML from proxy / gateway / cold start
-          if (rawBody.trim().startsWith('<') || rawBody.includes('<!DOCTYPE') || contentType.includes('text/html')) {
-            throw new Error(
-              res.ok
-                ? 'सर्वर ने अमान्य HTML प्रतिक्रिया दी। कृपया पुनः प्रयास करें।'
-                : `सर्वर व्यस्त है (HTTP ${res.status})। कृपया पुनः प्रयास करें।`
-            );
+        const parsedFallback = parseNonSseChatResponse(rawBody, {
+          ok: res.ok,
+          status: res.status,
+          contentType,
+        });
+
+        if (parsedFallback.kind === 'sse_events') {
+          for (const ev of parsedFallback.events) {
+            processParsedSseEvent(ev);
           }
-          data = { text: rawBody };
-        }
-        fullAccumulated = data?.text || data?.reply || '';
-        detectedModel = data?.model || settings.primaryModel;
-        detectedProvider = data?.provider || '';
-        detectedModelId = data?.modelId || '';
-        detectedFriendlyName = data?.friendlyName || '';
-        detectedLatencyMs = data?.latencyMs;
-        detectedSources = data?.sources || [];
-        if (data?.imageUrl) detectedImageUrl = data.imageUrl;
-        if (data?.thinkingLevel) detectedThinkingLevel = data.thinkingLevel;
-        if (typeof data?.isFallback === 'boolean') detectedIsFallback = data.isFallback;
-        if (data?.fallbackFrom) detectedFallbackFrom = data.fallbackFrom;
-        if (data?.fallbackReason) detectedFallbackReason = data.fallbackReason;
-        if (Array.isArray(data?.processSteps)) detectedProcessSteps = data.processSteps;
-        if (typeof data?.thoughtSummary === 'string' && data.thoughtSummary) {
-          accumulatedThought = data.thoughtSummary;
-        }
-        if (Array.isArray(data?.deviceBridgeCommands)) {
-          data.deviceBridgeCommands.forEach((cmd: any) => {
-            if (cmd?.tool === 'set_device_alarm') {
-              upsertDeviceAlarm({
-                time: cmd.args?.time || cmd.alarm?.time || '07:00',
-                label: cmd.args?.label || cmd.alarm?.label || `${resolveActiveBrandIdentity(settings.appName).englishName} Alarm`,
-                enabled: true,
-              });
-            } else if (cmd?.tool === 'control_device_flashlight') {
-              const rawState = cmd.args?.state;
-              const action = String(cmd.args?.action || '').toLowerCase();
-              const desiredState =
-                typeof rawState === 'boolean'
-                  ? rawState
-                  : action === 'off' || action === 'disable'
-                  ? false
-                  : action === 'on' || action === 'enable'
-                  ? true
-                  : undefined;
-              executeAndroidBridgeIntent({
-                type: 'TOGGLE_HARDWARE',
-                action: desiredState === false ? 'DISABLE' : desiredState === true ? 'ENABLE' : 'TOGGLE',
-                target: 'Flashlight',
-                value: desiredState,
-              }).catch(() => {});
-            } else if (cmd?.tool === 'adjust_device_settings') {
-              if (typeof cmd.args?.brightness === 'number') {
-                executeAndroidBridgeIntent({
-                  type: 'BRIGHTNESS_CONTROL',
-                  action: 'SET',
-                  target: 'Display',
-                  value: cmd.args.brightness,
-                }).catch(() => {});
-              }
-              if (typeof cmd.args?.volume === 'number') {
-                executeAndroidBridgeIntent({
-                  type: 'VOLUME_CONTROL',
-                  action: 'SET',
-                  target: 'Audio',
-                  value: cmd.args.volume,
-                }).catch(() => {});
-              }
-            }
-          });
+        } else {
+          const data: any = parsedFallback.data;
+          fullAccumulated = data?.text || data?.reply || data?.fullText || '';
+          if (parsedFallback.kind === 'json' && parsedFallback.errorMessage && !fullAccumulated.trim()) {
+            sseStreamError = parsedFallback.errorMessage;
+          }
+          detectedModel = data?.model || settings.primaryModel;
+          detectedProvider = data?.provider || '';
+          detectedModelId = data?.modelId || '';
+          detectedFriendlyName = data?.friendlyName || '';
+          detectedLatencyMs = data?.latencyMs;
+          detectedSources = data?.sources || [];
+          if (data?.imageUrl) detectedImageUrl = data.imageUrl;
+          if (data?.thinkingLevel) detectedThinkingLevel = data.thinkingLevel;
+          if (typeof data?.isFallback === 'boolean') detectedIsFallback = data.isFallback;
+          if (data?.fallbackFrom) detectedFallbackFrom = data.fallbackFrom;
+          if (data?.fallbackReason) detectedFallbackReason = data.fallbackReason;
+          if (Array.isArray(data?.processSteps)) detectedProcessSteps = data.processSteps;
+          if (typeof data?.thoughtSummary === 'string' && data.thoughtSummary) {
+            accumulatedThought = data.thoughtSummary;
+          }
+          if (Array.isArray(data?.deviceBridgeCommands)) {
+            applyDeviceBridgeCommands(data.deviceBridgeCommands);
+          }
         }
       }
 
@@ -1406,7 +1468,7 @@ function AppContent() {
       }
 
       if (!fullAccumulated.trim() && !detectedImageUrl) {
-        throw new Error(sseStreamError || 'AI मॉडल से कोई प्रतिक्रिया प्राप्त नहीं हुई (Empty response)');
+        throw new Error(resolveEmptyChatResponseMessage({ sseStreamError, accumulatedThought }));
       }
 
       setStreamingReply(null);
@@ -1642,7 +1704,7 @@ function AppContent() {
       const imgAbort = new AbortController();
       activeStreamAbortRef.current = imgAbort;
       const imgTimer = setTimeout(() => imgAbort.abort(), 90000);
-      const res = await fetch('/api/generate-image', {
+      const res = await fetch(apiUrl('/api/generate-image'), {
         method: 'POST',
         headers: imgHeaders,
         body: JSON.stringify(reqBody),
@@ -1779,6 +1841,55 @@ function AppContent() {
     }
   };
 
+  // Auto-flush queued offline messages when connectivity returns
+  useEffect(() => {
+    const flushQueue = async () => {
+      if (flushingQueueRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const pending = await getOfflineQueue(sessionStorageScope);
+      if (pending.length === 0) return;
+
+      flushingQueueRef.current = true;
+      setIsFlushingOfflineQueue(true);
+      try {
+        for (const item of pending) {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+          // Wait briefly if another stream is active
+          if (isSendingRef.current) break;
+
+          const remaining = await removeOfflineQueuedMessage(sessionStorageScope, item.id);
+          setOfflineQueue(remaining);
+          // Remove the honest pending placeholder before sending live
+          setMessages(
+            (prev) => prev.filter((m) => m.id !== `offline-pending-${item.id}`),
+            undefined,
+            true,
+            item.sessionId || currentSessionId
+          );
+          await handleSendMessage(item.prompt, item.attachments, { crossVerify: item.crossVerify });
+        }
+      } finally {
+        flushingQueueRef.current = false;
+        setIsFlushingOfflineQueue(false);
+      }
+    };
+
+    const handleOnline = () => {
+      void flushQueue();
+    };
+    window.addEventListener('online', handleOnline);
+    if (loaded && offlineQueue.length > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
+      const t = setTimeout(() => void flushQueue(), 1200);
+      return () => {
+        clearTimeout(t);
+        window.removeEventListener('online', handleOnline);
+      };
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [loaded, offlineQueue.length, sessionStorageScope, currentSessionId]);
+
   const handleRetryMessage = (messageId: string) => {
     const currentMsgs = messages;
     const msgIndex = currentMsgs.findIndex((m) => m.id === messageId);
@@ -1871,7 +1982,7 @@ function AppContent() {
   return (
     <div className="min-h-screen bg-[#08090C] text-slate-100 flex flex-col font-sans selection:bg-violet-600/30 selection:text-violet-200">
       {/* Offline Toast */}
-      <OfflineIndicator />
+      <OfflineIndicator queuedCount={offlineQueue.length} isFlushing={isFlushingOfflineQueue} />
 
       {/* Screen 0: Clean Login Screen for unauthenticated users */}
       {currentScreen === 'login' && (
@@ -1965,6 +2076,12 @@ function AppContent() {
           onConsumePendingDraft={() => setChatPendingDraft(null)}
           autoOpenMitraLive={pendingLiveModeLaunch}
           onConsumedAutoOpenLive={() => setPendingLiveModeLaunch(false)}
+          sessionTitle={currentSession.title}
+          onOpenQuickSwitcher={() => setShowQuickSwitcher(true)}
+          onOpenArena={(draft) => {
+            setArenaInitialPrompt(draft || '');
+            setShowModelArena(true);
+          }}
         />
       )}
 
@@ -2272,6 +2389,69 @@ function AppContent() {
         onClose={() => setShowAuthModal(false)}
         themeAccent={settings.themeAccent}
         appName={settings.appName}
+      />
+      {/* Side-by-Side Model Arena (Compare 2 Free Providers) */}
+      <ModelArenaModal
+        isOpen={showModelArena}
+        onClose={() => setShowModelArena(false)}
+        initialPrompt={arenaInitialPrompt}
+        sessionId={currentSessionId}
+        onUseAnswer={({ prompt: arenaPrompt, answer, modelId, modelName, provider, latencyMs }) => {
+          const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const userMsg: MobileChatMessage = {
+            id: `arena-user-${Date.now()}`,
+            role: 'user',
+            content: arenaPrompt,
+            timestamp: ts,
+          };
+          const modelMsg: MobileChatMessage = {
+            id: `arena-model-${Date.now() + 1}`,
+            role: 'model',
+            content: answer,
+            timestamp: ts,
+            modelId,
+            modelName,
+            friendlyName: `${modelName} (Arena)`,
+            provider,
+            latencyMs,
+          };
+          setCurrentScreen('chat');
+          setMessages((prev) => [...prev, userMsg, modelMsg], arenaPrompt, true, currentSessionId);
+        }}
+      />
+      {/* Quick Switcher Command Palette (Ctrl+K / Mobile Search) */}
+      <QuickSwitcherModal
+        isOpen={showQuickSwitcher}
+        onClose={() => setShowQuickSwitcher(false)}
+        onNavigate={(target) => setCurrentScreen(target as AppScreen)}
+        onOpenArena={() => {
+          setArenaInitialPrompt('');
+          setShowModelArena(true);
+        }}
+        onExportMarkdown={() => {
+          try {
+            exportChatAsMarkdown(currentSession.title, messages);
+          } catch (err: any) {
+            console.warn('[Export MD]', err?.message || err);
+          }
+        }}
+        onExportHtml={() => {
+          try {
+            exportChatAsHtml(currentSession.title, messages);
+          } catch (err: any) {
+            console.warn('[Export HTML]', err?.message || err);
+          }
+        }}
+        onOpenLiveVision={() => {
+          setCurrentScreen('chat');
+          window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
+        }}
+        onOpenMemoryVault={() => setCurrentScreen('library')}
+        onOpenGeoWeather={() => setShowGeoWeather(true)}
+        onSelectPromptTemplate={(tplPrompt) => {
+          setCurrentScreen('chat');
+          setChatPendingDraft({ text: tplPrompt, nonce: Date.now() });
+        }}
       />
     </div>
   );

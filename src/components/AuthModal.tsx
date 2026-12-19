@@ -29,6 +29,7 @@ import {
 } from '../lib/googleDocs';
 
 import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from '../lib/brandIdentity';
+import { isCapacitorOrAndroidWebView } from '../lib/apiBase';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -44,6 +45,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   appName = DEFAULT_APP_BRAND_NAME,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const isAndroidApk = isCapacitorOrAndroidWebView();
   const {
     user,
     signInWithGoogle,
@@ -138,7 +140,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onClose();
     } catch (err: any) {
       const code = String(err?.code || '');
-      if (code.includes('popup') || code.includes('cancelled')) {
+      if (!isAndroidApk && (code.includes('popup') || code.includes('cancelled'))) {
         setShowRedirectHelper(true);
       }
       setErrorMessage(err.message || 'Google प्रमाणीकरण विफल रहा');
@@ -158,7 +160,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setWorkspaceSession(getWorkspaceSessionInfo());
     } catch (err: any) {
       const code = String(err?.code || '');
-      if (code.includes('popup') || code.includes('cancelled')) {
+      if (!isAndroidApk && (code.includes('popup') || code.includes('cancelled'))) {
         setShowRedirectHelper(true);
       }
       setErrorMessage(err.message || 'खाता बदलने में त्रुटि हुई');
@@ -292,6 +294,171 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setTimeout(() => setCopiedUid(false), 1800);
   };
 
+  const socialButtonsSection = (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={handleGoogleAuth}
+        disabled={isSubmitting}
+        className={`w-full flex items-center justify-center gap-3 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border ${accentStyles.border} font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs`}
+      >
+        <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 48 48">
+          <path
+            fill="#EA4335"
+            d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+          />
+          <path
+            fill="#4285F4"
+            d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+          />
+          <path
+            fill="#FBBC05"
+            d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+          />
+          <path
+            fill="#34A853"
+            d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+          />
+        </svg>
+        <span>किसी भी Google / Gmail से जारी रखें</span>
+      </button>
+
+      {isAndroidApk && (
+        <p className="text-[11px] leading-relaxed text-amber-200 bg-amber-950/50 border border-amber-500/30 rounded-xl px-3 py-2 text-center">
+          APK में Google Sign-In के लिए native plugin जरूरी है — अभी Email/Password से तुरंत लॉगिन करें।
+        </p>
+      )}
+
+      <button
+        type="button"
+        onClick={handleGithubAuth}
+        disabled={isSubmitting}
+        className="w-full flex items-center justify-center gap-2.5 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border border-[#2a2d3d] font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs"
+      >
+        <Github className="w-4 h-4 text-slate-100" />
+        <span>Continue with GitHub</span>
+      </button>
+
+      {!isAndroidApk && !showRedirectHelper && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={handleGoogleRedirect}
+            className="text-[11px] text-slate-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>पॉपअप ब्लॉक हो तो Redirect से लॉगिन करें</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const authDivider = (
+    <div className="relative flex items-center justify-center my-3">
+      <div className="w-full border-t border-[#262935]" />
+      <span className="bg-[#111318] px-3 text-[10px] text-slate-500 font-medium uppercase tracking-wider">
+        {isAndroidApk ? 'या अन्य विकल्प' : 'या ईमेल द्वारा जारी रखें'}
+      </span>
+    </div>
+  );
+
+  const emailFormSection = (
+    <form onSubmit={handleEmailAuth} className="space-y-3 text-xs">
+      {isAndroidApk && (
+        <div className="flex items-center justify-between text-[11px] text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 rounded-xl px-3 py-1.5">
+          <span className="font-semibold">Email / Password लॉगिन</span>
+          <span className="text-[10px] font-mono text-emerald-200">APK में तुरंत कार्यरत</span>
+        </div>
+      )}
+      {mode === 'signup' && (
+        <div>
+          <label className="block text-slate-400 mb-1">आपका नाम (Display Name)</label>
+          <div className="relative flex items-center">
+            <User className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="उदा. राहुल शर्मा"
+              className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
+            />
+          </div>
+        </div>
+      )}
+
+      <div>
+        <label className="block text-slate-400 mb-1">ईमेल पता (Email)</label>
+        <div className="relative flex items-center">
+          <Mail className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
+          <input
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="name@gmail.com"
+            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
+            required
+          />
+        </div>
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-slate-400">पासवर्ड (Password)</label>
+          {mode === 'signin' && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('forgot');
+                setErrorMessage(null);
+              }}
+              className={`text-[10px] ${accentStyles.text} cursor-pointer`}
+            >
+              पासवर्ड भूल गए?
+            </button>
+          )}
+        </div>
+        <div className="relative flex items-center">
+          <Lock className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
+          <input
+            type={showPassword ? 'text' : 'password'}
+            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="••••••••"
+            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-9 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
+            required
+          />
+          <button
+            type="button"
+            onClick={() => setShowPassword((prev) => !prev)}
+            aria-label={showPassword ? 'Hide password' : 'Show password'}
+            className="absolute right-3 text-slate-400 hover:text-slate-200 cursor-pointer"
+          >
+            {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      <button
+        type="submit"
+        disabled={isSubmitting || !email.trim() || !password}
+        className={`w-full py-2.5 rounded-xl ${accentStyles.btn} font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-50 shadow-md`}
+      >
+        <span>
+          {isSubmitting
+            ? 'प्रक्रिया जारी है...'
+            : mode === 'signin'
+            ? 'साइन इन करें (Sign In)'
+            : 'खाता बनाएं (Create Account)'}
+        </span>
+        <ArrowRight className="w-3.5 h-3.5" />
+      </button>
+    </form>
+  );
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
       <div className="bg-[#111318] border border-[#262935] rounded-3xl max-w-md w-full shadow-2xl overflow-hidden flex flex-col">
@@ -332,7 +499,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400 mt-0.5" />
                   <span>{errorMessage}</span>
                 </div>
-                {showRedirectHelper && (
+                {!isAndroidApk && showRedirectHelper && (
                   <button
                     type="button"
                     disabled={isSubmitting}
@@ -540,7 +707,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400 mt-0.5" />
                     <span>{errorMessage}</span>
                   </div>
-                  {showRedirectHelper && (
+                  {!isAndroidApk && showRedirectHelper && (
                     <button
                       type="button"
                       disabled={isSubmitting}
@@ -601,158 +768,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 </form>
               ) : (
-                /* STANDARD SOCIAL + EMAIL AUTH */
-                <>
-                  {/* Social Login Options */}
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={handleGoogleAuth}
-                      disabled={isSubmitting}
-                      className={`w-full flex items-center justify-center gap-3 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border ${accentStyles.border} font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs`}
-                    >
-                      <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 48 48">
-                        <path
-                          fill="#EA4335"
-                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                        />
-                        <path
-                          fill="#4285F4"
-                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                        />
-                      </svg>
-                      <span>किसी भी Google / Gmail से जारी रखें</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleGithubAuth}
-                      disabled={isSubmitting}
-                      className="w-full flex items-center justify-center gap-2.5 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border border-[#2a2d3d] font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs"
-                    >
-                      <Github className="w-4 h-4 text-slate-100" />
-                      <span>Continue with GitHub</span>
-                    </button>
-
-                    {!showRedirectHelper && (
-                      <div className="flex justify-center">
-                        <button
-                          type="button"
-                          disabled={isSubmitting}
-                          onClick={handleGoogleRedirect}
-                          className="text-[11px] text-slate-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>पॉपअप ब्लॉक हो तो Redirect से लॉगिन करें</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Divider */}
-                  <div className="relative flex items-center justify-center my-3">
-                    <div className="w-full border-t border-[#262935]" />
-                    <span className="bg-[#111318] px-3 text-[10px] text-slate-500 font-medium uppercase tracking-wider">
-                      या ईमेल द्वारा जारी रखें
-                    </span>
-                  </div>
-
-                  {/* Email Form */}
-                  <form onSubmit={handleEmailAuth} className="space-y-3 text-xs">
-                    {mode === 'signup' && (
-                      <div>
-                        <label className="block text-slate-400 mb-1">आपका नाम (Display Name)</label>
-                        <div className="relative flex items-center">
-                          <User className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
-                          <input
-                            type="text"
-                            value={displayName}
-                            onChange={(e) => setDisplayName(e.target.value)}
-                            placeholder="उदा. राहुल शर्मा"
-                            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block text-slate-400 mb-1">ईमेल पता (Email)</label>
-                      <div className="relative flex items-center">
-                        <Mail className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
-                        <input
-                          type="email"
-                          autoComplete="email"
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          placeholder="name@gmail.com"
-                          className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-400">पासवर्ड (Password)</label>
-                        {mode === 'signin' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMode('forgot');
-                              setErrorMessage(null);
-                            }}
-                            className={`text-[10px] ${accentStyles.text} cursor-pointer`}
-                          >
-                            पासवर्ड भूल गए?
-                          </button>
-                        )}
-                      </div>
-                      <div className="relative flex items-center">
-                        <Lock className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
-                        <input
-                          type={showPassword ? 'text' : 'password'}
-                          autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-9 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
-                          required
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          className="absolute right-3 text-slate-400 hover:text-slate-200 cursor-pointer"
-                        >
-                          {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={isSubmitting || !email.trim() || !password}
-                      className={`w-full py-2.5 rounded-xl ${accentStyles.btn} font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-50 shadow-md`}
-                    >
-                      <span>
-                        {isSubmitting
-                          ? 'प्रक्रिया जारी है...'
-                          : mode === 'signin'
-                          ? 'साइन इन करें (Sign In)'
-                          : 'खाता बनाएं (Create Account)'}
-                      </span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </form>
-                </>
+                /* STANDARD SOCIAL + EMAIL AUTH (Email/Password prioritized on Android APK) */
+                isAndroidApk ? (
+                  <>
+                    {emailFormSection}
+                    {authDivider}
+                    {socialButtonsSection}
+                  </>
+                ) : (
+                  <>
+                    {socialButtonsSection}
+                    {authDivider}
+                    {emailFormSection}
+                  </>
+                )
               )}
             </div>
           </>

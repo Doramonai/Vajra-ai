@@ -19,6 +19,8 @@ import { ThemeAccent } from '../types';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { authenticatedFetch } from '../lib/firebase';
 
+import { apiUrl } from '../lib/apiBase';
+
 interface AudioSegment {
   speaker: 'Host' | 'Mitra';
   voice: 'Puck' | 'Kore';
@@ -80,7 +82,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
     setAudioCache({});
 
     try {
-      const res = await authenticatedFetch('/api/audio-notes', {
+      const res = await authenticatedFetch(apiUrl('/api/audio-notes'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -179,7 +181,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
 
     // Call /api/tts
     try {
-      const res = await authenticatedFetch('/api/tts', {
+      const res = await authenticatedFetch(apiUrl('/api/tts'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

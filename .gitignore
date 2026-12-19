@@ -16,3 +16,4 @@ coverage/
 *.sqlite*
 test-results/
 *.tmp-*
+.tmp.*

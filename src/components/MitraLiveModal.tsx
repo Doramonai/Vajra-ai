@@ -63,6 +63,8 @@ import {
   type PhoneQuickActionSpec,
 } from '../lib/liveTools';
 
+import { apiUrl } from '../lib/apiBase';
+
 export type GeminiLiveVoice = AllowedLiveVoice;
 
 interface TranscriptEntry {
@@ -479,7 +481,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     setIsSavingMemory(true);
     try {
       const authHeaders = await getFirebaseAuthHeaders();
-      await fetch('/api/live/save-memory', {
+      await fetch(apiUrl('/api/live/save-memory'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1291,7 +1293,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     setIsAiSpeaking(true);
 
     try {
-      const res = await authenticatedFetch('/api/tts', {
+      const res = await authenticatedFetch(apiUrl('/api/tts'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1365,7 +1367,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
     try {
       const authHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/chat', {
+      const res = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1374,6 +1376,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             ? { 'x-gemini-api-key': toSafeCredentialHeader(customGeminiKey) }
             : {}),
         },
+        signal: AbortSignal.timeout(40_000),
         body: JSON.stringify({
           prompt: trimmed,
           sessionId: callSessionIdRef.current,
@@ -1385,7 +1388,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           appName: brand.fullName,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (Array.isArray(data?.phoneQuickActions)) {
         for (const pqa of data.phoneQuickActions) {
           void executeBrowserPhoneQuickAction(pqa);
@@ -1533,7 +1536,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         headers['x-gemini-api-key'] = safeLiveKey;
       }
 
-      const res = await authenticatedFetch('/api/live/init', {
+      const res = await authenticatedFetch(apiUrl('/api/live/init'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -1935,7 +1938,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
       })();
       const safeGeminiPreviewKey = toSafeCredentialHeader(customGeminiKey);
-      const res = await authenticatedFetch('/api/tts', {
+      const res = await authenticatedFetch(apiUrl('/api/tts'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

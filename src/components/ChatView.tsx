@@ -11,8 +11,7 @@ import {
   getConsumerEngineDisplayLabel,
 } from '../lib/consumerEngineTiers';
 import { UserProfileMenu } from './UserProfileMenu';
-import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, MITRA_VOICE_PROFILES, InChatArtifact, ChatAttachmentItem } from '../types';
-import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
+import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, ALL_TTS_VOICE_PROFILES, InChatArtifact, ChatAttachmentItem } from '../types';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
@@ -21,7 +20,8 @@ import {
   startSpeechRecognition,
   RecognitionController,
   detectSpokenLanguage,
-  getPreferredVoice,
+  getPreferredTtsVoice,
+  normalizeSelectableTtsVoice,
   setPreferredVoice,
   VOICE_CHANGED_EVENT,
 } from '../utils/voiceEngine';
@@ -73,6 +73,8 @@ import {
   ShieldCheck,
   Share2,
   Lightbulb,
+  Swords,
+  Search,
 } from 'lucide-react';
 import { ProcessStepsIndicator } from './ProcessStepsIndicator';
 import { AndroidIntent, executeAndroidBridgeIntent, normalizeAlarmTimeTo24H } from '../lib/androidBridge';
@@ -80,6 +82,12 @@ import { triggerBlobDownload } from '../utils/fileDownload';
 import { AudioNotesModal } from './AudioNotesModal';
 import { EmojiPickerPopover } from './EmojiPickerPopover';
 import { QUICK_REACTION_EMOJIS } from '../data/emojis';
+import { TurnstileWidget, getConfiguredTurnstileSiteKey } from './TurnstileWidget';
+
+import { apiUrl } from '../lib/apiBase';
+import { loadComposerDraft, saveComposerDraft, clearComposerDraft } from '../lib/offlineCache';
+import { exportChatAsMarkdown, exportChatAsHtml } from '../lib/chatExport';
+import { loadPromptTemplates, type PromptTemplate } from './QuickSwitcherModal';
 
 const MemoryInsightsPanel = lazy(() => import('./MemoryInsightsPanel').then((m) => ({ default: m.MemoryInsightsPanel })));
 const MitraLiveModal = lazy(() => import('./MitraLiveModal').then((m) => ({ default: m.MitraLiveModal })));
@@ -769,7 +777,7 @@ interface ChatViewProps {
   onSendMessage: (
     text: string,
     attachment?: ChatAttachmentItem | ChatAttachmentItem[],
-    options?: { councilMode?: boolean; crossVerify?: boolean }
+    options?: { councilMode?: boolean; crossVerify?: boolean; turnstileToken?: string }
   ) => void;
   onGenerateImage: (prompt: string, sourceImageDataUrl?: string, aspectRatio?: string) => void;
   isLoading: boolean;
@@ -785,9 +793,9 @@ interface ChatViewProps {
   onOpenAuthModal?: () => void;
   onStopStreaming?: () => void;
   primaryModel?: string;
-  thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
+  thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
   onModelChange: (model: string) => void;
-  onSelectEngineTier?: (tier: { primaryModel: string; thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' }) => void;
+  onSelectEngineTier?: (tier: { primaryModel: string; thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' }) => void;
   personaMode?: PersonaMode;
   onChangePersona?: (persona: PersonaMode) => void;
   sessionId?: string;
@@ -805,6 +813,9 @@ interface ChatViewProps {
   onConsumePendingDraft?: () => void;
   autoOpenMitraLive?: boolean;
   onConsumedAutoOpenLive?: () => void;
+  sessionTitle?: string;
+  onOpenQuickSwitcher?: () => void;
+  onOpenArena?: (initialPrompt?: string) => void;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -847,9 +858,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onConsumePendingDraft,
   autoOpenMitraLive = false,
   onConsumedAutoOpenLive,
+  sessionTitle = 'OmniAgent Chat',
+  onOpenQuickSwitcher,
+  onOpenArena,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
   const [inputText, setInputText] = useState('');
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>(() => loadPromptTemplates());
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [isCrossVerifyEnabled, setIsCrossVerifyEnabled] = useState(false);
   const activeEngineTierId = resolveConsumerEngineTier(primaryModel, thinkingLevel);
@@ -955,23 +972,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, []);
 
-  // Auto-restore unsent chat draft on session load
+  // Auto-restore unsent chat draft on session load (IndexedDB first, sessionStorage fallback)
   useEffect(() => {
     if (!sessionId) return;
-    try {
-      const savedDraft = sessionStorage.getItem(`tattva_draft_${sessionId}`);
-      if (savedDraft && !inputText) {
-        setInputText(savedDraft);
+    let cancelled = false;
+    (async () => {
+      const idbDraft = await loadComposerDraft(sessionId);
+      if (cancelled) return;
+      if (idbDraft) {
+        setInputText((prev) => (prev ? prev : idbDraft));
+        return;
       }
-    } catch {
-      // ignore
-    }
+      try {
+        const savedDraft = sessionStorage.getItem(`tattva_draft_${sessionId}`);
+        if (savedDraft) {
+          setInputText((prev) => (prev ? prev : savedDraft));
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [sessionId]);
 
-  // Debounced auto-save unsent chat draft to sessionStorage
+  // Debounced auto-save unsent chat draft to IndexedDB + sessionStorage
   useEffect(() => {
     if (!sessionId) return;
     const timer = setTimeout(() => {
+      if (inputText.trim()) {
+        void saveComposerDraft(sessionId, inputText);
+      } else {
+        void clearComposerDraft(sessionId);
+      }
       try {
         if (inputText.trim()) {
           sessionStorage.setItem(`tattva_draft_${sessionId}`, inputText);
@@ -984,6 +1018,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }, 250);
     return () => clearTimeout(timer);
   }, [inputText, sessionId]);
+
+  // Keep editable prompt templates in sync when changed in Quick Switcher
+  useEffect(() => {
+    const sync = () => setCustomTemplates(loadPromptTemplates());
+    window.addEventListener('omniagent:templates_updated', sync);
+    return () => window.removeEventListener('omniagent:templates_updated', sync);
+  }, []);
+
+  // Close Export menu on outside click
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showExportMenu]);
 
 
 
@@ -1022,19 +1075,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [isComposerEmojiOpen, setIsComposerEmojiOpen] = useState(false);
   const [showVoicePicker, setShowVoicePicker] = useState(false);
   const [voiceFilter, setVoiceFilter] = useState<'all' | 'female' | 'male'>('all');
-  const [activeVoice, setActiveVoice] = useState<AllowedLiveVoice>(() =>
-    normalizeLiveVoice(preferredVoice || getPreferredVoice())
+  const [voiceProviderFilter, setVoiceProviderFilter] = useState<'all' | 'gemini' | 'sarvam'>('all');
+  const [activeVoice, setActiveVoice] = useState<string>(() =>
+    normalizeSelectableTtsVoice(preferredVoice || getPreferredTtsVoice())
   );
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
+  const isGuestUser = !userId || userId === 'anonymous' || userId.startsWith('guest-');
+  const requiresGuestTurnstile = Boolean(getConfiguredTurnstileSiteKey()) && isGuestUser;
 
   useEffect(() => {
     if (preferredVoice) {
-      setActiveVoice(normalizeLiveVoice(preferredVoice));
+      setActiveVoice(normalizeSelectableTtsVoice(preferredVoice));
     }
   }, [preferredVoice]);
 
   useEffect(() => {
     const syncVoice = (e: any) => {
-      setActiveVoice(normalizeLiveVoice(e?.detail?.voice || getPreferredVoice()));
+      setActiveVoice(normalizeSelectableTtsVoice(e?.detail?.voice || getPreferredTtsVoice()));
     };
     window.addEventListener(VOICE_CHANGED_EVENT, syncVoice);
     return () => {
@@ -1043,7 +1101,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, []);
 
-  const handleSelectChatVoice = (voiceId: AllowedLiveVoice) => {
+  const handleSelectChatVoice = (voiceId: string) => {
     const normalized = setPreferredVoice(voiceId);
     setActiveVoice(normalized);
     onVoiceChange?.(normalized);
@@ -1083,7 +1141,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           try {
             const authHeaders = await getFirebaseAuthHeaders();
             if (!authHeaders['Authorization']) return;
-            await fetch('/api/memory/reaction', {
+            await fetch(apiUrl('/api/memory/reaction'), {
               method: 'POST',
               keepalive: true,
               headers: {
@@ -1423,7 +1481,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     try {
       setIsNormalizingVoice(true);
-      const res = await authenticatedFetch('/api/voice/normalize', {
+      const res = await authenticatedFetch(apiUrl('/api/voice/normalize'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1572,7 +1630,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       setDownloadingPdfId(id);
       const activeBrand = resolveActiveBrandIdentity(appNameRef.current);
-      const res = await authenticatedFetch('/api/export/pdf', {
+      const res = await authenticatedFetch(apiUrl('/api/export/pdf'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1706,7 +1764,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             'x-chunk-index': String(chunkIndex),
           };
 
-          const chunkRes = await fetch('/api/media/upload-chunk', {
+          const chunkRes = await fetch(apiUrl('/api/media/upload-chunk'), {
             method: 'POST',
             headers: chunkHeaders,
             body: slice,
@@ -1737,7 +1795,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           completeHeaders['x-gemini-api-key'] = safeUploadGemKey;
         }
 
-        const completeRes = await fetch('/api/media/upload-complete', {
+        const completeRes = await fetch(apiUrl('/api/media/upload-complete'), {
           method: 'POST',
           headers: completeHeaders,
           body: JSON.stringify({
@@ -2178,14 +2236,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ...(previewUrl ? { previewUrl } : {}),
           }))
         : undefined,
-      { crossVerify: isCrossVerifyEnabled }
+      {
+        crossVerify: isCrossVerifyEnabled,
+        ...(turnstileToken ? { turnstileToken } : {}),
+      }
     );
+
+    if (requiresGuestTurnstile) {
+      setTurnstileResetNonce((n) => n + 1);
+    }
 
     setInputText('');
     setAttachedFiles((prev) => prev.filter((f) => f.status === 'error'));
     pendingUploadFilesRef.current.clear();
     try {
-      if (sessionId) sessionStorage.removeItem(`tattva_draft_${sessionId}`);
+      if (sessionId) {
+        sessionStorage.removeItem(`tattva_draft_${sessionId}`);
+        void clearComposerDraft(sessionId);
+      }
     } catch {}
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -2301,8 +2369,77 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
 
-        {/* Action Controls: Live Call, User Profile & Settings */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        {/* Action Controls: Quick Search, Arena, Export, Live Call, User Profile & Settings */}
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+          {onOpenQuickSwitcher && (
+            <button
+              type="button"
+              onClick={onOpenQuickSwitcher}
+              className="min-w-[38px] min-h-[38px] sm:min-h-[42px] sm:px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
+              title="Quick Switcher & Prompt Templates (Ctrl+K)"
+            >
+              <Search className="w-4 h-4" />
+              <span className="hidden lg:inline text-[10px] font-mono text-slate-400">Ctrl+K</span>
+            </button>
+          )}
+
+          {onOpenArena && (
+            <button
+              type="button"
+              onClick={() => onOpenArena(inputText)}
+              className="min-w-[38px] min-h-[38px] sm:min-h-[42px] sm:px-2.5 flex items-center justify-center gap-1 rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-violet-300 hover:border-violet-500/40 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
+              title="Model Arena — Compare 2 Providers Side-by-Side"
+            >
+              <Swords className="w-4 h-4" />
+              <span className="hidden xl:inline text-[11px] font-semibold">Arena</span>
+            </button>
+          )}
+
+          <div ref={exportMenuRef} className="relative flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowExportMenu((prev) => !prev)}
+              className="min-w-[38px] min-h-[38px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 transition-colors active:scale-95 cursor-pointer"
+              title="Export Chat (.md / .html)"
+            >
+              <FileDown className="w-4 h-4" />
+            </button>
+            {showExportMenu && (
+              <div className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-[#12151f] border border-[#2a3042] shadow-2xl p-1.5 z-40 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      exportChatAsMarkdown(sessionTitle, messages);
+                    } catch (err: any) {
+                      setAttachmentError(err?.message || 'Export failed.');
+                    }
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#1b2030] text-slate-100 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Markdown (.md)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      exportChatAsHtml(sessionTitle, messages);
+                    } catch (err: any) {
+                      setAttachmentError(err?.message || 'Export failed.');
+                    }
+                    setShowExportMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#1b2030] text-slate-100 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Printable HTML (.html)</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           {onOpenAuthModal && (
             <UserProfileMenu
               onOpenAuthModal={onOpenAuthModal}
@@ -2558,9 +2695,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
                   <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-                  HD आवाज़ चुनें ({MITRA_VOICE_PROFILES.length})
+                  HD आवाज़ चुनें ({ALL_TTS_VOICE_PROFILES.length})
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 flex-wrap">
+                  {(
+                    [
+                      { key: 'all', label: 'सभी' },
+                      { key: 'gemini', label: 'Gemini' },
+                      { key: 'sarvam', label: 'Sarvam v3' },
+                    ] as const
+                  ).map((pTab) => (
+                    <button
+                      key={pTab.key}
+                      type="button"
+                      onClick={() => setVoiceProviderFilter(pTab.key)}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                        voiceProviderFilter === pTab.key
+                          ? pTab.key === 'sarvam'
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                            : 'bg-cyan-500 text-slate-950 border-cyan-400'
+                          : 'bg-[#08090C] border-[#262935] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {pTab.label}
+                    </button>
+                  ))}
                   {(
                     [
                       { key: 'all', label: 'सभी' },
@@ -2592,12 +2751,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 max-h-36 overflow-y-auto custom-scrollbar pr-0.5">
-                {MITRA_VOICE_PROFILES.filter(
-                  (vp) => voiceFilter === 'all' || vp.gender === voiceFilter
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 max-h-40 overflow-y-auto custom-scrollbar pr-0.5">
+                {ALL_TTS_VOICE_PROFILES.filter(
+                  (vp) =>
+                    (voiceProviderFilter === 'all' || (vp.provider || 'gemini') === voiceProviderFilter) &&
+                    (voiceFilter === 'all' || vp.gender === voiceFilter)
                 ).map((vp) => {
-                  const vId = vp.id as AllowedLiveVoice;
+                  const vId = vp.id;
                   const isSelected = activeVoice === vId;
+                  const isSarvam = vp.provider === 'sarvam';
                   return (
                     <button
                       key={vp.id}
@@ -2608,15 +2770,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       }}
                       className={`px-2 py-1.5 rounded-xl border text-left transition-all cursor-pointer ${
                         isSelected
-                          ? 'bg-amber-500/20 border-amber-400 text-white'
+                          ? isSarvam
+                            ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                            : 'bg-amber-500/20 border-amber-400 text-white'
                           : 'bg-[#08090C] border-[#262935] text-slate-300 hover:border-slate-500'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-bold truncate">{vp.id}</span>
-                        {isSelected && <Check className="w-3 h-3 text-amber-400 shrink-0" />}
+                        <span className="text-[11px] font-bold truncate">{isSarvam ? vp.name : vp.id}</span>
+                        {isSelected && <Check className={`w-3 h-3 shrink-0 ${isSarvam ? 'text-emerald-400' : 'text-amber-400'}`} />}
                       </div>
-                      <div className="text-[9px] text-slate-400 truncate">{vp.tone}</div>
+                      <div className={`text-[9px] truncate ${isSarvam ? 'text-emerald-300/80' : 'text-slate-400'}`}>
+                        {isSarvam ? 'Sarvam Bulbul v3' : vp.tone}
+                      </div>
                     </button>
                   );
                 })}
@@ -2624,9 +2790,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Quick Starter Chips (ONLY shown before first user message) */}
+          {/* Quick Starter Chips & Editable Prompt Templates (ONLY shown before first user message) */}
           {messages.length <= 1 && (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar text-[11px]">
+              {customTemplates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => onSendMessage(tpl.prompt)}
+                  title={tpl.prompt}
+                  className="px-3 py-1.5 rounded-full bg-cyan-950/50 border border-cyan-500/35 hover:border-cyan-400 text-cyan-100 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                >
+                  ⚡ {tpl.label}
+                </button>
+              ))}
               {QUICK_PROMPTS.map((qp, idx) => (
                 <button
                   key={idx}
@@ -2782,6 +2959,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <Cpu className="w-3 h-3 text-cyan-400 shrink-0" />
                 <span>{activeEngineLabel}</span>
               </button>
+
+              {String(primaryModel || '').toLowerCase() === 'gemini-helium' && onSelectEngineTier && (
+                <select
+                  aria-label="Gemini Helium Thinking Level"
+                  value={(thinkingLevel || 'HIGH').toUpperCase()}
+                  onChange={(e) => {
+                    const nextLevel = e.target.value as 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
+                    onSelectEngineTier({
+                      primaryModel: 'gemini-helium',
+                      thinkingLevel: nextLevel,
+                    });
+                  }}
+                  className="px-2 py-1 rounded-xl bg-[#111318] border border-violet-500/40 text-[10px] font-mono font-bold text-violet-200 outline-none cursor-pointer"
+                  title="Gemini Helium Thinking Level (minimal / low / medium / high / xhigh)"
+                >
+                  <option value="MINIMAL">Think: Minimal</option>
+                  <option value="LOW">Think: Low</option>
+                  <option value="MEDIUM">Think: Medium</option>
+                  <option value="HIGH">Think: High</option>
+                  <option value="XHIGH">Think: X-High</option>
+                </select>
+              )}
 
               <button
                 type="button"
@@ -3003,6 +3202,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className="hidden"
           />
 
+          {/* Guest-only Cloudflare Turnstile widget (renders only when VITE_TURNSTILE_SITE_KEY is configured) */}
+          <TurnstileWidget
+            isGuestUser={isGuestUser}
+            resetNonce={turnstileResetNonce}
+            onTokenChange={setTurnstileToken}
+          />
+
           {/* Ultra-Clean ChatGPT / OpenAI-Style Input Bar */}
           <div
             ref={plusMenuRef}
@@ -3143,7 +3349,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 setIsComposerEmojiOpen(false);
                 setIsPlusMenuOpen((prev) => !prev);
               }}
-              className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-all flex-shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-all flex-shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 isPlusMenuOpen
                   ? 'bg-slate-700 text-white rotate-45'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/90'
@@ -3170,7 +3376,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   setIsPlusMenuOpen(false);
                   setIsComposerEmojiOpen((prev) => !prev);
                 }}
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                   isComposerEmojiOpen
                     ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
                     : 'text-slate-300 hover:text-amber-300 hover:bg-slate-800/90'
@@ -3219,7 +3425,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-all cursor-pointer ${
+                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-all cursor-pointer ${
                   isListening
                     ? 'bg-rose-600 text-white shadow-md shadow-rose-600/40 ring-2 ring-rose-400/50'
                     : handsFreeMode
@@ -3236,7 +3442,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={onStopStreaming}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-white text-slate-950 hover:bg-slate-200 shadow-lg transition-all active:scale-95 cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-white text-slate-950 hover:bg-slate-200 shadow-lg transition-all active:scale-95 cursor-pointer"
                   title="रोकें (Stop generation)"
                   aria-label="Stop generation"
                 >
@@ -3246,9 +3452,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSend}
-                  disabled={isAnyAttachmentUploading || (!inputText.trim() && !hasReadyAttachments) || isLoading}
-                  className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full shadow-lg transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${accentStyles.sendBtn}`}
-                  title={isAnyAttachmentUploading ? 'मीडिया अपलोड हो रहा है...' : 'भेजें (Send)'}
+                  disabled={
+                    isAnyAttachmentUploading ||
+                    (!inputText.trim() && !hasReadyAttachments) ||
+                    isLoading ||
+                    (requiresGuestTurnstile && !turnstileToken)
+                  }
+                  className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full shadow-lg transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${accentStyles.sendBtn}`}
+                  title={
+                    requiresGuestTurnstile && !turnstileToken
+                      ? 'कृपया ऊपर अतिथि सत्यापन (Verification) पूरा करें'
+                      : isAnyAttachmentUploading
+                      ? 'मीडिया अपलोड हो रहा है...'
+                      : 'भेजें (Send)'
+                  }
                   aria-label="Send message"
                 >
                   <Send className="w-4 h-4" />
@@ -3315,7 +3532,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ]);
                     textareaRef.current?.focus();
                   }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
                   <span>Edit This Image</span>
@@ -3323,7 +3540,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setLightboxImage(null)}
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
                   title="बंद करें"
                 >
                   <X className="w-4 h-4" />

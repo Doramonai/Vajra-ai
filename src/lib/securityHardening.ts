@@ -10,9 +10,29 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { fileTypeFromBuffer } from 'file-type';
 import { logger } from './logger.ts';
+
+export interface SiemAuditEventRecord {
+  id: string;
+  timestamp: string;
+  event: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  ip: string;
+  uid: string;
+  reason: string;
+  path: string;
+}
+
+const MAX_SIEM_BUFFER = 250;
+const siemEventRingBuffer: SiemAuditEventRecord[] = [];
+
+export function getRecentSecurityEvents(limit = 50): SiemAuditEventRecord[] {
+  const bounded = Math.max(1, Math.min(MAX_SIEM_BUFFER, Math.floor(limit)));
+  return siemEventRingBuffer.slice(-bounded).reverse();
+}
 
 export function logSecurityEvent(
   event: string,
@@ -24,18 +44,53 @@ export function logSecurityEvent(
     path?: string;
   }
 ): void {
-  const level = details.severity === 'high' || details.severity === 'critical' ? 'warn' : 'info';
+  const record: SiemAuditEventRecord = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    event,
+    severity: details.severity || 'medium',
+    ip: details.ip || 'unknown',
+    uid: details.uid || 'unauthenticated',
+    reason: details.reason || 'unspecified',
+    path: details.path || 'unknown',
+  };
+
+  siemEventRingBuffer.push(record);
+  if (siemEventRingBuffer.length > MAX_SIEM_BUFFER) {
+    siemEventRingBuffer.splice(0, siemEventRingBuffer.length - MAX_SIEM_BUFFER);
+  }
+
+  const level = record.severity === 'high' || record.severity === 'critical' ? 'warn' : 'info';
   logger[level](
     {
-      securityEvent: event,
-      ip: details.ip || 'unknown',
-      uid: details.uid || 'unauthenticated',
-      severity: details.severity || 'medium',
-      reason: details.reason || 'unspecified',
-      path: details.path || 'unknown',
+      securityEvent: record.event,
+      ip: record.ip,
+      uid: record.uid,
+      severity: record.severity,
+      reason: record.reason,
+      path: record.path,
     },
-    `[SecurityAudit] ${event} - reason: ${details.reason || 'none'}`
+    `[SecurityAudit] ${record.event} - reason: ${record.reason}`
   );
+
+  const siemUrl = process.env.SIEM_WEBHOOK_URL?.trim();
+  if (siemUrl && /^https?:\/\//i.test(siemUrl) && !process.env.NODE_TEST_CONTEXT) {
+    const payload = JSON.stringify(record);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'OmniAgent-SIEM/1.0',
+    };
+    const siemSecret = process.env.SIEM_WEBHOOK_SECRET?.trim();
+    if (siemSecret) {
+      headers['x-siem-signature'] = crypto.createHmac('sha256', siemSecret).update(payload).digest('hex');
+    }
+    fetch(siemUrl, {
+      method: 'POST',
+      headers,
+      body: payload,
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => {});
+  }
 }
 
 export function sanitizeObjectDeep<T>(obj: T): T {
@@ -177,6 +232,12 @@ export async function verifyTurnstileIfConfigured(
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  // Verified authenticated users skip guest Turnstile challenge
+  const authedUser = (req as any).authenticatedUser || (req as any).user;
+  if (authedUser && typeof authedUser.uid === 'string' && authedUser.uid.trim().length > 0) {
+    return next();
+  }
+
   const secretKey = (process.env.TURNSTILE_SECRET_KEY || '').trim();
   if (!secretKey) {
     return next();
@@ -190,7 +251,12 @@ export async function verifyTurnstileIfConfigured(
       reason: 'Missing Turnstile verification token',
       path: req.path,
     });
-    res.status(403).json({ ok: false, error: 'TURNSTILE_VERIFICATION_REQUIRED' });
+    res.status(403).json({
+      ok: false,
+      code: 'TURNSTILE_VERIFICATION_REQUIRED',
+      error: 'TURNSTILE_VERIFICATION_REQUIRED',
+      message: 'Please complete the human verification challenge before sending a guest message.',
+    });
     return;
   }
 
@@ -217,7 +283,12 @@ export async function verifyTurnstileIfConfigured(
         reason: 'Turnstile verification failed or token expired',
         path: req.path,
       });
-      res.status(403).json({ ok: false, error: 'TURNSTILE_VERIFICATION_FAILED' });
+      res.status(403).json({
+        ok: false,
+        code: 'TURNSTILE_VERIFICATION_FAILED',
+        error: 'TURNSTILE_VERIFICATION_FAILED',
+        message: 'Human verification failed or expired. Please try again.',
+      });
       return;
     }
 
@@ -225,11 +296,20 @@ export async function verifyTurnstileIfConfigured(
   } catch (err: any) {
     logSecurityEvent('TURNSTILE_ERROR', {
       ip: req.ip,
-      severity: 'medium',
+      severity: 'high',
       reason: `Turnstile upstream error: ${err?.message || err}`,
       path: req.path,
     });
-    // Fail-open on upstream network timeout so service isn't blocked entirely
+    // Fail closed in production so bots cannot bypass Turnstile by forcing upstream timeouts
+    if (process.env.NODE_ENV === 'production') {
+      res.status(503).json({
+        ok: false,
+        code: 'TURNSTILE_UNAVAILABLE',
+        error: 'TURNSTILE_UNAVAILABLE',
+        message: 'Human verification service is temporarily unavailable. Please retry or sign in.',
+      });
+      return;
+    }
     return next();
   }
 }

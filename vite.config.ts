@@ -10,6 +10,19 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url));
 export default defineConfig(() => {
   return {
     plugins: [
+      {
+        name: 'dev-only-hmr-guard',
+        apply: 'serve',
+        transformIndexHtml() {
+          return [
+            {
+              tag: 'script',
+              attrs: { src: '/hmr-guard.js' },
+              injectTo: 'head-prepend',
+            },
+          ];
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({

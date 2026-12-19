@@ -44,7 +44,7 @@
     background-color: var(--bg-obsidian, #08090C);
     color: #F1F5F9;
     color-scheme: dark;
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: contain;
     touch-action: manipulation;
@@ -74,7 +74,7 @@
   }
 
   h1, h2, h3, h4, .font-display {
-    font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+    font-family: 'Outfit', 'Inter', 'Noto Sans Devanagari', system-ui, sans-serif;
   }
 }
 

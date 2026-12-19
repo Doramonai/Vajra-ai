@@ -18,6 +18,7 @@ import {
   isCalculationIntent,
   isLiveDataSearchIntent,
 } from './intentDetection.ts';
+import { apiUrl } from './apiBase.ts';
 
 export {
   isAnimation3DIntent,
@@ -54,7 +55,7 @@ const ANALYSIS_EXCLUSION_REGEX =
   /^(?:what|who|where|when|why|how|tell|describe|explain|read|extract|ocr|analyze|analyse|identify|count|check|verify|translate|solve|is\s+this|are\s+these|can\s+you\s+(?:read|explain|tell|describe|solve|check))\b|^(?:इस|यह|ये|इसमें|फोटो\s*में|इमेज\s*में|तस्वीर\s*में)\s*(?:क्या|कौन|कहाँ|कब|कैसे|बताओ|बताइए|समझाओ|पढ़ो|लिखा|दिख)|(?:क्या\s+लिखा\s+है|क्या\s+दिख\s+रहा|पहचानो|समझाओ|हल\s*करो|पढ़कर\s+बताओ|kya\s+(?:hai|likha\s+hai|dikh\s+raha)|batao\s+kya|explain\s+karo|read\s+karo)/i;
 
 const EXPLICIT_IMAGE_EDIT_REGEX =
-  /\b(?:edit(?:\s+(?:this|the|my|it))?|modify(?:\s+(?:this|the|my|it))?|restyle|repaint|recolor|recolour|colorize|retouch|inpaint|upscale|enhance\s+(?:this|the)\s*(?:image|photo|pic)|swap|replace(?:\s+(?:the|this))?|remove(?:\s+(?:the|this))?|erase|delete(?:\s+(?:the|this))?|change\s+(?:the\s+|this\s+|its\s+)?(?:background|bg|sky|color|colour|shirt|dress|clothes|outfit|hair|lighting|weather|season|face|style)|add\s+(?:a|an|some|more)?\s*\w+|put\s+(?:a|an|some)\s+|make\s+(?:this|it|the\s+(?:sky|background|photo|image|apple|person|car|scene))\s+(?:look\s+like\s+|into\s+|green|red|blue|golden|dark|night|sunny|anime|cartoon|3d|vintage|cyberpunk|black\s+and\s+white|bw|blurry|clear)|turn\s+(?:this|it|me)\s+into|convert\s+(?:this|it)\s+(?:to|into)\s+(?:anime|cartoon|sketch|oil\s+painting|3d|cyberpunk|watercolor|ghibli))\b|(?:एडिट\s*(?:करो|करें|कर|दो|कीजिए)|बदलो|बदल\s*दो|हटाओ|हटा\s*दो|जोड़ो|जोड़\s*दो|सुधारो|रंग\s*(?:बदलो|करो)|बैकग्राउंड\s*(?:बदलो|हटाओ|बदल\s*दो|हटा\s*दो|चेंज)|edit\s*karo|change\s*karo|hatao|badlo|laga\s*do|bana\s*do)/i;
+  /\b(?:edit(?:\s+(?:this|the|my|it))?|modify(?:\s+(?:this|the|my|it))?|restyle|repaint|recolor|recolour|colorize|retouch|inpaint|upscale|enhance\s+(?:this|the)\s*(?:image|photo|pic)|swap|replace(?:\s+(?:the|this))?|remove(?:\s+(?:the|this))?|erase|delete(?:\s+(?:the|this))?|change\s+(?:the\s+|this\s+|its\s+)?(?:background|bg|sky|color|colour|shirt|dress|clothes|outfit|hair|lighting|weather|season|face|style)|add\s+(?:a|an|some|more)?\s*\w+|put\s+(?:a|an|some)\s+|make\s+(?:this|it|the\s+(?:sky|background|photo|image|apple|person|car|scene))\s+(?:look\s+like\s+|into\s+|green|red|blue|golden|dark|night|sunny|anime|cartoon|3d|vintage|cyberpunk|black\s+and\s+white|bw|blurry|clear)|turn\s+(?:this\s+(?:image|photo|pic|picture)|this|it|me)\s+into|convert\s+(?:this\s+(?:image|photo|pic|picture)|this|it)\s+(?:to|into)\s+(?:anime|cartoon|sketch|pencil\s+sketch|oil\s+painting|3d|cyberpunk|watercolor|ghibli|black\s+and\s+white))\b|(?:एडिट\s*(?:करो|करें|कर|दो|कीजिए)|बदलो|बदलकर|बदल\s*कर|बदल\s*दो|हटाओ|हटा\s*दो|जोड़ो|जोड़\s*दो|सुधारो|रंग\s*(?:बदलो|करो)|बैकग्राउंड\s*(?:बदलो|बदलकर|बदल\s*कर|हटाओ|बदल\s*दो|हटा\s*दो|चेंज)|edit\s*karo|change\s*karo|hatao|badlo|laga\s*do|bana\s*do)/i;
 
 /**
  * Matches explicit image-modification / image-to-image editing intent ONLY when an image is attached.
@@ -110,7 +111,7 @@ export async function routeAutoHybridCascadeAsync(
         typeof window !== 'undefined'
           ? (await import('./firebase')).authenticatedFetch
           : fetch;
-      const res = await doFetch('/api/classify-intent', {
+      const res = await doFetch(apiUrl('/api/classify-intent'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -381,7 +382,7 @@ export function routeAutoHybridCascade(
 
   // 9. CODING INTENT
   const isCodingKeyword =
-    /\b(?:code|react|typescript|javascript|python|html|css|sql|api|bug|refactor|compile|function|component|debug|algorithm)\b/.test(
+    /\b(?:code|react|typescript|javascript|python|html|css|sql|api|bug|refactor|compile|function|component|debug|algorithm|bash|shell|script|regex|unit\s+tests?|lru\s+cache|in\s+go|golang|rust|dockerfile|kubernetes)\b/.test(
       lower
     ) || /(?:कोडिंग|कोड|प्रोग्राम|फंक्शन|बग|स्क्रिप्ट)/.test(text);
 

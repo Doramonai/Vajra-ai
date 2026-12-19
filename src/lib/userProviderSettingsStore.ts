@@ -239,6 +239,34 @@ export function validateProviderSettingsEncryptionConfig(): {
   return { configured: true, mode: 'ephemeral_dev_key' };
 }
 
+function deriveEncryptionKeyForSecret(rawSecret: string): Buffer {
+  const cached = derivedKeyCache.get(rawSecret);
+  if (cached) return cached;
+
+  const derived = Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(rawSecret, 'utf8'),
+      Buffer.from('omniagent-provider-settings-salt-v1', 'utf8'),
+      Buffer.from('aes-256-gcm-user-credentials', 'utf8'),
+      32
+    )
+  );
+  derivedKeyCache.set(rawSecret, derived);
+  return derived;
+}
+
+function resolvePreviousEncryptionKeys(): Buffer[] {
+  const rawPrev = process.env.SETTINGS_ENCRYPTION_SECRET_PREVIOUS?.trim() || '';
+  if (!rawPrev) return [];
+  const strict = isStrictSecretValidationMode();
+  return rawPrev
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16 && (!strict || !isWeakOrPlaceholderSecret(s)))
+    .map((s) => deriveEncryptionKeyForSecret(s));
+}
+
 function resolveEncryptionKey(): Buffer {
   const strict = isStrictSecretValidationMode();
   const rawSecret = process.env.SETTINGS_ENCRYPTION_SECRET?.trim() || '';
@@ -249,20 +277,7 @@ function resolveEncryptionKey(): Buffer {
         'SETTINGS_ENCRYPTION_SECRET must be configured with a strong secret (min 16 characters) in production.'
       );
     }
-    const cached = derivedKeyCache.get(rawSecret);
-    if (cached) return cached;
-
-    const derived = Buffer.from(
-      crypto.hkdfSync(
-        'sha256',
-        Buffer.from(rawSecret, 'utf8'),
-        Buffer.from('omniagent-provider-settings-salt-v1', 'utf8'),
-        Buffer.from('aes-256-gcm-user-credentials', 'utf8'),
-        32
-      )
-    );
-    derivedKeyCache.set(rawSecret, derived);
-    return derived;
+    return deriveEncryptionKeyForSecret(rawSecret);
   }
 
   if (strict) {
@@ -303,18 +318,11 @@ function encryptPayload(uid: string, payload: StoredProviderCredentials): Encryp
   };
 }
 
-function decryptPayload(uid: string, envelope: EncryptedRecordEnvelope): StoredProviderCredentials {
-  if (
-    !envelope ||
-    envelope.alg !== 'aes-256-gcm' ||
-    typeof envelope.iv !== 'string' ||
-    typeof envelope.tag !== 'string' ||
-    typeof envelope.ciphertext !== 'string'
-  ) {
-    throw new Error('Invalid encrypted credential envelope format');
-  }
-
-  const key = resolveEncryptionKey();
+function decryptPayloadWithKey(
+  uid: string,
+  envelope: EncryptedRecordEnvelope,
+  key: Buffer
+): StoredProviderCredentials {
   const iv = Buffer.from(envelope.iv, 'base64');
   const tag = Buffer.from(envelope.tag, 'base64');
   const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
@@ -340,6 +348,97 @@ function decryptPayload(uid: string, envelope: EncryptedRecordEnvelope): StoredP
   }
 
   return result;
+}
+
+function decryptPayload(uid: string, envelope: EncryptedRecordEnvelope): StoredProviderCredentials {
+  if (
+    !envelope ||
+    envelope.alg !== 'aes-256-gcm' ||
+    typeof envelope.iv !== 'string' ||
+    typeof envelope.tag !== 'string' ||
+    typeof envelope.ciphertext !== 'string'
+  ) {
+    throw new Error('Invalid encrypted credential envelope format');
+  }
+
+  const primaryKey = resolveEncryptionKey();
+  try {
+    return decryptPayloadWithKey(uid, envelope, primaryKey);
+  } catch (primaryErr) {
+    const prevKeys = resolvePreviousEncryptionKeys();
+    for (const prevKey of prevKeys) {
+      try {
+        return decryptPayloadWithKey(uid, envelope, prevKey);
+      } catch {
+        // continue checking remaining previous rotation keys
+      }
+    }
+    throw primaryErr;
+  }
+}
+
+export function rotateLocalSettingsFileKeys(overridePath?: string): {
+  filePath: string;
+  total: number;
+  reencrypted: number;
+  alreadyPrimary: number;
+  failed: number;
+} {
+  const filePath = overridePath ? path.resolve(overridePath) : getSettingsFilePath();
+  if (!fs.existsSync(filePath)) {
+    return { filePath, total: 0, reencrypted: 0, alreadyPrimary: 0, failed: 0 };
+  }
+
+  const store = readSettingsFile(filePath, { throwOnCorrupt: true });
+  const primaryKey = resolveEncryptionKey();
+  const prevKeys = resolvePreviousEncryptionKeys();
+
+  let total = 0;
+  let reencrypted = 0;
+  let alreadyPrimary = 0;
+  let failed = 0;
+  let changed = false;
+
+  for (const [uid, envelope] of Object.entries(store.records)) {
+    total += 1;
+    try {
+      decryptPayloadWithKey(uid, envelope, primaryKey);
+      alreadyPrimary += 1;
+      continue;
+    } catch {
+      // Not encrypted with primary key — try previous keys
+    }
+
+    let recovered: StoredProviderCredentials | null = null;
+    for (const prevKey of prevKeys) {
+      try {
+        recovered = decryptPayloadWithKey(uid, envelope, prevKey);
+        break;
+      } catch {
+        // continue
+      }
+    }
+    if (!recovered) {
+      failed += 1;
+      continue;
+    }
+    store.records[uid] = encryptPayload(uid, recovered);
+    reencrypted += 1;
+    changed = true;
+  }
+
+  if (changed) {
+    const backupPath = `${filePath}.pre-rotation.${Date.now()}.bak`;
+    try {
+      fs.copyFileSync(filePath, backupPath);
+      fs.chmodSync(backupPath, 0o600);
+    } catch {
+      // ignore backup chmod failure
+    }
+    writeSettingsFileAtomic(filePath, store);
+  }
+
+  return { filePath, total, reencrypted, alreadyPrimary, failed };
 }
 
 function readSettingsFile(

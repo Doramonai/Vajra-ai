@@ -72,9 +72,9 @@ service cloud.firestore {
       }
     }
 
-    // Connectivity probe document for boot health validation
+    // Connectivity probe document for boot health validation (restricted to single doc)
     match /test/{docId} {
-      allow get: if isValidId(docId);
+      allow get: if docId == 'connection';
     }
   }
 }

@@ -1115,10 +1115,15 @@ const DEFAULT_ALLOWED_ORIGIN_PATTERNS: RegExp[] = [
 ];
 
 export function extractRequestHost(
-  headers?: Record<string, string | string[] | undefined> | null
+  headers?: Record<string, string | string[] | undefined> | null,
+  options?: { trustProxy?: boolean }
 ): string {
   if (!headers || typeof headers !== 'object') return '';
-  const raw = headers['x-forwarded-host'] ?? headers['host'];
+  const trustProxy =
+    options?.trustProxy !== undefined
+      ? options.trustProxy
+      : typeof process !== 'undefined' && String(process.env?.TRUST_PROXY || '').trim().toLowerCase() === 'true';
+  const raw = trustProxy ? (headers['x-forwarded-host'] ?? headers['host']) : headers['host'];
   const val = Array.isArray(raw) ? raw[0] : raw;
   if (typeof val !== 'string') return '';
   return val.split(',')[0].trim().toLowerCase();
@@ -1156,28 +1161,33 @@ export function isAllowedCorsOrigin(
     }
   }
 
-  const envOrigins = String(
+  const envOriginsRaw = String(
     extraAllowedCsv !== undefined
       ? extraAllowedCsv
       : (typeof process !== 'undefined' ? process.env?.ALLOWED_ORIGINS : '') || ''
-  )
+  );
+  const envOrigins = envOriginsRaw
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  if (envOrigins.includes(trimmed)) return true;
+  // When ALLOWED_ORIGINS is explicitly configured, treat it as a strict allow-list (no wildcard fallback).
+  if (envOrigins.length > 0) {
+    return envOrigins.includes(trimmed) || envOrigins.includes(parsedOrigin.origin);
+  }
   return DEFAULT_ALLOWED_ORIGIN_PATTERNS.some((rx) => rx.test(trimmed));
 }
 
 export function isAllowedCorsOriginForRequest(
   origin?: string | null,
   headers?: Record<string, string | string[] | undefined> | null,
-  extraAllowedCsv?: string
+  extraAllowedCsv?: string,
+  options?: { trustProxy?: boolean }
 ): boolean {
-  if (isAllowedCorsOrigin(origin, extraAllowedCsv, extractRequestHost(headers))) {
+  if (isAllowedCorsOrigin(origin, extraAllowedCsv, extractRequestHost(headers, options))) {
     return true;
   }
-  if (headers && headers['host'] && headers['x-forwarded-host']) {
+  if (headers && headers['host']) {
     const rawHost = headers['host'];
     const hostVal = (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.split(',')[0].trim().toLowerCase();
     if (hostVal && isAllowedCorsOrigin(origin, extraAllowedCsv, hostVal)) {

@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -110,7 +111,7 @@ serviceRegistry.register('FirebaseCore', async () => {
 serviceRegistry.register('ChromaVectorRag', async () => {
   try {
     // Check backend Chroma Vector DB health endpoint
-    const res = await fetch('/api/health', { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(apiUrl('/api/health'), { signal: AbortSignal.timeout(3000) });
     return res.ok;
   } catch {
     return true; // Soft failover in client sandbox
@@ -130,8 +131,8 @@ serviceRegistry.register('GoogleWorkspaceOAuth', async () => {
 
 serviceRegistry.register('AndroidDeviceBridge', async () => {
   try {
-    const { mitraDevice } = await import('./mitraAuthDeviceManager');
-    // Device bridge ready
+    await import('../bridge/AndroidBridge');
+    // Device bridge ready (no localStorage refresh tokens)
     return true;
   } catch (err: any) {
     console.warn('[ServiceRegistry] AndroidDeviceBridge init notice:', err?.message);

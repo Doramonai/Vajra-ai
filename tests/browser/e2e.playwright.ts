@@ -487,7 +487,27 @@ async function run() {
 
     assert.equal(mobileLogs.pageErrors.length, 0, `Unexpected mobile pageErrors: ${mobileLogs.pageErrors.join(' | ')}`);
     await mobileCtx.close();
-    console.log('[E2E] Mobile responsive checks passed.');
+
+    // Verify 360x800 compact Android & 412x915 Pixel/Galaxy viewports for zero overflow
+    for (const [label, width, height, shotName] of [
+      ['360x800', 360, 800, '09-mobile-360x800.png'],
+      ['412x915', 412, 915, '10-mobile-412x915.png'],
+    ] as const) {
+      const vpCtx = await browser.newContext({ viewport: { width, height } });
+      const vpPage = await vpCtx.newPage();
+      const vpLogs = await attachErrorCollectors(vpPage);
+
+      await vpPage.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await vpPage.waitForSelector('h1', { timeout: 15_000 });
+      const vpOverflow = await vpPage.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1
+      );
+      assert.equal(vpOverflow, true, `Mobile viewport (${label}) must have zero horizontal overflow`);
+      await vpPage.screenshot({ path: path.join(ARTIFACT_DIR, shotName), fullPage: false });
+      assert.equal(vpLogs.pageErrors.length, 0, `Unexpected ${label} pageErrors: ${vpLogs.pageErrors.join(' | ')}`);
+      await vpCtx.close();
+    }
+    console.log('[E2E] Mobile responsive checks (390x844, 360x800, 412x915) passed.');
 
     // Check bundle & client DOM never failed with fatal errors
     if (serverStderr.includes('EADDRINUSE')) {

@@ -5,9 +5,18 @@
  * across HTTP request logs and server operational logs.
  */
 
+import crypto from 'node:crypto';
 import pino from 'pino';
 import { pinoHttp } from 'pino-http';
 import { redactSecretPatterns } from './securityShield.ts';
+
+function sanitizeRequestId(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (s && s.length <= 128 && /^[a-zA-Z0-9._:-]+$/.test(s)) {
+    return s;
+  }
+  return crypto.randomUUID();
+}
 
 const isTestEnv =
   Boolean(process.env.NODE_TEST_CONTEXT) ||
@@ -120,6 +129,15 @@ export const logger = pino({
 
 export const httpLoggerMiddleware = pinoHttp({
   logger,
+  genReqId: (req, res) => {
+    const reqId = sanitizeRequestId(req.headers['x-request-id'] || (req as any).id);
+    (req as any).id = reqId;
+    (req as any).requestId = reqId;
+    if (typeof res.setHeader === 'function' && !res.headersSent) {
+      res.setHeader('x-request-id', reqId);
+    }
+    return reqId;
+  },
   autoLogging: {
     ignore: (req) => {
       const rawUrl = String(req.url || '');
@@ -153,6 +171,7 @@ export const httpLoggerMiddleware = pinoHttp({
   serializers: {
     req(req) {
       return {
+        id: (req as any).id,
         method: req.method,
         url: redactSecretPatterns(String(req.url || '')),
         remoteAddress: req.remoteAddress,

@@ -78,12 +78,12 @@
     return origConsoleError.apply(console, arguments);
   };
 
-  // 3. Catch window unhandled rejections / error events for WebSocket disconnects
+  // 3. Catch window unhandled rejections / error events ONLY for Vite HMR WebSocket disconnects
   window.addEventListener(
     'error',
     function (event) {
       var msg = event && event.message ? String(event.message) : '';
-      if (msg.indexOf('WebSocket') !== -1 || msg.indexOf('closed without opened') !== -1) {
+      if (msg.indexOf('[vite]') !== -1 && (msg.indexOf('WebSocket') !== -1 || msg.indexOf('closed without opened') !== -1)) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return true;
@@ -95,7 +95,7 @@
     'unhandledrejection',
     function (event) {
       var reason = event && event.reason ? String(event.reason.message || event.reason) : '';
-      if (reason.indexOf('WebSocket') !== -1 || reason.indexOf('closed without opened') !== -1) {
+      if (reason.indexOf('[vite]') !== -1 && (reason.indexOf('WebSocket') !== -1 || reason.indexOf('closed without opened') !== -1)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
