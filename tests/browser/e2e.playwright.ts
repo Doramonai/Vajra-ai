@@ -162,7 +162,7 @@ async function run() {
       () => document.documentElement.scrollWidth <= window.innerWidth + 1
     );
     assert.equal(desktopOverflow, true, 'Desktop initial view must not overflow horizontally');
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, '01-landing-desktop.png'), fullPage: false });
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, '01-landing-desktop.png'), fullPage: false, animations: 'disabled' });
 
     // Handle initial login screen or landing CTA
     const guestBtn = page.getByRole('button', { name: /लॉगिन किए बिना आगे बढ़ें/i });
@@ -177,7 +177,7 @@ async function run() {
     await page.waitForSelector('textarea', { timeout: 15_000 });
     const chatBodyText = await page.locator('main').innerText();
     assert.ok(chatBodyText.includes('नमस्ते'), 'Chat greeting message should render cleanly');
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, '02-chat-desktop.png'), fullPage: false });
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, '02-chat-desktop.png'), fullPage: false, animations: 'disabled' });
 
     // Open SidebarDrawer -> navigate to SettingsView
     await page.locator('button[title*="Menu Drawer"]').click();
@@ -194,7 +194,7 @@ async function run() {
     for (const secretPattern of [/AIza[0-9A-Za-z_-]{20,}/, /nvapi-[0-9A-Za-z_-]{20,}/, /sk-or-v1-[0-9A-Za-z]{20,}/, /gsk_[0-9A-Za-z]{20,}/]) {
       assert.equal(secretPattern.test(settingsText), false, `Settings DOM must not expose secret matching ${secretPattern}`);
     }
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, '03-settings-desktop.png'), fullPage: false });
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, '03-settings-desktop.png'), fullPage: false, animations: 'disabled' });
 
     // Navigate back to Chat
     await page.getByRole('button').first().click();
@@ -213,7 +213,7 @@ async function run() {
     await page.locator('button[title*="Menu Drawer"]').click();
     await page.getByRole('button', { name: /नींव मॉडल स्टूडियो/i }).click();
     await page.waitForSelector('text=नींव मॉडल स्टूडियो', { timeout: 15_000 });
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, '04-studio-desktop.png'), fullPage: false });
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, '04-studio-desktop.png'), fullPage: false, animations: 'disabled' });
 
     // Navigate back -> SidebarDrawer -> Development Labs
     await page.getByRole('button', { name: /चैट पर वापस जाएं/i }).click();
@@ -221,7 +221,7 @@ async function run() {
     await page.locator('button[title*="Menu Drawer"]').click();
     await page.getByRole('button', { name: /डेवलपमेंट लैब्स/i }).click();
     await page.waitForSelector('text=Replit & Google AI Studio', { timeout: 15_000 });
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, '05-devlab-desktop.png'), fullPage: false });
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, '05-devlab-desktop.png'), fullPage: false, animations: 'disabled' });
 
     assert.equal(desktopLogs.pageErrors.length, 0, `Unexpected desktop pageErrors: ${desktopLogs.pageErrors.join(' | ')}`);
     assert.equal(desktopLogs.server5xx.length, 0, `Unexpected server 5xx errors: ${desktopLogs.server5xx.join(' | ')}`);
@@ -335,7 +335,7 @@ async function run() {
       console.warn('[E2E] WebGL unavailable inside sandboxed iframe — skipping webglcontextlost test (no Canvas2D pass-through).');
     }
 
-    await wPage.screenshot({ path: path.join(ARTIFACT_DIR, '06-artifact-webgl.png'), fullPage: false });
+    await wPage.screenshot({ path: path.join(ARTIFACT_DIR, '06-artifact-webgl.png'), fullPage: false, animations: 'disabled' });
 
     // Real Three.js r170 ES module WebGLRenderer + Scene + render verification inside Chromium
     const threeDoc = prepareRunnableHtmlDocument(
@@ -467,7 +467,7 @@ async function run() {
       () => document.documentElement.scrollWidth <= window.innerWidth + 1
     );
     assert.equal(mobileInitialOverflow, true, 'Mobile initial viewport (390x844) must have zero horizontal overflow');
-    await mPage.screenshot({ path: path.join(ARTIFACT_DIR, '07-landing-mobile.png'), fullPage: false });
+    await mPage.screenshot({ path: path.join(ARTIFACT_DIR, '07-landing-mobile.png'), fullPage: false, animations: 'disabled' });
 
     const mGuestBtn = mPage.getByRole('button', { name: /लॉगिन किए बिना आगे बढ़ें/i });
     if (await mGuestBtn.isVisible()) {
@@ -483,7 +483,7 @@ async function run() {
       () => document.documentElement.scrollWidth <= window.innerWidth + 1
     );
     assert.equal(mobileChatOverflow, true, 'Mobile chat viewport (390x844) must have zero horizontal overflow');
-    await mPage.screenshot({ path: path.join(ARTIFACT_DIR, '08-chat-mobile.png'), fullPage: false });
+    await mPage.screenshot({ path: path.join(ARTIFACT_DIR, '08-chat-mobile.png'), fullPage: false, animations: 'disabled' });
 
     assert.equal(mobileLogs.pageErrors.length, 0, `Unexpected mobile pageErrors: ${mobileLogs.pageErrors.join(' | ')}`);
     await mobileCtx.close();
@@ -503,7 +503,7 @@ async function run() {
         () => document.documentElement.scrollWidth <= window.innerWidth + 1
       );
       assert.equal(vpOverflow, true, `Mobile viewport (${label}) must have zero horizontal overflow`);
-      await vpPage.screenshot({ path: path.join(ARTIFACT_DIR, shotName), fullPage: false });
+      await vpPage.screenshot({ path: path.join(ARTIFACT_DIR, shotName), fullPage: false, animations: 'disabled' });
       assert.equal(vpLogs.pageErrors.length, 0, `Unexpected ${label} pageErrors: ${vpLogs.pageErrors.join(' | ')}`);
       await vpCtx.close();
     }

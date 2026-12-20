@@ -77,15 +77,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 8000000,
-          navigateFallbackDenylist: [
-            /^\/__aistudio_internal_control_plane\//,
-            /^\/api\//,
-            /^\/healthz/,
-            /^\/readyz/,
-            /^\/livez/,
-            /^\/metrics/,
-            /^\/ws/,
-          ],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__aistudio_internal_control_plane\//, /^\/healthz/, /^\/readyz/, /^\/livez/, /^\/metrics/, /^\/ws/],
           runtimeCaching: [
             {
               urlPattern: ({ url }) =>
@@ -104,8 +96,12 @@ export default defineConfig(() => {
         },
       }),
     ],
+    optimizeDeps: {
+      exclude: ['ioredis', 'redis-errors', '@arcjet/node', 'sharp'],
+    },
     build: {
       rolldownOptions: {
+        external: ['ioredis', 'redis-errors', '@arcjet/node', 'sharp'],
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return undefined;

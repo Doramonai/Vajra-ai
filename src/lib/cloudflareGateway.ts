@@ -761,9 +761,10 @@ export async function callCloudflareChatModel(
     fullPayload.tools = options.tools;
     fullPayload.tool_choice = options.toolChoice ?? 'auto';
   }
+  const isCloudflareReasoningModel = /qwen|glm|gpt-oss|gemma-4|deepseek|nemotron/i.test(modelId);
   if (options.disableThinking) {
     fullPayload.reasoning_effort = 'none';
-    if (/qwen/i.test(modelId)) {
+    if (isCloudflareReasoningModel) {
       fullPayload.chat_template_kwargs = { enable_thinking: false };
     }
   }
@@ -808,31 +809,83 @@ export async function callCloudflareChatModel(
     }
   }
 
-  // Auto-retry same model once on HTTP 400/422 with stripped clean payload (no tools / temperature / extra fields)
+  // Targeted HTTP 400/422 retry: strip ONLY the rejected field(s) rather than blindly removing
+  // chat_template_kwargs / reasoning_effort when the error was about tools or temperature.
   // UNLESS the upstream error specifically complains about max_tokens / context length (let caller step down maxTokens cleanly).
-  const hadExtraFields = Boolean(
-    fullPayload.tools ||
-    fullPayload.tool_choice ||
-    fullPayload.reasoning_effort !== undefined ||
-    fullPayload.chat_template_kwargs !== undefined ||
-    fullPayload.thinking !== undefined ||
-    fullPayload.temperature !== undefined
-  );
-  if ((res.status === 400 || res.status === 422) && hadExtraFields && !options.signal?.aborted) {
+  const hasOptionalPayloadFields = (payloadObj: Record<string, any>) =>
+    Boolean(
+      payloadObj.tools ||
+      payloadObj.tool_choice ||
+      payloadObj.reasoning_effort !== undefined ||
+      payloadObj.chat_template_kwargs !== undefined ||
+      payloadObj.thinking !== undefined ||
+      payloadObj.temperature !== undefined
+    );
+
+  if ((res.status === 400 || res.status === 422) && hasOptionalPayloadFields(fullPayload) && !options.signal?.aborted) {
     const peekErr = await res.clone().text().catch(() => '');
     const isTokenLimitError = /max_tokens|max.?completion|token.?limit|exceeds?\s+(?:model|context)?\s*limit/i.test(peekErr);
     if (!isTokenLimitError) {
       await res.text().catch(() => '');
-      res = await fetchWithPhaseTimeout(
-        url,
-        {
-          model: modelId,
-          messages,
-          max_tokens: maxTokens,
-          stream,
-        },
-        timeoutMs
-      );
+      const retryPayload: Record<string, any> = { ...fullPayload };
+      const mentionsTools = /\b(?:tools?|tool_choice|function_?call|functions?|schema)\b/i.test(peekErr);
+      const mentionsTemp = /\btemperature\b/i.test(peekErr);
+      const mentionsReasoningEffort = /\breasoning_effort\b|reasoning\s+effort/i.test(peekErr);
+      const mentionsChatTemplate = /\bchat_template_kwargs\b|enable_thinking/i.test(peekErr);
+      const mentionsThinking = /\bthinking\b/i.test(peekErr) && !mentionsChatTemplate;
+      const identifiedSpecific =
+        mentionsTools || mentionsTemp || mentionsReasoningEffort || mentionsChatTemplate || mentionsThinking;
+
+      if (identifiedSpecific) {
+        if (mentionsTools) {
+          delete retryPayload.tools;
+          delete retryPayload.tool_choice;
+        }
+        if (mentionsTemp) {
+          delete retryPayload.temperature;
+        }
+        if (mentionsReasoningEffort) {
+          delete retryPayload.reasoning_effort;
+        }
+        if (mentionsChatTemplate) {
+          delete retryPayload.chat_template_kwargs;
+        }
+        if (mentionsThinking) {
+          delete retryPayload.thinking;
+        }
+      } else {
+        // Generic 400/422: drop tools/temperature first and keep thinking suppression unless no tools/temp were present
+        const hadToolsOrTemp = Boolean(retryPayload.tools || retryPayload.tool_choice || retryPayload.temperature !== undefined);
+        delete retryPayload.tools;
+        delete retryPayload.tool_choice;
+        delete retryPayload.temperature;
+        delete retryPayload.thinking;
+        if (!hadToolsOrTemp) {
+          delete retryPayload.reasoning_effort;
+          delete retryPayload.chat_template_kwargs;
+        }
+      }
+
+      res = await fetchWithPhaseTimeout(url, retryPayload, timeoutMs);
+
+      // If targeted retry still returns 400/422 and optional fields remain, perform one final bare minimal retry
+      if ((res.status === 400 || res.status === 422) && hasOptionalPayloadFields(retryPayload) && !options.signal?.aborted) {
+        const secondErr = await res.clone().text().catch(() => '');
+        const secondIsTokenLimit = /max_tokens|max.?completion|token.?limit|exceeds?\s+(?:model|context)?\s*limit/i.test(secondErr);
+        if (!secondIsTokenLimit) {
+          await res.text().catch(() => '');
+          res = await fetchWithPhaseTimeout(
+            url,
+            {
+              model: modelId,
+              messages,
+              max_tokens: maxTokens,
+              stream,
+            },
+            timeoutMs
+          );
+        }
+      }
     }
   }
 

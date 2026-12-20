@@ -50,6 +50,7 @@ import {
   extractGeminiResponseContent,
   type ModelResult,
   type SanitizedRequestDiagnostics,
+  type NormalizedUsage,
 } from './src/lib/modelResponseValidator.ts';
 import {
   stripInvisibleUnicode,
@@ -458,6 +459,7 @@ export function extractOpenAiCompatStreamParts(
   reasoning: string;
   text: string;
   finishReason?: string;
+  usage?: NormalizedUsage;
 } {
   if (!parsed || typeof parsed !== 'object') {
     return { reasoning: '', text: '' };
@@ -485,11 +487,49 @@ export function extractOpenAiCompatStreamParts(
     extracted.finishReason ??
     parsed?.choices?.[0]?.finish_reason ??
     parsed?.finish_reason;
+  const rawUsage = parsed?.usage ?? parsed?.result?.usage;
+  const usage: NormalizedUsage | undefined =
+    extracted.usage ??
+    (rawUsage && typeof rawUsage === 'object'
+      ? {
+          promptTokens: typeof rawUsage.prompt_tokens === 'number' ? rawUsage.prompt_tokens : undefined,
+          completionTokens: typeof rawUsage.completion_tokens === 'number' ? rawUsage.completion_tokens : undefined,
+          totalTokens: typeof rawUsage.total_tokens === 'number' ? rawUsage.total_tokens : undefined,
+        }
+      : undefined);
   return {
     reasoning: typeof reasoning === 'string' ? reasoning : '',
     text: typeof text === 'string' ? text : '',
     ...(typeof rawFr === 'string' && rawFr ? { finishReason: rawFr } : {}),
+    ...(usage ? { usage } : {}),
   };
+}
+
+export function logEmptyProviderOutput(params: {
+  requestId?: string;
+  provider: string;
+  model: string;
+  mode: 'stream' | 'non-stream';
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  reasoningChars?: number;
+  finishReason?: string | null;
+  reason?: string;
+}): void {
+  logger.warn(
+    {
+      requestId: params.requestId,
+      provider: params.provider,
+      model: params.model,
+      mode: params.mode,
+      prompt_tokens: params.promptTokens ?? null,
+      completion_tokens: params.completionTokens ?? null,
+      reasoning_chars: params.reasoningChars ?? 0,
+      finish_reason: params.finishReason ?? null,
+      reason: params.reason || 'empty_visible_content',
+    },
+    `[EmptyOutputGuard] ${params.provider}/${params.model} (${params.mode}) returned empty visible content`
+  );
 }
 
 export function createOpenAiCompatStreamThinkRouter(opts: {
@@ -500,6 +540,10 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
 }) {
   const thinkFilter = createThinkTagFilter();
   const isCloudflare = Boolean(opts.isCloudflare);
+  let reasoningChars = 0;
+  let promptTokens: number | null = null;
+  let completionTokens: number | null = null;
+  let finishReason: string | null = null;
 
   return {
     pushPayload(parsed: any): { finishReason?: string } {
@@ -507,7 +551,15 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
       const filtered = thinkFilter.push(parts.text);
       const combinedThought = `${parts.reasoning || ''}${filtered.thoughts || ''}`;
       if (combinedThought) {
+        reasoningChars += combinedThought.length;
         opts.onThought(combinedThought);
+      }
+      if (parts.finishReason) {
+        finishReason = parts.finishReason;
+      }
+      if (parts.usage) {
+        if (typeof parts.usage.promptTokens === 'number') promptTokens = parts.usage.promptTokens;
+        if (typeof parts.usage.completionTokens === 'number') completionTokens = parts.usage.completionTokens;
       }
       const cleanText = filtered.texts ? opts.secretRedactor.push(filtered.texts) : '';
       if (cleanText) {
@@ -519,6 +571,7 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
       if (!rawText) return;
       const filtered = thinkFilter.push(rawText);
       if (filtered.thoughts) {
+        reasoningChars += filtered.thoughts.length;
         opts.onThought(filtered.thoughts);
       }
       const cleanText = filtered.texts ? opts.secretRedactor.push(filtered.texts) : '';
@@ -529,6 +582,7 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
     flush(): void {
       const tail = thinkFilter.flush();
       if (tail.thoughts) {
+        reasoningChars += tail.thoughts.length;
         opts.onThought(tail.thoughts);
       }
       const tailText = opts.secretRedactor.push(tail.texts || '') + opts.secretRedactor.flush();
@@ -541,6 +595,19 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
     },
     hasThinking(): boolean {
       return thinkFilter.hasThinking();
+    },
+    getDiagnostics(): {
+      prompt_tokens: number | null;
+      completion_tokens: number | null;
+      reasoning_chars: number;
+      finish_reason: string | null;
+    } {
+      return {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        reasoning_chars: reasoningChars,
+        finish_reason: finishReason,
+      };
     },
   };
 }
@@ -5371,8 +5438,8 @@ export function resolveProviderCodingTuning(options: {
     }
     case 'cloudflare':
       return {
-        maxTokens: isLargeCodeTask ? 16384 : 4096,
-        retryMaxTokens: isLargeCodeTask ? 8192 : 4096,
+        maxTokens: isLargeCodeTask ? 16384 : 8192,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 6144,
         temperature: isLargeCodeTask ? 0.25 : 0.65,
         timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
@@ -5387,20 +5454,22 @@ export function resolveProviderCodingTuning(options: {
       };
     case 'openrouter':
       return {
-        maxTokens: isLargeCodeTask ? 16384 : 4096,
-        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
+        maxTokens: isLargeCodeTask ? 16384 : 8192,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 6144,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.65),
         timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
-    case 'nvidia':
+    case 'nvidia': {
+      const isHeavyNvidiaReasoningModel = /nemotron-3-ultra-550b-a55b|deepseek|kimi/i.test(modelId);
       return {
-        maxTokens: isLargeCodeTask ? 16384 : 6144,
-        retryMaxTokens: isLargeCodeTask ? 8192 : 4096,
+        maxTokens: isLargeCodeTask ? 16384 : 12288,
+        retryMaxTokens: 8192,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.6),
-        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        timeoutMs: (isLargeCodeTask || isHeavyNvidiaReasoningModel) ? 120_000 : 60_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
+    }
     case 'groq': {
       const cap = getGroqCodingMaxTokensCap(modelId, isLargeCodeTask, hasImage);
       return {
@@ -14298,6 +14367,9 @@ row1_val1,row1_val2,row1_val3
             let didCompact413Retry = false;
             let didCleanPlaygroundRetry = false;
             let lastGroqFinishReason: string | undefined;
+            let lastGroqPromptTokens: number | null = null;
+            let lastGroqCompletionTokens: number | null = null;
+            let lastGroqReasoningChars = 0;
             const modelDirectoryItem = MODEL_DIRECTORY.find((m) => m.id === groqModel);
             successfulModel = groqModel;
             successfulProvider = 'Groq';
@@ -14472,6 +14544,10 @@ row1_val1,row1_val2,row1_val3
                 if (groqCtype.includes('application/json') || groqCtype.includes('text/html') || !groqRes.body) {
                   const rawGroqBody = await groqRes.text().catch(() => '');
                   const inspected = inspectOpenAiCompatHttp200Body(rawGroqBody);
+                  const groqRawJson: any = safeJsonParse<any>(rawGroqBody, null);
+                  const groqExtracted = groqRawJson ? extractOpenAiChoiceContent(groqRawJson, false) : null;
+                  if (groqExtracted?.usage?.promptTokens !== undefined) lastGroqPromptTokens = groqExtracted.usage.promptTokens;
+                  if (groqExtracted?.usage?.completionTokens !== undefined) lastGroqCompletionTokens = groqExtracted.usage.completionTokens;
                   if (inspected.kind === 'choice') {
                     const groqJsonFilter = createThinkTagFilter();
                     const pushed = groqJsonFilter.push(inspected.text || '');
@@ -14769,6 +14845,10 @@ row1_val1,row1_val2,row1_val3
                     }
                   }
                 }
+                const groqDiag = groqRouter.getDiagnostics();
+                if (groqDiag.prompt_tokens !== null) lastGroqPromptTokens = groqDiag.prompt_tokens;
+                if (groqDiag.completion_tokens !== null) lastGroqCompletionTokens = groqDiag.completion_tokens;
+                lastGroqReasoningChars = Math.max(lastGroqReasoningChars, accumulatedThought.length, groqDiag.reasoning_chars);
                 break;
               }
             }
@@ -14867,6 +14947,17 @@ row1_val1,row1_val2,row1_val3
                 streamedAnyChunk = false;
                 accumulatedText = '';
                 const emptyAfterSanitize = 'Groq output became empty after security sanitization';
+                logEmptyProviderOutput({
+                  requestId,
+                  provider: 'Groq',
+                  model: groqModel,
+                  mode: 'stream',
+                  promptTokens: lastGroqPromptTokens,
+                  completionTokens: lastGroqCompletionTokens,
+                  reasoningChars: Math.max(lastGroqReasoningChars, accumulatedThought.length),
+                  finishReason: lastGroqFinishReason ?? null,
+                  reason: emptyAfterSanitize,
+                });
                 liteLLMRouter.recordFailure(groqModel, emptyAfterSanitize, 500);
                 apiHealthManager.recordFailure('groq', groqModel, emptyAfterSanitize, 500);
                 lastFallbackFrom = groqModel;
@@ -14925,6 +15016,17 @@ row1_val1,row1_val2,row1_val3
             streamedAnyChunk = false;
             accumulatedText = '';
             const groqEmptyReason = lastFallbackReason || 'Zero visible chunks returned from Groq stream';
+            logEmptyProviderOutput({
+              requestId,
+              provider: 'Groq',
+              model: groqModel,
+              mode: 'stream',
+              promptTokens: lastGroqPromptTokens,
+              completionTokens: lastGroqCompletionTokens,
+              reasoningChars: Math.max(lastGroqReasoningChars, accumulatedThought.length),
+              finishReason: lastGroqFinishReason ?? null,
+              reason: groqEmptyReason,
+            });
             liteLLMRouter.recordFailure(groqModel, groqEmptyReason, 500);
             apiHealthManager.recordFailure('groq', groqModel, groqEmptyReason, 500);
             lastFallbackFrom = groqModel;
@@ -14988,6 +15090,7 @@ row1_val1,row1_val2,row1_val3
             provider: 'nvidia',
             modelId: nvModel,
             isLargeCodeTask,
+            isDeepThinkingMode,
             hasImage,
             isStream: true,
           });
@@ -15007,6 +15110,10 @@ row1_val1,row1_val2,row1_val3
             let lastNvidiaHttpErr = '';
             let lastNvidiaHttpStatus = 0;
             let lastNvFinishReason: string | undefined;
+            let lastNvPromptTokens: number | null = null;
+            let lastNvCompletionTokens: number | null = null;
+            let lastNvReasoningChars = 0;
+            let triedNvLengthRecovery = false;
             const modelDirectoryItem = MODEL_DIRECTORY.find((m) => m.id === nvModel);
             successfulModel = nvModel;
             successfulProvider = 'NVIDIA NIM';
@@ -15039,12 +15146,13 @@ row1_val1,row1_val2,row1_val3
                   toolChoiceMode: 'auto' | 'none';
                   stream: boolean;
                   disableThinkingKwargs: boolean;
+                  maxTokensOverride?: number;
                 }) => {
                   const reqPayload: Record<string, any> = {
                     model: nvModel,
                     messages: opts.msgs,
                     temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
-                    max_tokens: nvTuning.maxTokens,
+                    max_tokens: opts.maxTokensOverride ?? nvTuning.maxTokens,
                     stream: opts.stream,
                   };
                   if (opts.disableThinkingKwargs && isNvidiaThinkingModel) {
@@ -15080,7 +15188,8 @@ row1_val1,row1_val2,row1_val3
                 clearTimeout(connectTimer);
                 clientAbortController.signal.removeEventListener('abort', onClientAbort);
 
-                const disableThinkingFirst = isCleanRetry && isNvidiaThinkingModel;
+                const disableThinkingFirst =
+                  isNvidiaThinkingModel && (isCleanRetry || !isDeepThinkingMode || isShortCasualChat);
                 let nvRes = await sendNvidiaRequest({
                   msgs: activeMessages,
                   withTools: allowTools && toolRound <= 3,
@@ -15092,7 +15201,32 @@ row1_val1,row1_val2,row1_val3
                 let prefetchedErrBody: string | null = null;
                 if (!nvRes.ok && (allowTools || disableThinkingFirst) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
                   const initialErrBody = await nvRes.text().catch(() => '');
-                  if (allowTools || /chat_template_kwargs|enable_thinking|extra_body|tool|function|schema/i.test(initialErrBody) || nvRes.status === 400 || nvRes.status === 422) {
+                  const rejectedThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
+                  const rejectedTools = /tool|function|schema/i.test(initialErrBody);
+                  if (allowTools && !rejectedThinkingKwargs && (rejectedTools || nvRes.status === 400 || nvRes.status === 422)) {
+                    allowTools = false;
+                    nvRes = await sendNvidiaRequest({
+                      msgs: activeMessages,
+                      withTools: false,
+                      toolChoiceMode: 'auto',
+                      stream: true,
+                      disableThinkingKwargs: disableThinkingFirst,
+                    });
+                    if (!nvRes.ok && disableThinkingFirst && (nvRes.status === 400 || nvRes.status === 422)) {
+                      const secondErrBody = await nvRes.text().catch(() => '');
+                      if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
+                        nvRes = await sendNvidiaRequest({
+                          msgs: activeMessages,
+                          withTools: false,
+                          toolChoiceMode: 'auto',
+                          stream: true,
+                          disableThinkingKwargs: false,
+                        });
+                      } else {
+                        prefetchedErrBody = secondErrBody;
+                      }
+                    }
+                  } else if (rejectedThinkingKwargs || (disableThinkingFirst && !allowTools && (nvRes.status === 400 || nvRes.status === 422))) {
                     allowTools = false;
                     nvRes = await sendNvidiaRequest({
                       msgs: activeMessages,
@@ -15162,12 +15296,18 @@ row1_val1,row1_val2,row1_val3
                 if (nvCtype.includes('application/json') || nvCtype.includes('text/html') || !nvRes.body) {
                   const rawNvBody = await nvRes.text().catch(() => '');
                   const inspectedNv = inspectOpenAiCompatHttp200Body(rawNvBody);
+                  const nvJsonRaw = safeJsonParse<any>(rawNvBody, null);
+                  const nvJsonExtracted = nvJsonRaw ? extractOpenAiChoiceContent(nvJsonRaw, false) : null;
+                  if (nvJsonExtracted?.usage?.promptTokens !== undefined) lastNvPromptTokens = nvJsonExtracted.usage.promptTokens;
+                  if (nvJsonExtracted?.usage?.completionTokens !== undefined) lastNvCompletionTokens = nvJsonExtracted.usage.completionTokens;
                   if (inspectedNv.kind === 'choice') {
+                    if (inspectedNv.finishReason) lastNvFinishReason = inspectedNv.finishReason;
                     const nvJsonFilter = createThinkTagFilter();
                     const pushed = nvJsonFilter.push(inspectedNv.text || '');
                     const tail = nvJsonFilter.flush();
                     const thought = `${inspectedNv.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
                     if (thought) {
+                      lastNvReasoningChars += thought.length;
                       accumulatedThought += thought;
                       res.write(`data: ${JSON.stringify({
                         type: 'thought_delta',
@@ -15182,7 +15322,6 @@ row1_val1,row1_val2,row1_val3
                     const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
                     if (checked.valid) {
                       const safeChunk = redactSecretPatterns(checked.normalized);
-                      if (inspectedNv.finishReason) lastNvFinishReason = inspectedNv.finishReason;
                       streamedAnyChunk = true;
                       accumulatedText = safeChunk;
                       emitProcessStep({
@@ -15411,6 +15550,87 @@ row1_val1,row1_val2,row1_val3
                   continue;
                 }
 
+                const nvDiag = nvRouter.getDiagnostics();
+                if (nvDiag.prompt_tokens !== null) lastNvPromptTokens = nvDiag.prompt_tokens;
+                if (nvDiag.completion_tokens !== null) lastNvCompletionTokens = nvDiag.completion_tokens;
+                lastNvReasoningChars = Math.max(lastNvReasoningChars, roundThinking.length, nvDiag.reasoning_chars);
+
+                // Immediate same-model recovery if NVIDIA exhausted max_tokens in reasoning (`finish_reason === 'length'`)
+                if (
+                  !streamedAnyChunk &&
+                  !isClientDisconnected &&
+                  !triedNvLengthRecovery &&
+                  lastNvFinishReason === 'length' &&
+                  (roundThinking.trim().length > 0 || nvRouter.hasThinking() || lastNvReasoningChars > 0)
+                ) {
+                  triedNvLengthRecovery = true;
+                  allowTools = false;
+                  const recoveryMaxTokens = Math.max(nvTuning.maxTokens, 8192);
+                  let lenRecRes = await sendNvidiaRequest({
+                    msgs: activeMessages,
+                    withTools: false,
+                    toolChoiceMode: 'auto',
+                    stream: false,
+                    disableThinkingKwargs: isNvidiaThinkingModel,
+                    maxTokensOverride: recoveryMaxTokens,
+                  });
+                  if (!lenRecRes.ok && isNvidiaThinkingModel && (lenRecRes.status === 400 || lenRecRes.status === 422)) {
+                    const lenErr = await lenRecRes.text().catch(() => '');
+                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(lenErr)) {
+                      lenRecRes = await sendNvidiaRequest({
+                        msgs: activeMessages,
+                        withTools: false,
+                        toolChoiceMode: 'auto',
+                        stream: false,
+                        disableThinkingKwargs: false,
+                        maxTokensOverride: recoveryMaxTokens,
+                      });
+                    }
+                  }
+                  if (lenRecRes.ok) {
+                    const rawLenNv = await lenRecRes.text().catch(() => '');
+                    const lenJson: any = safeJsonParse<any>(rawLenNv, null);
+                    if (lenJson) {
+                      const lenExtracted = extractOpenAiChoiceContent(lenJson, false);
+                      if (lenExtracted.finishReason) lastNvFinishReason = lenExtracted.finishReason;
+                      if (lenExtracted.usage?.promptTokens !== undefined) lastNvPromptTokens = lenExtracted.usage.promptTokens;
+                      if (lenExtracted.usage?.completionTokens !== undefined) lastNvCompletionTokens = lenExtracted.usage.completionTokens;
+                      const lenFilter = createThinkTagFilter();
+                      const lenPushed = lenFilter.push(lenExtracted.text || '');
+                      const lenTail = lenFilter.flush();
+                      const lenThought = `${lenExtracted.reasoning || ''}${lenPushed.thoughts || ''}${lenTail.thoughts || ''}`;
+                      if (lenThought) {
+                        roundThinking += lenThought;
+                        accumulatedThought += lenThought;
+                        lastNvReasoningChars += lenThought.length;
+                        res.write(`data: ${JSON.stringify({
+                          type: 'thought_delta',
+                          thought: lenThought,
+                          model: nvModel,
+                          provider: 'NVIDIA NIM',
+                          modelId: nvModel,
+                          friendlyName: successfulFriendlyName,
+                          thinkingLevel: upperThinkingLevel,
+                        })}\n\n`);
+                      }
+                      const lenChecked = validateModelText(`${lenPushed.texts || ''}${lenTail.texts || ''}`.trim());
+                      if (lenChecked.valid) {
+                        streamedAnyChunk = true;
+                        const safeLenChunk = redactSecretPatterns(lenChecked.normalized);
+                        accumulatedText = safeLenChunk;
+                        emitProcessStep({
+                          id: `model-${nvModel}`,
+                          phase: hasImage ? 'media' : detectedTask === 'coding' ? 'coding' : 'model',
+                          label: `${successfulFriendlyName} से उत्तर तैयार है`,
+                          status: 'done',
+                          latencyMs: Date.now() - modelStartTime,
+                        });
+                        res.write(`data: ${JSON.stringify({ text: safeLenChunk, model: nvModel, provider: 'NVIDIA NIM', modelId: nvModel, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    }
+                  }
+                }
+
                 // Non-stream clean fallback on the SAME NVIDIA model if SSE yielded 0 visible chunks on final retry
                 if (!streamedAnyChunk && !isClientDisconnected && isCleanRetry) {
                   let nonStreamRes = await sendNvidiaRequest({
@@ -15420,15 +15640,17 @@ row1_val1,row1_val2,row1_val3
                     stream: false,
                     disableThinkingKwargs: isNvidiaThinkingModel,
                   });
-                  if (!nonStreamRes.ok && (nonStreamRes.status === 400 || nonStreamRes.status === 422)) {
-                    await nonStreamRes.text().catch(() => '');
-                    nonStreamRes = await sendNvidiaRequest({
-                      msgs: activeMessages,
-                      withTools: false,
-                      toolChoiceMode: 'auto',
-                      stream: false,
-                      disableThinkingKwargs: false,
-                    });
+                  if (!nonStreamRes.ok && isNvidiaThinkingModel && (nonStreamRes.status === 400 || nonStreamRes.status === 422)) {
+                    const nsErrBody = await nonStreamRes.text().catch(() => '');
+                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(nsErrBody)) {
+                      nonStreamRes = await sendNvidiaRequest({
+                        msgs: activeMessages,
+                        withTools: false,
+                        toolChoiceMode: 'auto',
+                        stream: false,
+                        disableThinkingKwargs: false,
+                      });
+                    }
                   }
                   if (nonStreamRes.ok) {
                     const rawNvNs = await nonStreamRes.text().catch(() => '');
@@ -15438,6 +15660,8 @@ row1_val1,row1_val2,row1_val3
                       if (nvExtracted.finishReason) {
                         lastNvFinishReason = nvExtracted.finishReason;
                       }
+                      if (nvExtracted.usage?.promptTokens !== undefined) lastNvPromptTokens = nvExtracted.usage.promptTokens;
+                      if (nvExtracted.usage?.completionTokens !== undefined) lastNvCompletionTokens = nvExtracted.usage.completionTokens;
                       const nvNsFilter = createThinkTagFilter();
                       const nvNsPushed = nvNsFilter.push(nvExtracted.text || '');
                       const nvNsTail = nvNsFilter.flush();
@@ -15445,6 +15669,7 @@ row1_val1,row1_val2,row1_val3
                       if (nvNsThought) {
                         roundThinking += nvNsThought;
                         accumulatedThought += nvNsThought;
+                        lastNvReasoningChars += nvNsThought.length;
                         res.write(`data: ${JSON.stringify({
                           type: 'thought_delta',
                           thought: nvNsThought,
@@ -15478,6 +15703,19 @@ row1_val1,row1_val2,row1_val3
 
                 if (!streamedAnyChunk && (roundThinking || nvRouter.hasThinking())) {
                   lastNvidiaHttpErr = 'Thinking-only response with empty visible answer';
+                }
+                if (!streamedAnyChunk && !isCleanRetry) {
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'NVIDIA NIM',
+                    model: nvModel,
+                    mode: 'stream',
+                    promptTokens: lastNvPromptTokens,
+                    completionTokens: lastNvCompletionTokens,
+                    reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length),
+                    finishReason: lastNvFinishReason ?? null,
+                    reason: `${lastNvidiaHttpErr || 'NVIDIA stream closed without answer content'} (attempt 0; retrying clean)`,
+                  });
                 }
                 break;
               }
@@ -15572,6 +15810,17 @@ row1_val1,row1_val2,row1_val3
                 streamedAnyChunk = false;
                 accumulatedText = '';
                 const emptyNvSanitized = 'NVIDIA output became empty after security sanitization';
+                logEmptyProviderOutput({
+                  requestId,
+                  provider: 'NVIDIA NIM',
+                  model: nvModel,
+                  mode: 'stream',
+                  promptTokens: lastNvPromptTokens,
+                  completionTokens: lastNvCompletionTokens,
+                  reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length),
+                  finishReason: lastNvFinishReason ?? null,
+                  reason: emptyNvSanitized,
+                });
                 liteLLMRouter.recordFailure(nvModel, emptyNvSanitized, 500);
                 apiHealthManager.recordFailure('nvidia', nvModel, emptyNvSanitized, 500, { skipCircuitTrip: true });
                 lastFallbackFrom = nvModel;
@@ -15630,6 +15879,17 @@ row1_val1,row1_val2,row1_val3
             streamedAnyChunk = false;
             accumulatedText = '';
             const emptyReason = lastNvidiaHttpErr || 'NVIDIA stream closed without answer content';
+            logEmptyProviderOutput({
+              requestId,
+              provider: 'NVIDIA NIM',
+              model: nvModel,
+              mode: 'stream',
+              promptTokens: lastNvPromptTokens,
+              completionTokens: lastNvCompletionTokens,
+              reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length),
+              finishReason: lastNvFinishReason ?? null,
+              reason: emptyReason,
+            });
             liteLLMRouter.recordFailure(nvModel, emptyReason, lastNvidiaHttpStatus || 500);
             apiHealthManager.recordFailure('nvidia', nvModel, emptyReason, lastNvidiaHttpStatus || 500, { skipCircuitTrip: true });
             lastFallbackFrom = nvModel;
@@ -16090,6 +16350,15 @@ row1_val1,row1_val2,row1_val3
                 streamedAnyChunk = false;
                 accumulatedText = '';
                 const emptyMsg = !hadStreamedChunks ? 'Empty stream response' : 'Stream finished with empty text output';
+                logEmptyProviderOutput({
+                  requestId,
+                  provider: 'Google Gemini',
+                  model: modelName,
+                  mode: 'stream',
+                  reasoningChars: accumulatedThought.length,
+                  finishReason: lastGemFinishReason ?? null,
+                  reason: emptyMsg,
+                });
                 liteLLMRouter.recordFailure(modelName, emptyMsg, 500);
                 apiHealthManager.recordFailure('gemini', modelName, emptyMsg, 500, { skipCircuitTrip: true });
                 lastFallbackFrom = modelName;
@@ -16459,6 +16728,9 @@ row1_val1,row1_val2,row1_val3
             let cfHandledErrorLogged = false;
             let activeCfMaxTokens = cfTuning.maxTokens;
             let lastCfFinishReason: string | undefined;
+            let lastCfPromptTokens: number | null = null;
+            let lastCfCompletionTokens: number | null = null;
+            let lastCfReasoningChars = 0;
             for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
               if (streamedAnyChunk || isClientDisconnected) break;
               const isCleanRetry = cleanAttempt === 1;
@@ -16579,12 +16851,21 @@ row1_val1,row1_val2,row1_val3
                   break;
                 }
                 const cfInspected = inspectCloudflareJsonOutput(jsonData);
+                const cfUsage = jsonData?.usage ?? jsonData?.result?.usage;
+                if (typeof cfUsage?.prompt_tokens === 'number') lastCfPromptTokens = cfUsage.prompt_tokens;
+                if (typeof cfUsage?.completion_tokens === 'number') lastCfCompletionTokens = cfUsage.completion_tokens;
+                lastCfFinishReason =
+                  jsonData?.choices?.[0]?.finish_reason ??
+                  jsonData?.result?.finish_reason ??
+                  jsonData?.finish_reason ??
+                  lastCfFinishReason;
                 const cfJsonThinkFilter = createThinkTagFilter();
                 const cfJsonPushed = cfJsonThinkFilter.push(cfInspected.text || '');
                 const cfJsonTail = cfJsonThinkFilter.flush();
                 const cfFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
                 const combinedCfJsonThought = `${cfInspected.reasoning || ''}${cfJsonPushed.thoughts || ''}${cfJsonTail.thoughts || ''}`;
                 if (combinedCfJsonThought) {
+                  lastCfReasoningChars += combinedCfJsonThought.length;
                   accumulatedThought += combinedCfJsonThought;
                   res.write(`data: ${JSON.stringify({
                     type: 'thought_delta',
@@ -16598,10 +16879,21 @@ row1_val1,row1_val2,row1_val3
                 }
                 const jsonText = `${cfJsonPushed.texts || ''}${cfJsonTail.texts || ''}`.trim();
                 if (!jsonText) {
-                  if (cleanAttempt === 0) continue;
                   const emptyCfReason = cfInspected.reasoningOnly
                     ? 'Cloudflare model returned reasoning blocks with empty visible text'
                     : 'Cloudflare model returned empty JSON text';
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'Cloudflare Workers AI',
+                    model: cfModel,
+                    mode: 'stream',
+                    promptTokens: lastCfPromptTokens,
+                    completionTokens: lastCfCompletionTokens,
+                    reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length),
+                    finishReason: lastCfFinishReason ?? null,
+                    reason: cleanAttempt === 0 ? `${emptyCfReason} (attempt 0; retrying clean)` : emptyCfReason,
+                  });
+                  if (cleanAttempt === 0) continue;
                   apiHealthManager.recordFailure('cloudflare', cfModel, emptyCfReason, 500);
                   lastFallbackFrom = cfModel;
                   lastFallbackReason = emptyCfReason;
@@ -16770,8 +17062,38 @@ row1_val1,row1_val2,row1_val3
                   return true;
                 }
                 cfRouter.flush();
+                const cfDiag = cfRouter.getDiagnostics();
+                if (cfDiag.prompt_tokens !== null) lastCfPromptTokens = cfDiag.prompt_tokens;
+                if (cfDiag.completion_tokens !== null) lastCfCompletionTokens = cfDiag.completion_tokens;
+                lastCfReasoningChars = Math.max(lastCfReasoningChars, cfDiag.reasoning_chars);
                 if (streamedAnyChunk && accumulatedText.trim()) {
                   break;
+                }
+                if (!streamedAnyChunk && !isCleanRetry) {
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'Cloudflare Workers AI',
+                    model: cfModel,
+                    mode: 'stream',
+                    promptTokens: lastCfPromptTokens,
+                    completionTokens: lastCfCompletionTokens,
+                    reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length),
+                    finishReason: lastCfFinishReason ?? null,
+                    reason: 'Cloudflare stream returned empty visible content (attempt 0; retrying clean)',
+                  });
+                }
+                if (!streamedAnyChunk && !isCleanRetry) {
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'Cloudflare Workers AI',
+                    model: cfModel,
+                    mode: 'stream',
+                    promptTokens: lastCfPromptTokens,
+                    completionTokens: lastCfCompletionTokens,
+                    reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length),
+                    finishReason: lastCfFinishReason ?? null,
+                    reason: 'Cloudflare stream returned empty visible content (attempt 0; retrying clean)',
+                  });
                 }
               }
             }
@@ -16877,6 +17199,17 @@ row1_val1,row1_val2,row1_val3
             streamedAnyChunk = false;
             accumulatedText = '';
             if (!cfHandledErrorLogged) {
+              logEmptyProviderOutput({
+                requestId,
+                provider: 'Cloudflare Workers AI',
+                model: cfModel,
+                mode: 'stream',
+                promptTokens: lastCfPromptTokens,
+                completionTokens: lastCfCompletionTokens,
+                reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length),
+                finishReason: lastCfFinishReason ?? null,
+                reason: 'Cloudflare stream returned empty visible content',
+              });
               apiHealthManager.recordFailure('cloudflare', cfModel, 'Cloudflare stream returned empty visible content', 500);
               lastFallbackFrom = cfModel;
               lastFallbackReason = 'Cloudflare stream returned empty visible content';
@@ -16945,7 +17278,7 @@ row1_val1,row1_val2,row1_val3
             isStream: true,
           });
           const modelTimeoutMs = orTuning.timeoutMs;
-          const isReasoningFreeModel = /nemotron|gemma-4|flint|glm-5\.3|reasoning/i.test(orModel);
+          const isReasoningFreeModel = /nemotron|glm|gemma-4|flint|reasoning/i.test(orModel);
 
           emitProcessStep({
             id: `model-${orModel}`,
@@ -16959,13 +17292,17 @@ row1_val1,row1_val2,row1_val3
             const actualOrModel = orModel;
             let activeMessages = [...baseOpenRouterMessages];
             let allowTools = shouldAttachOpenRouterTools;
-            let allowReasoning = isReasoningFreeModel;
+            let allowReasoning = isReasoningFreeModel && isDeepThinkingMode && !isShortCasualChat;
+            let reasoningRejectedByUpstream = false;
             let forceMinimalNextRound = false;
             let triedMinimalMidRetry = false;
             let roundThought = '';
             let roundEmptyReason = '';
             let orFatalStatus = 0;
             let lastOrFinishReason: string | undefined;
+            let lastOrPromptTokens: number | null = null;
+            let lastOrCompletionTokens: number | null = null;
+            let lastOrReasoningChars = 0;
             const modelDirectoryItem = MODEL_DIRECTORY.find((m) => m.id === orModel);
             successfulModel = orModel;
             successfulProvider = 'OpenRouter';
@@ -17004,12 +17341,13 @@ row1_val1,row1_val2,row1_val3
                     modelTimeoutMs
                   );
                   const useMinimal = forceMinimalPayload;
+                  const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 6144);
                   const reqPayload: Record<string, any> = useMinimal
                     ? {
                         model: actualOrModel,
                         messages: msgs,
                         ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
-                        max_tokens: orTuning.retryMaxTokens,
+                        max_tokens: effectiveRetryMaxTokens,
                         stream: useStream,
                       }
                     : {
@@ -17019,8 +17357,12 @@ row1_val1,row1_val2,row1_val3
                         max_tokens: orTuning.maxTokens,
                         stream: useStream,
                       };
-                  if (!useMinimal && withReasoning) {
-                    reqPayload.reasoning = { effort: 'low' };
+                  if (!reasoningRejectedByUpstream && isReasoningFreeModel) {
+                    if (!useMinimal && withReasoning) {
+                      reqPayload.reasoning = { effort: 'low' };
+                    } else {
+                      reqPayload.reasoning = { effort: 'none', exclude: true };
+                    }
                   }
                   if (!useMinimal && withTools) {
                     reqPayload.tools = CHAT_TOOLS_OPENAI;
@@ -17049,22 +17391,32 @@ row1_val1,row1_val2,row1_val3
                 forceMinimalNextRound = false;
                 let orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, useMinimalThisTurn, true);
 
-                // On HTTP 400/404/422 when tools, reasoning, or optional params are rejected by :free endpoints, strip unsupported fields and retry the same model once before falling back
+                // On HTTP 400/404/422 when tools, reasoning, or optional params are rejected by :free endpoints, inspect error and strip only rejected field(s)
                 if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
-                  if (useToolsThisTurn) {
-                    await orRes.text().catch(() => '');
-                    allowTools = false;
-                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', allowReasoning, false, true);
+                  const errPeek1 = await orRes.text().catch(() => '');
+                  if (/\breasoning\b|effort|exclude/i.test(errPeek1)) {
+                    reasoningRejectedByUpstream = true;
                   }
-                  if (!orRes.ok && allowReasoning && (orRes.status === 400 || orRes.status === 422)) {
-                    await orRes.text().catch(() => '');
-                    allowReasoning = false;
-                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, false, true);
+                  if (useToolsThisTurn) {
+                    allowTools = false;
+                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', allowReasoning, useMinimalThisTurn, true);
                   }
                   if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
-                    await orRes.text().catch(() => '');
+                    const errPeek2 = useToolsThisTurn ? await orRes.text().catch(() => '') : errPeek1;
+                    if (/\breasoning\b|effort|exclude/i.test(errPeek2) || !reasoningRejectedByUpstream) {
+                      reasoningRejectedByUpstream = /\breasoning\b|effort|exclude/i.test(errPeek2) || reasoningRejectedByUpstream;
+                      allowReasoning = false;
+                      orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, useMinimalThisTurn, true);
+                    }
+                  }
+                  if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                    const errPeek3 = await orRes.text().catch(() => '');
+                    if (/\breasoning\b|effort|exclude/i.test(errPeek3)) {
+                      reasoningRejectedByUpstream = true;
+                    }
                     allowTools = false;
                     allowReasoning = false;
+                    reasoningRejectedByUpstream = true;
                     orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, true);
                   }
                 }
@@ -17123,12 +17475,18 @@ row1_val1,row1_val2,row1_val3
                 if (orCtype.includes('application/json') || orCtype.includes('text/html') || !orRes.body) {
                   const rawOrBody = await orRes.text().catch(() => '');
                   const inspectedOr = inspectOpenAiCompatHttp200Body(rawOrBody);
+                  const orJsonRaw = safeJsonParse<any>(rawOrBody, null);
+                  const orJsonExtracted = orJsonRaw ? extractOpenAiChoiceContent(orJsonRaw, false) : null;
+                  if (orJsonExtracted?.usage?.promptTokens !== undefined) lastOrPromptTokens = orJsonExtracted.usage.promptTokens;
+                  if (orJsonExtracted?.usage?.completionTokens !== undefined) lastOrCompletionTokens = orJsonExtracted.usage.completionTokens;
                   if (inspectedOr.kind === 'choice') {
+                    if (inspectedOr.finishReason) lastOrFinishReason = inspectedOr.finishReason;
                     const orJsonFilter = createThinkTagFilter();
                     const pushed = orJsonFilter.push(inspectedOr.text || '');
                     const tail = orJsonFilter.flush();
                     const thought = `${inspectedOr.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
                     if (thought) {
+                      lastOrReasoningChars += thought.length;
                       roundThought += thought;
                       accumulatedThought += thought;
                       res.write(`data: ${JSON.stringify({
@@ -17144,7 +17502,6 @@ row1_val1,row1_val2,row1_val3
                     const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
                     if (checked.valid) {
                       const safeChunk = redactSecretPatterns(checked.normalized);
-                      if (inspectedOr.finishReason) lastOrFinishReason = inspectedOr.finishReason;
                       streamedAnyChunk = true;
                       accumulatedText = safeChunk;
                       emitProcessStep({
@@ -17428,9 +17785,21 @@ row1_val1,row1_val2,row1_val3
                   continue;
                 }
 
+                const orDiag = orRouter.getDiagnostics();
+                if (orDiag.prompt_tokens !== null) lastOrPromptTokens = orDiag.prompt_tokens;
+                if (orDiag.completion_tokens !== null) lastOrCompletionTokens = orDiag.completion_tokens;
+                lastOrReasoningChars = Math.max(lastOrReasoningChars, roundThought.length, orDiag.reasoning_chars);
+
                 // Non-stream clean fallback on the SAME OpenRouter model if SSE yielded 0 visible chunks on final retry
                 if (!streamedAnyChunk && !isClientDisconnected && isCleanRetry) {
-                  const nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false);
+                  let nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false);
+                  if (!nonStreamOrRes.ok && !reasoningRejectedByUpstream && (nonStreamOrRes.status === 400 || nonStreamOrRes.status === 422)) {
+                    const nsOrErr = await nonStreamOrRes.text().catch(() => '');
+                    if (/\breasoning\b|effort|exclude/i.test(nsOrErr)) {
+                      reasoningRejectedByUpstream = true;
+                      nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false);
+                    }
+                  }
                   if (nonStreamOrRes.ok) {
                     const rawOrNs = await nonStreamOrRes.text().catch(() => '');
                     const orJson: any = safeJsonParse<any>(rawOrNs, null);
@@ -17439,6 +17808,8 @@ row1_val1,row1_val2,row1_val3
                       if (orExtracted.finishReason) {
                         lastOrFinishReason = orExtracted.finishReason;
                       }
+                      if (orExtracted.usage?.promptTokens !== undefined) lastOrPromptTokens = orExtracted.usage.promptTokens;
+                      if (orExtracted.usage?.completionTokens !== undefined) lastOrCompletionTokens = orExtracted.usage.completionTokens;
                       const orNsThinkFilter = createThinkTagFilter();
                       const orNsPushed = orNsThinkFilter.push(orExtracted.text || '');
                       const orNsTail = orNsThinkFilter.flush();
@@ -17446,6 +17817,7 @@ row1_val1,row1_val2,row1_val3
                       if (orNsThought) {
                         roundThought += orNsThought;
                         accumulatedThought += orNsThought;
+                        lastOrReasoningChars += orNsThought.length;
                         res.write(`data: ${JSON.stringify({
                           type: 'thought_delta',
                           thought: orNsThought,
@@ -17481,6 +17853,19 @@ row1_val1,row1_val2,row1_val3
                   roundEmptyReason = roundThought || accumulatedThought
                     ? 'Reasoning tokens exhausted without final answer content'
                     : (roundEmptyReason || 'OpenRouter stream returned empty content');
+                  if (!isCleanRetry) {
+                    logEmptyProviderOutput({
+                      requestId,
+                      provider: 'OpenRouter',
+                      model: orModel,
+                      mode: 'stream',
+                      promptTokens: lastOrPromptTokens,
+                      completionTokens: lastOrCompletionTokens,
+                      reasoningChars: Math.max(lastOrReasoningChars, roundThought.length, accumulatedThought.length),
+                      finishReason: lastOrFinishReason ?? null,
+                      reason: `${roundEmptyReason} (attempt 0; retrying clean)`,
+                    });
+                  }
                   lastFallbackFrom = orModel;
                   lastFallbackReason = roundEmptyReason;
                   break;
@@ -17635,6 +18020,17 @@ row1_val1,row1_val2,row1_val3
             streamedAnyChunk = false;
             accumulatedText = '';
             const finalReason = roundEmptyReason || (accumulatedThought ? 'Reasoning tokens exhausted without final answer content' : 'OpenRouter stream returned no answer content');
+            logEmptyProviderOutput({
+              requestId,
+              provider: 'OpenRouter',
+              model: orModel,
+              mode: 'stream',
+              promptTokens: lastOrPromptTokens,
+              completionTokens: lastOrCompletionTokens,
+              reasoningChars: Math.max(lastOrReasoningChars, accumulatedThought.length),
+              finishReason: lastOrFinishReason ?? null,
+              reason: finalReason,
+            });
             liteLLMRouter.recordFailure(orModel, finalReason, orFatalStatus || 500);
             lastFallbackFrom = orModel;
             lastFallbackReason = finalReason;
@@ -18169,6 +18565,15 @@ row1_val1,row1_val2,row1_val3
             if (!lastSarvamErrStatus) {
               lastFallbackFrom = sarvamModel;
               lastFallbackReason = lastSarvamErrBody || 'Sarvam stream returned empty visible content';
+              logEmptyProviderOutput({
+                requestId,
+                provider: 'Sarvam',
+                model: sarvamModel,
+                mode: 'stream',
+                reasoningChars: accumulatedThought.length,
+                finishReason: lastSarvamFinishReason ?? null,
+                reason: lastFallbackReason,
+              });
               apiHealthManager.recordFailure('sarvam', sarvamModel, lastFallbackReason, 500, { skipCircuitTrip: true });
               emitProcessStep({
                 id: `model-${sarvamModel}`,
@@ -18522,8 +18927,30 @@ row1_val1,row1_val2,row1_val3
                     sanitizedHeaders: sanitizeHeaders(req.headers),
                   });
                 } else if (cleanAttempt === 0) {
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'Groq',
+                    model: groqModel,
+                    mode: 'non-stream',
+                    promptTokens: extracted.usage?.promptTokens ?? null,
+                    completionTokens: extracted.usage?.completionTokens ?? null,
+                    reasoningChars: (extracted.reasoning || '').length,
+                    finishReason: extracted.finishReason ?? null,
+                    reason: 'Empty response from Groq (attempt 0)',
+                  });
                   break;
                 } else {
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'Groq',
+                    model: groqModel,
+                    mode: 'non-stream',
+                    promptTokens: extracted.usage?.promptTokens ?? null,
+                    completionTokens: extracted.usage?.completionTokens ?? null,
+                    reasoningChars: (extracted.reasoning || '').length,
+                    finishReason: extracted.finishReason ?? null,
+                    reason: 'Empty response from Groq',
+                  });
                   liteLLMRouter.recordFailure(groqModel, 'Empty response from Groq', 500);
                   recordAttemptDiagnostic({
                     provider: 'groq',
@@ -18624,6 +19051,7 @@ row1_val1,row1_val2,row1_val3
           let activeMsgs = [...baseMessages];
           let allowTools = shouldAttachTools && !NVIDIA_NO_TOOLS_MODELS.has(nvModel);
           let nvFatalStatus = 0;
+          let triedNvNsLengthRecovery = false;
           for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
             if (nonStreamResponseText || nvFatalStatus === 401 || nvFatalStatus === 403 || nvFatalStatus === 410) break;
             const isCleanRetry = cleanAttempt === 1;
@@ -18632,14 +19060,14 @@ row1_val1,row1_val2,row1_val3
               activeMsgs = buildCompactPlaygroundMessages(baseMessages, 6);
             }
             for (let toolRound = 0; toolRound < 4; toolRound++) {
-              const sendNvNonStream = async (withTools: boolean, disableThinkingKwargs: boolean) => {
+              const sendNvNonStream = async (withTools: boolean, disableThinkingKwargs: boolean, maxTokensOverride?: number) => {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), nvTimeoutMs);
                 const payloadBody: Record<string, any> = {
                   model: nvModel,
                   messages: activeMsgs,
                   temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
-                  max_tokens: nvTuning.maxTokens,
+                  max_tokens: maxTokensOverride ?? nvTuning.maxTokens,
                   stream: false,
                 };
                 if (disableThinkingKwargs && isNvidiaThinkingModel) {
@@ -18662,23 +19090,38 @@ row1_val1,row1_val2,row1_val3
               };
 
               const useToolsThisTurn = allowTools && toolRound <= 3;
-              const disableThinkingFirst = isCleanRetry && isNvidiaThinkingModel;
-              let nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingFirst);
+              const disableThinkingFirst = isNvidiaThinkingModel && (isCleanRetry || !isDeepThinkingMode || isShortCasualChat);
+              let disableThinkingOnTurn = disableThinkingFirst;
+              let nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingOnTurn);
 
               let prefetchedErrBody: string | null = null;
-              if (!nvRes.ok && (useToolsThisTurn || disableThinkingFirst) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
+              if (!nvRes.ok && (useToolsThisTurn || disableThinkingOnTurn) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
                 const initialErrBody = await nvRes.text().catch(() => '');
-                if (useToolsThisTurn || /chat_template_kwargs|enable_thinking|extra_body|tool|function|schema/i.test(initialErrBody) || nvRes.status === 400 || nvRes.status === 422) {
-                  allowTools = false;
-                  nvRes = await sendNvNonStream(false, false);
+                const rejectsThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
+                const rejectsTools = /\b(?:tool|tools|function|schema|tool_choice)\b/i.test(initialErrBody);
+                const shouldStripTools = useToolsThisTurn && (rejectsTools || !rejectsThinkingKwargs);
+                const shouldStripThinking = disableThinkingOnTurn && (rejectsThinkingKwargs || (!useToolsThisTurn && (nvRes.status === 400 || nvRes.status === 422)));
+                if (shouldStripTools || shouldStripThinking) {
+                  if (shouldStripTools) allowTools = false;
+                  if (shouldStripThinking) disableThinkingOnTurn = false;
+                  nvRes = await sendNvNonStream(shouldStripTools ? false : useToolsThisTurn, disableThinkingOnTurn);
+                  if (!nvRes.ok && disableThinkingOnTurn && (nvRes.status === 400 || nvRes.status === 422)) {
+                    const secondErrBody = await nvRes.text().catch(() => '');
+                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
+                      disableThinkingOnTurn = false;
+                      nvRes = await sendNvNonStream(false, false);
+                    } else {
+                      prefetchedErrBody = secondErrBody;
+                    }
+                  }
                 } else {
                   prefetchedErrBody = initialErrBody;
                 }
               }
 
               if (nvRes.ok) {
-                const rawNvBody = await nvRes.text().catch(() => '');
-                const data: any = safeJsonParse<any>(rawNvBody, null);
+                let rawNvBody = await nvRes.text().catch(() => '');
+                let data: any = safeJsonParse<any>(rawNvBody, null);
                 if (!data) {
                   recordAttemptDiagnostic({
                     provider: 'nvidia',
@@ -18713,8 +19156,32 @@ row1_val1,row1_val2,row1_val3
                   ];
                   continue;
                 }
-                const extracted = extractOpenAiChoiceContent(data, false);
-                const nvCheck = validateModelText(stripThinkTags(extracted.text));
+                let extracted = extractOpenAiChoiceContent(data, false);
+                let nvCheck = validateModelText(stripThinkTags(extracted.text));
+
+                // Same-model length recovery when NVIDIA exhausts tokens in reasoning_content before emitting content
+                if (!nvCheck.valid && !triedNvNsLengthRecovery && extracted.finishReason === 'length' && (extracted.reasoning || '').trim().length > 0) {
+                  triedNvNsLengthRecovery = true;
+                  const recoveryMaxTokens = Math.max(nvTuning.maxTokens, 8192);
+                  let lenRecRes = await sendNvNonStream(false, isNvidiaThinkingModel, recoveryMaxTokens);
+                  if (!lenRecRes.ok && isNvidiaThinkingModel && (lenRecRes.status === 400 || lenRecRes.status === 422)) {
+                    const lenErrBody = await lenRecRes.text().catch(() => '');
+                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(lenErrBody)) {
+                      lenRecRes = await sendNvNonStream(false, false, recoveryMaxTokens);
+                    }
+                  }
+                  if (lenRecRes.ok) {
+                    const rawLenNvBody = await lenRecRes.text().catch(() => '');
+                    const lenData: any = safeJsonParse<any>(rawLenNvBody, null);
+                    if (lenData) {
+                      rawNvBody = rawLenNvBody;
+                      data = lenData;
+                      extracted = extractOpenAiChoiceContent(lenData, false);
+                      nvCheck = validateModelText(stripThinkTags(extracted.text));
+                    }
+                  }
+                }
+
                 if (nvCheck.valid) {
                   const nvLatency = Date.now() - nvNonStreamStart;
                   liteLLMRouter.recordSuccess(nvModel, nvLatency);
@@ -18746,9 +19213,21 @@ row1_val1,row1_val2,row1_val3
                     payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                     sanitizedHeaders: sanitizeHeaders(req.headers),
                   });
-                } else if (cleanAttempt === 0) {
-                  break;
                 } else {
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'NVIDIA NIM',
+                    model: nvModel,
+                    mode: 'non-stream',
+                    promptTokens: extracted.usage?.promptTokens ?? null,
+                    completionTokens: extracted.usage?.completionTokens ?? null,
+                    reasoningChars: (extracted.reasoning || '').length,
+                    finishReason: extracted.finishReason ?? null,
+                    reason: cleanAttempt === 0 ? 'Empty content returned by NVIDIA model (retrying clean)' : 'Empty content returned by NVIDIA model',
+                  });
+                  if (cleanAttempt === 0) {
+                    break;
+                  }
                   liteLLMRouter.recordFailure(nvModel, 'Empty content returned by NVIDIA model', 500);
                   recordAttemptDiagnostic({
                     provider: 'nvidia',
@@ -18994,6 +19473,17 @@ row1_val1,row1_val2,row1_val3
           } else {
             const emptyCategory = extractedGem.blockReason ? 'SAFETY_BLOCK' : 'EMPTY_RESPONSE';
             const emptyMsg = extractedGem.blockReason ? `Blocked (${extractedGem.blockReason})` : 'Empty response from Gemini';
+            logEmptyProviderOutput({
+              requestId,
+              provider: 'Google Gemini',
+              model: modelName,
+              mode: 'non-stream',
+              promptTokens: extractedGem.usage?.promptTokens ?? null,
+              completionTokens: extractedGem.usage?.completionTokens ?? null,
+              reasoningChars: (extractedGem.thought || '').length,
+              finishReason: extractedGem.finishReason || extractedGem.blockReason || null,
+              reason: emptyMsg,
+            });
             liteLLMRouter.recordFailure(modelName, emptyMsg, 500);
             apiHealthManager.recordFailure('gemini', modelName, emptyMsg, 500, { skipCircuitTrip: true });
             recordAttemptDiagnostic({
@@ -19139,7 +19629,13 @@ row1_val1,row1_val2,row1_val3
                 if (cleanAttempt === 0) continue;
                 break;
               }
-              const text = extractCloudflareTextFromJson(jsonData);
+              const cfInspected = inspectCloudflareJsonOutput(jsonData);
+              const text = stripThinkTags(cfInspected.text).trim();
+              const cfFinishReason =
+                jsonData?.choices?.[0]?.finish_reason ??
+                jsonData?.result?.finish_reason ??
+                jsonData?.finish_reason;
+              const cfUsage = jsonData?.usage ?? jsonData?.result?.usage;
               if (text) {
                 const cfLatency = Date.now() - cfStart;
                 apiHealthManager.recordSuccess('cloudflare', cfModel, cfLatency);
@@ -19147,10 +19643,7 @@ row1_val1,row1_val2,row1_val3
                 nonStreamModel = cfModel;
                 nonStreamProvider = 'Cloudflare Workers AI';
                 nonStreamFriendlyName = `Cloudflare (${cfModel.split('/').pop()})`;
-                nonStreamFinishReason =
-                  jsonData?.choices?.[0]?.finish_reason ??
-                  jsonData?.result?.finish_reason ??
-                  jsonData?.finish_reason;
+                nonStreamFinishReason = cfFinishReason;
                 nonStreamMaxTokensUsed = activeCfMaxTokens;
                 recordAttemptDiagnostic({
                   provider: 'cloudflare',
@@ -19174,7 +19667,35 @@ row1_val1,row1_val2,row1_val3
                 });
                 break;
               }
+              const emptyCfNsReason = cfInspected.reasoningOnly
+                ? 'Cloudflare model returned reasoning blocks with empty visible text'
+                : 'Empty content returned by Cloudflare model';
+              logEmptyProviderOutput({
+                requestId,
+                provider: 'Cloudflare Workers AI',
+                model: cfModel,
+                mode: 'non-stream',
+                promptTokens: typeof cfUsage?.prompt_tokens === 'number' ? cfUsage.prompt_tokens : null,
+                completionTokens: typeof cfUsage?.completion_tokens === 'number' ? cfUsage.completion_tokens : null,
+                reasoningChars: cfInspected.reasoning.length,
+                finishReason: cfFinishReason ?? null,
+                reason: cleanAttempt === 0 ? `${emptyCfNsReason} (retrying clean)` : emptyCfNsReason,
+              });
               if (cleanAttempt === 0) continue;
+              apiHealthManager.recordFailure('cloudflare', cfModel, emptyCfNsReason, 500);
+              recordAttemptDiagnostic({
+                provider: 'cloudflare',
+                model: cfModel,
+                endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+                status: 502,
+                durationMs: Date.now() - cfStart,
+                contentType: cfRes.headers.get('content-type'),
+                responseSizeBytes: Buffer.byteLength(rawCfBody, 'utf8'),
+                errorCategory: 'EMPTY_RESPONSE',
+                finishReason: cfFinishReason,
+              });
+              nonStreamFallbackFrom = cfModel;
+              nonStreamFallbackReason = emptyCfNsReason;
             } else {
               const errTxt = await cfRes.text().catch(() => '');
               const retryAfterMs = parseRetryAfterHeaderMs(cfRes.headers);
@@ -19261,12 +19782,13 @@ row1_val1,row1_val2,row1_val3
           isStream: false,
         });
         const orTimeoutMs = orTuning.timeoutMs;
-        const isReasoningFreeModel = /nemotron|gemma-4|flint|glm-5\.3|reasoning/i.test(orModel);
+        const isReasoningFreeModel = /nemotron|glm|gemma-4|flint|reasoning/i.test(orModel);
         try {
           const actualOrModel = orModel;
           let activeMsgs = [...baseMessages];
           let allowTools = shouldAttachTools;
-          let allowReasoning = isReasoningFreeModel;
+          let allowReasoning = isReasoningFreeModel && isDeepThinkingMode && !isShortCasualChat;
+          let reasoningRejectedByUpstream = false;
           let orFatalStatus = 0;
           for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
             if (nonStreamResponseText || orFatalStatus === 401 || orFatalStatus === 403 || orFatalStatus === 410) break;
@@ -19287,12 +19809,13 @@ row1_val1,row1_val2,row1_val3
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), orTimeoutMs);
                 const useMinimal = forceMinimalPayload;
+                const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 6144);
                 const payloadBody: Record<string, any> = useMinimal
                   ? {
                       model: actualOrModel,
                       messages: msgs,
                       ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
-                      max_tokens: orTuning.retryMaxTokens,
+                      max_tokens: effectiveRetryMaxTokens,
                       stream: false,
                     }
                   : {
@@ -19302,8 +19825,12 @@ row1_val1,row1_val2,row1_val3
                       max_tokens: orTuning.maxTokens,
                       stream: false,
                     };
-                if (!useMinimal && withReasoning) {
-                  payloadBody.reasoning = { effort: 'low' };
+                if (!reasoningRejectedByUpstream && isReasoningFreeModel) {
+                  if (!useMinimal && withReasoning) {
+                    payloadBody.reasoning = { effort: 'low' };
+                  } else {
+                    payloadBody.reasoning = { effort: 'none', exclude: true };
+                  }
                 }
                 if (!useMinimal && withTools) {
                   payloadBody.tools = CHAT_TOOLS_OPENAI;
@@ -19328,20 +19855,27 @@ row1_val1,row1_val2,row1_val3
               let orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, isCleanRetry);
 
               if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
-                if (useToolsThisTurn) {
-                  await orRes.text().catch(() => '');
-                  allowTools = false;
-                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', allowReasoning, false);
+                const errPeek1 = await orRes.text().catch(() => '');
+                if (/\breasoning\b|effort|exclude/i.test(errPeek1)) {
+                  reasoningRejectedByUpstream = true;
                 }
-                if (!orRes.ok && allowReasoning && (orRes.status === 400 || orRes.status === 422)) {
-                  await orRes.text().catch(() => '');
-                  allowReasoning = false;
-                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, false);
+                if (useToolsThisTurn) {
+                  allowTools = false;
+                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', allowReasoning, isCleanRetry);
+                }
+                if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                  const errPeek2 = useToolsThisTurn ? await orRes.text().catch(() => '') : errPeek1;
+                  if (/\breasoning\b|effort|exclude/i.test(errPeek2) || !reasoningRejectedByUpstream) {
+                    reasoningRejectedByUpstream = /\breasoning\b|effort|exclude/i.test(errPeek2) || reasoningRejectedByUpstream;
+                    allowReasoning = false;
+                    orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, isCleanRetry);
+                  }
                 }
                 if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
                   await orRes.text().catch(() => '');
                   allowTools = false;
                   allowReasoning = false;
+                  reasoningRejectedByUpstream = true;
                   orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, true);
                 }
               }
@@ -19429,7 +19963,7 @@ row1_val1,row1_val2,row1_val3
                   nonStreamProvider = 'OpenRouter';
                   nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === orModel)?.name || `OpenRouter (${orModel})`;
                   nonStreamFinishReason = extracted.finishReason;
-                  nonStreamMaxTokensUsed = isCleanRetry ? orTuning.retryMaxTokens : orTuning.maxTokens;
+                  nonStreamMaxTokensUsed = isCleanRetry ? Math.max(orTuning.retryMaxTokens, 6144) : orTuning.maxTokens;
                   recordAttemptDiagnostic({
                     provider: 'openrouter',
                     model: orModel,
@@ -19451,10 +19985,22 @@ row1_val1,row1_val2,row1_val3
                     payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                     sanitizedHeaders: sanitizeHeaders(req.headers),
                   });
-                } else if (cleanAttempt === 0) {
-                  break;
                 } else {
                   const emptyErr = 'Empty content returned by OpenRouter model';
+                  logEmptyProviderOutput({
+                    requestId,
+                    provider: 'OpenRouter',
+                    model: orModel,
+                    mode: 'non-stream',
+                    promptTokens: extracted.usage?.promptTokens ?? null,
+                    completionTokens: extracted.usage?.completionTokens ?? null,
+                    reasoningChars: (extracted.reasoning || '').length,
+                    finishReason: extracted.finishReason ?? null,
+                    reason: cleanAttempt === 0 ? `${emptyErr} (retrying clean)` : emptyErr,
+                  });
+                  if (cleanAttempt === 0) {
+                    break;
+                  }
                   liteLLMRouter.recordFailure(orModel, emptyErr, 500);
                   recordAttemptDiagnostic({
                     provider: 'openrouter',
@@ -19675,10 +20221,22 @@ row1_val1,row1_val2,row1_val3
                   sanitizedHeaders: sanitizeHeaders(req.headers),
                 });
                 break;
-              } else if (cleanAttempt === 0) {
-                continue;
               } else {
                 const emptyErr = 'Empty content returned by Sarvam model';
+                logEmptyProviderOutput({
+                  requestId,
+                  provider: 'Sarvam',
+                  model: sarvamModel,
+                  mode: 'non-stream',
+                  promptTokens: extracted.usage?.promptTokens ?? null,
+                  completionTokens: extracted.usage?.completionTokens ?? null,
+                  reasoningChars: (extracted.reasoning || '').length,
+                  finishReason: extracted.finishReason ?? null,
+                  reason: cleanAttempt === 0 ? `${emptyErr} (retrying clean)` : emptyErr,
+                });
+                if (cleanAttempt === 0) {
+                  continue;
+                }
                 apiHealthManager.recordFailure('sarvam', sarvamModel, emptyErr, 500, { skipCircuitTrip: true });
                 recordAttemptDiagnostic({
                   provider: 'sarvam',

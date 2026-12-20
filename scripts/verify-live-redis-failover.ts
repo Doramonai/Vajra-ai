@@ -13,6 +13,7 @@
  *   5. Outage / unreachable Redis fallback reports degraded non-Redis durability honestly
  */
 
+import 'dotenv/config';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import Redis from 'ioredis';

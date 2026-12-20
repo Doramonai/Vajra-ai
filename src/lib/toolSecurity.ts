@@ -501,9 +501,14 @@ export async function verifyToolConfirmationTokenDistributed(
   let distributed = false;
   try {
     let activeStore = nonceStore;
-    if (!activeStore && typeof window === 'undefined') {
-      const mod = await import('../server/state/runtimeStore.ts');
-      activeStore = mod.runtimeStore;
+    if (!activeStore && typeof window === 'undefined' && typeof process !== 'undefined' && process.versions?.node) {
+      try {
+        const storePath = ['..', 'server', 'state', 'runtimeStore.ts'].join('/');
+        const mod: any = await import(/* @vite-ignore */ storePath);
+        activeStore = mod?.runtimeStore;
+      } catch {
+        // Fallback to local memory nonce check
+      }
     }
     if (activeStore) {
       const claim = await activeStore.setIfNotExists(

@@ -546,7 +546,7 @@ test('callCloudflareChatModel targets OpenAI /ai/v1/chat/completions, parses CF 
     assert.ok(calls[0].url.endsWith('/ai/v1/chat/completions'));
     assert.ok(Array.isArray(calls[0].body.tools));
     assert.equal(calls[1].body.tools, undefined);
-    assert.equal(calls[1].body.temperature, undefined);
+    assert.equal(calls[1].body.temperature, 0.65);
     assert.equal(calls[1].body.model, '@cf/google/gemma-4-26b-a4b-it');
 
     const moonRes = await callCloudflareChatModel(

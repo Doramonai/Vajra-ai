@@ -63,6 +63,11 @@ jobs:
         bunx tsx --test tests/phases10to18Regression.test.ts
         bunx tsx --test tests/omniagentZip20MasterUpgrade.test.ts
         bunx tsx --test tests/apkHtmlResponseAndRouting.test.ts
+        bunx tsx --test tests/emptyOutputReasoningFix.test.ts
+        bunx tsx --test tests/intentAndFixes.test.ts
+
+    - name: Backup & Restore Drill
+      run: bun run ops:backup-drill
 
     - name: Production Build & Bundle Size Summary
       run: |
@@ -76,13 +81,18 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITLEAKS_CONFIG: .gitleaks.toml
 
-    - name: High-Level Vulnerability Audit
+    - name: High-Level Vulnerability Audit (Bun & npm lockfiles)
       run: |
+        AUDIT_RAN=0
         if [ -f bun.lock ] || [ -f bun.lockb ]; then
           bun audit --audit-level=high
-        elif [ -f package-lock.json ]; then
+          AUDIT_RAN=1
+        fi
+        if [ -f package-lock.json ]; then
           npm audit --audit-level=high
-        else
+          AUDIT_RAN=1
+        fi
+        if [ "$AUDIT_RAN" -eq 0 ]; then
           echo "::error::Neither bun.lock/bun.lockb nor package-lock.json found — cannot run security vulnerability audit."
           exit 1
         fi
