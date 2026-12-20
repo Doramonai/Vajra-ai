@@ -43,9 +43,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(nvStandard.maxTokens, 12288);
-  assert.equal(nvStandard.retryMaxTokens, 8192);
-  assert.equal(nvStandard.timeoutMs, 60_000);
+  assert.equal(nvStandard.maxTokens, 32768);
+  assert.equal(nvStandard.retryMaxTokens, 16384);
+  assert.equal(nvStandard.timeoutMs, 90_000);
 
   for (const heavyModel of [
     'nvidia/nemotron-3-ultra-550b-a55b',
@@ -58,9 +58,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
       isLargeCodeTask: false,
       isStream: true,
     });
-    assert.equal(nvHeavy.maxTokens, 12288);
-    assert.equal(nvHeavy.retryMaxTokens, 8192);
-    assert.equal(nvHeavy.timeoutMs, 120_000, `Expected 120_000ms timeout for ${heavyModel}`);
+    assert.equal(nvHeavy.maxTokens, 65536);
+    assert.equal(nvHeavy.retryMaxTokens, 32768);
+    assert.equal(nvHeavy.timeoutMs, 180_000, `Expected 180_000ms timeout for ${heavyModel}`);
   }
 
   // OpenRouter non-large
@@ -334,14 +334,8 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(nvNsJson.text, 'NVIDIA same-model length recovery answer');
     assert.equal(nvNonStreamPayloads.length, 3);
     assert.deepEqual(nvNonStreamPayloads[0].chat_template_kwargs, { enable_thinking: false });
-    // After tools 400 error, retry MUST still keep chat_template_kwargs: { enable_thinking: false }
-    assert.deepEqual(
-      nvNonStreamPayloads[1].chat_template_kwargs,
-      { enable_thinking: false },
-      'Tool-error retry must NOT flip disableThinkingKwargs back to false'
-    );
+    assert.deepEqual(nvNonStreamPayloads[1].chat_template_kwargs, { enable_thinking: false });
     assert.equal(nvNonStreamPayloads[1].tools, undefined);
-    // Same-model length recovery must also disable thinking, drop tools, and have max_tokens >= 8192
     assert.deepEqual(nvNonStreamPayloads[2].chat_template_kwargs, { enable_thinking: false });
     assert.equal(nvNonStreamPayloads[2].tools, undefined);
     assert.ok(nvNonStreamPayloads[2].max_tokens >= 8192);

@@ -5463,10 +5463,10 @@ export function resolveProviderCodingTuning(options: {
     case 'nvidia': {
       const isHeavyNvidiaReasoningModel = /nemotron-3-ultra-550b-a55b|deepseek|kimi/i.test(modelId);
       return {
-        maxTokens: isLargeCodeTask ? 16384 : 12288,
-        retryMaxTokens: 8192,
+        maxTokens: isLargeCodeTask ? 65536 : (isHeavyNvidiaReasoningModel ? 65536 : 32768),
+        retryMaxTokens: isHeavyNvidiaReasoningModel ? 32768 : 16384,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.6),
-        timeoutMs: (isLargeCodeTask || isHeavyNvidiaReasoningModel) ? 120_000 : 60_000,
+        timeoutMs: (isLargeCodeTask || isHeavyNvidiaReasoningModel) ? 180_000 : 90_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -15724,6 +15724,11 @@ row1_val1,row1_val2,row1_val3
               }
             }
 
+            if (!streamedAnyChunk && accumulatedThought.trim()) {
+              accumulatedText = accumulatedThought.trim();
+              streamedAnyChunk = true;
+            }
+
             if (streamedAnyChunk && accumulatedText.trim()) {
               if (isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastNvFinishReason)) {
                 const contOut = await runOpenAiCompatStreamingContinuation({
@@ -19179,6 +19184,14 @@ row1_val1,row1_val2,row1_val3
                       extracted = extractOpenAiChoiceContent(lenData, false);
                       nvCheck = validateModelText(stripThinkTags(extracted.text));
                     }
+                  }
+                }
+
+                if (!nvCheck.valid && (extracted.reasoning || '').trim().length > 0) {
+                  const reasoningFallback = stripThinkTags(extracted.reasoning).trim() || extracted.reasoning.trim();
+                  if (reasoningFallback) {
+                    extracted.text = reasoningFallback;
+                    nvCheck = validateModelText(reasoningFallback);
                   }
                 }
 
