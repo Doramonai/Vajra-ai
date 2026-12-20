@@ -65,6 +65,16 @@ import {
   assertSafePublicUrl,
 } from './src/lib/securityShield.ts';
 import {
+  resolveGoogleCloudSttConfig,
+  transcribeWithGoogleCloudSttV2,
+  validateSttAudioRequest,
+  GoogleCloudSttError,
+} from './src/server/services/googleCloudStt.ts';
+import {
+  STT_LANGUAGE_OPTIONS,
+  normalizeSttLanguageCode,
+} from './src/lib/sttLanguages.ts';
+import {
   logSecurityEvent,
   sanitizeObjectDeep,
   validateBody,
@@ -194,6 +204,7 @@ import {
   issueToolConfirmationToken,
   requiresUserConfirmation,
   verifyToolConfirmationToken,
+  verifyToolConfirmationTokenDistributed,
 } from './src/lib/toolSecurity.ts';
 import { isImageGenerationIntent as detectSharedTextToImageIntent } from './src/lib/intentDetection.ts';
 import { isImageEditingIntent, routeAutoHybridCascade } from './src/lib/cascadeManager.ts';
@@ -271,6 +282,7 @@ import {
 import {
   acquireIdempotencyKey as acquireRtIdempotencyKey,
   completeIdempotencyKey as completeRtIdempotencyKey,
+  failIdempotencyKey as failRtIdempotencyKey,
   extractIdempotencyKey,
   releaseIdempotencyKey as releaseRtIdempotencyKey,
 } from './src/server/state/idempotency.ts';
@@ -584,8 +596,8 @@ if (process.env.REDIS_URL && /^(aj_|aj_prj_key_)/i.test(process.env.REDIS_URL.tr
     logger.info('[Environment] Corrected misconfigured key: routed Arcjet project key from REDIS_URL to ARCJET_KEY');
   }
   delete process.env.REDIS_URL;
-  defaultRateLimiterManager.syncEnvConfig();
 }
+defaultRateLimiterManager.syncEnvConfig();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1634,6 +1646,7 @@ export function resetRateLimitsForTests(): void {
   resetFeatureBudgetsAndIdempotencyForTests();
   semanticCacheManager.clear();
   providerCircuitBreaker.reset();
+  liteLLMRouter.resetCircuitBreakers();
   apiHealthManager.resetTransientErrors();
   modelExhaustionMap.clear();
   modelExhaustionReasonMap.clear();
@@ -1987,10 +2000,45 @@ function buildGeminiThinkingConfig(
   };
 }
 
+function resolveAdaptiveHeliumThinkingLevel(
+  prompt: string,
+  options: { isComplexBuild?: boolean; isCodeTask?: boolean; isDeepAgentPlan?: boolean; explicitLevel?: string } = {}
+): 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' {
+  const explicit = options.explicitLevel ? String(options.explicitLevel).trim().toUpperCase() : '';
+  if (explicit === 'XHIGH' || explicit === 'HIGH' || explicit === 'MEDIUM' || explicit === 'LOW' || explicit === 'MINIMAL') {
+    return explicit;
+  }
+  const text = String(prompt || '').trim();
+  if (
+    options.isDeepAgentPlan ||
+    (text.length > 900 &&
+      /\b(?:autonomous\s+(?:plan|agent)|multi[\s-]?step\s+plan|formal\s+proof|threat\s+model|full[\s-]?stack\s+architecture|zero[\s-]?downtime\s+migration)\b/i.test(text))
+  ) {
+    return 'XHIGH';
+  }
+  if (options.isComplexBuild) return 'HIGH';
+  if (/\b(?:architecture|multi[\s-]?file|root[\s-]?cause|security\s+audit|debug|autonomous\s+plan|refactor\s+entire|database\s+migration)\b/i.test(text)) {
+    return 'HIGH';
+  }
+  if (options.isCodeTask || /\b(?:code|typescript|react|function|api|sql|component|algorithm|dashboard|game)\b/i.test(text)) {
+    return text.length > 400 ? 'HIGH' : 'MEDIUM';
+  }
+  if (text.length <= 45 && /^(?:hi|hello|hey|namaste|ok|thanks|ping|test|status)\b/i.test(text)) {
+    return 'MINIMAL';
+  }
+  if (text.length <= 160 && !/\b(?:explain|compare|analyze|design|plan|prove|solve|why)\b/i.test(text)) {
+    return 'LOW';
+  }
+  return 'MEDIUM';
+}
+
 // Shared server-side Gemini client as instructed in gemini-api guidelines
 const getAiClient = (customKey?: string) => {
   const apiKey = resolveGeminiApiKey(customKey);
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
 };
 
 // ============================================================================
@@ -5947,6 +5995,7 @@ app.get('/readyz', async (_req, res) => {
   try {
     const dbHealth = await checkDatabaseHealth();
     const rateLimiter = getRateLimiterBackendStatus();
+    const rtHealth = await runtimeStore.checkHealth();
     const providersConfigured = {
       groq: Boolean((process.env.GROQ_API_KEY || '').trim()),
       nvidia: Boolean(resolveNvidiaApiKey()),
@@ -5964,6 +6013,18 @@ app.get('/readyz', async (_req, res) => {
         externalChromaUrlConfigured: Boolean(dbHealth?.externalChromaUrlConfigured),
         externalChromaWarning: dbHealth?.externalChromaWarning || null,
         latencyMs: dbHealth?.latencyMs ?? null,
+      },
+      runtimeStore: {
+        backend: rtHealth.backend,
+        durability: rtHealth.durability,
+        degraded: rtHealth.degraded,
+        redisConfigured: rtHealth.redisConfigured,
+        redisConnected: rtHealth.redisConnected,
+        supabaseConfigured: rtHealth.supabaseConfigured,
+        supabaseHealthy: rtHealth.supabaseHealthy,
+        lastError: rtHealth.lastError ? sanitizeErrorMessage(rtHealth.lastError) : null,
+        lastRecoveryAt: rtHealth.lastRecoveryAt,
+        lastWriteDurability: rtHealth.lastWriteDurability,
       },
       rateLimiter: {
         backend: rateLimiter.backend,
@@ -6198,8 +6259,10 @@ app.get('/api/mcp/servers', burstRateLimitMiddleware, requireAuthMiddleware, asy
 app.post('/api/mcp/servers', burstRateLimitMiddleware, requireAuthMiddleware, jsonParser60mb, async (req, res) => {
   const authz = authorizeWorkspaceOrAdminAction(req, res, 'tools:execute_sensitive');
   if (!authz.allowed) return;
-  const rawIdemKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
-  let idemScopeKey = '';
+  const rawIdemKey = extractIdempotencyKey(req);
+  let idemStorageKey: string | undefined;
+  let idemFingerprint: string | undefined;
+  let idemOwnerId: string | undefined;
   try {
     const parsed = mcpServerRegistrationSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsed.success) {
@@ -6209,27 +6272,25 @@ app.post('/api/mcp/servers', burstRateLimitMiddleware, requireAuthMiddleware, js
       });
     }
     if (rawIdemKey) {
-      const idem = acquireIdempotencyKey({
-        userId: authz.uid,
-        route: '/api/mcp/servers',
-        key: rawIdemKey,
-        body: parsed.data,
-      });
-      if (idem.status === 'conflict') {
+      const idem = await acquireRtIdempotencyKey('mcp_servers', authz.uid, rawIdemKey, parsed.data);
+      if (idem.action === 'conflict') {
         return res.status(409).json({ ok: false, error: 'Idempotency-Key conflict: request payload mismatch.' });
       }
-      if (idem.status === 'in_flight') {
+      if (idem.action === 'in_progress') {
+        res.setHeader('Retry-After', String(idem.retryAfterSeconds || 2));
         return res.status(409).json({ ok: false, error: 'Duplicate request with this Idempotency-Key is already in progress.' });
       }
-      if (idem.status === 'replay') {
-        return res.status(idem.entry.statusCode).json(idem.entry.responseBody);
+      if (idem.action === 'replay') {
+        return res.status(idem.httpStatus || 200).json(idem.body);
       }
-      idemScopeKey = idem.scopeKey;
+      idemStorageKey = idem.storageKey;
+      idemFingerprint = idem.fingerprint;
+      idemOwnerId = idem.ownerId;
     }
     const { id, name, transport, endpoint, authToken, enabled, timeoutMs } = parsed.data;
     const ssrfCheck = await assertSafePublicUrl(endpoint);
     if (!ssrfCheck.safe || !ssrfCheck.url) {
-      if (idemScopeKey) releaseIdempotencyKey(idemScopeKey);
+      if (idemStorageKey) await releaseRtIdempotencyKey(idemStorageKey, idemOwnerId);
       return res.status(400).json({
         ok: false,
         error: ssrfCheck.reason || 'Blocked unsafe or private MCP server endpoint URL.',
@@ -6237,10 +6298,10 @@ app.post('/api/mcp/servers', burstRateLimitMiddleware, requireAuthMiddleware, js
     }
     mcpClientManager.registerServer({ id, name, transport, endpoint, authToken, enabled, timeoutMs });
     const responseBody = { ok: true, message: `MCP Server "${name}" registered successfully.` };
-    if (idemScopeKey) completeIdempotencyKey(idemScopeKey, 200, responseBody);
+    if (idemStorageKey) await completeRtIdempotencyKey(idemStorageKey, idemFingerprint, 200, responseBody, undefined, idemOwnerId);
     res.json(responseBody);
   } catch (err: any) {
-    if (idemScopeKey) releaseIdempotencyKey(idemScopeKey);
+    if (idemStorageKey) await failRtIdempotencyKey(idemStorageKey, idemFingerprint, sanitizeErrorMessage(err), undefined, idemOwnerId);
     res.status(400).json({ ok: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -6329,8 +6390,10 @@ app.post('/api/workspaces', burstRateLimitMiddleware, requireAuthMiddleware, jso
   if (!uid) {
     return res.status(401).json({ ok: false, error: 'Authentication required.' });
   }
-  const rawIdemKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
-  let idemScopeKey = '';
+  const rawIdemKey = extractIdempotencyKey(req);
+  let idemStorageKey: string | undefined;
+  let idemFingerprint: string | undefined;
+  let idemOwnerId: string | undefined;
   try {
     const parsed = workspaceCreateSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsed.success) {
@@ -6340,30 +6403,28 @@ app.post('/api/workspaces', burstRateLimitMiddleware, requireAuthMiddleware, jso
       });
     }
     if (rawIdemKey) {
-      const idem = acquireIdempotencyKey({
-        userId: uid,
-        route: '/api/workspaces',
-        key: rawIdemKey,
-        body: parsed.data,
-      });
-      if (idem.status === 'conflict') {
+      const idem = await acquireRtIdempotencyKey('workspaces', uid, rawIdemKey, parsed.data);
+      if (idem.action === 'conflict') {
         return res.status(409).json({ ok: false, error: 'Idempotency-Key conflict: workspace payload mismatch.' });
       }
-      if (idem.status === 'in_flight') {
+      if (idem.action === 'in_progress') {
+        res.setHeader('Retry-After', String(idem.retryAfterSeconds || 2));
         return res.status(409).json({ ok: false, error: 'Duplicate request with this Idempotency-Key is already in progress.' });
       }
-      if (idem.status === 'replay') {
-        return res.status(idem.entry.statusCode).json(idem.entry.responseBody);
+      if (idem.action === 'replay') {
+        return res.status(idem.httpStatus || 200).json(idem.body);
       }
-      idemScopeKey = idem.scopeKey;
+      idemStorageKey = idem.storageKey;
+      idemFingerprint = idem.fingerprint;
+      idemOwnerId = idem.ownerId;
     }
     const email = String((req as any).authenticatedUser?.email || '').trim();
     const workspace = workspaceRbacManager.createWorkspace(parsed.data.name, uid, email);
     const responseBody = { ok: true, workspace };
-    if (idemScopeKey) completeIdempotencyKey(idemScopeKey, 200, responseBody);
+    if (idemStorageKey) await completeRtIdempotencyKey(idemStorageKey, idemFingerprint, 200, responseBody, undefined, idemOwnerId);
     res.json(responseBody);
   } catch (err: any) {
-    if (idemScopeKey) releaseIdempotencyKey(idemScopeKey);
+    if (idemStorageKey) await failRtIdempotencyKey(idemStorageKey, idemFingerprint, sanitizeErrorMessage(err), undefined, idemOwnerId);
     res.status(400).json({ ok: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -6448,30 +6509,58 @@ app.post('/api/cache/clear', burstRateLimitMiddleware, requireAuthMiddleware, as
 // Weather, Geo, DateTime & Real-Time Lookup endpoints extracted to src/server/routes/publicTools.ts
 
 
-// Speech-to-Text Pipeline: Groq Whisper Large v3 Turbo -> NVIDIA Riva ASR (parakeet-tdt-0.6b / parakeet-ctc-1_1b-asr / canary-1b) -> Gemini 3.5 Transcribe (85+ langs + Speaker Diarization)
+// Speech-to-Text Language Catalog & Safe Provider Availability Endpoint (no secrets)
+app.get('/api/voice/stt-languages', burstRateLimitMiddleware, (_req, res) => {
+  const gcpSttCfg = resolveGoogleCloudSttConfig();
+  return res.json({
+    languages: STT_LANGUAGE_OPTIONS,
+    primaryProvider: gcpSttCfg.configured ? 'google-cloud-stt-v2' : 'fallback-cascade',
+    googleCloudStt: {
+      configured: gcpSttCfg.configured,
+      model: gcpSttCfg.model,
+      location: gcpSttCfg.location,
+    },
+    scopeNote: 'Curated list of supported Indian and major international languages; not universal support.',
+  });
+});
+
+// Speech-to-Text Pipeline: Google Cloud STT V2 (Chirp 3) -> Sarvam AI (Indic) -> Groq Whisper Large v3 -> NVIDIA Riva ASR -> Gemini 3.5 Transcribe -> Cloudflare Whisper
 app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, expensiveAiRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
   const t0 = Date.now();
+  const attemptedProviders: string[] = [];
   try {
     const {
       audio,
       audioMime = 'audio/webm',
       groqApiKey: customGroqKey,
-      language = 'hi',
+      language = 'auto',
+      durationSec,
       diarize = false,
       preferredProvider,
-    } = req.body;
+    } = req.body || {};
     const groqKey = customGroqKey || (req.headers['x-groq-api-key'] as string) || process.env.GROQ_API_KEY;
     const clientGeminiKey = (req.headers['x-gemini-api-key'] as string) || req.body?.geminiApiKey;
     const sarvamKey = resolveSarvamApiKey(req.body?.sarvamApiKey || (req.headers['x-sarvam-api-key'] as string));
-    const isIndianLanguage = isIndianRegionalLanguageHint('', language);
+    const normalizedLanguage = normalizeSttLanguageCode(language);
+    const isIndianLanguage = isIndianRegionalLanguageHint('', normalizedLanguage === 'auto' ? String(language) : normalizedLanguage);
 
-    if (!audio) {
-      return res.status(400).json({ error: 'Audio data is required' });
+    if (!audio || typeof audio !== 'string') {
+      return res.status(400).json({ error: 'Audio data is required', code: 'INVALID_AUDIO' });
     }
 
     const cleanBase64 = audio.includes('base64,') ? audio.split('base64,')[1] : audio;
     const buffer = Buffer.from(cleanBase64, 'base64');
-    const audioSafety = await verifyUploadedBufferSafety(buffer, audioMime, { allowedCategories: ['audio'] });
+
+    const sttValidation = validateSttAudioRequest({
+      audioBuffer: buffer,
+      audioMime,
+      durationSec: typeof durationSec === 'number' ? durationSec : undefined,
+    });
+    if (!sttValidation.ok) {
+      return res.status(400).json({ error: sttValidation.error, code: sttValidation.code });
+    }
+
+    const audioSafety = await verifyUploadedBufferSafety(buffer, sttValidation.normalizedMime, { allowedCategories: ['audio'] });
     if (!audioSafety.safe) {
       logSecurityEvent('UNSAFE_UPLOAD_REJECTED', {
         ip: req.ip,
@@ -6480,45 +6569,96 @@ app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, expensive
         reason: audioSafety.reason || 'Audio magic byte validation failed',
         path: req.path,
       });
-      return res.status(400).json({ error: audioSafety.reason || 'Invalid or unsafe audio upload' });
+      return res.status(400).json({ error: audioSafety.reason || 'Invalid or unsafe audio upload', code: 'INVALID_AUDIO' });
     }
 
     let ext = 'webm';
-    if (audioMime.includes('mp4') || audioMime.includes('m4a')) ext = 'mp4';
-    else if (audioMime.includes('wav')) ext = 'wav';
-    else if (audioMime.includes('ogg')) ext = 'ogg';
-    else if (audioMime.includes('aac')) ext = 'aac';
+    if (sttValidation.normalizedMime.includes('mp4') || sttValidation.normalizedMime.includes('m4a')) ext = 'mp4';
+    else if (sttValidation.normalizedMime.includes('wav')) ext = 'wav';
+    else if (sttValidation.normalizedMime.includes('ogg')) ext = 'ogg';
+    else if (sttValidation.normalizedMime.includes('aac')) ext = 'aac';
+    else if (sttValidation.normalizedMime.includes('flac')) ext = 'flac';
+    else if (sttValidation.normalizedMime.includes('mpeg') || sttValidation.normalizedMime.includes('mp3')) ext = 'mp3';
+
+    const allowGoogleCloudStt =
+      !preferredProvider ||
+      preferredProvider === 'google' ||
+      preferredProvider === 'chirp_3' ||
+      preferredProvider === 'google-cloud-stt-v2';
+
+    // TIER 0 (PRIMARY): Google Cloud Speech-to-Text V2 (Chirp 3) — multilingual + auto-detect + punctuation
+    if (allowGoogleCloudStt && resolveGoogleCloudSttConfig().configured) {
+      attemptedProviders.push('google-cloud-stt-v2');
+      try {
+        const gcpStt = await transcribeWithGoogleCloudSttV2({
+          audioBuffer: buffer,
+          audioMime: sttValidation.normalizedMime,
+          language: normalizedLanguage,
+          durationSec: typeof durationSec === 'number' ? durationSec : undefined,
+          diarize: Boolean(diarize),
+        });
+        console.info(
+          `[STT Pipeline] provider=${gcpStt.provider} model=${gcpStt.modelId} lang=${gcpStt.detectedLanguageCode || 'unknown'} latency=${gcpStt.latencyMs}ms`
+        );
+        return res.json({
+          text: gcpStt.text,
+          engine: gcpStt.engine,
+          provider: gcpStt.provider,
+          modelId: gcpStt.modelId,
+          detectedLanguageCode: gcpStt.detectedLanguageCode,
+          languageCode: gcpStt.detectedLanguageCode,
+          confidence: gcpStt.confidence,
+          lowConfidence: gcpStt.lowConfidence,
+          fallbackUsed: false,
+          attemptedProviders,
+          diarize: Boolean(diarize),
+          latencyMs: Date.now() - t0,
+        });
+      } catch (gcpErr: any) {
+        const errCode = gcpErr instanceof GoogleCloudSttError ? gcpErr.code : 'UPSTREAM_ERROR';
+        console.warn(`[STT Pipeline] Google Cloud STT V2 failed (${errCode}), cascading to fallback providers.`);
+      }
+    }
 
     // INDIC PRIORITY TIER: Sarvam AI Saaras v4 / Saarika v2.5 STT (when Indic language or preferredProvider=sarvam)
     if (sarvamKey && (preferredProvider === 'sarvam' || isIndianLanguage) && !diarize) {
+      attemptedProviders.push('sarvam');
       try {
-        const sarvamStt = await transcribeWithSarvamStt(buffer, sarvamKey, audioMime, language);
-        if (sarvamStt && sarvamStt.text) {
+        const sarvamLang = normalizedLanguage === 'auto' ? 'hi-IN' : normalizedLanguage;
+        const sarvamStt = await transcribeWithSarvamStt(buffer, sarvamKey, sttValidation.normalizedMime, sarvamLang);
+        if (sarvamStt && sarvamStt.text && sarvamStt.text.trim()) {
           apiHealthManager.recordSuccess('sarvam', sarvamStt.modelId, Date.now() - t0);
-          console.info(`[STT Pipeline] Served by provider=Sarvam model=${sarvamStt.modelId} latency=${Date.now() - t0}ms`);
+          console.info(`[STT Pipeline] provider=sarvam model=${sarvamStt.modelId} latency=${Date.now() - t0}ms`);
           return res.json({
-            text: sarvamStt.text,
+            text: sarvamStt.text.trim(),
             engine: sarvamStt.engine,
+            provider: 'sarvam',
             modelId: sarvamStt.modelId,
+            detectedLanguageCode: sarvamStt.languageCode || (normalizedLanguage === 'auto' ? null : normalizedLanguage),
             languageCode: sarvamStt.languageCode,
+            confidence: null,
+            lowConfidence: false,
+            fallbackUsed: attemptedProviders.length > 1 || preferredProvider !== 'sarvam',
+            attemptedProviders,
             latencyMs: Date.now() - t0,
           });
         }
       } catch (sarvamSttErr: any) {
-        console.warn('[STT Pipeline] Sarvam STT error, cascading to Groq/Gemini:', sarvamSttErr?.message || sarvamSttErr);
+        console.warn('[STT Pipeline] Sarvam STT error, cascading:', sanitizeErrorMessage(sarvamSttErr, 'Sarvam STT failed'));
       }
     }
 
-    // PRIMARY TIER: Groq Whisper Large-v3 (unless caller explicitly requested Gemini or diarization)
+    // GROQ WHISPER TIER: Groq Whisper Large-v3 (unless caller explicitly requested Gemini or diarization)
     if (groqKey && preferredProvider !== 'gemini' && preferredProvider !== 'nvidia' && !diarize) {
+      attemptedProviders.push('groq');
       try {
         const formData = new FormData();
-        const blob = new Blob([buffer], { type: audioMime });
+        const blob = new Blob([buffer], { type: sttValidation.normalizedMime });
         formData.append('file', blob, `audio.${ext}`);
         formData.append('model', 'whisper-large-v3');
         formData.append('response_format', 'json');
-        if (language && language !== 'auto') {
-          const baseLang = String(language).split(/[-_]/)[0].trim().toLowerCase();
+        if (normalizedLanguage !== 'auto') {
+          const baseLang = normalizedLanguage.split(/[-_]/)[0].trim().toLowerCase();
           if (/^[a-z]{2}$/.test(baseLang)) {
             formData.append('language', baseLang);
           }
@@ -6535,54 +6675,74 @@ app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, expensive
 
         if (groqRes.ok) {
           const data: any = await groqRes.json();
-          const sttEngine = 'whisper-large-v3';
-          console.info(`[STT Pipeline] Served by provider=Groq model=${sttEngine} latency=${Date.now() - t0}ms`);
-          return res.json({
-            text: data.text || '',
-            engine: 'Groq Whisper (whisper-large-v3)',
-            modelId: sttEngine,
-            latencyMs: Date.now() - t0,
-          });
+          const transcript = String(data?.text || '').trim();
+          if (transcript) {
+            const sttEngine = 'whisper-large-v3';
+            console.info(`[STT Pipeline] provider=groq model=${sttEngine} latency=${Date.now() - t0}ms`);
+            return res.json({
+              text: transcript,
+              engine: 'Groq Whisper (whisper-large-v3)',
+              provider: 'groq',
+              modelId: sttEngine,
+              detectedLanguageCode: data?.language || (normalizedLanguage === 'auto' ? null : normalizedLanguage),
+              confidence: null,
+              lowConfidence: false,
+              fallbackUsed: attemptedProviders.length > 1 || allowGoogleCloudStt,
+              attemptedProviders,
+              latencyMs: Date.now() - t0,
+            });
+          }
+          console.warn('[STT Pipeline] Groq whisper-large-v3 returned empty transcript, cascading...');
         } else {
-          const errText = await groqRes.text().catch(() => '');
-          console.warn(`[STT Pipeline] Groq whisper-large-v3 HTTP ${groqRes.status}: ${errText.slice(0, 100)}. Cascading...`);
+          console.warn(`[STT Pipeline] Groq whisper-large-v3 HTTP ${groqRes.status}. Cascading...`);
         }
       } catch (whisperErr: any) {
-        console.warn('[STT Pipeline] Groq whisper-large-v3 error, cascading:', whisperErr.message);
+        console.warn('[STT Pipeline] Groq whisper-large-v3 error, cascading:', sanitizeErrorMessage(whisperErr, 'Groq STT failed'));
       }
     }
 
-    // SECOND TIER: NVIDIA Riva gRPC ASR (nvidia/parakeet-tdt-0.6b, nvidia/parakeet-ctc-1_1b-asr, nvidia/parakeet-1.1b-rnnt-multilingual-asr, whisper-large-v3, canary-1b-asr)
+    // NVIDIA RIVA TIER: NVIDIA Riva ASR
     const nvidiaKey = resolveNvidiaApiKey();
     if (nvidiaKey && preferredProvider !== 'gemini' && !diarize) {
+      attemptedProviders.push('nvidia-riva');
       try {
         const rivaStart = Date.now();
-        const rivaAsr = await transcribeNvidiaRivaAsr(buffer, nvidiaKey, language);
-        if (rivaAsr && rivaAsr.text) {
+        const rivaAsr = await transcribeNvidiaRivaAsr(buffer, nvidiaKey, normalizedLanguage);
+        if (rivaAsr && rivaAsr.text && rivaAsr.text.trim()) {
           const rivaLatency = Date.now() - rivaStart;
           apiHealthManager.recordSuccess('nvidia', rivaAsr.engine, rivaLatency);
-          console.info(`[STT Pipeline] Served by provider=NVIDIA model=${rivaAsr.engine} latency=${Date.now() - t0}ms`);
+          console.info(`[STT Pipeline] provider=nvidia model=${rivaAsr.engine} latency=${Date.now() - t0}ms`);
           return res.json({
-            text: rivaAsr.text,
+            text: rivaAsr.text.trim(),
             engine: rivaAsr.engine,
+            provider: 'nvidia-riva',
             modelId: rivaAsr.engine,
+            detectedLanguageCode: normalizedLanguage === 'auto' ? null : normalizedLanguage,
+            confidence: null,
+            lowConfidence: false,
+            fallbackUsed: true,
+            attemptedProviders,
             latencyMs: Date.now() - t0,
           });
         }
       } catch (rivaAsrErr: any) {
-        console.warn('[STT Pipeline] NVIDIA Riva ASR cascading to Gemini:', rivaAsrErr?.message || rivaAsrErr);
+        console.warn('[STT Pipeline] NVIDIA Riva ASR cascading:', sanitizeErrorMessage(rivaAsrErr, 'NVIDIA Riva failed'));
       }
     }
 
-    // THIRD TIER: Google Gemini `gemini-3.5-transcribe` (85+ languages + Speaker Diarization) -> `gemini-3.8-flash` / `gemini-3.5-flash-lite`
+    // GEMINI TIER: Google Gemini `gemini-3.5-transcribe` -> `gemini-3.8-flash` / `gemini-3.5-flash-lite`
     const ai = getAiClient(clientGeminiKey);
     const sttModels = ['gemini-3.5-transcribe', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+    const langHintText = normalizedLanguage !== 'auto'
+      ? ` The expected spoken language is BCP-47 "${normalizedLanguage}", but preserve any natural code-switched words.`
+      : ' Automatically detect the spoken language (Indian regional languages, mixed Hinglish, or major international languages).';
     const sttInstruction = diarize
-      ? 'Transcribe this uploaded audio accurately in its original spoken language across all speakers. Identify speaker turns (e.g., [Speaker 1]: ..., [Speaker 2]: ...) clearly. Return only the clean diarized transcription.'
-      : 'Transcribe this voice audio accurately in its original spoken language (supporting 85+ languages including Hindi, Hinglish, English, and Indian regional languages). If multiple distinct speakers are clearly present, label speaker turns concisely; otherwise return ONLY the clean spoken transcription text.';
+      ? `Transcribe this uploaded audio accurately in its original spoken language across all speakers with natural punctuation.${langHintText} Do not translate. Identify speaker turns (e.g., [Speaker 1]: ..., [Speaker 2]: ...) clearly. Return only the clean diarized transcription.`
+      : `Transcribe this voice audio accurately in its original spoken language with natural punctuation and sentence boundaries.${langHintText} Do NOT translate the speech into English. Preserve mixed Hinglish or code-switched phrases naturally. Return ONLY the clean spoken transcription text.`;
 
     let lastSttErr: any = null;
     for (const sttModel of sttModels) {
+      attemptedProviders.push(`gemini:${sttModel}`);
       try {
         const geminiRes = await Promise.race([
           ai.models.generateContent({
@@ -6591,7 +6751,7 @@ app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, expensive
               parts: [
                 {
                   inlineData: {
-                    mimeType: audioMime || 'audio/webm',
+                    mimeType: sttValidation.normalizedMime || 'audio/webm',
                     data: cleanBase64,
                   },
                 },
@@ -6602,67 +6762,94 @@ app.post(['/transcribe', '/api/transcribe'], burstRateLimitMiddleware, expensive
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${sttModel} timeout`)), 18000)),
         ]);
         const transcribedText = (geminiRes.text || '').trim();
-        console.info(`[STT Pipeline] Served by provider=Gemini model=${sttModel} diarize=${Boolean(diarize)} latency=${Date.now() - t0}ms`);
+        if (!transcribedText) {
+          console.warn(`[STT Pipeline] ${sttModel} returned empty transcript, trying next model...`);
+          continue;
+        }
+        console.info(`[STT Pipeline] provider=gemini model=${sttModel} diarize=${Boolean(diarize)} latency=${Date.now() - t0}ms`);
         return res.json({
           text: transcribedText,
           engine: sttModel === 'gemini-3.5-transcribe'
             ? 'Gemini 3.5 Transcribe'
-            : 'Gemini 3.5 Flash STT (Secondary Cascade)',
+            : 'Gemini Flash STT (Fallback)',
+          provider: 'gemini',
           modelId: sttModel,
+          detectedLanguageCode: normalizedLanguage === 'auto' ? null : normalizedLanguage,
+          confidence: null,
+          lowConfidence: false,
+          fallbackUsed: preferredProvider !== 'gemini',
+          attemptedProviders,
           diarize: Boolean(diarize),
           latencyMs: Date.now() - t0,
         });
       } catch (sttErr: any) {
         lastSttErr = sttErr;
-        console.warn(`[STT Pipeline] ${sttModel} failed (${sttErr?.message || sttErr}), trying next model...`);
+        console.warn(`[STT Pipeline] ${sttModel} failed, trying next model...`);
       }
     }
 
-    // FOURTH TIER: Cloudflare Workers AI STT (@cf/openai/whisper-large-v3-turbo -> whisper -> @cf/deepgram/nova-3)
+    // CLOUDFLARE WORKERS AI TIER: Whisper fallback
     const cfSttCreds = resolveCloudflareCredentials(
       (req.headers['x-cloudflare-account-id'] as string) || req.body?.cloudflareAccountId,
       (req.headers['x-cloudflare-api-token'] as string) || req.body?.cloudflareApiToken
     );
     if (cfSttCreds.accountId && cfSttCreds.apiToken) {
-      const cfStt = await transcribeWithCloudflare(buffer, cfSttCreds, audioMime, language).catch(() => null);
-      if (cfStt && cfStt.text) {
-        console.info(`[STT Pipeline] Served by provider=Cloudflare model=${cfStt.modelId} latency=${Date.now() - t0}ms`);
+      attemptedProviders.push('cloudflare');
+      const cfStt = await transcribeWithCloudflare(buffer, cfSttCreds, sttValidation.normalizedMime, normalizedLanguage).catch(() => null);
+      if (cfStt && cfStt.text && cfStt.text.trim()) {
+        console.info(`[STT Pipeline] provider=cloudflare model=${cfStt.modelId} latency=${Date.now() - t0}ms`);
         return res.json({
-          text: cfStt.text,
+          text: cfStt.text.trim(),
           engine: cfStt.engine,
+          provider: 'cloudflare',
           modelId: cfStt.modelId,
+          detectedLanguageCode: normalizedLanguage === 'auto' ? null : normalizedLanguage,
+          confidence: null,
+          lowConfidence: false,
+          fallbackUsed: true,
+          attemptedProviders,
           diarize: Boolean(diarize),
           latencyMs: Date.now() - t0,
         });
       }
     }
 
-    // FIFTH TIER: Sarvam AI Saaras v4 / Saarika v2.5 Indian Speech-to-Text Fallback
-    if (sarvamKey && !diarize) {
+    // FINAL SARVAM INDIC FALLBACK (if not already tried above)
+    if (sarvamKey && !diarize && !attemptedProviders.includes('sarvam')) {
+      attemptedProviders.push('sarvam-fallback');
       try {
-        const sarvamStt = await transcribeWithSarvamStt(buffer, sarvamKey, audioMime, language);
-        if (sarvamStt && sarvamStt.text) {
+        const sarvamLang = normalizedLanguage === 'auto' ? 'hi-IN' : normalizedLanguage;
+        const sarvamStt = await transcribeWithSarvamStt(buffer, sarvamKey, sttValidation.normalizedMime, sarvamLang);
+        if (sarvamStt && sarvamStt.text && sarvamStt.text.trim()) {
           apiHealthManager.recordSuccess('sarvam', sarvamStt.modelId, Date.now() - t0);
-          console.info(`[STT Pipeline] Served by provider=Sarvam (fallback) model=${sarvamStt.modelId} latency=${Date.now() - t0}ms`);
+          console.info(`[STT Pipeline] provider=sarvam-fallback model=${sarvamStt.modelId} latency=${Date.now() - t0}ms`);
           return res.json({
-            text: sarvamStt.text,
+            text: sarvamStt.text.trim(),
             engine: sarvamStt.engine,
+            provider: 'sarvam',
             modelId: sarvamStt.modelId,
+            detectedLanguageCode: sarvamStt.languageCode || (normalizedLanguage === 'auto' ? null : normalizedLanguage),
             languageCode: sarvamStt.languageCode,
+            confidence: null,
+            lowConfidence: false,
+            fallbackUsed: true,
+            attemptedProviders,
             latencyMs: Date.now() - t0,
           });
         }
       } catch (sarvamErr: any) {
-        console.warn('[STT Pipeline] Sarvam STT fallback error:', sarvamErr?.message || sarvamErr);
+        console.warn('[STT Pipeline] Sarvam STT fallback error:', sanitizeErrorMessage(sarvamErr, 'Sarvam fallback failed'));
       }
     }
 
-    throw lastSttErr || new Error('All STT engines failed');
+    throw lastSttErr || new Error('No speech recognized or all speech-to-text providers were unavailable.');
   } catch (err: any) {
     const safeErr = sanitizeErrorMessage(err, 'Audio transcription failed');
-    console.info('Audio transcription error:', safeErr);
-    return res.status(500).json({
+    console.warn('[STT Pipeline] failed:', safeErr);
+    return res.status(502).json({
       error: safeErr,
+      code: 'TRANSCRIPTION_FAILED',
+      attemptedProviders,
       latencyMs: Date.now() - t0,
     });
   }
@@ -10817,7 +11004,10 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
   const requestId = (typeof (req as any).id === 'string' && (req as any).id) || crypto.randomUUID();
   const attemptDiagnostics: SanitizedRequestDiagnostics[] = [];
   const toolsInvokedSet = new Set<string>();
-  let chatIdemScopeKey = '';
+  let chatIdemStorageKey: string | undefined;
+  let chatIdemFingerprint: string | undefined;
+  let chatIdemOwnerId: string | undefined;
+  let lastResolvedThinkingLevel: string | undefined;
   let requestDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
   let isDeadlineAborted = false;
   let traceUserId = '';
@@ -11037,26 +11227,24 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     const hasReasoningIntent = /\b(?:puzzle|riddle|logic|solve|calculate|equation|proof|why|analyze|explain why|derive|reason|math|code|algorithm|architecture|पहेली|तर्क|हल करो|कारण|समझाओ|गणित|कोड|डिजाइन|विश्लेषण)\b/i.test(textPrompt);
     const isDeepThinkingMode = upperThinkingLevel === 'HIGH' || upperThinkingLevel === 'XHIGH' || hasReasoningIntent || textPrompt.length > 200;
 
-    // OWASP LLM06: Idempotency deduplication (non-streaming) + Feature Rate Bucket & Daily Token/Request Budget
-    const rawChatIdemKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
+    // OWASP LLM06: Atomic distributed idempotency deduplication (non-streaming) + Feature Rate Bucket & Daily Budget
+    const rawChatIdemKey = extractIdempotencyKey(req);
     const budgetActorKey = effectiveUserId || `ip:${getClientIp(req)}`;
     if (!isStreamingRequested && rawChatIdemKey) {
-      const chatIdem = acquireIdempotencyKey({
-        userId: budgetActorKey,
-        route: req.path,
-        key: rawChatIdemKey,
-        body: parsedBody.data,
-      });
-      if (chatIdem.status === 'conflict') {
+      const chatIdem = await acquireRtIdempotencyKey('chat_nonstream', budgetActorKey, rawChatIdemKey, parsedBody.data);
+      if (chatIdem.action === 'conflict') {
         return res.status(409).json({ ok: false, error: 'Idempotency-Key conflict: request payload mismatch.' });
       }
-      if (chatIdem.status === 'in_flight') {
+      if (chatIdem.action === 'in_progress') {
+        res.setHeader('Retry-After', String(chatIdem.retryAfterSeconds || 2));
         return res.status(409).json({ ok: false, error: 'Duplicate request with this Idempotency-Key is already in progress.' });
       }
-      if (chatIdem.status === 'replay') {
-        return res.status(chatIdem.entry.statusCode).json(chatIdem.entry.responseBody);
+      if (chatIdem.action === 'replay') {
+        return res.status(chatIdem.httpStatus || 200).json(chatIdem.body);
       }
-      chatIdemScopeKey = chatIdem.scopeKey;
+      chatIdemStorageKey = chatIdem.storageKey;
+      chatIdemFingerprint = chatIdem.fingerprint;
+      chatIdemOwnerId = chatIdem.ownerId;
     }
 
     const earlyBucketIsCode = Boolean(
@@ -11081,9 +11269,9 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       estimatedTokens: estimatedPromptTokens,
     });
     if (!budgetDecision.allowed) {
-      if (chatIdemScopeKey) {
-        releaseIdempotencyKey(chatIdemScopeKey);
-        chatIdemScopeKey = '';
+      if (chatIdemStorageKey) {
+        await releaseRtIdempotencyKey(chatIdemStorageKey, chatIdemOwnerId);
+        chatIdemStorageKey = undefined;
       }
       res.setHeader('Retry-After', String(Math.max(1, Math.ceil(budgetDecision.retryAfterMs / 1000))));
       return res.status(429).json({
@@ -13717,9 +13905,9 @@ row1_val1,row1_val2,row1_val3
           diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
           timestamp: new Date().toISOString(),
         };
-        if (chatIdemScopeKey) {
-          completeIdempotencyKey(chatIdemScopeKey, 200, cacheRespBody);
-          chatIdemScopeKey = '';
+        if (chatIdemStorageKey) {
+          await completeRtIdempotencyKey(chatIdemStorageKey, chatIdemFingerprint, 200, cacheRespBody, undefined, chatIdemOwnerId);
+          chatIdemStorageKey = undefined;
         }
         return res.json(cacheRespBody);
       }
@@ -15545,10 +15733,21 @@ row1_val1,row1_val2,row1_val3
               if (promptNeedsTools && !disableToolsOnRetry && !isCleanRetry) {
                 config.tools = [{ functionDeclarations: CHAT_FUNCTION_DECLARATIONS }];
               }
+              const effectiveHeliumThinkingLevel =
+                modelName === 'gemini-helium'
+                  ? resolveAdaptiveHeliumThinkingLevel(textPrompt, {
+                      explicitLevel: requestedThinkingLevel,
+                      isCodeTask: /\b(?:code|typescript|react|python|sql|debug|refactor|api|component|game|dashboard)\b/i.test(textPrompt),
+                      isComplexBuild: textPrompt.length > 800 || /\b(?:multi[\s-]?file|architecture|full[\s-]?stack|migration|security\s+audit)\b/i.test(textPrompt),
+                    })
+                  : requestedThinkingLevel;
+              if (modelName === 'gemini-helium') {
+                lastResolvedThinkingLevel = effectiveHeliumThinkingLevel;
+              }
               const thinkingConfig = useThinking
                 ? buildGeminiThinkingConfig(
                     modelName,
-                    requestedThinkingLevel,
+                    effectiveHeliumThinkingLevel,
                     isDeepThinkingMode || upperThinkingLevel === 'HIGH' || upperThinkingLevel === 'XHIGH',
                     isDeepThinkingMode
                   )
@@ -18664,8 +18863,19 @@ row1_val1,row1_val2,row1_val3
             if (promptNeedsTools && !disableToolsOnRetry && !isCleanRetry) {
               config.tools = [{ functionDeclarations: CHAT_FUNCTION_DECLARATIONS }];
             }
+            const effectiveNonStreamThinkingLevel =
+              modelName === 'gemini-helium'
+                ? resolveAdaptiveHeliumThinkingLevel(textPrompt, {
+                    explicitLevel: requestedThinkingLevel,
+                    isCodeTask: /\b(?:code|typescript|react|python|sql|debug|refactor|api|component|game|dashboard)\b/i.test(textPrompt),
+                    isComplexBuild: textPrompt.length > 800 || /\b(?:multi[\s-]?file|architecture|full[\s-]?stack|migration|security\s+audit)\b/i.test(textPrompt),
+                  })
+                : requestedThinkingLevel;
+            if (modelName === 'gemini-helium') {
+              lastResolvedThinkingLevel = effectiveNonStreamThinkingLevel;
+            }
             const thinkingConfig = useThinking
-              ? buildGeminiThinkingConfig(modelName, requestedThinkingLevel, false, isDeepThinkingMode)
+              ? buildGeminiThinkingConfig(modelName, effectiveNonStreamThinkingLevel, false, isDeepThinkingMode)
               : undefined;
             if (thinkingConfig) {
               config.thinkingConfig = thinkingConfig;
@@ -19566,9 +19776,9 @@ row1_val1,row1_val2,row1_val3
       const failMsg = isDeadlineAborted
         ? 'अनुरोध की अधिकतम समय सीमा समाप्त हो गई। कृपया पुनः प्रयास करें।'
         : 'सभी AI मॉडल वर्तमान में व्यस्त हैं। कृपया पुनः प्रयास करें।';
-      if (chatIdemScopeKey) {
-        releaseIdempotencyKey(chatIdemScopeKey);
-        chatIdemScopeKey = '';
+      if (chatIdemStorageKey) {
+        await failRtIdempotencyKey(chatIdemStorageKey, chatIdemFingerprint, failMsg, undefined, chatIdemOwnerId);
+        chatIdemStorageKey = undefined;
       }
       if (!traceEmitted) {
         traceEmitted = true;
@@ -19815,19 +20025,23 @@ row1_val1,row1_val2,row1_val3
       phoneQuickActions: pendingPhoneQuickActions.length > 0 ? pendingPhoneQuickActions : undefined,
       deviceBridgeCommands: pendingDeviceCommands.length > 0 ? pendingDeviceCommands : undefined,
       securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-      thinkingLevel: requestedThinkingLevel || 'MEDIUM',
-      diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
+      thinkingLevel: lastResolvedThinkingLevel || requestedThinkingLevel || 'MEDIUM',
+      diagnostics: {
+        requestId,
+        ...(lastResolvedThinkingLevel ? { adaptiveThinkingLevel: lastResolvedThinkingLevel } : {}),
+        attempts: attemptDiagnostics.slice(-10),
+      },
       timestamp: new Date().toISOString(),
     };
-    if (chatIdemScopeKey) {
-      completeIdempotencyKey(chatIdemScopeKey, 200, nonStreamRespPayload);
-      chatIdemScopeKey = '';
+    if (chatIdemStorageKey) {
+      await completeRtIdempotencyKey(chatIdemStorageKey, chatIdemFingerprint, 200, nonStreamRespPayload, undefined, chatIdemOwnerId);
+      chatIdemStorageKey = undefined;
     }
     res.json(nonStreamRespPayload);
   } catch (error: any) {
-    if (chatIdemScopeKey) {
-      releaseIdempotencyKey(chatIdemScopeKey);
-      chatIdemScopeKey = '';
+    if (chatIdemStorageKey) {
+      await failRtIdempotencyKey(chatIdemStorageKey, chatIdemFingerprint, sanitizeErrorMessage(error), undefined, chatIdemOwnerId);
+      chatIdemStorageKey = undefined;
     }
     const errMsg = redactSecretPatterns(sanitizeErrorMessage(error, 'Chat generation failed across cascade'));
     const isTimeoutErr = isDeadlineAborted || /deadline|timeout/i.test(String(error?.message || ''));
@@ -22153,19 +22367,27 @@ app.post('/api/agent/run', burstRateLimitMiddleware, expensiveAiRateLimitMiddlew
 
     let verifiedUserApproval = false;
     if (candidateApprovalToken) {
-      const verifiedAction = verifyToolConfirmationToken(candidateApprovalToken, {
-        uid: effectiveAgentUid || 'anonymous',
-        toolName: 'sensitive_system_action',
-        consume: true,
-      });
+      const verifiedAction = await verifyToolConfirmationTokenDistributed(
+        candidateApprovalToken,
+        {
+          uid: effectiveAgentUid || 'anonymous',
+          toolName: 'sensitive_system_action',
+          consume: true,
+        },
+        runtimeStore
+      );
       if (verifiedAction.valid) {
         verifiedUserApproval = true;
       } else {
-        const verifiedAgent = verifyToolConfirmationToken(candidateApprovalToken, {
-          uid: effectiveAgentUid || 'anonymous',
-          toolName: 'autonomous_agent',
-          consume: true,
-        });
+        const verifiedAgent = await verifyToolConfirmationTokenDistributed(
+          candidateApprovalToken,
+          {
+            uid: effectiveAgentUid || 'anonymous',
+            toolName: 'autonomous_agent',
+            consume: true,
+          },
+          runtimeStore
+        );
         if (verifiedAgent.valid) {
           verifiedUserApproval = true;
         }
@@ -22777,27 +22999,33 @@ app.get('/api/benchmark/summary', burstRateLimitMiddleware, async (req, res) => 
       { id: 'sarvam', name: 'Sarvam AI Indic', defaultModel: 'sarvam-105b', speedTier: 'Indic Multilingual (40-90 t/s)' },
     ];
 
+    const providerList = Array.isArray(healthSnapshot.providers) ? healthSnapshot.providers : [];
+    const circuitList = Array.isArray(circuits) ? circuits : [];
+
     const providerMetrics = providers.map((p) => {
-      const state = healthSnapshot.providers[p.id as keyof typeof healthSnapshot.providers];
-      const circuit = circuits[p.id as keyof typeof circuits];
+      const state = providerList.find((item) => item.provider === p.id);
+      const circuit = circuitList.find((item) => item.provider === p.id);
       const candidateModels = AVAILABLE_MODELS.filter((m) => m.tier === p.id && m.id !== 'auto' && !m.backgroundOnly).map((m) => ({
         id: m.id,
         name: m.name,
         category: m.category,
         desc: m.desc,
       }));
+      const totalRequests = Number(state?.totalRequests || 0);
+      const hasMeasuredData = totalRequests > 0;
 
       return {
         id: p.id,
         name: p.name,
         defaultModel: p.defaultModel,
         speedTier: p.speedTier,
+        metricSource: hasMeasuredData ? 'measured' : 'none',
         configured: Boolean((configured as any)[p.id]),
         circuitState: circuit?.state || 'CLOSED',
-        rollingLatencyMs: state?.rollingLatencyMs || 0,
-        totalRequests: state?.totalRequests || 0,
-        successfulRequests: state?.successfulRequests || 0,
-        failedRequests: state?.failedRequests || 0,
+        rollingLatencyMs: hasMeasuredData ? Number(state?.rollingLatencyMs || 0) : null,
+        totalRequests,
+        successfulRequests: Number(state?.successfulRequests || 0),
+        failedRequests: Number(state?.failedRequests || 0),
         lastSuccessAt: state?.lastSuccessAt || null,
         lastSuccessModel: state?.lastSuccessModel || null,
         candidateModels,
@@ -25269,9 +25497,12 @@ app.get(
 
 // Global Express Error Boundary Middleware (preserves CORS headers & prevents unhandled crashes)
 app.use('/api', (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.status(404).json({
     ok: false,
-    error: `API route not found: ${req.method} ${req.originalUrl}`,
+    code: 'API_ROUTE_NOT_FOUND',
+    error: `API route not found: ${req.method} ${req.path}`,
   });
 });
 
@@ -25333,20 +25564,26 @@ function validateProductionStartupConfig(): { ok: boolean; warnings?: string[] }
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
   validateProductionStartupConfig();
-  try {
-    const hydrated = await chromaDb.hydrateFromSupabase();
-    if (hydrated.loaded > 0) {
-      logger.info(
-        { loaded: hydrated.loaded, collections: hydrated.collections },
-        `[Supabase] Hydrated ${hydrated.loaded} vector memory document(s) across ${hydrated.collections} collection(s)`
+  const hydrationPromise = chromaDb
+    .hydrateFromSupabase()
+    .then((hydrated) => {
+      if (hydrated.loaded > 0) {
+        logger.info(
+          { loaded: hydrated.loaded, collections: hydrated.collections },
+          `[Supabase] Hydrated ${hydrated.loaded} vector memory document(s) across ${hydrated.collections} collection(s)`
+        );
+      }
+    })
+    .catch((err: any) => {
+      logger.warn(
+        { err: sanitizeErrorMessage(err) },
+        '[Supabase] Startup vector hydration failed cleanly; continuing with local cache'
       );
-    }
-  } catch (err: any) {
-    logger.warn(
-      { err: sanitizeErrorMessage(err) },
-      '[Supabase] Startup vector hydration failed cleanly; continuing with local cache'
-    );
-  }
+    });
+  await Promise.race([
+    hydrationPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+  ]);
   const isExplicitDev = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
   const isEffectiveProduction =
     process.env.NODE_ENV === 'production' || (!isExplicitDev && Boolean(process.env.K_SERVICE));
@@ -25364,6 +25601,14 @@ async function startServer() {
   } else {
     app.use(express.static(path.join(__dirname, 'dist')));
     app.get('*', (req, res) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.status(404).json({
+          ok: false,
+          code: 'API_ROUTE_NOT_FOUND',
+          error: `API route not found: ${req.method} ${req.path}`,
+        });
+      }
       res.sendFile(path.join(__dirname, 'dist', 'index.html'));
     });
   }
@@ -25435,10 +25680,16 @@ const handleGracefulShutdown = (signal: string) => {
   }
 
   if (server.listening) {
+    try {
+      (server as any).closeIdleConnections?.();
+    } catch {}
     const forceTimer = setTimeout(() => {
       logger.warn({ signal }, '[Graceful Shutdown] Timed out waiting for active HTTP requests; exiting.');
+      try {
+        (server as any).closeAllConnections?.();
+      } catch {}
       process.exit(0);
-    }, 5000);
+    }, 1500);
     if (typeof forceTimer.unref === 'function') {
       forceTimer.unref();
     }

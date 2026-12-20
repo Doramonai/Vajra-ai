@@ -441,11 +441,94 @@ export function verifyToolConfirmationToken(
     return { valid: false, reason: 'Tool confirmation token is missing a valid nonce.' };
   }
   if (usedConfirmationNonces.has(claims.nonce)) {
-    return { valid: false, reason: 'Tool confirmation token has already been used.' };
+    const usedUntil = usedConfirmationNonces.get(claims.nonce) || 0;
+    if (usedUntil > now) {
+      return { valid: false, reason: 'Tool confirmation token has already been used.' };
+    }
+    usedConfirmationNonces.delete(claims.nonce);
   }
   if (expected.consume !== false) {
     pruneUsedNonces(now);
     usedConfirmationNonces.set(claims.nonce, claims.exp);
   }
   return { valid: true };
+}
+
+/**
+ * Distributed single-use HMAC confirmation token verification for multi-instance deployments.
+ * Atomically claims the token nonce in RuntimeStore (Redis SET NX / Supabase UNIQUE PK)
+ * so the same approval token cannot be replayed against a different server instance.
+ */
+export async function verifyToolConfirmationTokenDistributed(
+  token: string | undefined,
+  expected: {
+    uid: string;
+    toolName: string;
+    serverId?: string;
+    args?: Record<string, any>;
+    consume?: boolean;
+  },
+  nonceStore?: {
+    setIfNotExists<T = unknown>(
+      key: string,
+      value: T,
+      ttlSeconds: number
+    ): Promise<{ acquired: boolean }>;
+  }
+): Promise<{ valid: boolean; reason?: string; distributed?: boolean }> {
+  // First verify signature, claims, expiry, uid, toolName, serverId, argsHash without consuming locally
+  const syncCheck = verifyToolConfirmationToken(token, { ...expected, consume: false });
+  if (!syncCheck.valid) {
+    return { valid: false, reason: syncCheck.reason, distributed: false };
+  }
+  if (expected.consume === false) {
+    return { valid: true, distributed: false };
+  }
+
+  const parts = String(token || '').trim().split('.');
+  let claims: ToolConfirmationTokenClaims;
+  try {
+    claims = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  } catch {
+    return { valid: false, reason: 'Corrupted tool confirmation payload.', distributed: false };
+  }
+
+  const now = Date.now();
+  const ttlSeconds = Math.max(10, Math.ceil((claims.exp - now) / 1000));
+  const storeKey = `tool_confirm_nonce:${claims.nonce}`;
+
+  // Attempt atomic distributed nonce claim via RuntimeStore
+  let distributed = false;
+  try {
+    let activeStore = nonceStore;
+    if (!activeStore && typeof window === 'undefined') {
+      const mod = await import('../server/state/runtimeStore.ts');
+      activeStore = mod.runtimeStore;
+    }
+    if (activeStore) {
+      const claim = await activeStore.setIfNotExists(
+        storeKey,
+        { uid: expected.uid, toolName: expected.toolName, claimedAt: now },
+        ttlSeconds
+      );
+      distributed = true;
+      if (!claim.acquired) {
+        return {
+          valid: false,
+          reason: 'Tool confirmation token has already been used (replay blocked).',
+          distributed: true,
+        };
+      }
+    }
+  } catch {
+    distributed = false;
+  }
+
+  // Also record locally as belt-and-suspenders defense
+  pruneUsedNonces(now);
+  if (usedConfirmationNonces.has(claims.nonce) && (usedConfirmationNonces.get(claims.nonce) || 0) > now) {
+    return { valid: false, reason: 'Tool confirmation token has already been used.', distributed };
+  }
+  usedConfirmationNonces.set(claims.nonce, claims.exp);
+  return { valid: true, distributed };
 }

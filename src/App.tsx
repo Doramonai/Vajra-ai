@@ -10,7 +10,6 @@ import { ChatView } from './components/ChatView';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProactiveNotificationBanner } from './components/ProactiveNotificationBanner';
-import { FloatingMitraWidget } from './components/FloatingMitraWidget';
 import { androidBridge } from './bridge/AndroidBridge';
 
 import { AuthProvider, useAppAuth } from './context/AuthContext';
@@ -25,7 +24,12 @@ import {
   loadCachedConversations,
   enqueueOfflineMessage,
   getOfflineQueue,
+  markOfflineMessageSending,
+  markOfflineMessageFailed,
+  confirmOfflineMessageDelivered,
   removeOfflineQueuedMessage,
+  tryAcquireOfflineFlushLock,
+  releaseOfflineFlushLock,
   type OfflineQueuedMessage,
 } from './lib/offlineCache';
 import { exportChatAsMarkdown, exportChatAsHtml } from './lib/chatExport';
@@ -132,7 +136,7 @@ const DEFAULT_INITIAL_SESSION: ChatSession = {
 
 import { storage } from './lib/storage';
 
-import { apiUrl } from './lib/apiBase';
+import { apiUrl, getApiBaseUrl, isCapacitorOrAndroidWebView, formatSafeApiErrorDiagnostic } from './lib/apiBase';
 
 // ... (existing imports)
 
@@ -258,6 +262,7 @@ function AppContent() {
   const [showModelArena, setShowModelArena] = useState(false);
   const [arenaInitialPrompt, setArenaInitialPrompt] = useState('');
   const [showQuickSwitcher, setShowQuickSwitcher] = useState(false);
+  const [isCrossVerifyEnabled, setIsCrossVerifyEnabled] = useState(false);
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedMessage[]>([]);
   const [isFlushingOfflineQueue, setIsFlushingOfflineQueue] = useState(false);
   const flushingQueueRef = useRef(false);
@@ -610,18 +615,20 @@ function AppContent() {
     attachmentInput?:
       | { data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }
       | Array<{ data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }>,
-    options?: { councilMode?: boolean; crossVerify?: boolean; turnstileToken?: string }
-  ) => {
+    options?: { councilMode?: boolean; crossVerify?: boolean; turnstileToken?: string; idempotencyKey?: string; sessionIdOverride?: string }
+  ): Promise<{ ok: boolean; error?: string; retryable?: boolean; aborted?: boolean; queued?: boolean }> => {
     const rawAttachments = (Array.isArray(attachmentInput) ? attachmentInput : attachmentInput ? [attachmentInput] : []).filter(
       (a): a is NonNullable<typeof a> =>
         Boolean(a && a.status !== 'uploading' && a.status !== 'error' && (a.fileUri || a.data))
     );
     const primaryAttachment = rawAttachments[0];
-    if (!text && rawAttachments.length === 0) return;
+    if (!text && rawAttachments.length === 0) return { ok: false, error: 'Empty message', retryable: false };
+    const effectiveSessionId = options?.sessionIdOverride || currentSessionId;
     // Honest offline queue: never fake-send when device has no internet
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const queued = await enqueueOfflineMessage(sessionStorageScope, {
-        sessionId: currentSessionId,
+        idempotencyKey: options?.idempotencyKey,
+        sessionId: effectiveSessionId,
         prompt: text,
         attachments:
           rawAttachments.length > 0
@@ -636,7 +643,7 @@ function AppContent() {
             : undefined,
         crossVerify: options?.crossVerify,
       });
-      setOfflineQueue((prev) => [...prev, queued]);
+      setOfflineQueue((prev) => (prev.some((m) => m.id === queued.id) ? prev : [...prev, queued]));
       const offlineTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const pendingNoticeMsg: MobileChatMessage = {
         id: `offline-pending-${queued.id}`,
@@ -645,12 +652,17 @@ function AppContent() {
         timestamp: offlineTime,
         error: 'ऑफलाइन कतार में सुरक्षित — इंटरनेट आने पर स्वतः भेजा जाएगा (Not sent yet)',
       };
-      setMessages((prev) => [...prev, pendingNoticeMsg], text || undefined, true, currentSessionId);
-      return;
+      setMessages(
+        (prev) => (prev.some((m) => m.id === pendingNoticeMsg.id) ? prev : [...prev, pendingNoticeMsg]),
+        text || undefined,
+        true,
+        effectiveSessionId
+      );
+      return { ok: false, queued: true, retryable: true, error: 'Device offline; queued reliably.' };
     }
-    if (isSendingRef.current) return;
+    if (isSendingRef.current) return { ok: false, retryable: true, error: 'Another message is currently sending.' };
 
-    const targetSessionId = currentSessionId;
+    const targetSessionId = effectiveSessionId;
     const priorMessagesSnapshot = messages.slice(-16);
     const imageAttachments = rawAttachments.filter((a) => a.mimeType.startsWith('image/'));
     const nonImageAttachments = rawAttachments.filter((a) => !a.mimeType.startsWith('image/'));
@@ -807,7 +819,7 @@ function AppContent() {
       isSendingRef.current = false;
       setIsLoading(false);
       handleGenerateImage(text);
-      return;
+      return { ok: true };
     }
 
     if (decision.intent === 'IMAGE_EDITING' && activeEditSourceUrl) {
@@ -908,7 +920,8 @@ function AppContent() {
         }
       } catch (err: any) {
         setStreamingReply(null);
-        if (err?.name !== 'AbortError') {
+        const isAbort = err?.name === 'AbortError';
+        if (!isAbort) {
           setMessages((prev) => [
             ...prev,
             {
@@ -919,12 +932,18 @@ function AppContent() {
             },
           ], undefined, true, targetSessionId);
         }
+        return {
+          ok: false,
+          aborted: isAbort,
+          error: err?.message || 'Image editing failed',
+          retryable: !isAbort,
+        };
       } finally {
         activeStreamAbortRef.current = null;
         isSendingRef.current = false;
         setIsLoading(false);
       }
-      return;
+      return { ok: true };
     }
 
     /**
@@ -959,6 +978,7 @@ function AppContent() {
     const MAX_RETRIES = 2;
     let attempt = 0;
     let res: Response | null = null;
+    let detectedIsFallback = false;
 
     try {
       // Lean Payload Trimming: strip base64 blobs & truncate oversized prior turns (ChromaDB holds full docs)
@@ -1036,6 +1056,7 @@ function AppContent() {
         'x-cloudflare-account-id': toSafeCredentialHeader(settings.cloudflareAccountId),
         'x-cloudflare-api-token': toSafeCredentialHeader(settings.cloudflareApiToken),
         'x-sarvam-api-key': toSafeCredentialHeader(settings.sarvamApiKey),
+        ...(options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
         ...(options?.turnstileToken ? { 'cf-turnstile-response': options.turnstileToken } : {}),
         ...getAuthHeaders(),
         ...fbHeaders,
@@ -1163,18 +1184,44 @@ function AppContent() {
           }
 
           if (!res.ok) {
-            let errorMsg = `Server responded with ${res.status}`;
+            const errType = (res.headers.get('content-type') || '').toLowerCase();
+            const diag = formatSafeApiErrorDiagnostic({
+              status: res.status,
+              contentType: errType,
+              endpoint: apiUrl('/api/chat'),
+            });
+            let errorMsg = `Server responded with ${res.status}${diag}`;
+            let isHtmlErr = errType.includes('text/html');
+            let parsedErrCode: string | undefined;
             try {
               const rawTxt = await res.text();
-              if (rawTxt && !rawTxt.trim().startsWith('<')) {
+              if (rawTxt && (rawTxt.trim().startsWith('<') || rawTxt.includes('<!DOCTYPE'))) {
+                isHtmlErr = true;
+                errorMsg = `सर्वर ने अमान्य HTML त्रुटि पृष्ठ भेजा (HTTP ${res.status})।${diag}`;
+              } else if (rawTxt) {
                 const parsed = JSON.parse(rawTxt);
-                if (parsed?.error) errorMsg = parsed.error;
+                if (parsed?.error) errorMsg = `${parsed.error}${diag}`;
+                if (typeof parsed?.code === 'string') parsedErrCode = parsed.code;
               }
             } catch {
               // Ignore non-JSON errors
             }
-            const clientErr = new Error(errorMsg);
-            (clientErr as any).nonRetryable =
+            const clientErr = new Error(errorMsg) as Error & {
+              nonRetryable?: boolean;
+              code?: string;
+              httpStatus?: number;
+              errorKind?: string;
+            };
+            clientErr.httpStatus = res.status;
+            if (isHtmlErr) {
+              clientErr.code = 'INVALID_HTML_RESPONSE';
+              clientErr.errorKind = 'http_html_error';
+            } else if (res.status === 401 || res.status === 403) {
+              clientErr.errorKind = 'auth_error';
+            } else if (parsedErrCode) {
+              clientErr.code = parsedErrCode;
+            }
+            clientErr.nonRetryable =
               (res.status >= 400 && res.status < 500 && res.status !== 429) ||
               attempt >= MAX_RETRIES;
             throw clientErr;
@@ -1222,7 +1269,7 @@ function AppContent() {
       let detectedSources: Array<{ title: string; url: string }> = [];
       let detectedImageUrl: string | undefined = undefined;
       let detectedThinkingLevel = settings.thinkingLevel || 'MEDIUM';
-      let detectedIsFallback = false;
+      detectedIsFallback = false;
       let detectedFallbackFrom: string | undefined = undefined;
       let detectedFallbackReason: string | undefined = undefined;
       let sseStreamError: string | undefined = undefined;
@@ -1425,6 +1472,9 @@ function AppContent() {
           ok: res.ok,
           status: res.status,
           contentType,
+          endpoint: apiUrl('/api/chat'),
+          isNativeApk: isCapacitorOrAndroidWebView(),
+          apiBaseUrl: getApiBaseUrl(),
         });
 
         if (parsedFallback.kind === 'sse_events') {
@@ -1563,13 +1613,33 @@ function AppContent() {
           sessionId: targetSessionId,
         }).catch(() => {});
       }
+      return { ok: true };
     } catch (err: any) {
       setStreamingReply(null);
       if (err.name === 'AbortError') {
         console.info('Stream generation stopped by user.');
-        return;
+        return { ok: false, aborted: true, retryable: false, error: 'Aborted by user' };
       }
-      console.error('Chat generation error:', err);
+      console.error('Chat generation error:', {
+        code: (err as any)?.code,
+        errorKind: (err as any)?.errorKind,
+        httpStatus: (err as any)?.httpStatus,
+        endpoint: apiUrl('/api/chat'),
+        message: err?.message,
+      });
+      const errCode = (err as any)?.code;
+      const errKind = (err as any)?.errorKind;
+      const httpStatus = (err as any)?.httpStatus;
+      const failureLabel =
+        errCode === 'INVALID_HTML_RESPONSE' || errKind === 'api_config_html_response'
+          ? 'API Config Error'
+          : errKind === 'auth_error' || httpStatus === 401 || httpStatus === 403
+          ? 'Auth Error'
+          : err?.name === 'TypeError'
+          ? 'Network Error'
+          : detectedIsFallback
+          ? 'Cascade Fallback'
+          : 'Chat Error';
       const errorMessage = `क्षमा करें, प्रतिक्रिया उत्पन्न करने में समस्या आई: ${err.message}। कृपया पुनः प्रयास करें।`;
       setStreamingReply(null);
       setMessages(
@@ -1578,7 +1648,7 @@ function AppContent() {
           {
             ...initialAiMessage,
             content: errorMessage,
-            modelName: 'Cascade Fallback',
+            modelName: failureLabel,
             isStreaming: false,
           },
         ],
@@ -1586,6 +1656,11 @@ function AppContent() {
         true,
         targetSessionId
       );
+      return {
+        ok: false,
+        error: err?.message || 'Chat delivery failed',
+        retryable: !(err as any)?.nonRetryable,
+      };
     } finally {
       if (flushTimerRef.current !== null) {
         clearTimeout(flushTimerRef.current);
@@ -1842,36 +1917,89 @@ function AppContent() {
     }
   };
 
-  // Auto-flush queued offline messages when connectivity returns
+  // Auto-flush queued offline messages when connectivity returns (NEVER deletes before confirmed delivery)
   useEffect(() => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
     const flushQueue = async () => {
       if (flushingQueueRef.current) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      const pending = await getOfflineQueue(sessionStorageScope);
-      if (pending.length === 0) return;
+      if (!tryAcquireOfflineFlushLock(sessionStorageScope)) return;
 
       flushingQueueRef.current = true;
       setIsFlushingOfflineQueue(true);
       try {
+        const pending = await getOfflineQueue(sessionStorageScope);
+        if (pending.length === 0) return;
+
+        let earliestNextRetryAt: number | null = null;
         for (const item of pending) {
           if (typeof navigator !== 'undefined' && !navigator.onLine) break;
-          // Wait briefly if another stream is active
           if (isSendingRef.current) break;
+          if (item.status === 'failed') continue;
+          if (item.nextRetryAt && Date.now() < item.nextRetryAt) {
+            earliestNextRetryAt =
+              earliestNextRetryAt === null ? item.nextRetryAt : Math.min(earliestNextRetryAt, item.nextRetryAt);
+            continue;
+          }
 
-          const remaining = await removeOfflineQueuedMessage(sessionStorageScope, item.id);
-          setOfflineQueue(remaining);
-          // Remove the honest pending placeholder before sending live
-          setMessages(
-            (prev) => prev.filter((m) => m.id !== `offline-pending-${item.id}`),
-            undefined,
-            true,
-            item.sessionId || currentSessionId
-          );
-          await handleSendMessage(item.prompt, item.attachments, { crossVerify: item.crossVerify });
+          // Mark as 'sending' persistently (keeps item safe if browser reloads/crashes mid-request)
+          const sendingQueue = await markOfflineMessageSending(sessionStorageScope, item.id);
+          setOfflineQueue(sendingQueue);
+
+          const result = await handleSendMessage(item.prompt, item.attachments, {
+            crossVerify: item.crossVerify,
+            idempotencyKey: item.idempotencyKey,
+            sessionIdOverride: item.sessionId || currentSessionId,
+          });
+
+          if (result?.ok) {
+            // ONLY remove after confirmed server delivery
+            const remaining = await confirmOfflineMessageDelivered(sessionStorageScope, item.id);
+            setOfflineQueue(remaining);
+            setMessages(
+              (prev) => prev.filter((m) => m.id !== `offline-pending-${item.id}`),
+              undefined,
+              true,
+              item.sessionId || currentSessionId
+            );
+          } else if (result?.aborted) {
+            const afterFail = await markOfflineMessageFailed(
+              sessionStorageScope,
+              item.id,
+              'Cancelled before delivery confirmation',
+              false
+            );
+            setOfflineQueue(afterFail);
+          } else {
+            // Delivery failed — keep message safely in persistent queue with bounded exponential backoff
+            const afterFail = await markOfflineMessageFailed(
+              sessionStorageScope,
+              item.id,
+              result?.error || 'Network delivery failed',
+              result?.retryable !== false
+            );
+            setOfflineQueue(afterFail);
+            const updatedItem = afterFail.find((m) => m.id === item.id);
+            if (updatedItem?.status === 'queued' && updatedItem.nextRetryAt) {
+              earliestNextRetryAt =
+                earliestNextRetryAt === null
+                  ? updatedItem.nextRetryAt
+                  : Math.min(earliestNextRetryAt, updatedItem.nextRetryAt);
+            }
+            // Stop bursting the rest of the queue while upstream/network is unhealthy
+            break;
+          }
+        }
+
+        if (earliestNextRetryAt !== null && (typeof navigator === 'undefined' || navigator.onLine)) {
+          const delayMs = Math.max(1500, earliestNextRetryAt - Date.now());
+          retryTimer = setTimeout(() => void flushQueue(), delayMs);
         }
       } finally {
         flushingQueueRef.current = false;
         setIsFlushingOfflineQueue(false);
+        releaseOfflineFlushLock(sessionStorageScope);
       }
     };
 
@@ -1883,10 +2011,12 @@ function AppContent() {
       const t = setTimeout(() => void flushQueue(), 1200);
       return () => {
         clearTimeout(t);
+        if (retryTimer) clearTimeout(retryTimer);
         window.removeEventListener('online', handleOnline);
       };
     }
     return () => {
+      if (retryTimer) clearTimeout(retryTimer);
       window.removeEventListener('online', handleOnline);
     };
   }, [loaded, offlineQueue.length, sessionStorageScope, currentSessionId]);
@@ -2078,11 +2208,8 @@ function AppContent() {
           autoOpenMitraLive={pendingLiveModeLaunch}
           onConsumedAutoOpenLive={() => setPendingLiveModeLaunch(false)}
           sessionTitle={currentSession.title}
-          onOpenQuickSwitcher={() => setShowQuickSwitcher(true)}
-          onOpenArena={(draft) => {
-            setArenaInitialPrompt(draft || '');
-            setShowModelArena(true);
-          }}
+          isCrossVerifyEnabled={isCrossVerifyEnabled}
+          onToggleCrossVerify={() => setIsCrossVerifyEnabled((prev) => !prev)}
         />
       )}
 
@@ -2339,22 +2466,30 @@ function AppContent() {
         }}
         onSetTheme={setTheme}
         libraryCount={libraryCount}
+        isCrossVerifyEnabled={isCrossVerifyEnabled}
+        onToggleCrossVerify={() => setIsCrossVerifyEnabled((prev) => !prev)}
+        onOpenArena={() => {
+          setArenaInitialPrompt('');
+          setShowModelArena(true);
+        }}
+        onExportMarkdown={() => {
+          try {
+            exportChatAsMarkdown(currentSession.title, messages);
+          } catch (err: any) {
+            console.warn('[Export MD]', err?.message || err);
+          }
+        }}
+        onExportHtml={() => {
+          try {
+            exportChatAsHtml(currentSession.title, messages);
+          } catch (err: any) {
+            console.warn('[Export HTML]', err?.message || err);
+          }
+        }}
       />
 
       {/* Proactive Background Alerts Toast Banner */}
       <ProactiveNotificationBanner />
-
-      {/* Floating Mitra Gesture & Quick Assistant Widget */}
-      <FloatingMitraWidget
-        themeAccent={settings.themeAccent}
-        appName={settings.appName}
-        messages={messages}
-        onOpenMitraLive={() => {
-          if (currentScreen !== 'chat') setCurrentScreen('chat');
-          window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
-        }}
-        onSendMessage={handleSendMessage}
-      />
 
       {/* Open-Meteo Live GeoMap Weather & 7-Day Forecast Studio (Lazy Loaded) */}
       {showGeoWeather && (

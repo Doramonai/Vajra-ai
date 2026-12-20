@@ -72,6 +72,8 @@ function resolveTenantScope(scope?: SemanticCacheScope): {
 export class SemanticCacheManager {
   private static instance: SemanticCacheManager;
   private redis: Redis | null = null;
+  private redisReady = false;
+  private lastRedisRetryAt = 0;
   private memoryCache: Map<string, SemanticCacheEntry> = new Map();
   private stats = { hits: 0, misses: 0, totalStored: 0 };
   private maxMemoryEntries = 1000;
@@ -91,17 +93,46 @@ export class SemanticCacheManager {
     const redisUrl = (process.env.REDIS_URL || '').trim();
     if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
       try {
-        this.redis = new Redis(redisUrl, {
+        const client = new Redis(redisUrl, {
           lazyConnect: true,
           connectTimeout: 3000,
           maxRetriesPerRequest: 1,
+          enableOfflineQueue: false,
+          retryStrategy: (times) => Math.min(times * 1000, 15_000),
         });
-        this.redis.connect().catch(() => {
-          this.redis = null;
+        client.on('ready', () => {
+          this.redisReady = true;
         });
+        client.on('error', () => {
+          this.redisReady = false;
+        });
+        client.on('close', () => {
+          this.redisReady = false;
+        });
+        client.on('end', () => {
+          this.redisReady = false;
+        });
+        void client.connect().catch(() => {
+          this.redisReady = false;
+        });
+        this.redis = client;
       } catch {
         this.redis = null;
+        this.redisReady = false;
       }
+    }
+  }
+
+  private maybeRecoverRedis(): void {
+    if (!this.redis || this.redisReady) return;
+    const now = Date.now();
+    if (now - this.lastRedisRetryAt < 15_000) return;
+    this.lastRedisRetryAt = now;
+    const status = (this.redis as any).status;
+    if (status === 'end' || status === 'wait' || status === 'close') {
+      void this.redis.connect().catch(() => {
+        this.redisReady = false;
+      });
     }
   }
 
@@ -196,7 +227,8 @@ export class SemanticCacheManager {
     }
 
     // 3. Check Redis if active (strictly scoped exactKey)
-    if (this.redis && this.redis.status === 'ready') {
+    this.maybeRecoverRedis();
+    if (this.redis && this.redisReady) {
       try {
         const val = await this.redis.get(`sem_cache:${exactKey}`);
         if (val) {
@@ -266,7 +298,8 @@ export class SemanticCacheManager {
 
     this.stats.totalStored++;
 
-    if (this.redis && this.redis.status === 'ready') {
+    this.maybeRecoverRedis();
+    if (this.redis && this.redisReady) {
       try {
         await this.redis.set(`sem_cache:${key}`, response, 'EX', ttlSeconds);
       } catch {
@@ -298,7 +331,7 @@ export class SemanticCacheManager {
       misses: this.stats.misses,
       hitRate,
       totalStored,
-      backend: this.redis && this.redis.status === 'ready' ? 'redis' : 'memory',
+      backend: this.redis && this.redisReady ? 'redis' : 'memory',
     };
   }
 

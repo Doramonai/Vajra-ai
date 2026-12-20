@@ -14,46 +14,59 @@ jobs:
     - name: Checkout Repository
       uses: actions/checkout@v4
 
-    - name: Setup Node.js 22.x
+    - name: Setup Node.js 22.x (>=22.18.0)
       uses: actions/setup-node@v4
       with:
-        node-version: '22.x'
+        node-version: '22.22.0'
 
     - name: Setup Bun (matches repo bun.lock)
       uses: oven-sh/setup-bun@v2
 
-    - name: Install Dependencies
-      run: bun install --frozen-lockfile || npm install --legacy-peer-deps
+    - name: Install Dependencies (strict frozen lockfile)
+      run: |
+        if [ -f bun.lock ] || [ -f bun.lockb ]; then
+          bun install --frozen-lockfile
+        elif [ -f package-lock.json ]; then
+          npm ci
+        else
+          echo "::error::No lockfile found (expected bun.lock or package-lock.json)."
+          exit 1
+        fi
 
     - name: Typecheck (TypeScript)
-      run: npx tsc --noEmit
+      run: bun run typecheck
 
     - name: Lint Check (Strict Enforcement)
-      run: npx eslint .
+      run: bun run lint
 
     - name: Run Focused & Security Regression Test Suites
       run: |
-        npx tsx --test tests/auditRoadmapFixes.test.ts
-        npx tsx --test tests/chatEmptyResponseFix.test.ts
-        npx tsx --test tests/multiInstanceRedis.test.ts
-        npx tsx --test tests/selfHealingFaultInjection.test.ts
-        npx tsx --test tests/evals/planningEval100.test.ts
-        npx tsx --test tests/widgetPreviewHardening.test.ts
-        npx tsx --test tests/sarvamBulbulTts.test.ts
-        npx tsx --test tests/sandpackAndGame.test.ts
-        npx tsx --test tests/androidBridgeHonesty.test.ts
-        npx tsx --test tests/redTeamSecurity.test.ts
-        npx tsx --test tests/securityRegressionOwasp.test.ts
-        npx tsx --test tests/decisionAndAntigravity.test.ts
-        npx tsx --test tests/supabaseAndRealThinking.test.ts
-        npx tsx --test tests/masterRepair.test.ts
-        npx tsx --test tests/sandpackAndRuntime.test.ts
-        npx tsx --test tests/omniagentMasterOverhaul.test.ts
-        npx tsx --test tests/phases10to18Regression.test.ts
+        bunx tsx --test tests/auditRoadmapFixes.test.ts
+        bunx tsx --test tests/chatEmptyResponseFix.test.ts
+        bunx tsx --test tests/multiInstanceRedis.test.ts
+        bunx tsx --test tests/selfHealingFaultInjection.test.ts
+        bunx tsx --test tests/evals/planningEval100.test.ts
+        bunx tsx --test tests/widgetPreviewHardening.test.ts
+        bunx tsx --test tests/sarvamBulbulTts.test.ts
+        bunx tsx --test tests/sandpackAndGame.test.ts
+        bunx tsx --test tests/androidBridgeHonesty.test.ts
+        bunx tsx --test tests/redTeamSecurity.test.ts
+        bunx tsx --test tests/securityRegressionOwasp.test.ts
+        bunx tsx --test tests/decisionAndAntigravity.test.ts
+        bunx tsx --test tests/supabaseAndRealThinking.test.ts
+        bunx tsx --test tests/supabaseBackendStorage.test.ts
+        bunx tsx --test tests/geminiHeliumAndReliability.test.ts
+        bunx tsx --test tests/priorityBugFixesRegression.test.ts
+        bunx tsx --test tests/masterRepair.test.ts
+        bunx tsx --test tests/sandpackAndRuntime.test.ts
+        bunx tsx --test tests/omniagentMasterOverhaul.test.ts
+        bunx tsx --test tests/phases10to18Regression.test.ts
+        bunx tsx --test tests/omniagentZip20MasterUpgrade.test.ts
+        bunx tsx --test tests/apkHtmlResponseAndRouting.test.ts
 
     - name: Production Build & Bundle Size Summary
       run: |
-        npm run build
+        bun run build
         echo "=== JS Bundle Sizes (dist/assets) ==="
         ls -lhS dist/assets/*.js 2>/dev/null || true
 
@@ -65,11 +78,96 @@ jobs:
 
     - name: High-Level Vulnerability Audit
       run: |
-        if [ -f package-lock.json ]; then
-          npm audit --audit-level=high
-        elif [ -f bun.lock ] || [ -f bun.lockb ]; then
+        if [ -f bun.lock ] || [ -f bun.lockb ]; then
           bun audit --audit-level=high
+        elif [ -f package-lock.json ]; then
+          npm audit --audit-level=high
         else
-          echo "::error::Neither package-lock.json nor bun.lock/bun.lockb found — cannot run security vulnerability audit."
+          echo "::error::Neither bun.lock/bun.lockb nor package-lock.json found — cannot run security vulnerability audit."
           exit 1
         fi
+
+  live-pgvector-and-redis:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: omniagent_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x (>=22.18.0)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Dependencies (strict frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Install postgresql-client (psql)
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Verify Live pgvector Migration, HNSW & RLS Isolation
+        env:
+          DATABASE_URL: postgres://postgres:postgres_ci_password@127.0.0.1:5432/omniagent_ci
+        run: bun run verify:live-pgvector -- --require-live
+
+      - name: Verify Live Redis Multi-Instance Locks, Replay Block & Failover
+        env:
+          REDIS_URL: redis://127.0.0.1:6379
+        run: bun run verify:live-redis -- --require-live
+
+  playwright-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x (>=22.18.0)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Dependencies (strict frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium & OS Dependencies
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Real Headless Chromium E2E Suite
+        run: bun run test:e2e
+
+      - name: Upload Playwright Artifacts on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-artifacts
+          path: test-results/playwright/
+          if-no-files-found: ignore
+

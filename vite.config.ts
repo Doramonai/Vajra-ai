@@ -77,9 +77,29 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 8000000,
+          navigateFallbackDenylist: [
+            /^\/__aistudio_internal_control_plane\//,
+            /^\/api\//,
+            /^\/healthz/,
+            /^\/readyz/,
+            /^\/livez/,
+            /^\/metrics/,
+            /^\/ws/,
+          ],
+          runtimeCaching: [
+            {
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/__aistudio_internal_control_plane/') ||
+                url.pathname.startsWith('/api/') ||
+                url.pathname === '/healthz' ||
+                url.pathname === '/readyz' ||
+                url.pathname === '/livez',
+              handler: 'NetworkOnly',
+            },
+          ],
         },
         devOptions: {
-          enabled: process.env.NODE_ENV !== 'production',
+          enabled: false,
           type: 'module',
         },
       }),

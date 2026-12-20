@@ -1,14 +1,18 @@
 # syntax=docker/dockerfile:1
-FROM node:22-slim AS builder
+FROM oven/bun:1.3-slim AS deps
 WORKDIR /app
 
-COPY package.json bun.lock* package-lock.json* ./
-RUN if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
+COPY package.json bun.lock* ./
+RUN bun install --frozen-lockfile
 
+FROM node:22.22-slim AS builder
+WORKDIR /app
+
+COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
-FROM node:22-slim AS runner
+FROM node:22.22-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production

@@ -17,6 +17,8 @@ import {
   acquireIdempotencyKey,
   completeIdempotencyKey,
   extractIdempotencyKey,
+  failIdempotencyKey,
+  heartbeatIdempotencyKey,
   releaseIdempotencyKey,
 } from '../state/idempotency.ts';
 
@@ -102,6 +104,14 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
       const requestId = String((req as any).requestId || (req as any).id || '');
       let idemStorageKey: string | undefined;
       let idemFingerprint: string | undefined;
+      let idemOwnerId: string | undefined;
+      let idemHeartbeat: ReturnType<typeof setInterval> | null = null;
+      const stopIdemHeartbeat = () => {
+        if (idemHeartbeat) {
+          clearInterval(idemHeartbeat);
+          idemHeartbeat = null;
+        }
+      };
       try {
         const parsed = devlabBuildSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
         if (!parsed.success) {
@@ -143,6 +153,9 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
             });
           }
           if (idem.action === 'in_progress') {
+            if (idem.retryAfterSeconds) {
+              res.setHeader('Retry-After', String(idem.retryAfterSeconds));
+            }
             return res.status(409).json({
               ok: false,
               duplicate: true,
@@ -156,10 +169,31 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
           }
           idemStorageKey = idem.storageKey;
           idemFingerprint = idem.fingerprint;
+          idemOwnerId = idem.ownerId;
+          // Extend lease periodically for long-running Gemini Helium multi-file builds
+          idemHeartbeat = setInterval(() => {
+            void heartbeatIdempotencyKey(idemStorageKey, idemOwnerId, 90);
+          }, 30_000);
+          if (typeof (idemHeartbeat as any).unref === 'function') {
+            (idemHeartbeat as any).unref();
+          }
           const origJson = res.json.bind(res);
           res.json = ((payload: any) => {
-            void completeIdempotencyKey(idemStorageKey, idemFingerprint, res.statusCode, payload);
+            stopIdemHeartbeat();
+            const keyToClose = idemStorageKey;
+            const fpToClose = idemFingerprint;
+            const ownerToClose = idemOwnerId;
             idemStorageKey = undefined;
+            if (keyToClose && fpToClose) {
+              void completeIdempotencyKey(
+                keyToClose,
+                fpToClose,
+                res.statusCode,
+                payload,
+                300,
+                ownerToClose
+              );
+            }
             return origJson(payload);
           }) as typeof res.json;
         }
@@ -503,7 +537,9 @@ CRITICAL QUALITY RULES:
               const timeoutMs = Math.min(isFlagshipReasoning ? 180_000 : 95_000, remainingBudgetMs());
               const desiredLevel =
                 m === 'gemini-helium'
-                  ? 'HIGH'
+                  ? (isComplexBuild || isGameRequest || target === 'fullstack' || target === 'game_3d' || target === 'web_app' || action === 'fix'
+                      ? 'HIGH'
+                      : 'MEDIUM')
                   : isFlagshipReasoning
                   ? isComplexBuild
                     ? 'HIGH'
@@ -631,8 +667,21 @@ CRITICAL QUALITY RULES:
           },
         });
       } catch (err: any) {
-        await releaseIdempotencyKey(idemStorageKey);
+        stopIdemHeartbeat();
+        if (idemStorageKey && idemFingerprint) {
+          await failIdempotencyKey(
+            idemStorageKey,
+            idemFingerprint,
+            err?.message || 'Dev Lab build error',
+            60,
+            idemOwnerId
+          );
+        } else {
+          await releaseIdempotencyKey(idemStorageKey, idemOwnerId);
+        }
         return res.status(500).json({ ok: false, requestId, error: sanitizeErrorMessage(err, 'Dev Lab build error') });
+      } finally {
+        stopIdemHeartbeat();
       }
     }
   );

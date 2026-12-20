@@ -26,7 +26,7 @@ import {
   type FirebaseAuthIssueState,
 } from '../lib/firebase';
 import { setInMemoryAccessToken, clearWorkspaceSession } from '../lib/googleDocs';
-import { API_BASE_URL, apiUrl, isCapacitorOrAndroidWebView } from '../lib/apiBase';
+import { getApiBaseUrl, apiUrl, isCapacitorOrAndroidWebView } from '../lib/apiBase';
 import { doc, setDoc, getDocFromServer } from 'firebase/firestore';
 
 export interface AppUser {
@@ -257,7 +257,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               urlStr === `${origin}/tts` ||
               urlStr === `${origin}/tts/stream` ||
               urlStr.startsWith(`${origin}/export/`))) ||
-          (API_BASE_URL.length > 0 && urlStr.startsWith(`${API_BASE_URL}/`));
+          (getApiBaseUrl().length > 0 && urlStr.startsWith(`${getApiBaseUrl()}/`));
 
         if (isBackendApi) {
           try {

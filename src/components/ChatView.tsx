@@ -5,11 +5,12 @@ import { FormattedMessage } from './FormattedMessage';
 import { InChatArtifactWidget, TATTVA_QUIZ_FEEDBACK_EVENT, QuizFeedbackEventDetail } from './InChatArtifactWidget';
 import { detectInChatArtifacts } from '../utils/artifactDetector';
 import { AVAILABLE_MODELS } from '../lib/models';
+import { getConsumerEngineDisplayLabel } from '../lib/consumerEngineTiers';
 import {
-  CONSUMER_ENGINE_TIERS,
-  resolveConsumerEngineTier,
-  getConsumerEngineDisplayLabel,
-} from '../lib/consumerEngineTiers';
+  STT_LANGUAGE_OPTIONS,
+  getSttLanguageDisplayLabel,
+  normalizeSttLanguageCode,
+} from '../lib/sttLanguages';
 import { UserProfileMenu } from './UserProfileMenu';
 import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, ALL_TTS_VOICE_PROFILES, InChatArtifact, ChatAttachmentItem } from '../types';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
@@ -18,8 +19,11 @@ import {
   speakTextSequence,
   stopSpeech,
   startSpeechRecognition,
+  transcribeAudioWithBackend,
+  startAudioRecorder,
+  isMediaRecorderSupported,
+  AudioRecorderHandle,
   RecognitionController,
-  detectSpokenLanguage,
   getPreferredTtsVoice,
   normalizeSelectableTtsVoice,
   setPreferredVoice,
@@ -47,7 +51,6 @@ import {
   FileDown,
   Film,
   Music,
-  Cpu,
   Layers,
   Download,
   Globe,
@@ -73,8 +76,7 @@ import {
   ShieldCheck,
   Share2,
   Lightbulb,
-  Swords,
-  Search,
+  Loader2,
 } from 'lucide-react';
 import { ProcessStepsIndicator } from './ProcessStepsIndicator';
 import { AndroidIntent, executeAndroidBridgeIntent, normalizeAlarmTimeTo24H } from '../lib/androidBridge';
@@ -86,7 +88,6 @@ import { TurnstileWidget, getConfiguredTurnstileSiteKey } from './TurnstileWidge
 
 import { apiUrl } from '../lib/apiBase';
 import { loadComposerDraft, saveComposerDraft, clearComposerDraft } from '../lib/offlineCache';
-import { exportChatAsMarkdown, exportChatAsHtml } from '../lib/chatExport';
 import { loadPromptTemplates, type PromptTemplate } from './QuickSwitcherModal';
 
 const MemoryInsightsPanel = lazy(() => import('./MemoryInsightsPanel').then((m) => ({ default: m.MemoryInsightsPanel })));
@@ -814,8 +815,8 @@ interface ChatViewProps {
   autoOpenMitraLive?: boolean;
   onConsumedAutoOpenLive?: () => void;
   sessionTitle?: string;
-  onOpenQuickSwitcher?: () => void;
-  onOpenArena?: (initialPrompt?: string) => void;
+  isCrossVerifyEnabled?: boolean;
+  onToggleCrossVerify?: () => void;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -859,18 +860,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   autoOpenMitraLive = false,
   onConsumedAutoOpenLive,
   sessionTitle = 'OmniAgent Chat',
-  onOpenQuickSwitcher,
-  onOpenArena,
+  isCrossVerifyEnabled: isCrossVerifyEnabledProp,
+  onToggleCrossVerify,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
   const [inputText, setInputText] = useState('');
-  const [showExportMenu, setShowExportMenu] = useState(false);
   const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>(() => loadPromptTemplates());
-  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
-  const [isCrossVerifyEnabled, setIsCrossVerifyEnabled] = useState(false);
-  const activeEngineTierId = resolveConsumerEngineTier(primaryModel, thinkingLevel);
+  const [localCrossVerifyEnabled, setLocalCrossVerifyEnabled] = useState(false);
+  const isCrossVerifyEnabled = isCrossVerifyEnabledProp ?? localCrossVerifyEnabled;
   const activeEngineLabel = getConsumerEngineDisplayLabel(primaryModel, thinkingLevel);
+  // Keep local setter reference unused-free when prop controls state
+  void onToggleCrossVerify;
+  void setLocalCrossVerifyEnabled;
 
   // Desi Audio Notes Modal State
   const [isAudioNotesOpen, setIsAudioNotesOpen] = useState<boolean>(false);
@@ -920,21 +922,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, []);
   const [attachedFiles, setAttachedFiles] = useState<ChatAttachmentItem[]>([]);
   const [isListening, setIsListening] = useState(false);
-  const [detectedVoiceLang, setDetectedVoiceLang] = useState<'hi-IN' | 'en-IN'>(() => {
+  const [voicePhase, setVoicePhase] = useState<'idle' | 'recording' | 'processing' | 'success' | 'error'>('idle');
+  const [voiceStatusInfo, setVoiceStatusInfo] = useState<{
+    provider: string;
+    languageCode?: string | null;
+    lowConfidence?: boolean;
+    fallbackUsed?: boolean;
+    confidence?: number | null;
+  } | null>(null);
+  const [detectedVoiceLang, setDetectedVoiceLang] = useState<string>(() => {
     try {
-      return localStorage.getItem('tattva_stt_mode') === 'en-IN' ? 'en-IN' : 'hi-IN';
+      const saved = normalizeSttLanguageCode(localStorage.getItem('tattva_stt_mode'));
+      return saved === 'auto' ? 'auto' : saved;
     } catch {
-      return 'hi-IN';
+      return 'auto';
     }
   });
-  const [sttMode, setSttMode] = useState<'auto' | 'hi-IN' | 'en-IN'>(() => {
+  const [sttMode, setSttMode] = useState<string>(() => {
     try {
-      const saved = localStorage.getItem('tattva_stt_mode');
-      if (saved === 'hi-IN' || saved === 'en-IN' || saved === 'auto') return saved;
+      return normalizeSttLanguageCode(localStorage.getItem('tattva_stt_mode'));
     } catch {
-      // ignore
+      return 'auto';
     }
-    return 'auto';
   });
   const [isNormalizingVoice, setIsNormalizingVoice] = useState(false);
   const [handsFreeMode, setHandsFreeMode] = useState<boolean>(() => {
@@ -946,6 +955,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
   const [interimVoiceText, setInterimVoiceText] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const audioRecorderRef = useRef<AudioRecorderHandle | null>(null);
+  const sttAbortRef = useRef<AbortController | null>(null);
+  const voiceSuccessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [currentlySpeakingId, setCurrentlySpeakingId] = useState<string | null>(null);
   const [isImageMode, setIsImageMode] = useState(false);
@@ -1026,17 +1038,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => window.removeEventListener('omniagent:templates_updated', sync);
   }, []);
 
-  // Close Export menu on outside click
+  // Release any active audio recorder or pending transcription request on unmount
   useEffect(() => {
-    if (!showExportMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setShowExportMenu(false);
+    return () => {
+      if (voiceSuccessTimerRef.current) clearTimeout(voiceSuccessTimerRef.current);
+      if (sttAbortRef.current) {
+        try {
+          sttAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+      if (audioRecorderRef.current) {
+        try {
+          audioRecorderRef.current.cancel();
+        } catch {
+          // ignore
+        }
       }
     };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [showExportMenu]);
+  }, []);
 
 
 
@@ -1443,148 +1464,110 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
-  const handleChangeSttMode = (nextMode: 'auto' | 'hi-IN' | 'en-IN') => {
+  const handleChangeSttMode = (nextRawMode: string) => {
+    const nextMode = normalizeSttLanguageCode(nextRawMode);
     setSttMode(nextMode);
     sttModeRef.current = nextMode;
     safeStorageSet('tattva_stt_mode', nextMode);
-    const targetLang: 'hi-IN' | 'en-IN' = nextMode === 'en-IN' ? 'en-IN' : 'hi-IN';
-    setDetectedVoiceLang(targetLang);
+    setDetectedVoiceLang(nextMode);
     if (isListening && recognitionControllerRef.current) {
-      recognitionControllerRef.current.setLanguage(targetLang);
+      recognitionControllerRef.current.setLanguage(nextMode);
     }
   };
 
-  const normalizeSpokenTranscript = async (
-    rawText: string,
-    activeMode: 'auto' | 'hi-IN' | 'en-IN'
-  ): Promise<string> => {
-    const clean = rawText.trim();
-    if (!clean) return '';
-    if (activeMode === 'auto') return clean;
+  const applyRecognizedTranscript = useCallback((rawSpoken: string) => {
+    const spokenText = rawSpoken.trim();
+    if (!spokenText) return;
 
-    const hasDevanagari = /[\u0900-\u097F]/.test(clean);
-    const hasLatin = /[A-Za-z]/.test(clean);
-    const looksHinglish =
-      hasLatin &&
-      /\b(kya|hai|hain|kaise|kaisa|karo|karna|banao|batao|mujhe|mera|meri|hum|aap|tum|kyu|kyon|kab|kaha|kitna|nahi|haan|theek|accha|samjhao|likho|bhejo|padho|nikalo)\b/i.test(
-        clean
-      );
+    if (handsFreeModeRef.current) {
+      const existingTyped = (inputTextRef.current || '').trim();
+      const combinedPrompt = existingTyped ? `${existingTyped} ${spokenText}`.trim() : spokenText;
+      const currentAttachments = attachedFilesRef.current;
 
-    // If user selected English and spoke pure clean ASCII English (not Hinglish), skip unnecessary roundtrip
-    if (activeMode === 'en-IN' && !hasDevanagari && !looksHinglish) {
-      return clean;
-    }
-    // If user selected Hindi and transcript is already pure Devanagari without Latin words, keep directly
-    if (activeMode === 'hi-IN' && hasDevanagari && !hasLatin) {
-      return clean;
-    }
-
-    try {
-      setIsNormalizingVoice(true);
-      const res = await authenticatedFetch(apiUrl('/api/voice/normalize'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: clean,
-          targetLang: activeMode,
-        }),
-      });
-      if (!res.ok) return clean;
-      const data = await res.json().catch(() => null);
-      const translated = typeof data?.text === 'string'
-        ? data.text.trim()
-        : typeof data?.normalizedText === 'string'
-          ? data.normalizedText.trim()
-          : '';
-      return translated || clean;
-    } catch {
-      return clean;
-    } finally {
-      setIsNormalizingVoice(false);
-    }
-  };
-
-  // High precision Speech-to-Text Voice Input with Dynamic Language Switch + Auto Translation + Hands-Free Messaging
-  const handleToggleVoiceInput = () => {
-    setVoiceError(null);
-    if (isListening) {
-      if (recognitionControllerRef.current) {
-        recognitionControllerRef.current.stop();
-        recognitionControllerRef.current = null;
+      setInputText('');
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
       }
-      setIsListening(false);
-      setInterimVoiceText('');
-      return;
-    }
 
+      if (isImageModeRef.current) {
+        const editSourceUrl =
+          currentAttachments.find((att) => att.mimeType.startsWith('image/'))?.data || undefined;
+        setAttachedFiles([]);
+        onGenerateImageRef.current(combinedPrompt, editSourceUrl, imageAspectRatioRef.current);
+      } else {
+        const readyPayloadAttachments = currentAttachments.filter(
+          (att) => att.status !== 'uploading' && att.status !== 'error' && (Boolean(att.fileUri) || Boolean(att.data))
+        );
+        const payloadAttachments =
+          readyPayloadAttachments.length > 0
+            ? readyPayloadAttachments.map(({ data, fileUri, mimeType, name, size, previewUrl }) => ({
+                data: data || '',
+                ...(fileUri ? { fileUri } : {}),
+                mimeType,
+                name,
+                ...(size ? { size } : {}),
+                ...(previewUrl ? { previewUrl } : {}),
+              }))
+            : undefined;
+        setAttachedFiles((prev) => prev.filter((att) => att.status === 'uploading' || att.status === 'error'));
+        onSendMessageRef.current(combinedPrompt, payloadAttachments);
+      }
+    } else {
+      // Preserve original spoken text in composer so user can inspect & edit before sending
+      setInputText((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
+    }
+  }, []);
+
+  const showVoiceSuccessBadge = (info: {
+    provider: string;
+    languageCode?: string | null;
+    lowConfidence?: boolean;
+    fallbackUsed?: boolean;
+    confidence?: number | null;
+  }) => {
+    setVoiceStatusInfo(info);
+    setVoicePhase('success');
+    if (voiceSuccessTimerRef.current) clearTimeout(voiceSuccessTimerRef.current);
+    voiceSuccessTimerRef.current = setTimeout(() => {
+      setVoicePhase((prev) => (prev === 'success' ? 'idle' : prev));
+    }, info.lowConfidence ? 8000 : 5000);
+  };
+
+  const startBrowserWebSpeechFallback = () => {
     const activeMode = sttModeRef.current;
     const controller = startSpeechRecognition({
       lang: activeMode,
       autoDetect: activeMode === 'auto',
       onStart: () => {
         setIsListening(true);
+        setVoicePhase('recording');
         setInterimVoiceText('');
       },
       onLanguageChange: (lang) => {
         setDetectedVoiceLang(lang);
       },
-      onResult: async (transcript, isFinal, detectedLang) => {
+      onResult: (transcript, isFinal, detectedLang, confidence) => {
         if (detectedLang && sttModeRef.current === 'auto') {
           setDetectedVoiceLang(detectedLang);
         }
-
         if (isFinal) {
           const rawSpoken = transcript.trim();
           setInterimVoiceText('');
           if (rawSpoken) {
-            const spokenText = await normalizeSpokenTranscript(rawSpoken, sttModeRef.current);
-            if (!spokenText) return;
-
-            if (handsFreeModeRef.current) {
-              const existingTyped = (inputTextRef.current || '').trim();
-              const combinedPrompt = existingTyped ? `${existingTyped} ${spokenText}`.trim() : spokenText;
-              const currentAttachments = attachedFilesRef.current;
-
-              // Stop ongoing dictation cleanly before dispatching
-              if (recognitionControllerRef.current) {
-                recognitionControllerRef.current.stop();
-                recognitionControllerRef.current = null;
-              }
-              setIsListening(false);
-              setInputText('');
-              if (textareaRef.current) {
-                textareaRef.current.style.height = 'auto';
-              }
-
-              if (isImageModeRef.current) {
-                const editSourceUrl =
-                  currentAttachments.find((att) => att.mimeType.startsWith('image/'))?.data || undefined;
-                setAttachedFiles([]);
-                onGenerateImageRef.current(combinedPrompt, editSourceUrl, imageAspectRatioRef.current);
-              } else {
-                const readyPayloadAttachments = currentAttachments.filter(
-                  (att) => att.status !== 'uploading' && att.status !== 'error' && (Boolean(att.fileUri) || Boolean(att.data))
-                );
-                const payloadAttachments =
-                  readyPayloadAttachments.length > 0
-                    ? readyPayloadAttachments.map(({ data, fileUri, mimeType, name, size, previewUrl }) => ({
-                        data: data || '',
-                        ...(fileUri ? { fileUri } : {}),
-                        mimeType,
-                        name,
-                        ...(size ? { size } : {}),
-                        ...(previewUrl ? { previewUrl } : {}),
-                      }))
-                    : undefined;
-                setAttachedFiles((prev) => prev.filter((att) => att.status === 'uploading' || att.status === 'error'));
-                onSendMessageRef.current(combinedPrompt, payloadAttachments);
-              }
-            } else {
-              setInputText((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
-            }
+            applyRecognizedTranscript(rawSpoken);
+            const lowConfidence = typeof confidence === 'number' && confidence > 0 && confidence < 0.72;
+            showVoiceSuccessBadge({
+              provider: 'Browser Speech (Fallback)',
+              languageCode: detectedLang || (activeMode === 'auto' ? null : activeMode),
+              lowConfidence,
+              fallbackUsed: true,
+              confidence: confidence ?? null,
+            });
+          } else {
+            setVoicePhase('error');
+            setVoiceError('कोई स्पष्ट आवाज़ नहीं सुनाई दी। कृपया दोबारा बोलें।');
           }
         } else {
-          // Realtime interim streaming preview
           setInterimVoiceText(transcript);
         }
       },
@@ -1593,8 +1576,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setIsListening(false);
         setInterimVoiceText('');
         if (err !== 'no-speech' && err !== 'aborted') {
+          setVoicePhase('error');
           setVoiceError(`माइक्रोफ़ोन स्थिति: ${err || 'स्पीच इनपुट विफल'}`);
-          setTimeout(() => setVoiceError(null), 4000);
+          setTimeout(() => setVoiceError(null), 4500);
+        } else {
+          setVoicePhase('idle');
         }
       },
       onEnd: () => {
@@ -1607,12 +1593,122 @@ export const ChatView: React.FC<ChatViewProps> = ({
       recognitionControllerRef.current = controller;
     } else {
       setIsListening(false);
-      setVoiceError('माइक एक्सेस या Web Speech API आपके ब्राउज़र में समर्थित नहीं है या अनुमति अस्वीकृत है।');
+      setVoicePhase('error');
+      setVoiceError('माइक एक्सेस या स्पीच रिकग्निशन आपके ब्राउज़र में उपलब्ध नहीं है।');
       setTimeout(() => setVoiceError(null), 5000);
     }
   };
 
-  // Keyboard shortcut: Ctrl+M or Alt+M toggles hands-free voice-to-text
+  // Stop active MediaRecorder capture and transcribe via backend Google Cloud STT V2 (Chirp 3) cascade
+  const finishRecordedVoiceAndTranscribe = async () => {
+    const recorder = audioRecorderRef.current;
+    audioRecorderRef.current = null;
+    setIsListening(false);
+    setInterimVoiceText('');
+    if (!recorder) {
+      setVoicePhase('idle');
+      return;
+    }
+
+    setVoicePhase('processing');
+    setIsNormalizingVoice(true);
+    const abortController = new AbortController();
+    sttAbortRef.current = abortController;
+
+    try {
+      const { blob, durationSec } = await recorder.stop();
+      if (!blob || blob.size < 256) {
+        throw new Error('रिकॉर्डिंग बहुत छोटी थी। कृपया थोड़ा स्पष्ट बोलें।');
+      }
+      const result = await transcribeAudioWithBackend({
+        audioBlob: blob,
+        language: sttModeRef.current,
+        durationSec,
+        signal: abortController.signal,
+      });
+
+      const resolvedLang = result.detectedLanguageCode || (sttModeRef.current === 'auto' ? null : sttModeRef.current);
+      if (resolvedLang) {
+        setDetectedVoiceLang(resolvedLang);
+      }
+
+      applyRecognizedTranscript(result.text);
+      showVoiceSuccessBadge({
+        provider: result.engine || result.provider,
+        languageCode: resolvedLang,
+        lowConfidence: result.lowConfidence,
+        fallbackUsed: result.fallbackUsed,
+        confidence: result.confidence,
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setVoicePhase('idle');
+        return;
+      }
+      const msg = String(err?.message || 'आवाज़ ट्रांसक्रिप्शन विफल रहा।');
+      setVoicePhase('error');
+      setVoiceError(msg);
+      setTimeout(() => setVoiceError(null), 5500);
+    } finally {
+      sttAbortRef.current = null;
+      setIsNormalizingVoice(false);
+    }
+  };
+
+  // Multilingual Voice Input: Backend Google Cloud STT V2 (Chirp 3) cascade -> Browser Web Speech API fallback
+  const handleToggleVoiceInput = () => {
+    setVoiceError(null);
+    if (voiceSuccessTimerRef.current) clearTimeout(voiceSuccessTimerRef.current);
+
+    if (voicePhase === 'processing') {
+      if (sttAbortRef.current) {
+        sttAbortRef.current.abort();
+        sttAbortRef.current = null;
+      }
+      setIsNormalizingVoice(false);
+      setVoicePhase('idle');
+      return;
+    }
+
+    if (isListening) {
+      if (audioRecorderRef.current) {
+        void finishRecordedVoiceAndTranscribe();
+        return;
+      }
+      if (recognitionControllerRef.current) {
+        recognitionControllerRef.current.stop();
+        recognitionControllerRef.current = null;
+      }
+      setIsListening(false);
+      setInterimVoiceText('');
+      setVoicePhase('idle');
+      return;
+    }
+
+    if (isMediaRecorderSupported()) {
+      void startAudioRecorder({
+        maxDurationSec: 55,
+        onAutoStop: () => {
+          void finishRecordedVoiceAndTranscribe();
+        },
+      })
+        .then((handle) => {
+          audioRecorderRef.current = handle;
+          setIsListening(true);
+          setVoicePhase('recording');
+          setInterimVoiceText('');
+        })
+        .catch(() => {
+          // Graceful fallback to Browser Web Speech API when MediaRecorder fails/unsupported
+          startBrowserWebSpeechFallback();
+        });
+      return;
+    }
+
+    startBrowserWebSpeechFallback();
+  };
+
+  // Keyboard shortcut: Ctrl+M or Alt+M toggles voice-to-text
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.altKey) && e.key.toLowerCase() === 'm') {
@@ -1622,7 +1718,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isListening, sttMode, handsFreeMode]);
+  }, [isListening, voicePhase, sttMode, handsFreeMode]);
 
 
   // PDF Document Export Handler (memoized)
@@ -2369,76 +2465,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
 
-        {/* Action Controls: Quick Search, Arena, Export, Live Call, User Profile & Settings */}
-        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
-          {onOpenQuickSwitcher && (
-            <button
-              type="button"
-              onClick={onOpenQuickSwitcher}
-              className="min-w-[38px] min-h-[38px] sm:min-h-[42px] sm:px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
-              title="Quick Switcher & Prompt Templates (Ctrl+K)"
-            >
-              <Search className="w-4 h-4" />
-              <span className="hidden lg:inline text-[10px] font-mono text-slate-400">Ctrl+K</span>
-            </button>
-          )}
-
-          {onOpenArena && (
-            <button
-              type="button"
-              onClick={() => onOpenArena(inputText)}
-              className="min-w-[38px] min-h-[38px] sm:min-h-[42px] sm:px-2.5 flex items-center justify-center gap-1 rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-violet-300 hover:border-violet-500/40 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
-              title="Model Arena — Compare 2 Providers Side-by-Side"
-            >
-              <Swords className="w-4 h-4" />
-              <span className="hidden xl:inline text-[11px] font-semibold">Arena</span>
-            </button>
-          )}
-
-          <div ref={exportMenuRef} className="relative flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowExportMenu((prev) => !prev)}
-              className="min-w-[38px] min-h-[38px] sm:min-h-[42px] flex items-center justify-center rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 transition-colors active:scale-95 cursor-pointer"
-              title="Export Chat (.md / .html)"
-            >
-              <FileDown className="w-4 h-4" />
-            </button>
-            {showExportMenu && (
-              <div className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-[#12151f] border border-[#2a3042] shadow-2xl p-1.5 z-40 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    try {
-                      exportChatAsMarkdown(sessionTitle, messages);
-                    } catch (err: any) {
-                      setAttachmentError(err?.message || 'Export failed.');
-                    }
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#1b2030] text-slate-100 flex items-center gap-2 cursor-pointer"
-                >
-                  <FileDown className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Markdown (.md)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    try {
-                      exportChatAsHtml(sessionTitle, messages);
-                    } catch (err: any) {
-                      setAttachmentError(err?.message || 'Export failed.');
-                    }
-                    setShowExportMenu(false);
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#1b2030] text-slate-100 flex items-center gap-2 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Printable HTML (.html)</span>
-                </button>
-              </div>
-            )}
-          </div>
+        {/* Action Controls: Account, Live Call & Settings */}
+        <div className="flex items-center gap-1.5 flex-shrink-0">
 
           {onOpenAuthModal && (
             <UserProfileMenu
@@ -2846,23 +2874,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Active Speech Recording Waveform Chip */}
+          {/* Active Speech Recording / Processing Status Bar */}
           {(isListening || isNormalizingVoice) && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-gradient-to-r from-emerald-950/90 via-teal-950/90 to-[#10141f] border border-emerald-500/50 text-xs text-emerald-200 shadow-xl animate-fadeIn">
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <div className="flex items-end gap-1 h-4 flex-shrink-0">
-                  <span className="w-1 bg-emerald-400 rounded-full animate-[bounce_0.5s_infinite_100ms] h-2.5" />
-                  <span className="w-1 bg-cyan-400 rounded-full animate-[bounce_0.5s_infinite_200ms] h-4" />
-                  <span className="w-1 bg-emerald-300 rounded-full animate-[bounce_0.5s_infinite_300ms] h-3" />
-                </div>
+                {isNormalizingVoice ? (
+                  <Loader2 className="w-4 h-4 text-cyan-300 animate-spin flex-shrink-0" />
+                ) : (
+                  <div className="flex items-end gap-1 h-4 flex-shrink-0">
+                    <span className="w-1 bg-emerald-400 rounded-full animate-[bounce_0.5s_infinite_100ms] h-2.5" />
+                    <span className="w-1 bg-cyan-400 rounded-full animate-[bounce_0.5s_infinite_200ms] h-4" />
+                    <span className="w-1 bg-emerald-300 rounded-full animate-[bounce_0.5s_infinite_300ms] h-3" />
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="font-bold text-white text-[11px] flex items-center gap-1.5 flex-wrap">
                     <span>
                       {isNormalizingVoice
-                        ? sttMode === 'en-IN'
-                          ? 'अंग्रेज़ी में बदल रहा है...'
-                          : 'हिन्दी में साफ कर रहा है...'
-                        : `सुन रहा है (${sttMode === 'auto' ? `Auto: ${detectedVoiceLang === 'hi-IN' ? 'हिन्दी' : 'English'}` : sttMode === 'hi-IN' ? 'हिन्दी' : 'English'})`}
+                        ? 'आवाज़ को टेक्स्ट में बदल रहा है...'
+                        : `सुन रहा है (${
+                            sttMode === 'auto'
+                              ? detectedVoiceLang === 'auto'
+                                ? 'Auto Detect'
+                                : `Auto: ${getSttLanguageDisplayLabel(detectedVoiceLang)}`
+                              : getSttLanguageDisplayLabel(sttMode)
+                          })`}
                     </span>
                     {handsFreeMode && (
                       <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
@@ -2876,127 +2912,107 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1 flex-shrink-0">
-                <div className="flex items-center bg-[#090c12] border border-[#262935] rounded-xl p-0.5">
-                  {([
-                    { id: 'auto', label: 'Auto' },
-                    { id: 'hi-IN', label: 'हिन्दी' },
-                    { id: 'en-IN', label: 'English' },
-                  ] as const).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleChangeSttMode(opt.id)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
-                        sttMode === opt.id
-                          ? 'bg-cyan-600 text-white'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                {isListening && (
-                  <button
-                    type="button"
-                    onClick={handleToggleVoiceInput}
-                    className="text-white px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold cursor-pointer"
-                  >
-                    पूर्ण
-                  </button>
-                )}
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={handleToggleVoiceInput}
+                  className="text-white px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold cursor-pointer"
+                >
+                  {isNormalizingVoice ? 'रद्द करें' : 'पूर्ण'}
+                </button>
               </div>
             </div>
           )}
 
-          {/* Voice Language Mode Strip + Engine Tier & 1-Click Cross-Verify Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Languages className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="hidden sm:inline">माइक लिखने की भाषा:</span>
-              <span className="sm:hidden">माइक:</span>
-              <div className="flex items-center bg-[#111318] border border-[#262935] rounded-xl p-0.5">
-                {([
-                  { id: 'auto', label: 'Auto' },
-                  { id: 'hi-IN', label: 'हिन्दी' },
-                  { id: 'en-IN', label: 'English' },
-                ] as const).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleChangeSttMode(opt.id)}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
-                      sttMode === opt.id
-                        ? 'bg-cyan-600 text-white'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+          {/* Voice Transcription Success / Provider / Confidence Status Banner */}
+          {voicePhase === 'success' && voiceStatusInfo && !isListening && !isNormalizingVoice && (
+            <div
+              className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border text-[10px] animate-fadeIn ${
+                voiceStatusInfo.lowConfidence
+                  ? 'bg-amber-950/75 border-amber-500/50 text-amber-200'
+                  : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                {voiceStatusInfo.lowConfidence ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+                <span className="truncate">
+                  {voiceStatusInfo.provider}
+                  {voiceStatusInfo.languageCode ? ` · ${getSttLanguageDisplayLabel(voiceStatusInfo.languageCode)}` : ''}
+                  {typeof voiceStatusInfo.confidence === 'number'
+                    ? ` · ${Math.round(voiceStatusInfo.confidence * 100)}%`
+                    : ''}
+                  {voiceStatusInfo.lowConfidence ? ' — कृपया भेजने से पहले टेक्स्ट जांचें' : ''}
+                </span>
               </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  const idx = CONSUMER_ENGINE_TIERS.findIndex((t) => t.id === activeEngineTierId);
-                  const nextTier = CONSUMER_ENGINE_TIERS[(idx + 1) % CONSUMER_ENGINE_TIERS.length];
-                  if (onSelectEngineTier) {
-                    onSelectEngineTier({
-                      primaryModel: nextTier.primaryModel,
-                      thinkingLevel: nextTier.thinkingLevel,
-                    });
-                  } else {
-                    onModelChange(nextTier.primaryModel);
-                  }
+                onClick={() => setVoicePhase('idle')}
+                className="text-slate-300 hover:text-white p-0.5 cursor-pointer shrink-0"
+                aria-label="Dismiss voice status"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Compact Multilingual Voice Language Selector + Optional Helium Thinking Control */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 min-w-0">
+              <Languages className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <label htmlFor="stt-language-select" className="hidden sm:inline shrink-0">
+                माइक भाषा:
+              </label>
+              <select
+                id="stt-language-select"
+                aria-label="Speech recognition language"
+                value={sttMode}
+                onChange={(e) => handleChangeSttMode(e.target.value)}
+                className="bg-[#111318] border border-[#262935] focus:border-cyan-500/70 rounded-xl px-2 py-1 text-[10px] font-semibold text-slate-100 outline-none cursor-pointer max-w-[200px] sm:max-w-[240px]"
+                title="आवाज़ पहचान की भाषा चुनें (मूल भाषा सुरक्षित रहेगी)"
+              >
+                <option value="auto">Auto Detect (स्वतः पहचान)</option>
+                <optgroup label="भारतीय भाषाएँ (Indian Languages)">
+                  {STT_LANGUAGE_OPTIONS.filter((opt) => opt.group === 'indian').map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.nativeLabel}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="अंतर्राष्ट्रीय भाषाएँ (International)">
+                  {STT_LANGUAGE_OPTIONS.filter((opt) => opt.group === 'international').map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.nativeLabel}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            {String(primaryModel || '').toLowerCase() === 'gemini-helium' && onSelectEngineTier && (
+              <select
+                aria-label="Gemini Helium Thinking Level"
+                value={(thinkingLevel || 'HIGH').toUpperCase()}
+                onChange={(e) => {
+                  const nextLevel = e.target.value as 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
+                  onSelectEngineTier({
+                    primaryModel: 'gemini-helium',
+                    thinkingLevel: nextLevel,
+                  });
                 }}
-                className="px-2.5 py-1 rounded-xl bg-[#111318] border border-[#262935] hover:border-slate-500 text-[10px] font-semibold text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                title="इंजन मोड बदलें (Auto Smart / Gemini Helium / Sarvam / Hydrogen)"
+                className="px-2 py-1 rounded-xl bg-[#111318] border border-violet-500/40 text-[10px] font-mono font-bold text-violet-200 outline-none cursor-pointer"
+                title="Gemini Helium Thinking Level (minimal / low / medium / high / xhigh)"
               >
-                <Cpu className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span>{activeEngineLabel}</span>
-              </button>
-
-              {String(primaryModel || '').toLowerCase() === 'gemini-helium' && onSelectEngineTier && (
-                <select
-                  aria-label="Gemini Helium Thinking Level"
-                  value={(thinkingLevel || 'HIGH').toUpperCase()}
-                  onChange={(e) => {
-                    const nextLevel = e.target.value as 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
-                    onSelectEngineTier({
-                      primaryModel: 'gemini-helium',
-                      thinkingLevel: nextLevel,
-                    });
-                  }}
-                  className="px-2 py-1 rounded-xl bg-[#111318] border border-violet-500/40 text-[10px] font-mono font-bold text-violet-200 outline-none cursor-pointer"
-                  title="Gemini Helium Thinking Level (minimal / low / medium / high / xhigh)"
-                >
-                  <option value="MINIMAL">Think: Minimal</option>
-                  <option value="LOW">Think: Low</option>
-                  <option value="MEDIUM">Think: Medium</option>
-                  <option value="HIGH">Think: High</option>
-                  <option value="XHIGH">Think: X-High</option>
-                </select>
-              )}
-
-              <button
-                type="button"
-                aria-pressed={isCrossVerifyEnabled}
-                onClick={() => setIsCrossVerifyEnabled((prev) => !prev)}
-                className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  isCrossVerifyEnabled
-                    ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
-                    : 'bg-[#111318] border-[#262935] text-slate-400 hover:text-slate-200'
-                }`}
-                title="सत्य चेक: 2 अलग AI मॉडल्स से एक साथ उत्तर सत्यापित करें"
-              >
-                <ShieldCheck className={`w-3 h-3 shrink-0 ${isCrossVerifyEnabled ? 'text-emerald-400' : 'text-slate-400'}`} />
-                <span>सत्य चेक</span>
-              </button>
-            </div>
+                <option value="MINIMAL">Think: Minimal</option>
+                <option value="LOW">Think: Low</option>
+                <option value="MEDIUM">Think: Medium</option>
+                <option value="HIGH">Think: High</option>
+                <option value="XHIGH">Think: X-High</option>
+              </select>
+            )}
           </div>
 
           {/* Offline Draft Protection Banner */}
@@ -3425,17 +3441,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
+                aria-busy={voicePhase === 'processing'}
                 className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-all cursor-pointer ${
-                  isListening
+                  voicePhase === 'processing'
+                    ? 'bg-cyan-700/80 text-white ring-2 ring-cyan-400/50'
+                    : isListening
                     ? 'bg-rose-600 text-white shadow-md shadow-rose-600/40 ring-2 ring-rose-400/50'
+                    : voicePhase === 'error'
+                    ? 'text-rose-300 bg-rose-950/60 hover:bg-rose-900/70'
                     : handsFreeMode
                     ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800/90'
                 }`}
-                title={isListening ? 'माइक रोकें' : handsFreeMode ? 'बोलकर तुरंत भेजें (हैंड्स-फ्री ON)' : 'बोलकर लिखें (Voice Input)'}
+                title={
+                  voicePhase === 'processing'
+                    ? 'आवाज़ को टेक्स्ट में बदल रहा है... (रोकने के लिए दबाएं)'
+                    : isListening
+                    ? 'माइक रोकें और टेक्स्ट बनाएं'
+                    : handsFreeMode
+                    ? 'बोलकर तुरंत भेजें (हैंड्स-फ्री ON)'
+                    : 'बोलकर लिखें (Multilingual Voice Input)'
+                }
                 aria-label="Voice input"
               >
-                {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                {voicePhase === 'processing' ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : isListening ? (
+                  <MicOff className="w-5 h-5" />
+                ) : (
+                  <Mic className="w-5 h-5" />
+                )}
               </button>
 
               {isLoading && onStopStreaming ? (

@@ -336,10 +336,17 @@ test('Rate Limiter: rejects invalid non-redis URLs and auto-routes Arcjet projec
   assert.equal(normalizeAndValidateRedisConfig('<your_redis_url>').valid, false);
   assert.equal(normalizeAndValidateRedisConfig('random string with spaces').valid, false);
 
-  // Test valid redis URLs
+  // Test valid redis URLs (including safely stripped outer quotes)
   assert.equal(normalizeAndValidateRedisConfig('redis://127.0.0.1:6379').valid, true);
   assert.equal(normalizeAndValidateRedisConfig('rediss://default:pwd@my-redis.upstash.io:6379').valid, true);
+  assert.equal(normalizeAndValidateRedisConfig('"rediss://default:pwd@my-redis.upstash.io:6379"').valid, true);
   assert.equal(normalizeAndValidateRedisConfig('127.0.0.1:6379').valid, true);
+  const httpRestCheck = normalizeAndValidateRedisConfig('https://my-redis.upstash.io');
+  assert.equal(httpRestCheck.valid, false);
+  assert.match(httpRestCheck.reason || '', /REST URL/i);
+  const cliCheck = normalizeAndValidateRedisConfig('redis-cli --tls -u rediss://default:pwd@host:6379');
+  assert.equal(cliCheck.valid, false);
+  assert.match(cliCheck.reason || '', /redis-cli/i);
 
   // Test RateLimiterManager auto-healing when Arcjet key is provided in redisUrl or REDIS_URL
   const originalArcjet = process.env.ARCJET_KEY;

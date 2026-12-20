@@ -6,6 +6,21 @@
 import { InChatArtifact, InChatSlide, InChatGmailDraft, InChatQuizData, InChatQuizQuestion } from '../types';
 import { buildReactStandaloneHtml } from './widgetRuntime';
 
+/**
+ * Deterministic 32-bit FNV-1a content hash so artifact IDs remain stable across
+ * re-renders for unchanged content and update immediately when content changes.
+ */
+export function computeArtifactId(type: string, title: string, content: string, index: number = 0): string {
+  const input = `${type}::${title}::${content}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0');
+  return `artifact-${type}-${hex}-${content.length}-${index}`;
+}
+
 function parseCsvArtifact(rawContent: string): { headers: string[]; rows: string[][] } | null {
   try {
     const text = (rawContent || '').trim();
@@ -177,7 +192,7 @@ export function detectInChatArtifacts(
     if (type === 'slides') {
       const slides = parseSlidesFromText(bodyContent, title);
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('slides', title, bodyContent, artifacts.length),
         type: 'slides',
         title,
         rawContent: bodyContent,
@@ -186,7 +201,7 @@ export function detectInChatArtifacts(
     } else if (type === 'gmail') {
       const email = parseEmailDraft(bodyContent, toMatch?.[1], subjectMatch?.[1]);
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('gmail', title, bodyContent, artifacts.length),
         type: 'gmail',
         title,
         rawContent: bodyContent,
@@ -194,7 +209,7 @@ export function detectInChatArtifacts(
       });
     } else if (type === 'pdf') {
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('pdf', title, bodyContent, artifacts.length),
         type: 'pdf',
         title,
         rawContent: bodyContent,
@@ -202,7 +217,7 @@ export function detectInChatArtifacts(
       });
     } else if (type === 'code') {
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('code', title, bodyContent, artifacts.length),
         type: 'code',
         title,
         rawContent: bodyContent,
@@ -211,7 +226,7 @@ export function detectInChatArtifacts(
     } else if (type === 'widget') {
       const category = detectWidgetCategory(bodyContent, title);
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('widget', title, bodyContent, artifacts.length),
         type: 'widget',
         title,
         rawContent: bodyContent,
@@ -223,7 +238,7 @@ export function detectInChatArtifacts(
       const videoId = extractYouTubeVideoId(vidMatch?.[1] || bodyContent);
       if (videoId) {
         artifacts.push({
-          id: `artifact-${Date.now()}-${artifacts.length}`,
+          id: computeArtifactId('youtube', title, videoId, artifacts.length),
           type: 'youtube',
           title,
           rawContent: bodyContent || `https://www.youtube.com/watch?v=${videoId}`,
@@ -289,7 +304,7 @@ export function detectInChatArtifacts(
       const title = titleFromTag || getFallbackWidgetTitle(category, cleanContent);
 
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('widget', title, cleanContent, artifacts.length),
         type: 'widget',
         title,
         rawContent: cleanContent,
@@ -324,7 +339,7 @@ export function detectInChatArtifacts(
       if (videoId && !artifacts.some((a) => a.type === 'youtube' && a.youtubeVideoId === videoId)) {
         const finalTitle = ytTitle || 'YouTube वीडियो प्लेयर (YouTube Video)';
         artifacts.push({
-          id: `artifact-${Date.now()}-${artifacts.length}`,
+          id: computeArtifactId('youtube', finalTitle, videoId, artifacts.length),
           type: 'youtube',
           title: finalTitle,
           rawContent: `https://www.youtube.com/watch?v=${videoId}`,
@@ -341,7 +356,7 @@ export function detectInChatArtifacts(
       const slides = parseSlidesFromText(content, 'गूगल स्लाइड प्रस्तुति (Google Slides Deck)');
       if (slides.length > 0) {
         artifacts.push({
-          id: `artifact-${Date.now()}-${artifacts.length}`,
+          id: computeArtifactId('slides', 'गूगल स्लाइड प्रस्तुति (Google Slides Deck)', content, artifacts.length),
           type: 'slides',
           title: 'गूगल स्लाइड प्रस्तुति (Google Slides Deck)',
           rawContent: content,
@@ -352,7 +367,7 @@ export function detectInChatArtifacts(
     } else if (rawTagFull === 'gmail' || rawTagFull === 'email') {
       const email = parseEmailDraft(content);
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('gmail', email.subject || 'Gmail ड्राफ्ट (Email Composer)', content, artifacts.length),
         type: 'gmail',
         title: email.subject || 'Gmail ड्राफ्ट (Email Composer)',
         rawContent: content,
@@ -366,7 +381,7 @@ export function detectInChatArtifacts(
       const parsedQuiz = parseQuizPayload(content, quizTitleFromTag);
       if (parsedQuiz) {
         artifacts.push({
-          id: `artifact-${Date.now()}-${artifacts.length}`,
+          id: computeArtifactId('quiz', parsedQuiz.title, content, artifacts.length),
           type: 'quiz',
           title: parsedQuiz.title,
           rawContent: content,
@@ -385,7 +400,7 @@ export function detectInChatArtifacts(
       if (parsedCsv && parsedCsv.rows.length > 0) {
         const title = csvTitleFromTag || 'एक्सट्रैक्टेड डेटा तालिका (Extracted Table)';
         artifacts.push({
-          id: `artifact-${Date.now()}-${artifacts.length}`,
+          id: computeArtifactId('csv', title, content, artifacts.length),
           type: 'csv',
           title,
           rawContent: content,
@@ -399,7 +414,7 @@ export function detectInChatArtifacts(
       }
     } else if (rawTagFull === 'pdf') {
       artifacts.push({
-        id: `artifact-${Date.now()}-${artifacts.length}`,
+        id: computeArtifactId('pdf', 'पीडीएफ दस्तावेज़ (Printable Document)', content, artifacts.length),
         type: 'pdf',
         title: 'पीडीएफ दस्तावेज़ (Printable Document)',
         rawContent: content,
@@ -418,7 +433,7 @@ export function detectInChatArtifacts(
       const slides = parseSlidesFromText(workingText, 'गूगल स्लाइड प्रस्तुति (Google Slides Deck)');
       if (slides.length >= 2) {
         artifacts.push({
-          id: `artifact-${Date.now()}-slides`,
+          id: computeArtifactId('slides', slides[0]?.title || 'गूगल स्लाइड प्रस्तुति (Google Slides Deck)', workingText, artifacts.length),
           type: 'slides',
           title: slides[0]?.title || 'गूगल स्लाइड प्रस्तुति (Google Slides Deck)',
           rawContent: workingText,
@@ -447,7 +462,7 @@ export function detectInChatArtifacts(
       const email = parseEmailDraft(workingText);
       if (email.body.length > 20) {
         artifacts.push({
-          id: `artifact-${Date.now()}-gmail`,
+          id: computeArtifactId('gmail', email.subject || 'Gmail ईमेल ड्राफ्ट', workingText, artifacts.length),
           type: 'gmail',
           title: email.subject || 'Gmail ईमेल ड्राफ्ट',
           rawContent: workingText,
@@ -502,7 +517,7 @@ export function detectInChatArtifacts(
       const category = detectWidgetCategory(codeBody);
       const title = getFallbackWidgetTitle(category, codeBody);
       artifacts.push({
-        id: `artifact-${Date.now()}-widget`,
+        id: computeArtifactId('widget', title, codeBody, artifacts.length),
         type: 'widget',
         title,
         rawContent: codeBody,
@@ -534,7 +549,7 @@ export function detectInChatArtifacts(
         const title = getFallbackWidgetTitle(category, reactCode);
         const runnableHtml = buildReactStandaloneHtml(reactCode, title);
         artifacts.push({
-          id: `artifact-${Date.now()}-react-widget`,
+          id: computeArtifactId('widget', title, runnableHtml, artifacts.length),
           type: 'widget',
           title,
           rawContent: runnableHtml,
@@ -561,7 +576,7 @@ export function detectInChatArtifacts(
       const label = (ytMatch[1] || '').trim();
       const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
       artifacts.push({
-        id: `artifact-${Date.now()}-yt-${artifacts.length}`,
+        id: computeArtifactId('youtube', label || videoId, watchUrl, artifacts.length),
         type: 'youtube',
         title: label && !/^https?:\/\//i.test(label) ? label : 'YouTube वीडियो प्लेयर (YouTube Video)',
         rawContent: watchUrl,

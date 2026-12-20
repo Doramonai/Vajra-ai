@@ -200,8 +200,9 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
     assert.match(chatViewSrc, /\{attachedFiles\.length\}\/\{MAX_ATTACHED_FILES\} फ़ाइलें/);
 
     const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
-    assert.match(serverSrc, /maxOutputTokens:\s*\(needsLargeOutputBudget \|\| detectedTask === 'coding' \|\| isDeepThinkingMode\)\s*\?\s*65536\s*:\s*16384/);
-    assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after 150000ms/);
+    assert.match(serverSrc, /maxTokens:\s*isLargeCodeTask\s*\?\s*65536\s*:\s*\(isDeepThinkingMode\s*\?\s*65536\s*:\s*16384\)/);
+    assert.match(serverSrc, /idleChunkTimeoutMs:\s*STREAM_CHUNK_IDLE_TIMEOUT_MS/);
+    assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after \$\{gemTuning\.idleChunkTimeoutMs\}ms/);
     assert.match(serverSrc, /DOMContentLoaded/);
   });
 });

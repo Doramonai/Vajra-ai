@@ -11,6 +11,11 @@ on:
         options:
           - staging
           - canary
+      promote_to_100:
+        description: 'Promote canary to 100% traffic after verification gate passes'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   verify-before-deploy:
@@ -19,22 +24,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22.x (>=22.18.0 for native TS server runtime)
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: '22.22.0'
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck & Build
+      - name: Verify Node Runtime Version
         run: |
-          npm run typecheck
-          npm run build
+          node -e "const [maj,min]=process.versions.node.split('.').map(Number); if(maj<22||(maj===22&&min<18)){console.error('Node >=22.18.0 required, got',process.versions.node);process.exit(1);} console.log('Node OK:',process.versions.node);"
+
+      - name: Setup Bun (matches repo bun.lock)
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies (frozen bun.lock)
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck, Lint & Production Build
+        run: |
+          bun run typecheck
+          bun run build
+
+      - name: Regression Tests (critical state & security)
+        run: |
+          bunx tsx --test tests/multiInstanceRedis.test.ts tests/geminiHeliumAndReliability.test.ts tests/supabaseBackendStorage.test.ts tests/priorityBugFixesRegression.test.ts
 
       - name: Backup & Restore Drill
-        run: npm run ops:backup-drill
+        run: bun run ops:backup-drill
 
   canary-rollout:
     needs: verify-before-deploy
@@ -63,9 +78,10 @@ jobs:
           gcloud builds submit --tag "${IMAGE}" .
           echo "CONTAINER_IMAGE=${IMAGE}" >> "$GITHUB_ENV"
 
-      - name: Run Canary Deploy & Probe
+      - name: Run Canary Deploy, Probe, Promotion Gate & Automatic Rollback
         env:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           GCP_REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
           CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'omniagent' }}
+          PROMOTE_TO_100: ${{ inputs.promote_to_100 }}
         run: bash ops/cloudrun-deploy-canary.sh

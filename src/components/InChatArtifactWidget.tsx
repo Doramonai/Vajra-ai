@@ -2327,7 +2327,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               ) : (
                 <iframe
                   ref={isModal ? modalIframeRef : inlineIframeRef}
-                  key={iframeKey}
+                  key={`${artifact.id}:${(preparedWidgetHtml || effectiveRawContent).length}:${iframeKey}`}
                   srcDoc={preparedWidgetHtml || effectiveRawContent}
                   title={artifact.title}
                   sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"

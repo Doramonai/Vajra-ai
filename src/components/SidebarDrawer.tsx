@@ -50,6 +50,9 @@ import {
   CheckCircle2,
   ExternalLink,
   Gauge,
+  ShieldCheck,
+  Swords,
+  FileDown,
 } from 'lucide-react';
 import {
   AVAILABLE_MODELS,
@@ -97,6 +100,11 @@ interface SidebarDrawerProps {
   onVoiceChange?: (voice: string) => void;
   onSetTheme?: (theme: ThemeAccent) => void;
   libraryCount?: number;
+  isCrossVerifyEnabled?: boolean;
+  onToggleCrossVerify?: () => void;
+  onOpenArena?: () => void;
+  onExportMarkdown?: () => void;
+  onExportHtml?: () => void;
 }
 
 export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
@@ -133,6 +141,11 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onVoiceChange,
   onSetTheme,
   libraryCount = 0,
+  isCrossVerifyEnabled = false,
+  onToggleCrossVerify,
+  onOpenArena,
+  onExportMarkdown,
+  onExportHtml,
 }) => {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -971,6 +984,28 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       <span className="font-mono text-[9px]">{autoSpeak ? 'ON' : 'OFF'}</span>
                     </button>
                   )}
+
+                  {onToggleCrossVerify && (
+                    <button
+                      type="button"
+                      aria-pressed={isCrossVerifyEnabled}
+                      onClick={onToggleCrossVerify}
+                      className={`col-span-2 px-2.5 py-2 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
+                        isCrossVerifyEnabled
+                          ? 'bg-emerald-950/75 border-emerald-500/60 text-emerald-200'
+                          : 'bg-[#131620] border-[#262935] text-slate-300 hover:text-white'
+                      }`}
+                      title="सत्य चेक (2-Model Cross-Verify): 2 अलग AI मॉडल्स से एक साथ उत्तर सत्यापित करें"
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <ShieldCheck className={`w-3.5 h-3.5 shrink-0 ${isCrossVerifyEnabled ? 'text-emerald-400' : 'text-slate-400'}`} />
+                        <span>सत्य चेक (2-Model Cross-Verify)</span>
+                      </span>
+                      <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-black/30">
+                        {isCrossVerifyEnabled ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {onSetTheme && (
@@ -1240,6 +1275,57 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     LIVE
                   </span>
                 </button>
+
+                {onOpenArena && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenArena();
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-violet-950/30 hover:text-violet-200 cursor-pointer"
+                    title="Model Arena — Compare 2 Providers Side-by-Side"
+                  >
+                    <div className="flex items-center gap-3">
+                      <Swords className="w-4 h-4 text-violet-400 flex-shrink-0" />
+                      <span>मॉडल एरिना (Model Arena)</span>
+                    </div>
+                  </button>
+                )}
+
+                {onExportMarkdown && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onExportMarkdown();
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-emerald-950/30 hover:text-emerald-200 cursor-pointer"
+                    title="Export Chat as Markdown (.md)"
+                  >
+                    <div className="flex items-center gap-3">
+                      <FileDown className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                      <span>चैट एक्सपोर्ट (Markdown .md)</span>
+                    </div>
+                  </button>
+                )}
+
+                {onExportHtml && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onExportHtml();
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-sky-950/30 hover:text-sky-200 cursor-pointer"
+                    title="Export Chat as Printable HTML (.html)"
+                  >
+                    <div className="flex items-center gap-3">
+                      <FileText className="w-4 h-4 text-sky-400 flex-shrink-0" />
+                      <span>चैट एक्सपोर्ट (HTML .html)</span>
+                    </div>
+                  </button>
+                )}
 
                 {onOpenBriefing && (
                   <button

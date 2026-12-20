@@ -145,17 +145,60 @@ export type NonSseChatFallbackResult =
 
 export function parseNonSseChatResponse(
   rawBody: string,
-  meta: { ok: boolean; status: number; contentType: string }
+  meta: {
+    ok: boolean;
+    status: number;
+    contentType: string;
+    endpoint?: string;
+    isNativeApk?: boolean;
+    apiBaseUrl?: string;
+  }
 ): NonSseChatFallbackResult {
   const trimmed = (rawBody || '').trim();
   const ctype = (meta.contentType || '').toLowerCase();
 
   if (trimmed.startsWith('<') || trimmed.includes('<!DOCTYPE') || ctype.includes('text/html')) {
-    throw new Error(
+    const cleanType = (meta.contentType || 'text/html').split(';')[0].trim().slice(0, 64);
+    let safeEndpoint = '';
+    if (meta.endpoint) {
+      try {
+        const isAbs = /^https?:\/\//i.test(meta.endpoint);
+        const parsed = new URL(meta.endpoint, 'https://placeholder.local');
+        safeEndpoint = isAbs ? `${parsed.origin}${parsed.pathname}` : parsed.pathname;
+      } catch {
+        safeEndpoint = String(meta.endpoint).split('?')[0].slice(0, 80);
+      }
+    }
+    const diagParts = [`HTTP ${meta.status}`, cleanType || 'text/html'];
+    if (safeEndpoint) diagParts.push(safeEndpoint);
+    const diagSuffix = ` [${diagParts.join(' | ')}]`;
+
+    const isMissingApkBase = Boolean(meta.isNativeApk && !String(meta.apiBaseUrl || '').trim());
+    const apkHint = isMissingApkBase
+      ? ' APK build में VITE_API_BASE_URL सेट नहीं है — इसे deployed HTTPS backend URL पर सेट करके नया APK बिल्ड करें।'
+      : meta.isNativeApk && /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(String(meta.apiBaseUrl || ''))
+      ? ' APK build में localhost API URL मान्य नहीं है — deployed HTTPS backend URL कॉन्फ़िगर करें।'
+      : '';
+
+    const htmlErr = new Error(
       meta.ok
-        ? 'सर्वर ने अमान्य HTML प्रतिक्रिया दी। कृपया पुनः प्रयास करें।'
-        : `सर्वर व्यस्त है (HTTP ${meta.status})। कृपया पुनः प्रयास करें।`
-    );
+        ? `सर्वर ने अमान्य HTML प्रतिक्रिया दी। कृपया पुनः प्रयास करें।${apkHint}${diagSuffix}`
+        : `सर्वर व्यस्त है (HTTP ${meta.status})। कृपया पुनः प्रयास करें।${apkHint}${diagSuffix}`
+    ) as Error & {
+      code?: string;
+      nonRetryable?: boolean;
+      errorKind?: string;
+      httpStatus?: number;
+      responseContentType?: string;
+      endpoint?: string;
+    };
+    htmlErr.code = 'INVALID_HTML_RESPONSE';
+    htmlErr.errorKind = isMissingApkBase || meta.ok ? 'api_config_html_response' : 'http_html_error';
+    htmlErr.nonRetryable = meta.ok || isMissingApkBase;
+    htmlErr.httpStatus = meta.status;
+    htmlErr.responseContentType = cleanType || 'text/html';
+    htmlErr.endpoint = safeEndpoint || undefined;
+    throw htmlErr;
   }
 
   if (/^\s*data:/m.test(rawBody)) {

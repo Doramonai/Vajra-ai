@@ -78,32 +78,45 @@ function stripJsStringsAndComments(code: string): string {
 
 function checkBalancedBraces(content: string, filePath: string, issues: ProjectValidationIssue[]) {
   const cleaned = stripJsStringsAndComments(content);
-  let braceBalance = 0;
-  let lastOpenLine = 1;
+  const stack: Array<{ ch: string; line: number }> = [];
+  const pairs: Record<string, string> = { '{': '}', '[': ']', '(': ')' };
+  const closers: Record<string, string> = { '}': '{', ']': '[', ')': '(' };
+
   for (let i = 0; i < cleaned.length; i++) {
     const ch = cleaned[i];
-    if (ch === '{') {
-      if (braceBalance === 0) lastOpenLine = findLineNumber(cleaned, i);
-      braceBalance++;
-    } else if (ch === '}') {
-      braceBalance--;
-      if (braceBalance < 0) {
+    if (ch in pairs) {
+      stack.push({ ch, line: findLineNumber(cleaned, i) });
+    } else if (ch in closers) {
+      const expectedOpen = closers[ch];
+      const top = stack[stack.length - 1];
+      if (!top) {
         issues.push({
           severity: 'error',
           file: filePath,
           line: findLineNumber(cleaned, i),
-          message: 'Unexpected closing brace "}" without matching opening "{".',
+          message: `Unexpected closing delimiter "${ch}" without matching opening "${expectedOpen}".`,
         });
         return;
       }
+      if (top.ch !== expectedOpen) {
+        issues.push({
+          severity: 'error',
+          file: filePath,
+          line: findLineNumber(cleaned, i),
+          message: `Mismatched delimiter "${ch}": expected closing "${pairs[top.ch]}" for "${top.ch}" opened on line ${top.line}.`,
+        });
+        return;
+      }
+      stack.pop();
     }
   }
-  if (braceBalance !== 0) {
+  if (stack.length > 0) {
+    const unclosed = stack[stack.length - 1];
     issues.push({
       severity: 'error',
       file: filePath,
-      line: lastOpenLine,
-      message: `Unbalanced braces: ${braceBalance} unclosed "{" detected.`,
+      line: unclosed.line,
+      message: `Unbalanced delimiters: ${stack.length} unclosed delimiter(s), starting with "${unclosed.ch}" on line ${unclosed.line}.`,
     });
   }
 }

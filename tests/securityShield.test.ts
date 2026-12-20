@@ -225,6 +225,7 @@ describe('Security Shield Hardening Unit & Middleware Suite', () => {
     it('enforces preview frame-ancestors + form-action self in dev and strict self-only in standalone production', async () => {
       const prevNodeEnv = process.env.NODE_ENV;
       const prevPreviewFlag = process.env.ENABLE_PREVIEW_IFRAMES;
+      const prevKService = process.env.K_SERVICE;
       try {
         process.env.NODE_ENV = 'development';
         delete process.env.ENABLE_PREVIEW_IFRAMES;
@@ -238,6 +239,7 @@ describe('Security Shield Hardening Unit & Middleware Suite', () => {
 
         process.env.NODE_ENV = 'production';
         delete process.env.ENABLE_PREVIEW_IFRAMES;
+        delete process.env.K_SERVICE;
         const prodHealth = await fetch(`${baseUrl}/api/health`);
         assert.equal(prodHealth.status, 200);
         assert.equal(prodHealth.headers.get('x-frame-options'), 'SAMEORIGIN');
@@ -250,6 +252,8 @@ describe('Security Shield Hardening Unit & Middleware Suite', () => {
         else process.env.NODE_ENV = prevNodeEnv;
         if (prevPreviewFlag === undefined) delete process.env.ENABLE_PREVIEW_IFRAMES;
         else process.env.ENABLE_PREVIEW_IFRAMES = prevPreviewFlag;
+        if (prevKService === undefined) delete process.env.K_SERVICE;
+        else process.env.K_SERVICE = prevKService;
       }
     });
 

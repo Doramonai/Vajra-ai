@@ -19,25 +19,49 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
       - name: Setup Java 21 (for Android Gradle)
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps
+      - name: Validate production HTTPS backend URL (no localhost)
+        env:
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+        run: |
+          if [[ -z "${VITE_API_BASE_URL:-}" ]]; then
+            echo "::error::Set VITE_API_BASE_URL secret to your deployed HTTPS backend origin before building the Android APK."
+            exit 1
+          fi
+          if [[ ! "${VITE_API_BASE_URL}" =~ ^https:// ]]; then
+            echo "::error::VITE_API_BASE_URL must start with https://"
+            exit 1
+          fi
+          if [[ "${VITE_API_BASE_URL}" =~ (localhost|127\.0\.0\.1|0\.0\.0\.0) ]]; then
+            echo "::error::VITE_API_BASE_URL must not point to localhost/loopback for Android APK builds."
+            exit 1
+          fi
+
+      - name: Install dependencies (frozen bun.lock)
+        run: bun install --frozen-lockfile
 
       - name: Build web frontend (dist/)
+        env:
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
         run: npm run build
 
       - name: Install Capacitor & create Android project
         run: |
-          npm install @capacitor/core @capacitor/android --legacy-peer-deps
-          npm install -D @capacitor/cli --legacy-peer-deps
+          npm install --no-save @capacitor/core @capacitor/android @capacitor/cli --legacy-peer-deps
           npx cap init "Tattva AI" "com.tattva.omniagent" --web-dir dist
           npx cap add android
           npx cap sync android
+          grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml || (echo "::error::Missing INTERNET permission in AndroidManifest.xml" && exit 1)
 
       - name: Build Debug APK
         working-directory: android
@@ -51,4 +75,3 @@ jobs:
           name: Tattva-AI-Debug-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-

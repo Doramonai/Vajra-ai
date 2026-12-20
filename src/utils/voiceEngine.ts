@@ -8,6 +8,7 @@ import { AllowedLiveVoice, normalizeLiveVoice } from '../lib/liveWsProtocol';
 import { authenticatedFetch } from '../lib/firebase';
 import { apiUrl } from '../lib/apiBase';
 import { isSarvamTtsVoiceId } from '../types';
+import { normalizeSttLanguageCode } from '../lib/sttLanguages';
 
 export const PREFERRED_VOICE_STORAGE_KEY = 'mitra_live_voice';
 export const PREFERRED_TTS_VOICE_STORAGE_KEY = 'mitra_tts_voice';
@@ -566,18 +567,42 @@ export const speakTextSequence = async (text: string, options: SpeechOptions = {
   }
 };
 
-// Language Detection Utility (Devanagari vs English / Hinglish)
-export const detectSpokenLanguage = (text: string): 'hi-IN' | 'en-IN' => {
-  if (!text) return 'hi-IN';
+// Multilingual Language Detection Utility (Indian scripts, Hinglish, and major international scripts)
+export const detectSpokenLanguage = (text: string): string => {
+  const sample = String(text || '').trim();
+  if (!sample) return 'hi-IN';
 
-  if (/[\u0900-\u097F]/.test(text)) {
+  // Script-specific detection (ordered cleanly for non-overlapping Unicode blocks)
+  if (/[\u0980-\u09FF]/.test(sample)) return 'bn-IN'; // Bengali / Assamese
+  if (/[\u0B80-\u0BFF]/.test(sample)) return 'ta-IN'; // Tamil
+  if (/[\u0C00-\u0C7F]/.test(sample)) return 'te-IN'; // Telugu
+  if (/[\u0A80-\u0AFF]/.test(sample)) return 'gu-IN'; // Gujarati
+  if (/[\u0A00-\u0A7F]/.test(sample)) return 'pa-IN'; // Punjabi (Gurmukhi)
+  if (/[\u0C80-\u0CFF]/.test(sample)) return 'kn-IN'; // Kannada
+  if (/[\u0D00-\u0D7F]/.test(sample)) return 'ml-IN'; // Malayalam
+  if (/[\u0B00-\u0B7F]/.test(sample)) return 'or-IN'; // Odia
+  if (/[\u0600-\u06FF]/.test(sample)) {
+    // Distinguish Urdu markers from Arabic where obvious
+    if (/[\u0679\u0688\u0691\u06BA\u06BE\u06C1\u06D2]/.test(sample)) return 'ur-IN';
+    return 'ar-SA';
+  }
+  if (/[\u3040-\u30FF]/.test(sample)) return 'ja-JP'; // Japanese Hiragana/Katakana
+  if (/[\uAC00-\uD7AF]/.test(sample)) return 'ko-KR'; // Korean Hangul
+  if (/[\u4E00-\u9FFF]/.test(sample)) return 'zh-CN'; // Chinese Han
+  if (/[\u0400-\u04FF]/.test(sample)) return 'ru-RU'; // Cyrillic
+
+  if (/[\u0900-\u097F]/.test(sample)) {
+    // Lightweight Marathi vs Hindi lexical cue (preserves Devanagari either way)
+    if (/(आहे|नाही|माझं|माझी|तुम्ही|मला|कसे|काय|करतो|केलं)/.test(sample)) {
+      return 'mr-IN';
+    }
     return 'hi-IN';
   }
 
   const hinglishMarkers = [
-    /\b(kya|kaise|karo|karna|mera|meri|mere|mujhe|tum|aap|batao|bataiye|namaste|shukriya|theek|haan|nahi|nahin|aaj|kal|kaam|likho|padho|samjhao|kripya|dost|mitra|kaun|kab|kahan|kyun)\b/i,
+    /\b(kya|kaise|karo|karna|mera|meri|mere|mujhe|tum|aap|batao|bataiye|namaste|shukriya|theek|haan|nahi|nahin|aaj|kal|kaam|likho|padho|samjhao|kripya|dost|mitra|kaun|kab|kahan|kyun|hai|hain|hum|yeh|woh|banao|chahiye|dikhao|samajh)\b/i,
   ];
-  if (hinglishMarkers.some((pattern) => pattern.test(text))) {
+  if (hinglishMarkers.some((pattern) => pattern.test(sample))) {
     return 'hi-IN';
   }
 
@@ -598,19 +623,267 @@ export const cleanDuplicateWords = (text: string): string => {
   return uniqueWords.join(' ');
 };
 
-// High Accuracy Speech Recognition Setup with Dynamic Language Detection & Switching
+export interface BackendTranscriptionResult {
+  text: string;
+  engine: string;
+  provider: string;
+  modelId?: string;
+  detectedLanguageCode: string | null;
+  confidence: number | null;
+  lowConfidence: boolean;
+  fallbackUsed: boolean;
+  attemptedProviders?: string[];
+  latencyMs?: number;
+}
+
+const blobToBase64DataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Failed to read recorded audio.'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed to read recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
+
+/**
+ * Sends a recorded audio Blob to the authenticated backend `/api/transcribe`
+ * cascade (Google Cloud STT V2 Chirp 3 -> Sarvam -> Groq Whisper -> NVIDIA Riva -> Gemini -> Cloudflare).
+ * Rejects empty transcripts and enforces a request timeout.
+ */
+export async function transcribeAudioWithBackend(params: {
+  audioBlob: Blob;
+  language?: string;
+  durationSec?: number;
+  diarize?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<BackendTranscriptionResult> {
+  const { audioBlob, language = 'auto', durationSec, diarize = false, signal, timeoutMs = 22000 } = params;
+  if (!audioBlob || audioBlob.size === 0) {
+    throw new Error('Recorded audio is empty. Please speak clearly and try again.');
+  }
+  if (audioBlob.size > 10 * 1024 * 1024) {
+    throw new Error('Recording exceeds 10 MB limit. Please keep voice notes under 60 seconds.');
+  }
+
+  const normalizedLang = normalizeSttLanguageCode(language);
+  const rawMime = (audioBlob.type || 'audio/webm').split(';')[0].trim().toLowerCase() || 'audio/webm';
+  const base64Audio = await blobToBase64DataUrl(audioBlob);
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+  const abortHandler = () => timeoutController.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    signal.addEventListener('abort', abortHandler, { once: true });
+  }
+
+  try {
+    const res = await authenticatedFetch(apiUrl('/api/transcribe'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audio: base64Audio,
+        audioMime: rawMime,
+        language: normalizedLang,
+        durationSec,
+        diarize,
+      }),
+      signal: timeoutController.signal,
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(`Speech service returned an unexpected response (HTTP ${res.status}).`);
+    }
+
+    const payload = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(payload?.error || `Transcription failed (HTTP ${res.status}).`);
+    }
+
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+    if (!text) {
+      throw new Error('No clear speech was detected. Please try again in a quieter space.');
+    }
+
+    return {
+      text,
+      engine: String(payload?.engine || 'Server STT'),
+      provider: String(payload?.provider || 'backend'),
+      modelId: typeof payload?.modelId === 'string' ? payload.modelId : undefined,
+      detectedLanguageCode:
+        typeof payload?.detectedLanguageCode === 'string'
+          ? payload.detectedLanguageCode
+          : typeof payload?.languageCode === 'string'
+            ? payload.languageCode
+            : null,
+      confidence: typeof payload?.confidence === 'number' ? payload.confidence : null,
+      lowConfidence: Boolean(payload?.lowConfidence),
+      fallbackUsed: Boolean(payload?.fallbackUsed),
+      attemptedProviders: Array.isArray(payload?.attemptedProviders) ? payload.attemptedProviders : undefined,
+      latencyMs: typeof payload?.latencyMs === 'number' ? payload.latencyMs : undefined,
+    };
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', abortHandler);
+    }
+  }
+}
+
+export interface AudioRecorderHandle {
+  stop: () => Promise<{ blob: Blob; durationSec: number; mimeType: string }>;
+  cancel: () => void;
+}
+
+export function isMediaRecorderSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof (window as any).MediaRecorder === 'function'
+  );
+}
+
+/**
+ * Starts capturing microphone audio into a compact Blob for backend
+ * multilingual transcription. Always releases microphone tracks on stop/cancel.
+ */
+export async function startAudioRecorder(opts?: { maxDurationSec?: number; onAutoStop?: () => void }): Promise<AudioRecorderHandle> {
+  if (!isMediaRecorderSupported()) {
+    throw new Error('Microphone recording is not supported in this browser.');
+  }
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
+
+  const preferredMimes = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  const supportedMime =
+    preferredMimes.find((m) => {
+      try {
+        return MediaRecorder.isTypeSupported(m);
+      } catch {
+        return false;
+      }
+    }) || '';
+
+  const recorder = supportedMime
+    ? new MediaRecorder(stream, { mimeType: supportedMime })
+    : new MediaRecorder(stream);
+
+  const chunks: Blob[] = [];
+  const startedAt = Date.now();
+  let stopped = false;
+
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) {
+      chunks.push(ev.data);
+    }
+  };
+
+  const releaseTracks = () => {
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch {
+        // ignore
+      }
+    });
+  };
+
+  const maxMs = Math.max(5, Math.min(58, opts?.maxDurationSec ?? 55)) * 1000;
+  const maxTimer = setTimeout(() => {
+    if (!stopped && recorder.state !== 'inactive') {
+      opts?.onAutoStop?.();
+    }
+  }, maxMs);
+
+  recorder.start(250);
+
+  return {
+    stop: () =>
+      new Promise((resolve, reject) => {
+        if (stopped) {
+          reject(new Error('Recorder already stopped.'));
+          return;
+        }
+        stopped = true;
+        clearTimeout(maxTimer);
+        const finalize = () => {
+          releaseTracks();
+          const durationSec = Math.max(0.1, Number(((Date.now() - startedAt) / 1000).toFixed(2)));
+          const mimeType = (recorder.mimeType || supportedMime || 'audio/webm').split(';')[0].trim().toLowerCase();
+          const blob = new Blob(chunks, { type: mimeType });
+          resolve({ blob, durationSec, mimeType });
+        };
+        if (recorder.state === 'inactive') {
+          finalize();
+          return;
+        }
+        recorder.addEventListener('stop', finalize, { once: true });
+        recorder.addEventListener(
+          'error',
+          () => {
+            releaseTracks();
+            reject(new Error('Microphone recording failed.'));
+          },
+          { once: true }
+        );
+        try {
+          recorder.stop();
+        } catch (err) {
+          releaseTracks();
+          reject(err);
+        }
+      }),
+    cancel: () => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(maxTimer);
+      try {
+        if (recorder.state !== 'inactive') {
+          recorder.stop();
+        }
+      } catch {
+        // ignore
+      }
+      releaseTracks();
+    },
+  };
+}
+
+// High Accuracy Browser Web Speech Recognition Setup (Fallback / Live Interim Streaming)
 export interface RecognitionController {
   stop: () => void;
-  setLanguage: (lang: 'hi-IN' | 'en-IN' | 'auto') => void;
+  setLanguage: (lang: string) => void;
   getCurrentLang: () => string;
 }
 
 export const startSpeechRecognition = (callbacks: {
   onStart?: () => void;
-  onResult: (transcript: string, isFinal: boolean, detectedLang?: 'hi-IN' | 'en-IN') => void;
+  onResult: (transcript: string, isFinal: boolean, detectedLang?: string, confidence?: number | null) => void;
   onError?: (err: string) => void;
   onEnd?: () => void;
-  onLanguageChange?: (lang: 'hi-IN' | 'en-IN') => void;
+  onLanguageChange?: (lang: string) => void;
   lang?: string;
   autoDetect?: boolean;
 }): RecognitionController | null => {
@@ -626,14 +899,16 @@ export const startSpeechRecognition = (callbacks: {
     return null;
   }
 
-  let activeLang = callbacks.lang && callbacks.lang !== 'auto' ? callbacks.lang : 'hi-IN';
-  let isAuto = !callbacks.lang || callbacks.lang === 'auto';
+  const initialNormalized = normalizeSttLanguageCode(callbacks.lang);
+  let activeLang = initialNormalized !== 'auto' ? initialNormalized : 'hi-IN';
+  let isAuto = Boolean(callbacks.autoDetect) || initialNormalized === 'auto';
   let isExplicitlyStopped = false;
   let isRestartingForLang = false;
   let recognitionInstance: any = null;
   let silenceTimer: any = null;
   let finalTranscript = '';
   let lastInterimTranscript = '';
+  let lastConfidence: number | null = null;
   let isRecording = false;
 
   const createAndStartRecognition = (targetLang: string) => {
@@ -648,6 +923,7 @@ export const startSpeechRecognition = (callbacks: {
         if (!isRestartingForLang) {
           finalTranscript = '';
           lastInterimTranscript = '';
+          lastConfidence = null;
           if (callbacks.onStart) callbacks.onStart();
         }
         isRestartingForLang = false;
@@ -657,7 +933,11 @@ export const startSpeechRecognition = (callbacks: {
         let interimTranscript = '';
 
         for (let i = event.resultIndex; i < event.results.length; ++i) {
-          const transcriptPiece = event.results[i][0].transcript;
+          const resultAlt = event.results[i][0];
+          const transcriptPiece = resultAlt.transcript;
+          if (typeof resultAlt.confidence === 'number' && resultAlt.confidence > 0) {
+            lastConfidence = Number(resultAlt.confidence.toFixed(3));
+          }
           if (event.results[i].isFinal) {
             finalTranscript += transcriptPiece + ' ';
           } else {
@@ -668,7 +948,7 @@ export const startSpeechRecognition = (callbacks: {
         lastInterimTranscript = interimTranscript;
         const candidateText = (finalTranscript || interimTranscript).trim();
         const cleanedText = cleanDuplicateWords(candidateText);
-        let detected = activeLang as 'hi-IN' | 'en-IN';
+        let detected = activeLang;
 
         if (isAuto && cleanedText.length > 2) {
           detected = detectSpokenLanguage(cleanedText);
@@ -678,7 +958,7 @@ export const startSpeechRecognition = (callbacks: {
           }
         }
 
-        callbacks.onResult(cleanedText, false, detected);
+        callbacks.onResult(cleanedText, false, detected, lastConfidence);
 
         clearTimeout(silenceTimer);
         silenceTimer = setTimeout(() => {
@@ -714,7 +994,7 @@ export const startSpeechRecognition = (callbacks: {
         finalTranscript = '';
         lastInterimTranscript = '';
         if (finalCleaned.trim() !== '') {
-          callbacks.onResult(finalCleaned.trim(), true, activeLang as 'hi-IN' | 'en-IN');
+          callbacks.onResult(finalCleaned.trim(), true, activeLang, lastConfidence);
         }
         if (!isExplicitlyStopped) {
           if (callbacks.onEnd) callbacks.onEnd();
@@ -745,15 +1025,16 @@ export const startSpeechRecognition = (callbacks: {
       }
       if (callbacks.onEnd) callbacks.onEnd();
     },
-    setLanguage: (lang: 'hi-IN' | 'en-IN' | 'auto') => {
-      if (lang === 'auto') {
+    setLanguage: (lang: string) => {
+      const normalized = normalizeSttLanguageCode(lang);
+      if (normalized === 'auto') {
         isAuto = true;
         return;
       }
       isAuto = false;
-      const changed = lang !== activeLang;
-      activeLang = lang;
-      if (callbacks.onLanguageChange) callbacks.onLanguageChange(lang);
+      const changed = normalized !== activeLang;
+      activeLang = normalized;
+      if (callbacks.onLanguageChange) callbacks.onLanguageChange(normalized);
       if (changed && recognitionInstance && !isExplicitlyStopped) {
         isRestartingForLang = true;
         clearTimeout(silenceTimer);

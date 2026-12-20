@@ -123,10 +123,11 @@ function defaultRedisFactory(redisUrl: string): RedisClientLike {
   });
 }
 
-function sanitizeRedisReason(err: unknown): string {
+export function sanitizeRedisReason(err: unknown): string {
   const raw = String((err as any)?.message || err || 'Redis connection unavailable').split(/\r?\n/)[0];
   return raw
     .replace(/rediss?:\/\/[^@\s]+@/gi, 'redis://[REDACTED]@')
+    .replace(/https?:\/\/[^@\s]+@/gi, 'https://[REDACTED]@')
     .replace(/:\/\/[^:]+:[^@]+@/gi, '://[REDACTED]@')
     .replace(/(password|token|secret|key)\s*[:=]\s*[^\s,]+/gi, '$1=[REDACTED]')
     .slice(0, 180);
@@ -138,9 +139,17 @@ export function normalizeAndValidateRedisConfig(rawUrl: string): {
   isArcjetKey: boolean;
   reason?: string;
 } {
-  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  let trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   if (!trimmed) {
     return { valid: false, normalizedUrl: '', isArcjetKey: false };
+  }
+
+  // Strip accidental matching surrounding quotes copied from .env / Upstash UI
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
   }
 
   // Detect Arcjet project key mistakenly entered as REDIS_URL
@@ -150,6 +159,34 @@ export function normalizeAndValidateRedisConfig(rawUrl: string): {
       normalizedUrl: '',
       isArcjetKey: true,
       reason: 'Arcjet project key mistakenly configured as REDIS_URL',
+    };
+  }
+
+  // Detect Upstash/Redis HTTP REST URL mistakenly pasted instead of TCP rediss:// URL
+  if (/^https?:\/\//i.test(trimmed)) {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      isArcjetKey: false,
+      reason: 'HTTP/HTTPS REST URL detected in REDIS_URL — use TCP Redis URL (rediss://default:PASSWORD@HOST:6379)',
+    };
+  }
+
+  // Detect CLI command or KEY=VALUE snippet pasted into secret value
+  if (/^redis-cli\b/i.test(trimmed)) {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      isArcjetKey: false,
+      reason: 'redis-cli command pasted into REDIS_URL — paste only the rediss://... or redis://... URL',
+    };
+  }
+  if (/^REDIS_URL=/i.test(trimmed)) {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      isArcjetKey: false,
+      reason: 'REDIS_URL= prefix pasted into secret value — paste only the rediss://... or redis://... URL',
     };
   }
 
@@ -260,13 +297,15 @@ export class RateLimiterManager {
       this.initializeRedisClient(this.configuredRedisUrl);
     } else {
       this.configuredRedisUrl = '';
+      this.evaluateNoRedisWarning();
       if (rawUrl && !configCheck.isArcjetKey) {
+        this.fallbackActive = true;
+        this.lastFallbackReason = configCheck.reason || 'Configured REDIS_URL is invalid';
         this.log.warn(
           { reason: configCheck.reason },
           `[RateLimiter] Configured REDIS_URL is invalid (${configCheck.reason}) — falling back to per-instance in-memory limiter`
         );
       }
-      this.evaluateNoRedisWarning();
     }
   }
 
@@ -426,7 +465,14 @@ export class RateLimiterManager {
         this.initializeRedisClient(targetUrl);
       } else {
         this.evaluateNoRedisWarning();
+        if (rawUrl && !configCheck.isArcjetKey) {
+          this.fallbackActive = true;
+          this.lastFallbackReason = configCheck.reason || 'Configured REDIS_URL is invalid';
+        }
       }
+    } else if (!targetUrl && rawUrl && !configCheck.isArcjetKey) {
+      this.fallbackActive = true;
+      this.lastFallbackReason = configCheck.reason || 'Configured REDIS_URL is invalid';
     }
   }
 

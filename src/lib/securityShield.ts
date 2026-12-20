@@ -1104,6 +1104,8 @@ const DEFAULT_ALLOWED_ORIGIN_PATTERNS: RegExp[] = [
   /^https?:\/\/localhost(?::\d{1,5})?$/i,
   /^https?:\/\/127\.0\.0\.1(?::\d{1,5})?$/i,
   /^https?:\/\/0\.0\.0\.0(?::\d{1,5})?$/i,
+  /^capacitor:\/\/localhost$/i,
+  /^ionic:\/\/localhost$/i,
   /^https:\/\/(?:[a-z0-9-]+\.)*run\.app$/i,
   /^https:\/\/(?:[a-z0-9-]+\.)*google\.com$/i,
   /^https:\/\/(?:[a-z0-9-]+\.)*aistudio\.google\.com$/i,
@@ -1144,7 +1146,11 @@ export function isAllowedCorsOrigin(
   } catch {
     return false;
   }
-  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+  const isCapacitorLocalhost =
+    (parsedOrigin.protocol === 'capacitor:' || parsedOrigin.protocol === 'ionic:') &&
+    parsedOrigin.hostname.toLowerCase() === 'localhost' &&
+    !parsedOrigin.port;
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:' && !isCapacitorLocalhost) {
     return false;
   }
 
