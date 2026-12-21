@@ -27,7 +27,19 @@ export const devlabBuildSchema = z
     prompt: z.string().min(1, 'Prompt is required to build a Dev Lab project.').max(100000),
     buildTarget: z.string().max(40).optional(),
     model: z.string().max(120).optional(),
-    existingFiles: z.array(z.any()).max(40).optional(),
+    existingFiles: z
+      .array(
+        z
+          .object({
+            path: z.string().max(300).optional(),
+            name: z.string().max(300).optional(),
+            language: z.string().max(60).optional(),
+            content: z.string().max(200_000).optional(),
+          })
+          .passthrough()
+      )
+      .max(40)
+      .optional(),
     projectName: z.string().max(160).optional(),
     action: z.enum(['build', 'refine', 'fix']).optional(),
     errorLogs: z.string().max(20000).optional(),
@@ -642,7 +654,7 @@ CRITICAL QUALITY RULES:
           if (attemptLogs.length > 0) {
             console.warn('[DevLab Build Failed Attempts]:', attemptLogs.slice(0, 8).join(' | '));
           }
-          await releaseIdempotencyKey(idemStorageKey);
+          await releaseIdempotencyKey(idemStorageKey, idemOwnerId);
           return res.status(503).json({
             ok: false,
             requestId,
@@ -740,7 +752,6 @@ ${code.slice(0, 8000)}
             'gemini-helium',
             'gemini-4-hydrogen',
             'gemini-3.8-flash',
-            'gemini-3.6-flash',
             'gemini-3.5-flash-lite',
             'gemini-3.1-flash-lite',
           ]) {

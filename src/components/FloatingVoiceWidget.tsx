@@ -26,6 +26,7 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
   const [transcript, setTranscript] = useState('');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speechSupported, setSpeechSupported] = useState(true);
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
 
   useEffect(() => {
@@ -69,9 +70,10 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
 
   const toggleListening = () => {
     if (!speechSupported || !recognitionRef.current) {
-      alert('Speech recognition is not supported in this browser. You can type your message instead.');
+      setInlineNotice('Speech recognition is not supported in this browser. You can type your message instead.');
       return;
     }
+    setInlineNotice(null);
 
     if (isListening) {
       try {
@@ -117,21 +119,29 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-50 flex flex-col items-end gap-3">
+    <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] right-3 sm:right-6 z-50 flex flex-col items-end gap-3">
       {isOpen && (
-        <div className="bg-[#0e1424] border border-cyan-500/40 rounded-2xl p-4 shadow-2xl w-80 backdrop-blur-md animate-fadeIn space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-            <div className="flex items-center gap-2">
-              <Radio className="w-4 h-4 text-cyan-400 animate-pulse" />
-              <span className="text-xs font-semibold text-white">वाइब्रेंट वॉयस असिस्टेंट (Offline TTS)</span>
+        <div className="bg-[#0e1424] border border-cyan-500/40 rounded-2xl p-4 shadow-2xl w-80 max-w-[calc(100vw-1.5rem)] max-h-[70dvh] overflow-y-auto custom-scrollbar backdrop-blur-md animate-fadeIn space-y-3">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Radio className="w-4 h-4 text-cyan-400 animate-pulse shrink-0" />
+              <span className="text-xs font-semibold text-white truncate">वाइब्रेंट वॉयस असिस्टेंट (Offline TTS)</span>
             </div>
             <button
+              type="button"
               onClick={() => setIsOpen(false)}
-              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              aria-label="Close voice widget"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {inlineNotice && (
+            <div role="alert" className="rounded-xl bg-amber-950/60 border border-amber-500/40 px-3 py-2 text-[11px] text-amber-200">
+              {inlineNotice}
+            </div>
+          )}
 
           <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 min-h-[70px] flex flex-col justify-center text-xs text-slate-300 font-mono">
             {isListening ? (
@@ -145,8 +155,9 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
 
           <div className="flex items-center justify-between pt-1">
             <button
+              type="button"
               onClick={toggleListening}
-              className={`p-3 rounded-xl flex items-center justify-center gap-2 flex-1 font-semibold text-xs transition-all cursor-pointer ${
+              className={`min-h-[44px] p-3 rounded-xl flex items-center justify-center gap-2 flex-1 font-semibold text-xs transition-all cursor-pointer ${
                 isListening
                   ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-lg shadow-rose-900/40 animate-pulse'
                   : 'bg-cyan-600 hover:bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-950/40'
@@ -158,8 +169,10 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
 
             {isSpeaking && (
               <button
+                type="button"
                 onClick={stopSpeaking}
-                className="ml-2 p-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                aria-label="Stop speaking"
+                className="ml-2 min-w-[44px] min-h-[44px] flex items-center justify-center p-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-semibold cursor-pointer"
                 title="बोलना बंद करें"
               >
                 <VolumeX className="w-4 h-4" />
@@ -170,11 +183,13 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
       )}
 
       <button
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-xl shadow-cyan-900/40 flex items-center justify-center transition-transform hover:scale-105 active:scale-95 cursor-pointer relative"
+        aria-label="Toggle voice assistant"
+        className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-tr from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-xl shadow-cyan-900/40 flex items-center justify-center transition-transform hover:scale-105 active:scale-95 cursor-pointer relative"
         title="वॉइस असिस्टेंट खोलें"
       >
-        <Mic className="w-6 h-6" />
+        <Mic className="w-5 h-5 sm:w-6 sm:h-6" />
         {isListening && (
           <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 animate-ping" />
         )}

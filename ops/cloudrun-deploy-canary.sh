@@ -10,21 +10,62 @@ CANARY_PERCENT="${CANARY_PERCENT:-10}"
 PROMOTE_TO_100="${PROMOTE_TO_100:-false}"
 PROBE_RETRIES="${PROBE_RETRIES:-6}"
 PROBE_INTERVAL_SEC="${PROBE_INTERVAL_SEC:-5}"
+CLOUD_RUN_TIMEOUT_SEC="${CLOUD_RUN_TIMEOUT_SEC:-420}"
+CLOUD_RUN_RUNTIME_SA="${CLOUD_RUN_RUNTIME_SA:-}"
 
-PREV_REVISION="$(gcloud run services describe "${SERVICE}" --project="${PROJECT_ID}" --region="${REGION}" --format='value(status.traffic[0].revisionName)' 2>/dev/null || true)"
+if ! [[ "${CANARY_PERCENT}" =~ ^[0-9]+$ ]] || [[ "${CANARY_PERCENT}" -lt 1 ]] || [[ "${CANARY_PERCENT}" -gt 100 ]]; then
+  echo "[Error] CANARY_PERCENT must be an integer between 1 and 100 (got: ${CANARY_PERCENT})" >&2
+  exit 1
+fi
+
+# Resolve the highest-percent serving revision (never blindly index traffic[0])
+PREV_REVISION="$(
+  gcloud run services describe "${SERVICE}" \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --format='value(status.traffic[].percent,status.traffic[].revisionName)' 2>/dev/null \
+  | awk '
+      {
+        n = split($1, pcts, ";");
+        m = split($2, revs, ";");
+        best_pct = -1; best_rev = "";
+        for (i = 1; i <= n && i <= m; i++) {
+          p = pcts[i] + 0;
+          if (p > best_pct && revs[i] != "") { best_pct = p; best_rev = revs[i]; }
+        }
+        if (best_rev != "") print best_rev;
+      }
+    ' || true
+)"
 echo "[Deploy] Previous stable revision: ${PREV_REVISION:-none}"
 
 rollback() {
   local reason="${1:-canary verification failed}"
   echo "[ROLLBACK] Triggered: ${reason}" >&2
   if [[ -n "${PREV_REVISION}" ]]; then
+    if gcloud run services update-traffic "${SERVICE}" \
+      --project="${PROJECT_ID}" \
+      --region="${REGION}" \
+      --to-revisions="${PREV_REVISION}=100"; then
+      echo "[ROLLBACK] Verified 100% traffic restored to ${PREV_REVISION}" >&2
+    else
+      echo "[ROLLBACK][CRITICAL] Failed to restore traffic to ${PREV_REVISION}! Manual intervention required immediately." >&2
+      exit 2
+    fi
+  else
+    echo "[ROLLBACK][CRITICAL] Previous stable revision could not be resolved; attempting to remove canary tag..." >&2
     gcloud run services update-traffic "${SERVICE}" \
       --project="${PROJECT_ID}" \
       --region="${REGION}" \
-      --to-revisions="${PREV_REVISION}=100" || true
-    echo "[ROLLBACK] Restored 100% traffic to ${PREV_REVISION}" >&2
+      --remove-tags="canary" >&2 || echo "[ROLLBACK][CRITICAL] Failed to remove canary tag! Manual intervention required." >&2
+    exit 2
   fi
   exit 1
+}
+
+secret_exists() {
+  local secret_name="$1"
+  gcloud secrets describe "${secret_name}" --project="${PROJECT_ID}" >/dev/null 2>&1
 }
 
 probe_endpoint() {
@@ -44,19 +85,77 @@ probe_endpoint() {
   return 1
 }
 
+REQUIRED_SECRETS=(
+  "SETTINGS_ENCRYPTION_SECRET=omniagent-settings-encryption-secret:latest"
+  "ADMIN_API_SECRET=omniagent-admin-api-secret:latest"
+  "TOOL_CONFIRMATION_SECRET=omniagent-tool-confirmation-secret:latest"
+  "GEMINI_API_KEY=omniagent-gemini-api-key:latest"
+  "GROQ_API_KEY=omniagent-groq-api-key:latest"
+  "NVIDIA_API_KEY=omniagent-nvidia-api-key:latest"
+)
+
+OPTIONAL_SECRET_SPECS=(
+  "CLOUDFLARE_ACCOUNT_ID:${CLOUDFLARE_ACCOUNT_ID_SECRET_NAME:-omniagent-cloudflare-account-id}"
+  "CLOUDFLARE_API_TOKEN:${CLOUDFLARE_API_TOKEN_SECRET_NAME:-omniagent-cloudflare-api-token}"
+  "OPENROUTER_API_KEY:${OPENROUTER_API_KEY_SECRET_NAME:-omniagent-openrouter-api-key}"
+  "SARVAM_API_KEY:${SARVAM_API_KEY_SECRET_NAME:-omniagent-sarvam-api-key}"
+  "SUPABASE_URL:${SUPABASE_URL_SECRET_NAME:-omniagent-supabase-url}"
+  "SUPABASE_SERVICE_ROLE_KEY:${SUPABASE_SERVICE_ROLE_KEY_SECRET_NAME:-omniagent-supabase-service-role-key}"
+  "DATABASE_URL:${DATABASE_URL_SECRET_NAME:-omniagent-database-url}"
+  "SUPABASE_DB_URL:${SUPABASE_DB_URL_SECRET_NAME:-omniagent-supabase-db-url}"
+  "REDIS_URL:${REDIS_URL_SECRET_NAME:-omniagent-redis-url}"
+)
+
+SECRETS_BINDINGS=("${REQUIRED_SECRETS[@]}")
+MISSING_REQUIRED=()
+for entry in "${REQUIRED_SECRETS[@]}"; do
+  secret_id="${entry#*=}"
+  secret_id="${secret_id%%:*}"
+  if ! secret_exists "${secret_id}"; then
+    MISSING_REQUIRED+=("${secret_id}")
+  fi
+done
+if [[ "${#MISSING_REQUIRED[@]}" -gt 0 ]]; then
+  echo "[Error] Missing required Secret Manager secret(s): ${MISSING_REQUIRED[*]}" >&2
+  exit 1
+fi
+
+for spec in "${OPTIONAL_SECRET_SPECS[@]}"; do
+  env_key="${spec%%:*}"
+  secret_id="${spec#*:}"
+  if secret_exists "${secret_id}"; then
+    SECRETS_BINDINGS+=("${env_key}=${secret_id}:latest")
+    echo "[Secrets] Binding ${env_key} <- ${secret_id}:latest"
+  else
+    echo "[Secrets] WARNING: Optional secret ${secret_id} not found in Secret Manager; skipping ${env_key} (override via ${env_key}_SECRET_NAME if stored under a different name)"
+  fi
+done
+
+echo "[Secrets] Total secret bindings prepared for ${SERVICE}: ${#SECRETS_BINDINGS[@]}"
+SECRETS_CSV="$(IFS=,; echo "${SECRETS_BINDINGS[*]}")"
+
+DEPLOY_ARGS=(
+  "${SERVICE}"
+  "--project=${PROJECT_ID}"
+  "--region=${REGION}"
+  "--image=${IMAGE}"
+  "--tag=canary"
+  "--no-traffic"
+  "--min-instances=1"
+  "--max-instances=20"
+  "--memory=2Gi"
+  "--cpu=2"
+  "--timeout=${CLOUD_RUN_TIMEOUT_SEC}"
+  "--update-env-vars=NODE_ENV=production,TRUST_PROXY=1"
+  "--update-secrets=${SECRETS_CSV}"
+)
+
+if [[ -n "${CLOUD_RUN_RUNTIME_SA}" ]]; then
+  DEPLOY_ARGS+=("--service-account=${CLOUD_RUN_RUNTIME_SA}")
+fi
+
 echo "[Deploy] Deploying tagged canary revision with zero initial traffic..."
-gcloud run deploy "${SERVICE}" \
-  --project="${PROJECT_ID}" \
-  --region="${REGION}" \
-  --image="${IMAGE}" \
-  --tag="canary" \
-  --no-traffic \
-  --min-instances=1 \
-  --max-instances=20 \
-  --memory=2Gi \
-  --cpu=2 \
-  --set-env-vars="NODE_ENV=production,TRUST_PROXY=1" \
-  --set-secrets="SETTINGS_ENCRYPTION_SECRET=omniagent-settings-encryption-secret:latest,ADMIN_API_SECRET=omniagent-admin-api-secret:latest,TOOL_CONFIRMATION_SECRET=omniagent-tool-confirmation-secret:latest,GEMINI_API_KEY=omniagent-gemini-api-key:latest,GROQ_API_KEY=omniagent-groq-api-key:latest,NVIDIA_API_KEY=omniagent-nvidia-api-key:latest"
+gcloud run deploy "${DEPLOY_ARGS[@]}"
 
 CANARY_URL="$(gcloud run services describe "${SERVICE}" --project="${PROJECT_ID}" --region="${REGION}" --format='value(status.traffic[?tag=="canary"].url)')"
 if [[ -z "${CANARY_URL}" ]]; then
@@ -92,3 +191,4 @@ else
   echo "[Done] Canary verified and receiving ${CANARY_PERCENT}% traffic. Promote manually when SLOs hold:"
   echo "  gcloud run services update-traffic ${SERVICE} --project=${PROJECT_ID} --region=${REGION} --to-tags=canary=100"
 fi
+

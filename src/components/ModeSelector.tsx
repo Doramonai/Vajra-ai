@@ -70,19 +70,20 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
           return (
             <button
               key={item.id}
+              type="button"
               onClick={() => onSelectMode(item.id)}
-              className={`relative flex flex-col text-left p-3 rounded-xl border transition-all duration-200 ${
+              className={`relative flex flex-col text-left p-2.5 sm:p-3 rounded-xl border min-w-0 transition-all duration-200 cursor-pointer ${
                 isActive
                   ? `${item.activeBorder} ${item.activeGlow} shadow-lg bg-slate-900`
                   : 'border-slate-800/80 bg-slate-900/40 hover:bg-slate-900/80 hover:border-slate-700'
               }`}
             >
-              <div className="flex items-center justify-between w-full mb-1.5">
-                <div className="p-1.5 rounded-lg bg-slate-950/80 border border-slate-800">
+              <div className="flex items-center justify-between gap-1 w-full mb-1.5 min-w-0">
+                <div className="p-1.5 rounded-lg bg-slate-950/80 border border-slate-800 shrink-0">
                   {item.icon}
                 </div>
                 <span
-                  className={`text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded ${
+                  className={`text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded truncate max-w-full ${
                     isActive
                       ? 'bg-slate-800 text-slate-200 border border-slate-700'
                       : 'bg-slate-950/60 text-slate-500'

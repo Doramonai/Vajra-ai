@@ -30,12 +30,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Validate production HTTPS backend URL (no localhost)
+      - name: Validate public HTTPS backend URL (reject localhost & Google-login ais-dev proxy)
         env:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
         run: |
           if [[ -z "${VITE_API_BASE_URL:-}" ]]; then
-            echo "::error::Set VITE_API_BASE_URL secret to your deployed HTTPS backend origin before building the Android APK."
+            echo "::error::Set VITE_API_BASE_URL secret to your deployed public HTTPS backend origin before building the Android APK."
             exit 1
           fi
           if [[ ! "${VITE_API_BASE_URL}" =~ ^https:// ]]; then
@@ -46,6 +46,20 @@ jobs:
             echo "::error::VITE_API_BASE_URL must not point to localhost/loopback for Android APK builds."
             exit 1
           fi
+          if [[ "${VITE_API_BASE_URL}" =~ ^https://ais-dev- ]]; then
+            echo "::error::VITE_API_BASE_URL must NOT use the private ais-dev-* AI Studio preview URL (which requires Google browser login and returns HTML to APKs). Use your public Cloud Run or ais-pre-* URL."
+            exit 1
+          fi
+          BASE_CLEAN="${VITE_API_BASE_URL%/}"
+          HEALTH_BODY="$(curl -fsS --max-time 15 -H 'Accept: application/json' "${BASE_CLEAN}/healthz" || true)"
+          if [[ -z "${HEALTH_BODY}" ]]; then
+            echo "::warning::Could not reach ${BASE_CLEAN}/healthz during build — verify the backend URL is publicly reachable from mobile devices."
+          elif echo "${HEALTH_BODY}" | grep -qiE '<html|<!doctype'; then
+            echo "::error::${BASE_CLEAN}/healthz returned HTML instead of JSON! Check VITE_API_BASE_URL — this URL is behind a login page or serving the frontend SPA."
+            exit 1
+          else
+            echo "Verified JSON health endpoint at ${BASE_CLEAN}/healthz"
+          fi
 
       - name: Install dependencies (frozen bun.lock)
         run: bun install --frozen-lockfile
@@ -53,13 +67,55 @@ jobs:
       - name: Build web frontend (dist/)
         env:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+          VITE_TURNSTILE_SITE_KEY: ${{ secrets.VITE_TURNSTILE_SITE_KEY }}
         run: npm run build
 
       - name: Install Capacitor & create Android project
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           npm install --no-save @capacitor/core @capacitor/android @capacitor/cli --legacy-peer-deps
-          npx cap init "Tattva AI" "com.tattva.omniagent" --web-dir dist
+          if [[ -n "${GOOGLE_SERVICES_JSON:-}" ]]; then
+            npm install --no-save @capacitor-firebase/authentication --legacy-peer-deps
+            cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.tattva.omniagent",
+            "appName": "Tattva AI",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https",
+              "cleartext": false
+            },
+            "plugins": {
+              "FirebaseAuthentication": {
+                "skipNativeAuth": false,
+                "providers": ["google.com"]
+              }
+            }
+          }
+          EOF
+          else
+            cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.tattva.omniagent",
+            "appName": "Tattva AI",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https",
+              "cleartext": false
+            }
+          }
+          EOF
+          fi
           npx cap add android
+          if [[ -n "${GOOGLE_SERVICES_JSON:-}" ]]; then
+            if echo "${GOOGLE_SERVICES_JSON}" | grep -q '"project_info"'; then
+              printf '%s' "${GOOGLE_SERVICES_JSON}" > android/app/google-services.json
+            else
+              printf '%s' "${GOOGLE_SERVICES_JSON}" | base64 --decode > android/app/google-services.json
+            fi
+            echo "Configured android/app/google-services.json for native Google Sign-In."
+          fi
           npx cap sync android
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml || (echo "::error::Missing INTERNET permission in AndroidManifest.xml" && exit 1)
 

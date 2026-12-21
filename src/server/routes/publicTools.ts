@@ -29,15 +29,27 @@ export function createPublicToolsRouter(deps: PublicToolsRouterDeps): express.Ro
   const router = express.Router();
 
   // Dedicated Weather & GeoMap Endpoints (Open-Meteo + OSM Nominatim)
-  router.get('/api/weather', async (req, res) => {
+  router.get('/api/weather', deps.burstRateLimitMiddleware, async (req, res) => {
     const t0 = Date.now();
     const latParam = req.query.lat ?? req.query.latitude;
     const lonParam = req.query.lon ?? req.query.longitude;
-    const location = (req.query.location as string) || (req.query.q as string) || '';
+    const location = (typeof req.query.location === 'string' ? req.query.location : typeof req.query.q === 'string' ? req.query.q : '').trim().slice(0, 160);
 
     const lat = typeof latParam === 'string' && latParam.trim() !== '' ? Number(latParam) : undefined;
     const lon = typeof lonParam === 'string' && lonParam.trim() !== '' ? Number(lonParam) : undefined;
-    const hasCoords = typeof lat === 'number' && typeof lon === 'number' && Number.isFinite(lat) && Number.isFinite(lon);
+    const hasCoords =
+      typeof lat === 'number' &&
+      typeof lon === 'number' &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lon >= -180 &&
+      lon <= 180;
+
+    if ((latParam !== undefined || lonParam !== undefined) && !hasCoords && !location) {
+      return res.status(400).json({ ok: false, error: 'Coordinates must be finite with lat in [-90, 90] and lon in [-180, 180].' });
+    }
 
     const data = hasCoords
       ? await executeGlobalWeatherTool({ latitude: lat, longitude: lon, location: location || undefined })
@@ -51,9 +63,9 @@ export function createPublicToolsRouter(deps: PublicToolsRouterDeps): express.Ro
     return res.json(data);
   });
 
-  router.get('/api/weather/geocode', async (req, res) => {
+  router.get('/api/weather/geocode', deps.burstRateLimitMiddleware, async (req, res) => {
     try {
-      const q = String(req.query.q || req.query.location || '').trim();
+      const q = String(req.query.q || req.query.location || '').trim().slice(0, 160);
       if (!q) {
         return res.json({ ok: true, results: [] });
       }
@@ -64,12 +76,12 @@ export function createPublicToolsRouter(deps: PublicToolsRouterDeps): express.Ro
     }
   });
 
-  router.get('/api/weather/reverse', async (req, res) => {
+  router.get('/api/weather/reverse', deps.burstRateLimitMiddleware, async (req, res) => {
     try {
       const lat = Number(req.query.lat ?? req.query.latitude);
       const lon = Number(req.query.lon ?? req.query.longitude);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-        return res.status(400).json({ ok: false, error: 'Valid lat and lon parameters required' });
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        return res.status(400).json({ ok: false, error: 'Valid lat [-90,90] and lon [-180,180] parameters required' });
       }
       const place = await reverseGeocodeCoordinates(lat, lon);
       return res.json({ ok: true, latitude: lat, longitude: lon, ...place });
@@ -79,24 +91,30 @@ export function createPublicToolsRouter(deps: PublicToolsRouterDeps): express.Ro
   });
 
   // Dedicated Global Date & Time Endpoint (Python datetime + zoneinfo)
-  router.get('/api/live/datetime', async (req, res) => {
-    const location = (req.query.location as string) || (req.query.city as string) || undefined;
-    const timezone = (req.query.timezone as string) || (req.query.tz as string) || undefined;
+  router.get('/api/live/datetime', deps.burstRateLimitMiddleware, async (req, res) => {
+    const location = (typeof req.query.location === 'string' ? req.query.location : typeof req.query.city === 'string' ? req.query.city : '').trim().slice(0, 120) || undefined;
+    const timezone = (typeof req.query.timezone === 'string' ? req.query.timezone : typeof req.query.tz === 'string' ? req.query.tz : '').trim().slice(0, 64) || undefined;
     const data = await executePythonDateTimeTool({ location, timezone });
     return res.json(data);
   });
 
   // Dedicated Keyless Real-Time Tool Endpoints (Currency, Wikipedia, DuckDuckGo)
-  router.get('/api/tools/currency', async (req, res) => {
-    const amount = req.query.amount ? Number(req.query.amount) : 1;
-    const from = typeof req.query.from === 'string' ? req.query.from : 'USD';
-    const to = typeof req.query.to === 'string' ? req.query.to : undefined;
-    const data = await executeFrankfurterCurrencyTool({ amount, from, to });
+  router.get('/api/tools/currency', deps.burstRateLimitMiddleware, async (req, res) => {
+    const amount = req.query.amount !== undefined ? Number(req.query.amount) : 1;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) {
+      return res.status(400).json({ ok: false, status: 'error', error: 'Amount must be a positive finite number up to 1e12.' });
+    }
+    const from = (typeof req.query.from === 'string' ? req.query.from : 'USD').trim().toUpperCase().slice(0, 8);
+    const to = typeof req.query.to === 'string' ? req.query.to.trim().toUpperCase().slice(0, 8) : undefined;
+    if (!/^[A-Z]{3}$/.test(from) || (to !== undefined && to !== '' && !/^[A-Z]{3}$/.test(to))) {
+      return res.status(400).json({ ok: false, status: 'error', error: 'Currency codes must be 3-letter ISO codes (e.g., USD, INR).' });
+    }
+    const data = await executeFrankfurterCurrencyTool({ amount, from, to: to || undefined });
     return res.status(data.status === 'success' ? 200 : 400).json(data);
   });
 
-  router.get('/api/tools/wikipedia', async (req, res) => {
-    const query = typeof req.query.q === 'string' ? req.query.q : '';
+  router.get('/api/tools/wikipedia', deps.burstRateLimitMiddleware, async (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 200) : '';
     const lang = req.query.lang === 'hi' || req.query.lang === 'en' ? req.query.lang : undefined;
     const data = await executeWikipediaTool({ query, lang });
     return res.status(data.status === 'success' ? 200 : 404).json(data);

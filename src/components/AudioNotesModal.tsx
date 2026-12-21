@@ -116,12 +116,21 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
     }
   }, [isOpen, initialContent, initialTitle]);
 
-  // Cleanup on close or unmount
+  // Cleanup on close or unmount + Escape key dismissal
   useEffect(() => {
     if (!isOpen) {
       stopPlayback();
+      return;
     }
-  }, [isOpen]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        stopPlayback();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   const stopPlayback = () => {
     if (currentAudioRef.current) {
@@ -298,23 +307,29 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom bg-black/80 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="audio-notes-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          stopPlayback();
+          onClose();
+        }
+      }}
     >
-      <div className="relative w-full max-w-2xl bg-[#0c0e14] border border-[#262935] rounded-xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden text-slate-200">
+      <div className="relative w-full max-w-2xl bg-[#0c0e14] border border-[#262935] rounded-xl shadow-2xl flex flex-col max-h-[85dvh] overflow-hidden text-slate-200">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#262935] bg-[#12151e]/80 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#262935] bg-[#12151e]/80 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
               <Radio className="w-4 h-4" />
             </div>
-            <div>
-              <h2 id="audio-notes-title" className="text-base font-semibold text-slate-100 flex items-center gap-2">
-                <span>{data?.title || initialTitle || 'Desi Audio Notes'}</span>
+            <div className="min-w-0">
+              <h2 id="audio-notes-title" className="text-sm sm:text-base font-semibold text-slate-100 truncate">
+                {data?.title || initialTitle || 'Desi Audio Notes'}
               </h2>
-              <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-400 mt-0.5">
                 <span>2-Speaker AI Podcast</span>
                 <span aria-hidden="true">·</span>
                 <span>Hindi & Hinglish</span>
@@ -328,24 +343,27 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             {data && (
               <button
+                type="button"
                 onClick={handleDownloadScript}
                 title="Download Script (.txt)"
-                className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-[#1a1e2b] rounded-lg transition-colors border border-transparent hover:border-[#262935] text-xs flex items-center gap-1.5 px-2"
+                aria-label="Download script"
+                className="min-h-[40px] min-w-[40px] justify-center text-slate-400 hover:text-slate-100 hover:bg-[#1a1e2b] rounded-lg transition-colors border border-transparent hover:border-[#262935] text-xs flex items-center gap-1.5 px-2 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Script</span>
               </button>
             )}
             <button
+              type="button"
               onClick={() => {
                 stopPlayback();
                 onClose();
               }}
               aria-label="Close"
-              className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-[#1a1e2b] rounded-lg transition-colors"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-[#1a1e2b] rounded-lg transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -426,57 +444,65 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
 
         {/* Footer Playback Controls */}
         {data && !loading && (
-          <div className="px-5 py-3.5 border-t border-[#262935] bg-[#12151e] flex items-center justify-between gap-4 shrink-0">
+          <div className="px-4 sm:px-5 py-3 border-t border-[#262935] bg-[#12151e] flex flex-wrap items-center justify-between gap-3 shrink-0">
             {/* Left: Speaker indicators & progress */}
-            <div className="flex items-center gap-3 text-xs text-slate-400">
-              <span className="font-mono tabular-nums">
+            <div className="flex items-center gap-2 text-xs text-slate-400 min-w-0">
+              <span className="font-mono tabular-nums whitespace-nowrap">
                 Turn {currentSegmentIdx + 1} of {data.segments.length}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="text-slate-300">
+              <span className="text-slate-300 truncate">
                 {data.segments[currentSegmentIdx]?.speaker} speaks
               </span>
             </div>
 
             {/* Center: Play/Pause, Rewind, Forward */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
+                type="button"
                 onClick={() => {
                   if (currentSegmentIdx > 0) playSegment(currentSegmentIdx - 1);
                 }}
                 disabled={currentSegmentIdx <= 0}
-                className="p-1.5 text-slate-400 hover:text-slate-200 disabled:opacity-30 rounded-lg hover:bg-[#1a1e2b] transition-colors"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-200 disabled:opacity-30 rounded-lg hover:bg-[#1a1e2b] transition-colors cursor-pointer"
                 title="Previous turn"
+                aria-label="Previous turn"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
 
               <button
+                type="button"
                 onClick={togglePlayPause}
-                className="w-9 h-9 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center font-medium shadow transition-transform active:scale-95"
+                className="w-10 h-10 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center font-medium shadow transition-transform active:scale-95 cursor-pointer"
                 title={isPlaying ? 'Pause' : 'Play all'}
+                aria-label={isPlaying ? 'Pause audio' : 'Play all audio'}
               >
                 {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   if (currentSegmentIdx + 1 < data.segments.length) playSegment(currentSegmentIdx + 1);
                 }}
                 disabled={currentSegmentIdx >= data.segments.length - 1}
-                className="p-1.5 text-slate-400 hover:text-slate-200 disabled:opacity-30 rounded-lg hover:bg-[#1a1e2b] transition-colors"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-200 disabled:opacity-30 rounded-lg hover:bg-[#1a1e2b] transition-colors cursor-pointer"
                 title="Next turn"
+                aria-label="Next turn"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Right: Speed & Download */}
+            {/* Right: Speed */}
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={handleSpeedChange}
-                className="px-2 py-1 bg-[#1a1e2b] border border-[#262935] hover:border-slate-600 rounded text-xs font-mono tabular-nums text-slate-300 hover:text-slate-100 transition-colors"
+                className="min-h-[36px] px-2.5 py-1 bg-[#1a1e2b] border border-[#262935] hover:border-slate-600 rounded text-xs font-mono tabular-nums text-slate-300 hover:text-slate-100 transition-colors cursor-pointer"
                 title="Adjust playback speed"
+                aria-label="Adjust playback speed"
               >
                 {playbackSpeed}x
               </button>

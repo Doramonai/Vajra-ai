@@ -304,21 +304,22 @@ export async function completeIdempotencyKey(
 
   if (httpStatus >= 200 && httpStatus < 300) {
     const safeTtl = Math.max(1, Math.floor(completedTtlSeconds));
+    const current = await store.get<IdempotencyRecord>(storageKey).catch(() => null);
     const completedRecord: IdempotencyRecord = {
       status: 'completed',
       fingerprint,
-      ownerId: ownerId || 'legacy',
-      attempt: 1,
+      ownerId: ownerId || current?.ownerId || 'legacy',
+      attempt: current?.attempt || 1,
       httpStatus,
       body,
-      createdAt: now,
+      createdAt: current?.createdAt || now,
       updatedAt: now,
       leaseExpiresAt: now + safeTtl * 1000,
     };
     const res = await store.compareAndSwap<IdempotencyRecord>(
       storageKey,
       (cur) => {
-        if (!cur) return true;
+        if (!cur) return !ownerId;
         if (ownerId && cur.ownerId && cur.ownerId !== ownerId) return false;
         return cur.fingerprint === fingerprint;
       },
@@ -363,7 +364,7 @@ export async function failIdempotencyKey(
   const res = await store.compareAndSwap<IdempotencyRecord>(
     storageKey,
     (cur) => {
-      if (!cur) return true;
+      if (!cur) return !ownerId;
       if (ownerId && cur.ownerId && cur.ownerId !== ownerId) return false;
       return cur.fingerprint === fingerprint;
     },

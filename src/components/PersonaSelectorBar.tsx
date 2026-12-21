@@ -74,7 +74,7 @@ export const PersonaSelectorBar: React.FC<PersonaSelectorBarProps> = ({
 
   if (compact) {
     return (
-      <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-[#0d0f14] border border-[#262935] overflow-x-auto custom-scrollbar">
+      <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-[#0d0f14] border border-[#262935] overflow-x-auto no-scrollbar">
         {personas.map((mode) => {
           const config = PERSONA_CONFIGS[mode];
           const Icon = config.icon;
@@ -83,15 +83,16 @@ export const PersonaSelectorBar: React.FC<PersonaSelectorBarProps> = ({
           return (
             <button
               key={mode}
+              type="button"
               onClick={() => onChangePersona(mode)}
-              className={`px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap active:scale-95 ${
+              className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 active:scale-95 cursor-pointer ${
                 isActive
                   ? `${config.bgActive} border ${config.activeBorder} text-white shadow-lg`
                   : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
               }`}
               title={config.description}
             >
-              <Icon className={`w-3.5 h-3.5 ${config.accentColor}`} />
+              <Icon className={`w-3.5 h-3.5 shrink-0 ${config.accentColor}`} />
               <span>{config.label.split(' ')[0]}</span>
             </button>
           );
@@ -119,8 +120,9 @@ export const PersonaSelectorBar: React.FC<PersonaSelectorBarProps> = ({
           return (
             <button
               key={mode}
+              type="button"
               onClick={() => onChangePersona(mode)}
-              className={`p-3 rounded-2xl text-left border transition-all relative overflow-hidden active:scale-95 flex flex-col justify-between space-y-2 ${
+              className={`min-w-0 p-2.5 sm:p-3 rounded-2xl text-left border transition-all relative overflow-hidden active:scale-95 flex flex-col justify-between space-y-2 cursor-pointer ${
                 isActive
                   ? `${config.bgActive} ${config.activeBorder} shadow-xl ring-1 ring-violet-500/30`
                   : 'bg-[#0d0f14] border-[#262935] text-slate-400 hover:border-slate-700 hover:text-white'

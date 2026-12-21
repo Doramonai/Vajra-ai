@@ -37,13 +37,20 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setSearchQuery('');
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 40);
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    setSearchQuery('');
+    const focusTimer = setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 40);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [isOpen, onClose]);
 
   const recordRecent = (emoji: string) => {
     setRecentEmojis((prev) => {
@@ -92,11 +99,11 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
       onClick={(e) => e.stopPropagation()}
       className={`absolute bottom-full mb-2 ${
         align === 'right' ? 'right-0' : 'left-0'
-      } w-[310px] sm:w-[348px] max-w-[92vw] rounded-2xl bg-[#11141d] border border-[#2a3042] shadow-2xl overflow-hidden z-50 animate-fadeIn`}
+      } w-[min(348px,calc(100vw-1.5rem))] max-h-[min(24rem,60dvh)] flex flex-col rounded-2xl bg-[#11141d] border border-[#2a3042] shadow-2xl overflow-hidden z-50 animate-fadeIn`}
     >
       {/* Top Search & Close Bar */}
-      <div className="px-2.5 pt-2.5 pb-2 border-b border-[#222736] bg-[#0d1017] flex items-center gap-1.5">
-        <div className="flex-1 flex items-center gap-1.5 bg-[#161a26] border border-[#262c3d] focus-within:border-cyan-500/60 rounded-xl px-2.5 py-1.5">
+      <div className="px-2.5 pt-2.5 pb-2 border-b border-[#222736] bg-[#0d1017] flex items-center gap-1.5 shrink-0">
+        <div className="flex-1 min-w-0 flex items-center gap-1.5 bg-[#161a26] border border-[#262c3d] focus-within:border-cyan-500/60 rounded-xl px-2.5 py-1.5">
           <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           <input
             ref={searchInputRef}
@@ -104,23 +111,23 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="इमोजी खोजें (happy, heart, fire, धन्यवाद)..."
-            className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+            className="w-full min-w-0 bg-transparent text-[16px] sm:text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="text-slate-400 hover:text-white cursor-pointer"
+              className="min-w-[28px] min-h-[28px] flex items-center justify-center text-slate-400 hover:text-white cursor-pointer shrink-0"
               aria-label="Clear emoji search"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800/80 cursor-pointer transition-colors"
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800/80 cursor-pointer transition-colors shrink-0"
           title="बंद करें"
           aria-label="Close emoji picker"
         >
@@ -161,7 +168,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
       )}
 
       {/* Scrollable Emoji Grid Sections */}
-      <div className="max-h-64 overflow-y-auto custom-scrollbar p-2.5 space-y-3">
+      <div className="flex-1 min-h-0 max-h-64 overflow-y-auto overscroll-contain-y custom-scrollbar p-2.5 space-y-3">
         {/* Recently Used Strip */}
         {!searchQuery.trim() && activeCategory === 'all' && recentEmojis.length > 0 && (
           <div>

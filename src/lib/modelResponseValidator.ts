@@ -277,14 +277,17 @@ export function sanitizeDiagnosticEndpoint(rawUrlOrRoute: string): string {
   try {
     if (/^https?:\/\//i.test(raw)) {
       const parsed = new URL(raw);
-      // Never retain query strings (may contain ?key=...) or embedded credentials
-      return `${parsed.origin}${parsed.pathname}`;
+      // Never retain query strings (may contain ?key=...), embedded credentials, or Cloudflare account IDs
+      const cleanPath = parsed.pathname.replace(/(\/accounts\/)[^/]+(\/)/i, '$1[REDACTED]$2');
+      return `${parsed.origin}${cleanPath}`.replace(SECRET_DIAGNOSTIC_STRIP_REGEX, '[REDACTED]');
     }
   } catch {
     // fall through for relative routes
   }
   const withoutQuery = raw.split('?')[0].split('#')[0];
-  return withoutQuery.replace(SECRET_DIAGNOSTIC_STRIP_REGEX, '[REDACTED]');
+  return withoutQuery
+    .replace(/(\/accounts\/)[^/]+(\/)/i, '$1[REDACTED]$2')
+    .replace(SECRET_DIAGNOSTIC_STRIP_REGEX, '[REDACTED]');
 }
 
 export function createSanitizedRequestDiagnostics(input: {

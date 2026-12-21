@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM oven/bun:1.3-slim AS deps
+FROM oven/bun:1-slim AS deps
 WORKDIR /app
 
 COPY package.json bun.lock* ./
@@ -21,6 +21,8 @@ ENV PORT=3000
 RUN mkdir -p /var/data/omniagent && chown -R node:node /var/data/omniagent
 
 COPY --from=builder --chown=node:node /app/package.json ./
+COPY --from=builder --chown=node:node /app/firebase-applet-config.json ./firebase-applet-config.json
+COPY --from=builder --chown=node:node /app/metadata.json ./metadata.json
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --from=builder --chown=node:node /app/server.ts ./server.ts

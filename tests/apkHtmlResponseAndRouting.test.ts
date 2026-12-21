@@ -5,6 +5,7 @@ import { parseNonSseChatResponse } from '../src/lib/chatStreamRecovery.ts';
 import {
   formatSafeApiErrorDiagnostic,
   diagnoseApiBaseConfig,
+  isAiStudioDevProxyOrigin,
 } from '../src/lib/apiBase.ts';
 import { isAllowedCorsOrigin } from '../src/lib/securityShield.ts';
 
@@ -91,6 +92,49 @@ describe('APK Post-Login HTML Response Failure & API Routing Safeguards', () => 
     assert.match(srv, /API_ROUTE_NOT_FOUND/);
     const calls = srv.match(/resolveAdaptiveHeliumThinkingLevel\(/g) || [];
     assert.ok(calls.length >= 2, `Expected resolveAdaptiveHeliumThinkingLevel wired into streaming & non-streaming chat paths, found ${calls.length}`);
+  });
+
+  it('allows exact portless Capacitor/Ionic app-container origins even with ALLOWED_ORIGINS set while blocking arbitrary origins', () => {
+    const strictWebOrigins = 'https://ais-pre-example.run.app,https://app.example.com';
+    assert.equal(isAllowedCorsOrigin('https://localhost', strictWebOrigins), true);
+    assert.equal(isAllowedCorsOrigin('http://localhost', strictWebOrigins), true);
+    assert.equal(isAllowedCorsOrigin('capacitor://localhost', strictWebOrigins), true);
+    assert.equal(isAllowedCorsOrigin('ionic://localhost', strictWebOrigins), true);
+    assert.equal(isAllowedCorsOrigin('https://evil.run.app', strictWebOrigins), false);
+    assert.equal(isAllowedCorsOrigin('https://localhost:9999', strictWebOrigins), false);
+  });
+
+  it('detects private ais-dev-*.run.app URLs and guides APK builds away from Google Login HTML proxies', () => {
+    assert.equal(isAiStudioDevProxyOrigin('https://ais-dev-abc123.asia-southeast1.run.app'), true);
+    assert.equal(isAiStudioDevProxyOrigin('https://ais-pre-abc123.asia-southeast1.run.app'), false);
+
+    let caught: any = null;
+    try {
+      parseNonSseChatResponse('<!doctype html><html><title>Sign in</title></html>', {
+        ok: true,
+        status: 200,
+        contentType: 'text/html',
+        endpoint: 'https://ais-dev-abc123.asia-southeast1.run.app/api/chat',
+        isNativeApk: true,
+        apiBaseUrl: 'https://ais-dev-abc123.asia-southeast1.run.app',
+      });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught);
+    assert.equal(caught.code, 'INVALID_HTML_RESPONSE');
+    assert.match(caught.message, /ais-dev-\*/);
+  });
+
+  it('exposes APK client headers in server CORS and rejects ais-dev-* in build-apk workflow', () => {
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    assert.match(srv, /cf-turnstile-response/);
+    assert.match(srv, /Idempotency-Key/);
+    assert.match(srv, /x-nvidia-api-key/);
+
+    const wf = fs.readFileSync('.github/workflows/build-apk.yml', 'utf8');
+    assert.match(wf, /ais-dev-/);
+    assert.match(wf, /androidScheme/);
   });
 
   it('does not unconditionally label non-fallback chat errors as Cascade Fallback in App.tsx', () => {

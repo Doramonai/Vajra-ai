@@ -9,6 +9,7 @@
 
 import crypto from 'node:crypto';
 import Redis from 'ioredis';
+import { validateRedisUrl } from './datastoreConfig.ts';
 
 export interface SemanticCacheScope {
   userId?: string;
@@ -85,15 +86,37 @@ export class SemanticCacheManager {
     return SemanticCacheManager.instance;
   }
 
+  private configuredRedisUrl = '';
+
   constructor() {
     this.initRedisIfConfigured();
   }
 
+  public syncEnvConfig(): void {
+    this.initRedisIfConfigured();
+  }
+
   private initRedisIfConfigured(): void {
-    const redisUrl = (process.env.REDIS_URL || '').trim();
-    if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
+    const check = validateRedisUrl(String(process.env.REDIS_URL || ''));
+    const nextUrl = check.valid && /^(redis|rediss|unix):\/\//i.test(check.normalizedUrl)
+      ? check.normalizedUrl
+      : '';
+    if (nextUrl === this.configuredRedisUrl) return;
+
+    if (this.redis) {
       try {
-        const client = new Redis(redisUrl, {
+        this.redis.disconnect();
+      } catch {
+        // ignore
+      }
+      this.redis = null;
+      this.redisReady = false;
+    }
+    this.configuredRedisUrl = nextUrl;
+
+    if (nextUrl) {
+      try {
+        const client = new Redis(nextUrl, {
           lazyConnect: true,
           connectTimeout: 3000,
           maxRetriesPerRequest: 1,

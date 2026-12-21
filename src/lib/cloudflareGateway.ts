@@ -643,6 +643,32 @@ function buildCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): A
   return ac.signal;
 }
 
+export const CLOUDFLARE_CONTEXT_CAP = 131_072;
+export const CLOUDFLARE_CONTEXT_MARGIN = 1024;
+
+export function clampCloudflareMaxTokens(
+  requestedMaxTokens: number | undefined,
+  messages: Array<{ role: string; content: any }>,
+  tools?: any[]
+): number {
+  const safeRequested =
+    typeof requestedMaxTokens === 'number' && Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0
+      ? Math.floor(requestedMaxTokens)
+      : 16384;
+  let promptChars = 0;
+  try {
+    promptChars += JSON.stringify(messages).length;
+    if (Array.isArray(tools) && tools.length > 0) {
+      promptChars += JSON.stringify(tools).length;
+    }
+  } catch {
+    promptChars = 8192;
+  }
+  const estimatedPromptTokens = Math.ceil(promptChars / 3);
+  const available = CLOUDFLARE_CONTEXT_CAP - estimatedPromptTokens - CLOUDFLARE_CONTEXT_MARGIN;
+  return Math.max(256, Math.min(safeRequested, available));
+}
+
 export async function callCloudflareChatModel(
   modelId: string,
   messages: Array<{ role: string; content: any }>,
@@ -659,7 +685,7 @@ export async function callCloudflareChatModel(
     signal?: AbortSignal;
   } = {}
 ): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? 60000;
+  const timeoutMs = options.timeoutMs ?? 240_000;
 
   // Dedicated Moondream 3.1 native Workers AI schema adapter ({ task: 'query', image, question })
   if (modelId === '@cf/moondream/moondream3.1-9B-A2B') {
@@ -699,7 +725,7 @@ export async function callCloudflareChatModel(
   }
 
   const url = buildCloudflareOpenAiChatUrl(creds.accountId);
-  const maxTokens = options.maxTokens ?? 4096;
+  const maxTokens = clampCloudflareMaxTokens(options.maxTokens ?? 16384, messages, options.tools);
   const stream = Boolean(options.stream);
   const acceptHeader = stream ? 'text/event-stream, application/json' : 'application/json';
 
@@ -717,7 +743,7 @@ export async function callCloudflareChatModel(
       });
     }
     // For SSE streaming, enforce reqTimeoutMs only until HTTP response headers arrive;
-    // chunk reading enforces its own per-chunk 45s idle timer so long generations never die to wall-clock kills.
+    // chunk reading enforces its own per-chunk idle timer so long generations never die to wall-clock kills.
     const connectCtrl = new AbortController();
     const connectTimer = setTimeout(
       () => connectCtrl.abort(new Error(`Cloudflare stream connect timeout (${reqTimeoutMs}ms)`)),
@@ -769,9 +795,10 @@ export async function callCloudflareChatModel(
     }
   }
   if (options.extraParams && typeof options.extraParams === 'object') {
-    const { reasoning_effort: _re, thinkingConfig: _tc, thinking: _th, ...safeExtra } = options.extraParams;
+    const { reasoning_effort: _re, thinkingConfig: _tc, thinking: _th, max_tokens: _mt, ...safeExtra } = options.extraParams;
     Object.assign(fullPayload, safeExtra);
   }
+  fullPayload.max_tokens = maxTokens;
 
   let res = await fetchWithPhaseTimeout(url, fullPayload, timeoutMs);
 

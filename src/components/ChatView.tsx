@@ -216,7 +216,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
       {/* User Bubble with 3-Dots Menu & Actions */}
       {isUser ? (
         <div className="flex flex-col items-end gap-1 max-w-[88%] sm:max-w-[78%] min-w-0">
-          <div className={`px-3.5 py-2.5 rounded-2xl rounded-tr-sm shadow-md text-[13.5px] sm:text-[15px] leading-relaxed font-medium break-words max-w-full ${accentStyles.userBubble}`}>
+          <div className={`px-3.5 py-2.5 rounded-2xl rounded-tr-sm shadow-md text-[13.5px] sm:text-[15px] leading-relaxed font-medium break-words prose-wrap max-w-full ${accentStyles.userBubble}`}>
             {msg.content}
             {Array.isArray(msg.attachments) && msg.attachments.length > 0 ? (
               <div className="mt-2 space-y-2 pt-1.5 border-t border-white/20">
@@ -281,8 +281,9 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             <button
               type="button"
               onClick={() => onCopy(msg.id, msg.content)}
-              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
               title="मैसेज कॉपी करें (Copy)"
+              aria-label="Copy message"
             >
               {isCopied ? (
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -295,8 +296,9 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               <button
                 type="button"
                 onClick={() => onRetryMessage(msg.id)}
-                className="p-1 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
                 title="पुनः प्रयास करें (Retry & Regenerate)"
+                aria-label="Retry message"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -310,12 +312,13 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   e.stopPropagation();
                   setShowUserMenu((prev) => !prev);
                 }}
-                className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                   showUserMenu
                     ? 'bg-slate-800 text-white'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
                 title="अन्य विकल्प (More actions)"
+                aria-label="More message options"
                 aria-expanded={showUserMenu}
               >
                 <MoreHorizontal className="w-3.5 h-3.5" />
@@ -618,13 +621,15 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           <div className="mt-3 pt-2 border-t border-[#222634] flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
             <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
               <button
+                type="button"
                 onClick={() => onSpeak(msg.id, msg.content)}
-                className={`min-h-[34px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
+                className={`min-h-[38px] sm:min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                   isSpeaking
                     ? 'text-cyan-300 bg-cyan-950/90 border border-cyan-500/60 shadow-md shadow-cyan-500/20'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
                 title={isSpeaking ? 'आवाज़ बंद करें' : 'आवाज़ में सुनें'}
+                aria-label={isSpeaking ? 'Stop speaking message' : 'Speak message'}
               >
                 {isSpeaking ? (
                   <>
@@ -644,9 +649,11 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               </button>
 
               <button
+                type="button"
                 onClick={() => onCopy(msg.id, msg.content)}
-                className="min-w-[34px] min-h-[34px] flex items-center justify-center p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
+                className="min-w-[36px] min-h-[38px] sm:min-h-[36px] flex items-center justify-center p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
                 title="Copy message"
+                aria-label="Copy message"
               >
                 {isCopied ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -656,10 +663,12 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               </button>
 
               <button
+                type="button"
                 onClick={() => onExportPdf(msg.id, msg.content)}
                 disabled={isDownloadingPdf}
-                className="min-h-[34px] flex items-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
+                className="min-w-[36px] min-h-[38px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
                 title="PDF दस्तावेज़ डाउनलोड करें (Download as PDF)"
+                aria-label="Download PDF"
               >
                 <FileDown className={`w-3.5 h-3.5 ${isDownloadingPdf ? 'animate-bounce text-cyan-400' : ''}`} />
                 <span className="text-[10px] font-medium hidden xs:inline">PDF</span>
@@ -669,15 +678,16 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 <button
                   type="button"
                   onClick={() => onRetryMessage(msg.id)}
-                  className="min-h-[34px] flex items-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
+                  className="min-w-[36px] min-h-[38px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
                   title="उत्तर पुनः जनरेट करें (Regenerate)"
+                  aria-label="Regenerate response"
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
                   <span className="text-[10px] font-medium hidden xs:inline">पुनः</span>
                 </button>
               )}
 
-              <div ref={reactionPickerRef} className="relative flex items-center gap-0.5 ml-1 pl-1.5 border-l border-slate-800/80">
+              <div ref={reactionPickerRef} className="relative flex flex-wrap items-center gap-0.5 ml-0.5 pl-1 border-l border-slate-800/80">
                 {(() => {
                   const quickSet = QUICK_REACTION_EMOJIS.slice(0, 5);
                   const visibleEmojis =
@@ -697,7 +707,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                             msg.friendlyName || msg.modelName
                           )
                         }
-                        className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg text-[14px] leading-none transition-transform active:scale-115 cursor-pointer ${
+                        className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[14px] leading-none transition-transform active:scale-115 cursor-pointer ${
                           isActive
                             ? 'bg-cyan-500/20 ring-1 ring-cyan-400/50 scale-105'
                             : 'opacity-75 hover:opacity-100 hover:bg-slate-800/70'
@@ -717,7 +727,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     e.stopPropagation();
                     setShowReactionPicker((prev) => !prev);
                   }}
-                  className={`min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                     showReactionPicker
                       ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
                       : 'text-slate-400 hover:text-cyan-300 hover:bg-slate-800/70'
@@ -903,21 +913,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [onSendMessage]);
 
   useEffect(() => {
-    if (!window.visualViewport) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
 
     const handleResize = () => {
-      const offset = window.innerHeight - window.visualViewport!.height;
-      // Subtract a small buffer if needed, but usually offset is enough
-      setKeyboardOffset(Math.max(0, offset));
+      const rawOffset = window.innerHeight - vv.height - vv.offsetTop;
+      // Ignore small mobile browser chrome/URL bar deltas (<110px) and avoid jitter
+      // when interactive-widget=resizes-content already shrinks the layout viewport.
+      const nextOffset = rawOffset > 110 ? Math.round(rawOffset) : 0;
+      setKeyboardOffset((prev) => (prev === nextOffset ? prev : nextOffset));
+      if (nextOffset > 0 && isUserNearBottomRef.current) {
+        requestAnimationFrame(() => {
+          const el = scrollContainerRef.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        });
+      }
     };
 
-    window.visualViewport.addEventListener('resize', handleResize);
-    window.visualViewport.addEventListener('scroll', handleResize);
-    handleResize(); // Initial check
+    vv.addEventListener('resize', handleResize);
+    vv.addEventListener('scroll', handleResize);
+    handleResize();
 
     return () => {
-      window.visualViewport?.removeEventListener('resize', handleResize);
-      window.visualViewport?.removeEventListener('scroll', handleResize);
+      vv.removeEventListener('resize', handleResize);
+      vv.removeEventListener('scroll', handleResize);
     };
   }, []);
   const [attachedFiles, setAttachedFiles] = useState<ChatAttachmentItem[]>([]);
@@ -2416,7 +2435,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDropFiles}
-      className="relative flex flex-col h-[100dvh] w-full max-w-full bg-[#08090C] text-slate-100 overflow-hidden font-sans"
+      className="relative flex flex-col h-app w-full max-w-full bg-[#08090C] text-slate-100 overflow-hidden font-sans"
     >
       {isDragOver && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
@@ -2428,27 +2447,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
       {/* Compact Touch-Friendly Header */}
-      <header className="w-full px-2.5 py-2 sm:px-4 sm:py-2.5 flex items-center justify-between border-b border-[#222634] bg-[#08090C]/95 backdrop-blur-md safe-top z-20 shrink-0">
-        <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+      <header className="w-full px-2 py-2 sm:px-4 sm:py-2.5 flex items-center justify-between gap-1.5 border-b border-[#222634] bg-[#08090C]/95 backdrop-blur-md safe-top safe-left safe-right z-20 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1">
           <button
+            type="button"
             onClick={onOpenSidebar}
-            className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
             title="Menu Drawer (साइडबार और सेटिंग्स)"
+            aria-label="Open menu drawer"
           >
             <Menu className="w-5 h-5" />
           </button>
 
           <button
+            type="button"
             onClick={onBackToLanding}
             className="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
             title="मुख्य पृष्ठ (Landing)"
+            aria-label="Back to landing page"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
 
           <div
             onClick={onOpenSettings}
-            className="flex items-center gap-2 cursor-pointer select-none rounded-xl px-1.5 py-1 hover:bg-slate-800/40 transition-all min-w-0"
+            className="flex items-center gap-2 cursor-pointer select-none rounded-xl px-1 sm:px-1.5 py-1 hover:bg-slate-800/40 transition-all min-w-0"
             title={`${brand.fullName} - ${brand.taglineEn}`}
           >
             <RobotAvatar size="sm" accent={themeAccent} pulse />
@@ -2456,9 +2479,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <h1 className="font-display font-bold text-sm sm:text-base text-white tracking-tight truncate leading-tight">
                 {brand.fullName}
               </h1>
-              <div className="flex items-center gap-1.5">
+              <div className="hidden xs:flex items-center gap-1.5">
                 <span className="text-[10px] text-slate-400 font-medium truncate">
-                  ऑनलाइन · {brand.fullName} · {activeEngineLabel}
+                  ऑनलाइन · {activeEngineLabel}
                 </span>
               </div>
             </div>
@@ -2466,7 +2489,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         {/* Action Controls: Account, Live Call & Settings */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
 
           {onOpenAuthModal && (
             <UserProfileMenu
@@ -2478,17 +2501,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={() => setIsMitraLiveOpen(true)}
-            className={`min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r ${accentStyles.userBubble} shadow-md text-white font-bold text-xs transition-all active:scale-95 cursor-pointer`}
+            className={`min-h-[42px] sm:min-h-[44px] min-w-[42px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-gradient-to-r ${accentStyles.userBubble} shadow-md text-white font-bold text-xs transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer`}
             title={`${brand.liveName} — Direct Multimodal Voice & Vision Call`}
+            aria-label={`Open ${brand.liveName}`}
           >
-            <Radio className="w-3.5 h-3.5" />
+            <Radio className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden xs:inline">{brand.liveName}</span>
           </button>
 
           <button
+            type="button"
             onClick={onOpenSettings}
-            className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
+            className="min-w-[42px] min-h-[42px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl bg-[#141720] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
             title="सेटिंग्स (Settings & Diagnostics)"
+            aria-label="Open settings"
           >
             <Settings className="w-4 h-4 text-slate-200" />
           </button>
@@ -2499,7 +2525,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <main
         ref={scrollContainerRef}
         onScroll={handleViewportScroll}
-        className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 py-3 sm:py-5 space-y-4 max-w-3xl w-full mx-auto safe-left safe-right relative z-10 custom-scrollbar min-h-0 contain-content"
+        className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 py-3 sm:py-5 space-y-4 max-w-3xl lg:max-w-4xl w-full mx-auto safe-left safe-right relative z-10 custom-scrollbar min-h-0"
       >
         {/* Android Automation Bridge Status Overlay */}
         {showBridgePanel && (
@@ -2713,14 +2739,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
         className="bg-gradient-to-t from-[#08090C] via-[#08090C]/95 to-transparent px-2.5 sm:px-4 pt-1.5 pb-2.5 safe-bottom transition-[padding-bottom] duration-150 shrink-0 z-20"
         style={{ paddingBottom: keyboardOffset > 0 ? keyboardOffset : undefined }}
       >
-        <div className="max-w-3xl mx-auto flex flex-col gap-2 w-full">
+        <div className="max-w-3xl lg:max-w-4xl mx-auto flex flex-col gap-2 w-full">
           {/* Inline Gemini HD 30-Voice Selector Popover (accessible from '+' menu or Sidebar) */}
           {showVoicePicker && (
             <div
               data-testid="chat-voice-picker-popover"
-              className="rounded-2xl bg-[#12151f] border border-[#262935] p-2.5 space-y-2 shadow-2xl"
+              className="rounded-2xl bg-[#12151f] border border-[#262935] p-2.5 space-y-2 shadow-2xl max-h-[50dvh] flex flex-col overflow-hidden"
             >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center justify-between gap-2 flex-wrap shrink-0">
                 <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
                   <Volume2 className="w-3.5 h-3.5 text-amber-400" />
                   HD आवाज़ चुनें ({ALL_TTS_VOICE_PROFILES.length})
@@ -2737,7 +2763,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       key={pTab.key}
                       type="button"
                       onClick={() => setVoiceProviderFilter(pTab.key)}
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                      className={`px-2 py-1 min-h-[30px] rounded-lg text-[10px] font-semibold border cursor-pointer ${
                         voiceProviderFilter === pTab.key
                           ? pTab.key === 'sarvam'
                             ? 'bg-emerald-500 text-slate-950 border-emerald-400'
@@ -2759,7 +2785,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       key={tab.key}
                       type="button"
                       onClick={() => setVoiceFilter(tab.key)}
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                      className={`px-2 py-1 min-h-[30px] rounded-lg text-[10px] font-semibold border cursor-pointer ${
                         voiceFilter === tab.key
                           ? 'bg-amber-500 text-slate-950 border-amber-400'
                           : 'bg-[#08090C] border-[#262935] text-slate-400 hover:text-slate-200'
@@ -2771,15 +2797,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowVoicePicker(false)}
-                    className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 cursor-pointer"
                     title="बंद करें"
+                    aria-label="Close voice picker"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 max-h-40 overflow-y-auto custom-scrollbar pr-0.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 flex-1 min-h-0 max-h-40 overflow-y-auto custom-scrollbar pr-0.5">
                 {ALL_TTS_VOICE_PROFILES.filter(
                   (vp) =>
                     (voiceProviderFilter === 'all' || (vp.provider || 'gemini') === voiceProviderFilter) &&
@@ -2820,14 +2847,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Quick Starter Chips & Editable Prompt Templates (ONLY shown before first user message) */}
           {messages.length <= 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar text-[11px]">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pr-6 no-scrollbar scroll-fade-x text-[11px]">
               {customTemplates.map((tpl) => (
                 <button
                   key={tpl.id}
                   type="button"
                   onClick={() => onSendMessage(tpl.prompt)}
                   title={tpl.prompt}
-                  className="px-3 py-1.5 rounded-full bg-cyan-950/50 border border-cyan-500/35 hover:border-cyan-400 text-cyan-100 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                  className="min-h-[36px] px-3 py-1.5 rounded-full bg-cyan-950/50 border border-cyan-500/35 hover:border-cyan-400 text-cyan-100 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
                 >
                   ⚡ {tpl.label}
                 </button>
@@ -2845,7 +2872,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       onSendMessage(qp.prompt);
                     }
                   }}
-                  className="px-3 py-1.5 rounded-full bg-[#131620] border border-[#252938] hover:border-slate-500 text-slate-300 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                  className="min-h-[36px] px-3 py-1.5 rounded-full bg-[#131620] border border-[#252938] hover:border-slate-500 text-slate-300 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
                 >
                   {qp.label}
                 </button>
@@ -2867,7 +2894,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   setPdfError(null);
                   setAttachmentError(null);
                 }}
-                className="text-slate-400 hover:text-white p-1 rounded-full cursor-pointer shrink-0"
+                className="text-slate-400 hover:text-white min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
+                aria-label="Dismiss error"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -2951,7 +2979,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={() => setVoicePhase('idle')}
-                className="text-slate-300 hover:text-white p-0.5 cursor-pointer shrink-0"
+                className="text-slate-300 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
                 aria-label="Dismiss voice status"
               >
                 <X className="w-3 h-3" />
@@ -2961,7 +2989,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Compact Multilingual Voice Language Selector + Optional Helium Thinking Control */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 min-w-0 max-w-full">
               <Languages className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <label htmlFor="stt-language-select" className="hidden sm:inline shrink-0">
                 माइक भाषा:
@@ -2971,7 +2999,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 aria-label="Speech recognition language"
                 value={sttMode}
                 onChange={(e) => handleChangeSttMode(e.target.value)}
-                className="bg-[#111318] border border-[#262935] focus:border-cyan-500/70 rounded-xl px-2 py-1 text-[10px] font-semibold text-slate-100 outline-none cursor-pointer max-w-[200px] sm:max-w-[240px]"
+                className="bg-[#111318] border border-[#262935] focus:border-cyan-500/70 rounded-xl px-2 py-1 min-h-[36px] text-[11px] sm:text-[10px] font-semibold text-slate-100 outline-none cursor-pointer min-w-0 max-w-[calc(100vw-4.5rem)] sm:max-w-[240px]"
                 title="आवाज़ पहचान की भाषा चुनें (मूल भाषा सुरक्षित रहेगी)"
               >
                 <option value="auto">Auto Detect (स्वतः पहचान)</option>
@@ -3038,7 +3066,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 return (
                   <div
                     key={item.id || `${item.name}-${idx}`}
-                    className={`flex flex-col gap-1 px-2.5 py-1.5 rounded-xl border text-xs w-fit max-w-[240px] transition-colors ${
+                    className={`flex flex-col gap-1 px-2.5 py-1.5 rounded-xl border text-xs w-fit max-w-full sm:max-w-[260px] transition-colors ${
                       isError
                         ? 'bg-rose-950/60 border-rose-500/60 text-rose-200'
                         : isUploading
@@ -3097,7 +3125,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleRetryAttachmentUpload(item)}
-                          className="text-amber-300 hover:text-white p-0.5 rounded-full cursor-pointer shrink-0"
+                          className="text-amber-300 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
                           title="पुनः प्रयास करें"
                           aria-label={`Retry ${item.name}`}
                         >
@@ -3107,7 +3135,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRemoveAttachment(idx)}
-                        className="text-slate-400 hover:text-white p-0.5 rounded-full cursor-pointer shrink-0"
+                        className="text-slate-400 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
                         title="हटाएं"
                         aria-label={`Remove ${item.name}`}
                       >
@@ -3232,11 +3260,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
               isListening
                 ? 'border-emerald-500/80 ring-2 ring-emerald-500/25'
                 : 'border-[#292e3d] focus-within:border-white/25'
-            } rounded-[26px] px-2 py-1.5 flex items-end gap-1.5 shadow-2xl transition-colors`}
+            } rounded-[26px] px-1.5 sm:px-2 py-1.5 flex items-end gap-0.5 sm:gap-1.5 shadow-2xl transition-colors`}
           >
             {/* '+' Popover Menu for Tools & Attachments (keeps bar ultra-clean on mobile) */}
             {isPlusMenuOpen && (
-              <div className="absolute left-0 bottom-full mb-2.5 w-64 max-w-[85vw] rounded-2xl bg-[#131620] border border-[#2a2f40] shadow-2xl p-1.5 space-y-0.5 z-40 animate-fadeIn">
+              <div className="absolute left-0 bottom-full mb-2.5 w-64 max-w-[88vw] max-h-[65dvh] overflow-y-auto custom-scrollbar rounded-2xl bg-[#131620] border border-[#2a2f40] shadow-2xl p-1.5 space-y-0.5 z-40 animate-fadeIn">
                 <button
                   type="button"
                   disabled={attachedFiles.length >= MAX_ATTACHED_FILES}
@@ -3254,6 +3282,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 >
                   <Paperclip className="w-4 h-4 text-cyan-400 shrink-0" />
                   <span>फ़ोटो, वीडियो, ऑडियो या फ़ाइल जोड़ें</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlusMenuOpen(false);
+                    setIsComposerEmojiOpen(true);
+                  }}
+                  className="xs:hidden w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 flex items-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  <Smile className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>इमोजी चुनें (Emoji Picker)</span>
                 </button>
 
                 <button
@@ -3384,7 +3424,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </button>
 
-            {/* Full Categorized Emoji Section Button */}
+            {/* Full Categorized Emoji Section Button (trigger hidden on <420px; accessible via '+' menu) */}
             <div ref={composerEmojiRef} className="relative flex-shrink-0">
               <button
                 type="button"
@@ -3392,7 +3432,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   setIsPlusMenuOpen(false);
                   setIsComposerEmojiOpen((prev) => !prev);
                 }}
-                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                className={`hidden xs:flex min-w-[44px] min-h-[44px] items-center justify-center rounded-full transition-colors cursor-pointer ${
                   isComposerEmojiOpen
                     ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
                     : 'text-slate-300 hover:text-amber-300 hover:bg-slate-800/90'
@@ -3430,14 +3470,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 isListening
                   ? 'बोलिए... मैं सुन रहा हूँ...'
                   : attachedFiles.length > 0
-                  ? 'इन फ़ोटो/फ़ाइलों/मीडिया के बारे में पूछें...'
-                  : `${brand.fullName} से कुछ भी पूछें...`
+                  ? 'फ़ाइल के बारे में पूछें...'
+                  : 'कुछ भी पूछें...'
               }
-              className="flex-1 min-w-0 bg-transparent text-[15px] text-slate-100 placeholder-slate-500 resize-none focus:outline-none min-h-[40px] max-h-40 py-2 px-1 leading-relaxed"
+              className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[15px] text-slate-100 placeholder-slate-500 resize-none focus:outline-none min-h-[44px] max-h-40 py-2.5 px-1 leading-normal"
             />
 
             {/* Right Controls: Mic + Circular Send/Stop */}
-            <div className="flex items-center gap-1 flex-shrink-0">
+            <div className="flex items-center gap-0.5 sm:gap-1 flex-shrink-0">
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
@@ -3540,18 +3580,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* Fullscreen High-Res Image Lightbox Modal */}
       {lightboxImage && (
         <div
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          tabIndex={-1}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setLightboxImage(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-3 sm:p-4 safe-top safe-bottom"
           onClick={() => setLightboxImage(null)}
         >
           <div
-            className="relative max-w-4xl max-h-[85vh] w-full flex flex-col items-center"
+            className="relative max-w-4xl max-h-[85dvh] w-full flex flex-col items-center"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-full flex items-center justify-between mb-3 px-2">
-              <span className="text-xs font-mono text-cyan-300">
+            <div className="w-full flex items-center justify-between gap-2 mb-3 px-1 sm:px-2">
+              <span className="text-xs font-mono text-cyan-300 min-w-0 truncate">
                 {lightboxImage.modelName || `${brand.englishName} Image Studio`}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -3567,16 +3614,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ]);
                     textareaRef.current?.focus();
                   }}
-                  className="min-h-[44px] px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
-                  <Wand2 className="w-3.5 h-3.5" />
-                  <span>Edit This Image</span>
+                  <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden xs:inline">Edit This Image</span>
+                  <span className="xs:hidden">Edit</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setLightboxImage(null)}
                   className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
                   title="बंद करें"
+                  aria-label="Close image preview"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3585,7 +3634,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <img
               src={lightboxImage.url}
               alt="Full Resolution Preview"
-              className="max-h-[78vh] w-auto object-contain rounded-2xl border border-white/15 shadow-2xl"
+              className="max-h-[75dvh] w-auto max-w-full object-contain rounded-2xl border border-white/15 shadow-2xl"
             />
           </div>
         </div>

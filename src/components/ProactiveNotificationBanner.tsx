@@ -54,7 +54,11 @@ export const ProactiveNotificationBanner: React.FC = () => {
   };
 
   return (
-    <div className="fixed top-4 right-4 z-50 max-w-md w-[calc(100vw-2rem)] bg-slate-900/95 backdrop-blur-xl border border-indigo-500/40 shadow-2xl rounded-2xl p-4 font-sans text-slate-100 animate-slideInRight">
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed top-[max(1rem,env(safe-area-inset-top))] right-3 sm:right-4 z-50 max-w-md w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-2rem)] bg-slate-900/95 backdrop-blur-xl border border-indigo-500/40 shadow-2xl rounded-2xl p-4 font-sans text-slate-100 animate-slideInRight"
+    >
       <div className="flex items-start gap-3">
         <div className="p-2.5 rounded-xl bg-indigo-950/80 border border-indigo-500/30 flex-shrink-0">
           {iconMap[activeAlert.category] || <Bell className="w-5 h-5 text-indigo-400" />}
@@ -103,8 +107,9 @@ export const ProactiveNotificationBanner: React.FC = () => {
 
             <button
               onClick={handleDismiss}
-              className="ml-auto p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+              className="ml-auto min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
               title="Dismiss"
+              aria-label="Dismiss notification"
             >
               <X className="w-4 h-4" />
             </button>

@@ -173,11 +173,20 @@ export function parseNonSseChatResponse(
     if (safeEndpoint) diagParts.push(safeEndpoint);
     const diagSuffix = ` [${diagParts.join(' | ')}]`;
 
-    const isMissingApkBase = Boolean(meta.isNativeApk && !String(meta.apiBaseUrl || '').trim());
+    const baseStr = String(meta.apiBaseUrl || '').trim();
+    const isMissingApkBase = Boolean(meta.isNativeApk && !baseStr);
+    const isLoopbackApkBase = Boolean(
+      meta.isNativeApk && /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(baseStr)
+    );
+    const isPrivateDevProxyApkBase = Boolean(
+      meta.isNativeApk && /^https?:\/\/ais-dev-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app(?:\/|$)/i.test(baseStr)
+    );
     const apkHint = isMissingApkBase
-      ? ' APK build में VITE_API_BASE_URL सेट नहीं है — इसे deployed HTTPS backend URL पर सेट करके नया APK बिल्ड करें।'
-      : meta.isNativeApk && /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(String(meta.apiBaseUrl || ''))
-      ? ' APK build में localhost API URL मान्य नहीं है — deployed HTTPS backend URL कॉन्फ़िगर करें।'
+      ? ' APK build में VITE_API_BASE_URL सेट नहीं है — इसे deployed public HTTPS backend URL पर सेट करें (Settings → APK Backend Server URL में भी बदल सकते हैं)।'
+      : isLoopbackApkBase
+      ? ' APK build में localhost API URL मान्य नहीं है — deployed public HTTPS backend URL कॉन्फ़िगर करें।'
+      : isPrivateDevProxyApkBase
+      ? ' APK build निजी AI Studio (ais-dev-*) URL की ओर इशारा कर रहा है जो Google Login HTML लौटाता है — Settings → APK Backend URL या GitHub Secret में public Cloud Run / ais-pre-* URL सेट करें।'
       : '';
 
     const htmlErr = new Error(

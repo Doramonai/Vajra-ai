@@ -7,7 +7,7 @@
 --   - Canonical body column:      text (backfilled from legacy content if present)
 --   - Canonical collection col:   collection_name (default 'memories')
 --   - Canonical session col:      session_id (backfilled from metadata->>'sessionId' / 'conversationId')
---   - Legacy dense vector col:    embedding DOUBLE PRECISION[] (128-dim preserved intact)
+--   - Legacy dense vector col:    embedding JSONB (live DB) or DOUBLE PRECISION[] (fresh 001 installs)
 --   - HNSW ANN dense vector col:  embedding_vec vector(1024) (for neural dense models e.g. nv-embed-v1)
 -- ============================================================================
 
@@ -43,6 +43,8 @@ ALTER TABLE public.vector_memories
 
 -- 2. Non-destructive reconciliation for any legacy databases using user_id / content column names
 DO $$
+DECLARE
+  emb_data_type TEXT;
 BEGIN
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
@@ -84,18 +86,62 @@ BEGIN
       OR NULLIF(metadata->>'conversationId', '') IS NOT NULL
     );
 
-  -- Record actual embedding dimensions without altering existing vectors
-  UPDATE public.vector_memories
-  SET embedding_dimensions = array_length(embedding, 1)
-  WHERE embedding_dimensions IS NULL
-    AND array_length(embedding, 1) IS NOT NULL
-    AND array_length(embedding, 1) > 0;
+  -- Detect live embedding column type (JSONB in live DB vs DOUBLE PRECISION[] in fresh 001 installs)
+  SELECT data_type INTO emb_data_type
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = 'vector_memories'
+    AND column_name = 'embedding';
 
-  -- Backfill embedding_vec strictly for 1024-dim rows (never touches 128-dim lexical rows)
-  UPDATE public.vector_memories
-  SET embedding_vec = embedding::vector(1024)
-  WHERE embedding_vec IS NULL
-    AND array_length(embedding, 1) = 1024;
+  IF emb_data_type = 'jsonb' THEN
+    -- Record actual embedding dimensions without altering existing JSONB vectors
+    EXECUTE $sql$
+      UPDATE public.vector_memories
+      SET embedding_dimensions = jsonb_array_length(embedding)
+      WHERE embedding_dimensions IS NULL
+        AND embedding IS NOT NULL
+        AND jsonb_typeof(embedding) = 'array'
+        AND jsonb_array_length(embedding) > 0
+    $sql$;
+
+    -- Backfill embedding_vec strictly for 1024-dim JSONB arrays (preserves 128-dim and 3072-dim rows)
+    EXECUTE $sql$
+      UPDATE public.vector_memories
+      SET embedding_vec = (embedding::text)::vector(1024)
+      WHERE embedding_vec IS NULL
+        AND embedding IS NOT NULL
+        AND jsonb_typeof(embedding) = 'array'
+        AND jsonb_array_length(embedding) = 1024
+    $sql$;
+  ELSE
+    -- Record actual embedding dimensions without altering existing DOUBLE PRECISION[] vectors
+    EXECUTE $sql$
+      UPDATE public.vector_memories
+      SET embedding_dimensions = array_length(embedding, 1)
+      WHERE embedding_dimensions IS NULL
+        AND array_length(embedding, 1) IS NOT NULL
+        AND array_length(embedding, 1) > 0
+    $sql$;
+
+    -- Backfill embedding_vec strictly for 1024-dim array rows (never touches 128-dim or 3072-dim rows)
+    EXECUTE $sql$
+      UPDATE public.vector_memories
+      SET embedding_vec = embedding::vector(1024)
+      WHERE embedding_vec IS NULL
+        AND array_length(embedding, 1) = 1024
+    $sql$;
+  END IF;
+
+  -- Enforce non-empty ownership UID for all future writes without blocking legacy rows
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chk_vector_memories_uid_non_empty'
+      AND conrelid = 'public.vector_memories'::regclass
+  ) THEN
+    ALTER TABLE public.vector_memories
+      ADD CONSTRAINT chk_vector_memories_uid_non_empty
+      CHECK (uid IS NOT NULL AND uid <> '') NOT VALID;
+  END IF;
 END
 $$;
 
@@ -184,6 +230,7 @@ RETURNS TABLE (
 LANGUAGE sql
 STABLE
 SECURITY INVOKER
+SET search_path = public, pg_temp
 AS $$
   SELECT
     vm.id,
@@ -209,29 +256,114 @@ REVOKE ALL ON FUNCTION public.match_vector_memories(vector(1024), TEXT, INTEGER,
 GRANT EXECUTE ON FUNCTION public.match_vector_memories(vector(1024), TEXT, INTEGER, DOUBLE PRECISION, TEXT, TEXT) TO authenticated, service_role;
 
 -- 6. Trigger to auto-sync session_id, embedding_dimensions, and embedding_vec (1024d) on insert/update
-CREATE OR REPLACE FUNCTION public.vector_memories_sync_derived()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
+-- Uses jsonb_array_length when public.vector_memories.embedding is JSONB (live DB),
+-- or array_length when public.vector_memories.embedding is DOUBLE PRECISION[] (fresh 001 installs).
+DO $$
+DECLARE
+  emb_data_type TEXT;
 BEGIN
-  IF (NEW.session_id IS NULL OR NEW.session_id = '') AND NEW.metadata IS NOT NULL THEN
-    NEW.session_id := COALESCE(
-      NULLIF(NEW.metadata->>'sessionId', ''),
-      NULLIF(NEW.metadata->>'conversationId', ''),
-      ''
-    );
-  END IF;
+  SELECT data_type INTO emb_data_type
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = 'vector_memories'
+    AND column_name = 'embedding';
 
-  IF array_length(NEW.embedding, 1) IS NOT NULL AND array_length(NEW.embedding, 1) > 0 THEN
-    NEW.embedding_dimensions := array_length(NEW.embedding, 1);
-    IF array_length(NEW.embedding, 1) = 1024 AND NEW.embedding_vec IS NULL THEN
-      NEW.embedding_vec := NEW.embedding::vector(1024);
-    END IF;
-  END IF;
+  IF emb_data_type = 'jsonb' THEN
+    EXECUTE $fn$
+      CREATE OR REPLACE FUNCTION public.vector_memories_sync_derived()
+      RETURNS TRIGGER
+      LANGUAGE plpgsql
+      SET search_path = public, pg_temp
+      AS $body$
+      DECLARE
+        emb_len INTEGER;
+        embedding_changed BOOLEAN;
+      BEGIN
+        IF (NEW.session_id IS NULL OR NEW.session_id = '') AND NEW.metadata IS NOT NULL THEN
+          NEW.session_id := COALESCE(
+            NULLIF(NEW.metadata->>'sessionId', ''),
+            NULLIF(NEW.metadata->>'conversationId', ''),
+            ''
+          );
+        END IF;
 
-  NEW.updated_at := timezone('utc', now());
-  RETURN NEW;
-END;
+        IF NEW.embedding IS NOT NULL AND jsonb_typeof(NEW.embedding) = 'array' THEN
+          emb_len := jsonb_array_length(NEW.embedding);
+        ELSE
+          emb_len := NULL;
+        END IF;
+        embedding_changed := (TG_OP = 'INSERT') OR (NEW.embedding IS DISTINCT FROM OLD.embedding);
+
+        IF emb_len IS NOT NULL AND emb_len > 0 THEN
+          NEW.embedding_dimensions := emb_len;
+          IF emb_len = 1024 THEN
+            IF embedding_changed OR NEW.embedding_vec IS NULL THEN
+              NEW.embedding_vec := (NEW.embedding::text)::vector(1024);
+            END IF;
+          ELSIF embedding_changed THEN
+            -- Prevent stale 1024-dim HNSW vector when embedding is updated to non-1024 dimensions
+            NEW.embedding_vec := NULL;
+          END IF;
+        ELSIF embedding_changed THEN
+          -- Preserve direct embedding_vec-only writes when caller did not supply legacy JSONB array
+          IF TG_OP = 'UPDATE' OR NEW.embedding_vec IS NULL THEN
+            NEW.embedding_dimensions := NULL;
+            NEW.embedding_vec := NULL;
+          END IF;
+        END IF;
+
+        NEW.updated_at := timezone('utc', now());
+        RETURN NEW;
+      END;
+      $body$;
+    $fn$;
+  ELSE
+    EXECUTE $fn$
+      CREATE OR REPLACE FUNCTION public.vector_memories_sync_derived()
+      RETURNS TRIGGER
+      LANGUAGE plpgsql
+      SET search_path = public, pg_temp
+      AS $body$
+      DECLARE
+        emb_len INTEGER;
+        embedding_changed BOOLEAN;
+      BEGIN
+        IF (NEW.session_id IS NULL OR NEW.session_id = '') AND NEW.metadata IS NOT NULL THEN
+          NEW.session_id := COALESCE(
+            NULLIF(NEW.metadata->>'sessionId', ''),
+            NULLIF(NEW.metadata->>'conversationId', ''),
+            ''
+          );
+        END IF;
+
+        emb_len := array_length(NEW.embedding, 1);
+        embedding_changed := (TG_OP = 'INSERT') OR (NEW.embedding IS DISTINCT FROM OLD.embedding);
+
+        IF emb_len IS NOT NULL AND emb_len > 0 THEN
+          NEW.embedding_dimensions := emb_len;
+          IF emb_len = 1024 THEN
+            IF embedding_changed OR NEW.embedding_vec IS NULL THEN
+              NEW.embedding_vec := NEW.embedding::vector(1024);
+            END IF;
+          ELSIF embedding_changed THEN
+            -- Prevent stale 1024-dim HNSW vector when embedding is updated to non-1024 dimensions
+            NEW.embedding_vec := NULL;
+          END IF;
+        ELSIF embedding_changed THEN
+          -- Preserve direct embedding_vec-only writes when caller did not supply legacy array
+          IF TG_OP = 'UPDATE' OR NEW.embedding_vec IS NULL THEN
+            NEW.embedding_dimensions := NULL;
+            NEW.embedding_vec := NULL;
+          END IF;
+        END IF;
+
+        NEW.updated_at := timezone('utc', now());
+        RETURN NEW;
+      END;
+      $body$;
+    $fn$;
+  END IF;
+END
 $$;
 
 DROP TRIGGER IF EXISTS trg_vector_memories_sync_derived ON public.vector_memories;

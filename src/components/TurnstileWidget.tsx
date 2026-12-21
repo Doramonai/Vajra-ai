@@ -105,9 +105,15 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
           sitekey: siteKey,
           theme: 'dark',
           size: 'flexible',
-          callback: (token: string) => onTokenChange(token || null),
+          callback: (token: string) => {
+            setLoadFailed(false);
+            onTokenChange(token || null);
+          },
           'expired-callback': () => onTokenChange(null),
-          'error-callback': () => onTokenChange(null),
+          'error-callback': () => {
+            setLoadFailed(true);
+            onTokenChange(null);
+          },
         });
       })
       .catch(() => {
@@ -146,7 +152,7 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
         <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
         <span>
           {loadFailed
-            ? 'मानव सत्यापन लोड नहीं हो सका — कृपया साइन इन करें।'
+            ? 'अतिथि सत्यापन इस ऐप डोमेन पर उपलब्ध नहीं है — कृपया Email/Password से साइन इन करें।'
             : 'अतिथि सुरक्षा सत्यापन (Guest Verification)'}
         </span>
       </div>

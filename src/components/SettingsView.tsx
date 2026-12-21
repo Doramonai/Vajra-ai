@@ -47,7 +47,16 @@ import { BatteryStatusWidget } from './AndroidAutomationBridge';
 import { PhoneNotificationDeviceControl } from './PhoneNotificationDeviceControl';
 import { GestureOnboardingModal } from './GestureOnboardingModal';
 
-import { apiUrl } from '../lib/apiBase';
+import {
+  apiUrl,
+  clearRuntimeApiBaseUrl,
+  diagnoseApiBaseConfig,
+  getApiBaseUrl,
+  getBuiltInApiBaseUrl,
+  setRuntimeApiBaseUrl,
+  testBackendApiConnection,
+  type BackendConnectionProbeResult,
+} from '../lib/apiBase';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -239,6 +248,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [vaultStatus, setVaultStatus] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isVaultBusy, setIsVaultBusy] = useState(false);
   const vaultFileInputRef = useRef<HTMLInputElement>(null);
+
+  const [apiBaseInput, setApiBaseInput] = useState(() => getApiBaseUrl());
+  const [apiBaseDiag, setApiBaseDiag] = useState(() => diagnoseApiBaseConfig('/api/chat'));
+  const [apiBaseProbe, setApiBaseProbe] = useState<BackendConnectionProbeResult | null>(null);
+  const [isProbingApiBase, setIsProbingApiBase] = useState(false);
+  const [apiBaseNote, setApiBaseNote] = useState<string | null>(null);
+
+  const handleTestAndSaveApiBase = async () => {
+    const trimmed = apiBaseInput.trim();
+    setIsProbingApiBase(true);
+    setApiBaseNote(null);
+    try {
+      const probe = await testBackendApiConnection(trimmed || undefined);
+      setApiBaseProbe(probe);
+      if (probe.ok) {
+        if (trimmed) {
+          const saved = setRuntimeApiBaseUrl(trimmed);
+          setApiBaseInput(saved);
+          setApiBaseNote('✅ बैकएंड सर्वर URL सत्यापित और सेव हो गया!');
+        } else {
+          clearRuntimeApiBaseUrl();
+          setApiBaseNote('✅ डिफ़ॉल्ट सर्वर कनेक्शन सक्रिय और सत्यापित है।');
+        }
+        setApiBaseDiag(diagnoseApiBaseConfig('/api/chat'));
+        void loadProviderSettingsStatus();
+      }
+    } finally {
+      setIsProbingApiBase(false);
+    }
+  };
+
+  const handleResetApiBase = () => {
+    clearRuntimeApiBaseUrl();
+    const fallback = getBuiltInApiBaseUrl();
+    setApiBaseInput(fallback);
+    setApiBaseDiag(diagnoseApiBaseConfig('/api/chat'));
+    setApiBaseProbe(null);
+    setApiBaseNote('बैकएंड URL रीसेट कर दिया गया।');
+  };
 
   const handleExportEncryptedVault = async () => {
     setVaultStatus(null);
@@ -1329,6 +1377,81 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Main Settings Form Container */}
       <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y w-full">
         <div className="max-w-3xl w-full mx-auto px-3 sm:px-6 py-4 space-y-5 pb-20">
+        {/* ============================================================== */}
+        {/* Section 0a: APK / Backend Server URL & Connection Verifier     */}
+        {/* ============================================================== */}
+        {(apiBaseDiag.isNativeApk || Boolean(apiBaseDiag.issue) || apiBaseDiag.hasRuntimeOverride) && (
+          <div
+            className={`p-4 rounded-2xl bg-[#111318] space-y-3 border ${
+              apiBaseDiag.issue ? 'border-amber-500/50' : 'border-[#262935]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
+                <Globe className="w-4 h-4 text-cyan-400" />
+                <span>APK Backend Server URL</span>
+              </div>
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded-md border ${
+                  apiBaseDiag.issue
+                    ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                    : 'bg-emerald-950/50 border-emerald-500/30 text-emerald-300'
+                }`}
+              >
+                {apiBaseDiag.hasRuntimeOverride ? 'Runtime Override Active' : apiBaseDiag.apiBaseUrl ? 'Configured' : 'Not Set'}
+              </span>
+            </div>
+
+            {apiBaseDiag.issue && (
+              <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-500/30 text-[11px] text-amber-200 leading-relaxed">
+                ⚠️ {apiBaseDiag.issue}
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Android APK के लिए अपना <strong className="text-slate-200">Public HTTPS Backend URL</strong> (जैसे deployed Cloud Run URL, <code className="text-cyan-300">ais-dev-*</code> नहीं) दर्ज करें और नीचे टेस्ट करें:
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={apiBaseInput}
+                onChange={(e) => setApiBaseInput(e.target.value)}
+                placeholder="https://your-service-xxxx.run.app"
+                aria-label="Backend Server URL"
+                className="flex-1 min-w-0 bg-[#08090C] border border-[#262935] focus:border-cyan-500/60 rounded-xl px-3 py-2 text-[16px] sm:text-xs text-white placeholder:text-slate-600 focus:outline-none font-mono"
+              />
+              <button
+                type="button"
+                disabled={isProbingApiBase}
+                onClick={handleTestAndSaveApiBase}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-slate-950 font-bold text-xs whitespace-nowrap cursor-pointer"
+              >
+                {isProbingApiBase ? 'जांच जारी...' : 'टेस्ट और सेव करें'}
+              </button>
+              {apiBaseDiag.hasRuntimeOverride && (
+                <button
+                  type="button"
+                  onClick={handleResetApiBase}
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-[#161a24] hover:bg-[#1e2330] border border-[#2d3345] text-slate-300 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  रीसेट
+                </button>
+              )}
+            </div>
+
+            {apiBaseNote && (
+              <div className="text-[11px] text-emerald-300">{apiBaseNote}</div>
+            )}
+
+            {apiBaseProbe && !apiBaseProbe.ok && (
+              <div className="p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-[11px] text-rose-200 leading-relaxed">
+                ❌ {apiBaseProbe.error}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* ============================================================== */}
         {/* Section 0: Dedicated Global & Indian Language Page Launcher    */}
         {/* ============================================================== */}

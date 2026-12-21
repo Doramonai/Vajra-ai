@@ -215,15 +215,6 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'Google Gemini 3.8 Flash — High-Speed Flagship Multimodal & Files Engine',
   },
   {
-    id: 'gemini-3.6-flash',
-    name: 'Gemini 3.6 Flash',
-    tier: 'gemini',
-    category: 'chat',
-    capabilities: ['chat', 'multimodal', 'pdf', 'video'],
-    supportsVision: true,
-    desc: 'Google Gemini 3.6 Flash — Multimodal Engine (Auto-cascades on high demand)',
-  },
-  {
     id: 'gemini-3.5-flash-lite',
     name: 'Gemini 3.5 Flash-Lite',
     tier: 'gemini',
@@ -1048,7 +1039,8 @@ export interface ModelProviderCompatibility {
 
 export function resolveModelProviderCompatibility(modelId?: string | null): ModelProviderCompatibility {
   const raw = typeof modelId === 'string' ? modelId.trim() : '';
-  if (!raw || raw === 'auto') {
+  const effectiveRaw = raw === 'gemini-3.6-flash' ? 'gemini-3.8-flash' : raw;
+  if (!effectiveRaw || effectiveRaw === 'auto') {
     return {
       supported: true,
       normalizedId: 'auto',
@@ -1057,34 +1049,34 @@ export function resolveModelProviderCompatibility(modelId?: string | null): Mode
       supportsVision: true,
     };
   }
-  if (BACKGROUND_ONLY_MODEL_IDS.has(raw)) {
+  if (BACKGROUND_ONLY_MODEL_IDS.has(effectiveRaw)) {
     return {
       supported: false,
-      normalizedId: raw,
+      normalizedId: effectiveRaw,
       provider: null,
       endpoint: null,
       supportsVision: false,
-      reason: `Model "${raw}" is a background/specialized pipeline model and cannot be selected directly for chat.`,
+      reason: `Model "${effectiveRaw}" is a background/specialized pipeline model and cannot be selected directly for chat.`,
     };
   }
-  let entry = AVAILABLE_MODELS.find((m) => m.id === raw);
-  if (!entry && raw.endsWith(':free')) {
-    const baseId = raw.slice(0, -5);
+  let entry = AVAILABLE_MODELS.find((m) => m.id === effectiveRaw);
+  if (!entry && effectiveRaw.endsWith(':free')) {
+    const baseId = effectiveRaw.slice(0, -5);
     const baseEntry = AVAILABLE_MODELS.find((m) => m.id === baseId);
     if (baseEntry) {
       return {
         supported: true,
-        normalizedId: raw,
+        normalizedId: effectiveRaw,
         provider: 'openrouter',
         endpoint: PROVIDER_CHAT_ENDPOINTS.openrouter,
         supportsVision: Boolean(baseEntry.supportsVision || baseEntry.capabilities.includes('vision')),
         modelOrigin: baseEntry.modelOrigin,
       };
     }
-    if (raw.includes('/')) {
+    if (effectiveRaw.includes('/')) {
       return {
         supported: true,
-        normalizedId: raw,
+        normalizedId: effectiveRaw,
         provider: 'openrouter',
         endpoint: PROVIDER_CHAT_ENDPOINTS.openrouter,
         supportsVision: false,
@@ -1094,11 +1086,11 @@ export function resolveModelProviderCompatibility(modelId?: string | null): Mode
   if (!entry) {
     return {
       supported: false,
-      normalizedId: raw,
+      normalizedId: effectiveRaw,
       provider: null,
       endpoint: null,
       supportsVision: false,
-      reason: `Unsupported or unrecognized chat model "${raw}".`,
+      reason: `Unsupported or unrecognized chat model "${effectiveRaw}".`,
     };
   }
   return {

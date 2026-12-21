@@ -114,7 +114,7 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
         return res.status(401).json({ ok: false, error: 'Authentication required' });
       }
       const id = String(req.params.id || '').trim();
-      if (!id || id.length > 200 || id.includes('..') || id.includes('/')) {
+      if (!id || id.length > 200 || id.includes('..') || id.includes('/') || id.includes('\\') || id.includes('\0')) {
         return res.status(400).json({ ok: false, error: 'Invalid memory id' });
       }
       const parsed = patchMemorySchema.safeParse(req.body);
@@ -162,7 +162,7 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
         return res.status(401).json({ ok: false, error: 'Authentication required' });
       }
       const id = String(req.params.id || '').trim();
-      if (!id || id.length > 200 || id.includes('..') || id.includes('/')) {
+      if (!id || id.length > 200 || id.includes('..') || id.includes('/') || id.includes('\\') || id.includes('\0')) {
         return res.status(400).json({ ok: false, error: 'Invalid memory id' });
       }
 

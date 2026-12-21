@@ -16,7 +16,8 @@
 
 import Redis from 'ioredis';
 import { getSupabaseAdmin } from '../../lib/supabaseAdmin.ts';
-import { normalizeAndValidateRedisConfig, sanitizeRedisReason } from '../../lib/rateLimiter.ts';
+import { sanitizeRedisReason } from '../../lib/rateLimiter.ts';
+import { validateRedisUrl, type DatastoreVarState } from '../../lib/datastoreConfig.ts';
 
 export type RuntimeStoreBackendKind = 'redis' | 'supabase' | 'memory';
 export type RuntimeStoreDurability =
@@ -52,6 +53,7 @@ export interface RuntimeStoreStats {
   l1MaxEntries: number;
   externalConnected: boolean;
   redisConfigured: boolean;
+  redisConfigState?: DatastoreVarState;
   redisConnected: boolean;
   supabaseConfigured: boolean;
   supabaseHealthy: boolean;
@@ -232,6 +234,9 @@ export class HybridRuntimeStore implements RuntimeStore {
   private readonly l1: BoundedMemoryL1;
   private redisClient: Redis | null = null;
   private redisConfigured = false;
+  private redisConfigState: DatastoreVarState = 'missing';
+  private configuredRedisUrl = '';
+  private readonly injectedRedisClient: boolean;
   private redisReady = false;
   private lastRedisRecoveryAttemptAt = 0;
   private nextRedisRecoveryAt = 0;
@@ -251,10 +256,12 @@ export class HybridRuntimeStore implements RuntimeStore {
     this.disableExternal = Boolean(options?.disableExternal);
     this.supabaseClientProvider = options?.supabaseClientProvider ?? getSupabaseAdmin;
     this.l1 = new BoundedMemoryL1(this.maxL1Entries);
+    this.injectedRedisClient = options?.redisClient !== undefined;
 
     if (options?.redisClient !== undefined) {
       this.redisClient = options.redisClient;
       this.redisConfigured = Boolean(options.redisClient);
+      this.redisConfigState = options.redisClient ? 'valid' : 'missing';
       this.redisReady = Boolean(options.redisClient);
     }
 
@@ -263,30 +270,76 @@ export class HybridRuntimeStore implements RuntimeStore {
     }
 
     if (!this.disableExternal) {
-      const redisUrl = String(process.env.REDIS_URL || '').trim();
-      if (options?.redisClient === undefined && redisUrl) {
-        const cfg = normalizeAndValidateRedisConfig(redisUrl);
-        if (cfg.isArcjetKey) {
-          this.redisConfigured = false;
-        } else if (cfg.valid) {
-          this.redisConfigured = true;
-          this.initRedisClient(cfg.normalizedUrl);
-        } else {
-          this.redisConfigured = true;
-          this.redisReady = false;
-          this.lastError = cfg.reason || 'Configured REDIS_URL is invalid';
-        }
-      }
-
-      // CRITICAL FIX: Always configure Supabase fallback even when REDIS_URL is set!
-      // Previously `if (!this.redisClient)` permanently disabled Supabase fallback on Redis outage.
-      if (options?.supabaseTable === undefined) {
-        this.supabaseTable = getSupabaseStoreTable();
-      }
-      if (this.supabaseTable && this.supabaseClientProvider()) {
-        this.supabaseHealthy = true;
-      }
+      this.syncEnvConfig();
     } else if (this.supabaseTable && this.supabaseClientProvider()) {
+      this.supabaseHealthy = true;
+    }
+  }
+
+  /**
+   * Re-reads REDIS_URL and Supabase runtime configuration after dotenv.config()
+   * or environment updates (fixes ESM module-import-before-dotenv ordering).
+   */
+  public syncEnvConfig(): void {
+    if (this.disableExternal) return;
+
+    if (!this.injectedRedisClient) {
+      const redisUrl = String(process.env.REDIS_URL || '').trim();
+      const cfg = validateRedisUrl(redisUrl);
+      this.redisConfigState = cfg.state;
+
+      if (cfg.isArcjetKey) {
+        this.redisConfigured = false;
+        this.configuredRedisUrl = '';
+      } else if (cfg.valid) {
+        this.redisConfigured = true;
+        if (cfg.normalizedUrl !== this.configuredRedisUrl || !this.redisClient) {
+          if (this.redisClient) {
+            try {
+              this.redisClient.disconnect();
+            } catch {
+              // ignore
+            }
+            this.redisClient = null;
+          }
+          this.configuredRedisUrl = cfg.normalizedUrl;
+          this.redisReady = false;
+          this.lastError = null;
+          this.initRedisClient(cfg.normalizedUrl);
+        }
+      } else if (cfg.present) {
+        if (this.redisClient) {
+          try {
+            this.redisClient.disconnect();
+          } catch {
+            // ignore
+          }
+          this.redisClient = null;
+        }
+        this.configuredRedisUrl = '';
+        this.redisConfigured = true;
+        this.redisReady = false;
+        this.lastError = cfg.reason || 'Configured REDIS_URL is invalid';
+      } else {
+        if (this.redisClient) {
+          try {
+            this.redisClient.disconnect();
+          } catch {
+            // ignore
+          }
+          this.redisClient = null;
+        }
+        this.configuredRedisUrl = '';
+        this.redisConfigured = false;
+        this.redisReady = false;
+      }
+    }
+
+    // Always configure Supabase fallback even when REDIS_URL is set
+    if (!this.supabaseTable) {
+      this.supabaseTable = getSupabaseStoreTable();
+    }
+    if (this.supabaseTable && this.supabaseClientProvider() && !this.supabaseChecked) {
       this.supabaseHealthy = true;
     }
   }
@@ -410,7 +463,7 @@ export class HybridRuntimeStore implements RuntimeStore {
             this.l1.set(namespaced, val, 60);
             return val;
           }
-          void sbRef.client.from(sbRef.table).delete().eq('key', namespaced);
+          void Promise.resolve(sbRef.client.from(sbRef.table).delete().eq('key', namespaced)).catch(() => {});
           return null;
         }
         this.supabaseHealthy = false;
@@ -444,13 +497,13 @@ export class HybridRuntimeStore implements RuntimeStore {
     const namespaced = KEY_PREFIX + key;
     const safeTtl = Math.max(1, Math.floor(ttlSeconds));
     const serialized = JSON.stringify(value);
-    this.l1.set(namespaced, value, safeTtl);
     this.maybeRecoverRedis();
 
-    // 1. Redis primary
+    // 1. Redis primary (only update L1 after external backing confirms write)
     if (this.redisClient && this.redisReady) {
       try {
         await this.redisClient.set(namespaced, serialized, 'EX', safeTtl);
+        this.l1.set(namespaced, value, safeTtl);
         this.lastWriteDurability = 'distributed_redis';
         return {
           ok: true,
@@ -477,6 +530,7 @@ export class HybridRuntimeStore implements RuntimeStore {
         this.supabaseChecked = true;
         if (!error) {
           this.supabaseHealthy = true;
+          this.l1.set(namespaced, value, safeTtl);
           this.lastWriteDurability = 'distributed_supabase';
           return {
             ok: true,
@@ -496,6 +550,7 @@ export class HybridRuntimeStore implements RuntimeStore {
     }
 
     // 3. Ephemeral memory fallback — NEVER report as durable distributed write!
+    this.l1.set(namespaced, value, safeTtl);
     this.lastWriteDurability = 'ephemeral_memory';
     return {
       ok: true,
@@ -591,8 +646,7 @@ export class HybridRuntimeStore implements RuntimeStore {
         const isUniqueViolation = code === '23505' || /duplicate key|already exists|unique constraint/i.test(msg);
         if (isUniqueViolation) {
           this.supabaseHealthy = true;
-          const existing = await this.get<T>(key);
-          // Check if existing row is actually expired in DB — if so, atomically replace via conditional update
+          // Fetch existing row once; atomically replace if expired
           const { data: rowData } = await sbRef.client
             .from(sbRef.table)
             .select('value, expires_at')
@@ -618,6 +672,7 @@ export class HybridRuntimeStore implements RuntimeStore {
               };
             }
           }
+          const existing = rowData ? (rowData.value as T) : null;
           return {
             acquired: false,
             durable: true,
@@ -886,8 +941,10 @@ export class HybridRuntimeStore implements RuntimeStore {
       }
     }
 
-    // Retry CAS up to 5 times for concurrent increments on Supabase / memory fallback
-    for (let attempt = 0; attempt < 5; attempt++) {
+    // Retry CAS with small jittered backoff for concurrent increments on Supabase / memory fallback
+    // Never silently overwrite with a blind non-atomic SET after CAS contention.
+    const maxAttempts = 12;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const current = (await this.get<number>(key)) ?? 0;
       const base = typeof current === 'number' && Number.isFinite(current) ? current : 0;
       const next = base + safeBy;
@@ -900,13 +957,13 @@ export class HybridRuntimeStore implements RuntimeStore {
       if (cas.swapped) {
         return next;
       }
+      if (attempt < maxAttempts - 1) {
+        const delayMs = Math.min(40, 2 * (attempt + 1)) + Math.floor(Math.random() * 5);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
 
-    // Final non-CAS fallback
-    const current = (await this.get<number>(key)) ?? 0;
-    const next = (typeof current === 'number' && Number.isFinite(current) ? current : 0) + safeBy;
-    await this.set(key, next, safeTtl);
-    return next;
+    throw new Error(`RuntimeStore increment contention limit exceeded for key "${key}"`);
   }
 
   public async checkHealth(): Promise<RuntimeStoreStats> {
@@ -964,6 +1021,7 @@ export class HybridRuntimeStore implements RuntimeStore {
       l1MaxEntries: this.maxL1Entries,
       externalConnected: backend !== 'memory',
       redisConfigured: this.redisConfigured,
+      redisConfigState: this.redisConfigState,
       redisConnected: Boolean(this.redisClient && this.redisReady),
       supabaseConfigured,
       supabaseHealthy: Boolean(supabaseConfigured && (this.supabaseHealthy || !this.supabaseChecked)),

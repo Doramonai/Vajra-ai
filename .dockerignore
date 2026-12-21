@@ -12,5 +12,9 @@ dist
 .user-provider-settings.json*
 public/assets/aistudio
 tests
+test-results
+playwright-report
+coverage
+android
 *.md
 !DEPLOYMENT.md

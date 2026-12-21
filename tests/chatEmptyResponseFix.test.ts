@@ -171,7 +171,7 @@ describe('Chat Empty Response Fix — SSE & JSON Recovery', () => {
     const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
 
-    assert.match(serverSrc, /server\.requestTimeout\s*=\s*300000/);
+    assert.match(serverSrc, /server\.requestTimeout\s*=\s*(?:300000|420000)/);
     assert.match(serverSrc, /X-Accel-Buffering',\s*'no'/);
     assert.match(serverSrc, /no-cache,\s*no-transform/);
     assert.match(serverSrc, /inspectOpenAiCompatHttp200Body/);

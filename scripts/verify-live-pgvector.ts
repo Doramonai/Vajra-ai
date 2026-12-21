@@ -17,9 +17,14 @@ import 'dotenv/config';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  redactConnectionSecrets,
+  resolvePostgresConnectionConfig,
+} from '../src/lib/datastoreConfig.ts';
 
 const requireLive = process.argv.includes('--require-live');
-const dbUrl = String(process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || '').trim();
+const pgConfig = resolvePostgresConnectionConfig(process.env);
+const dbUrl = pgConfig.normalizedUrl;
 
 function hasPsql(): boolean {
   try {
@@ -39,7 +44,7 @@ function runPsqlSql(sql: string, label: string): string {
       timeout: 30_000,
     }).trim();
   } catch (err: any) {
-    const stderr = String(err?.stderr || err?.message || '').trim();
+    const stderr = redactConnectionSecrets(err?.stderr || err?.message || 'psql error');
     throw new Error(`[pgvector-verify] ${label} failed: ${stderr}`);
   }
 }
@@ -56,15 +61,15 @@ function runPsqlFile(filePath: string): void {
       timeout: 60_000,
     });
   } catch (err: any) {
-    const stderr = String(err?.stderr || err?.message || '').trim();
+    const stderr = redactConnectionSecrets(err?.stderr || err?.message || 'psql error');
     throw new Error(`[pgvector-verify] Migration ${filePath} failed: ${stderr}`);
   }
 }
 
 async function main() {
-  if (!dbUrl) {
+  if (!pgConfig.present) {
     const msg =
-      '[pgvector-verify] SKIPPED — DATABASE_URL / SUPABASE_DB_URL is not configured in this environment.';
+      '[pgvector-verify] MISSING — Neither DATABASE_URL nor SUPABASE_DB_URL is configured in this environment.';
     if (requireLive) {
       console.error(`${msg} (--require-live set)`);
       process.exit(1);
@@ -73,8 +78,14 @@ async function main() {
     process.exit(0);
   }
 
+  if (!pgConfig.valid) {
+    const msg = `[pgvector-verify] INVALID_FORMAT — ${pgConfig.reason || 'PostgreSQL connection string is invalid'} (source=${pgConfig.sourceVar}).`;
+    console.error(msg);
+    process.exit(1);
+  }
+
   if (!hasPsql()) {
-    const msg = '[pgvector-verify] SKIPPED — psql CLI is not installed in this environment.';
+    const msg = `[pgvector-verify] MISSING_CLI — psql CLI is not installed in this environment (source=${pgConfig.sourceVar}).`;
     if (requireLive) {
       console.error(`${msg} (--require-live set)`);
       process.exit(1);
@@ -82,6 +93,10 @@ async function main() {
     console.log(msg);
     process.exit(0);
   }
+
+  console.log(
+    `[pgvector-verify] Using ${pgConfig.sourceVar} (sslRecommended=${pgConfig.sslRecommended}, explicitSslMode=${pgConfig.explicitSslMode}).`
+  );
 
   console.log('[pgvector-verify] 1/5 Ensuring pgvector extension and Supabase auth stub (if standalone Postgres)...');
   runPsqlSql(
@@ -162,7 +177,7 @@ async function main() {
     BEGIN;
     SET LOCAL ROLE authenticated;
     SELECT set_config('request.jwt.claim.sub', '${userA}', true);
-    SELECT count(*) FROM public.match_vector_memories('${testCollection}', '${vec1024}'::vector, 5, 0.1, '${userA}', NULL);
+    SELECT count(*) FROM public.match_vector_memories('${vec1024}'::vector, '${userA}', 5, 0.1, '${testCollection}', NULL);
     COMMIT;
     `,
     'search-user-a'
@@ -209,6 +224,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err?.message || err);
+  console.error(redactConnectionSecrets(err?.message || err));
   process.exit(1);
 });

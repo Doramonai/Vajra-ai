@@ -37,3 +37,44 @@ groups:
         annotations:
           summary: "OmniAgent process RSS exceeded 1.5 GiB"
           description: "Inspect active WebSocket/SSE sessions and heap snapshot."
+
+      - alert: OmniAgentRuntimeStoreDegraded
+        expr: omniagent_runtime_store_degraded == 1
+        for: 3m
+        labels:
+          severity: critical
+          service: omniagent
+        annotations:
+          summary: "OmniAgent runtime state store is degraded"
+          description: "Check Redis and Supabase connectivity; service may be operating in ephemeral local memory mode."
+
+      - alert: OmniAgentRedisDisconnected
+        expr: omniagent_runtime_store_redis_connected == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: omniagent
+        annotations:
+          summary: "OmniAgent Redis backing store disconnected"
+          description: "Verify REDIS_URL health, TLS, and failover status. Distributed rate limits and leases may fall back."
+
+      - alert: OmniAgentEventLoopLagHigh
+        expr: omniagent_event_loop_lag_seconds > 0.25
+        for: 5m
+        labels:
+          severity: warning
+          service: omniagent
+        annotations:
+          summary: "OmniAgent mean event loop lag exceeded 250ms"
+          description: "Check CPU saturation, synchronous disk flushes, or expensive JSON/regex payloads."
+
+      - alert: OmniAgentHighUnhandledErrorRate
+        expr: rate(omniagent_unhandled_errors_total[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+          service: omniagent
+        annotations:
+          summary: "OmniAgent unhandled error rate exceeded 0.1/s over 5 minutes"
+          description: "Inspect server error telemetry and omniagent_provider_errors_total by source."
+

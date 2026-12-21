@@ -212,18 +212,18 @@ const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean 
     return (
       <div className="my-3 rounded-2xl overflow-hidden border border-[#262935] bg-[#0a0c10] shadow-xl text-slate-100 font-sans not-prose">
         {/* Code Block Header */}
-        <div className="px-3.5 py-2 bg-[#12151d] border-b border-[#262935] flex items-center justify-between text-xs select-none">
-          <div className="flex items-center gap-2">
+        <div className="px-3.5 py-2 bg-[#12151d] border-b border-[#262935] flex items-center justify-between gap-2 text-xs select-none min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             {isTerminal ? (
-              <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+              <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             ) : (
-              <Code2 className="w-3.5 h-3.5 text-cyan-400" />
+              <Code2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             )}
-            <span className="font-mono text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+            <span className="font-mono text-[11px] font-semibold text-slate-300 uppercase tracking-wider truncate">
               {chunk.language}
             </span>
             {!chunk.isClosed && isStreaming && (
-              <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-950/80 text-amber-400 border border-amber-500/30 animate-pulse font-mono">
+              <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-950/80 text-amber-400 border border-amber-500/30 animate-pulse font-mono shrink-0">
                 typing...
               </span>
             )}
@@ -232,7 +232,7 @@ const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean 
           <button
             type="button"
             onClick={handleCopy}
-            className="min-h-[40px] min-w-[44px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-slate-800 active:scale-95 transition-all cursor-pointer"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-slate-800 active:scale-95 transition-all cursor-pointer shrink-0"
             title="Copy code"
             aria-label="Copy code"
           >
@@ -326,7 +326,7 @@ function renderInlineFormatting(text: string): React.ReactNode {
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-cyan-400 hover:text-cyan-300 underline decoration-cyan-500/45 underline-offset-2 font-medium break-words transition-colors"
+            className="text-cyan-400 hover:text-cyan-300 underline decoration-cyan-500/45 underline-offset-2 font-medium prose-wrap transition-colors"
             title={href}
           >
             {label}
@@ -474,7 +474,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
       elements.push(<div key={`blank-${i}`} className="h-1.5" />);
     } else {
       elements.push(
-        <p key={`p-${i}`} className="leading-relaxed">
+        <p key={`p-${i}`} className="leading-relaxed prose-wrap">
           {renderInlineFormatting(line)}
         </p>
       );
@@ -482,7 +482,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     i++;
   }
 
-  return <div className="space-y-1">{elements}</div>;
+  return <div className="space-y-1 min-w-0 max-w-full">{elements}</div>;
 });
 
 FormattedTextBlock.displayName = 'FormattedTextBlock';
@@ -505,7 +505,7 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({ c
   });
 
   return (
-    <div className="text-[13.5px] sm:text-[15px] text-slate-100 leading-[1.68] space-y-2 break-words min-w-0 w-full">
+    <div className="text-[13.5px] sm:text-[15px] text-slate-100 leading-[1.68] space-y-2 prose-wrap min-w-0 max-w-full w-full overflow-hidden">
       {chunks.map((chunk, index) => {
         if (chunk.type === 'code') {
           return (

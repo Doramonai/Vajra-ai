@@ -198,18 +198,20 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
     <>
       {/* Floating Minimized Orb Button (Always visible on mobile/desktop screen edge) */}
       {isMinimized && (
-        <div className="fixed bottom-20 right-4 z-40 animate-bounce">
+        <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] right-3 sm:right-4 z-40">
           <button
+            type="button"
             onClick={() => {
               setIsMinimized(false);
               setIsOpen(true);
             }}
-            className="group p-2.5 rounded-full bg-gradient-to-r from-cyan-500 via-indigo-600 to-violet-600 text-white shadow-xl shadow-cyan-500/30 border-2 border-white/20 hover:scale-110 active:scale-95 transition-all cursor-pointer relative flex items-center gap-2"
+            aria-label={`Open ${brand.fullName} quick widget`}
+            className="group min-w-[48px] min-h-[48px] p-2 rounded-full bg-gradient-to-r from-cyan-500 via-indigo-600 to-violet-600 text-white shadow-xl shadow-cyan-500/30 border-2 border-white/20 hover:scale-105 active:scale-95 transition-all cursor-pointer relative flex items-center gap-2"
             title={`${brand.fullName} क्विक जेस्चर विजेट खोलें`}
           >
             <div className="relative">
               <RobotAvatar size="sm" accent={themeAccent} pulse />
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400" />
             </div>
             <span className="hidden group-hover:inline text-xs font-bold font-mono pr-1">
               {brand.englishShortName} Widget
@@ -220,31 +222,39 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
 
       {/* Floating Expanded Assistant Card Widget (Gemini Style) */}
       {!isMinimized && isOpen && (
-        <div className="fixed bottom-20 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] bg-[#0c0e14]/95 border border-cyan-500/40 rounded-3xl p-4 shadow-2xl backdrop-blur-xl animate-fadeIn space-y-3 font-sans">
+        <div
+          role="dialog"
+          aria-label={`${brand.fullName} Quick Assistant`}
+          className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] right-3 sm:right-4 z-50 w-80 max-w-[calc(100vw-1.5rem)] max-h-[70dvh] overflow-y-auto custom-scrollbar bg-[#0c0e14]/95 border border-cyan-500/40 rounded-3xl p-4 shadow-2xl backdrop-blur-xl animate-fadeIn space-y-3 font-sans"
+        >
           {/* Header */}
-          <div className="flex items-center justify-between pb-2 border-b border-[#262935]">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-cyan-400 animate-pulse" />
-              <span className="font-bold text-xs text-white">{brand.fullName} Quick Assistant</span>
-              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
-                PWA Widget
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#262935]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span className="font-bold text-xs text-white truncate">{brand.fullName} Quick Assistant</span>
+              <span className="hidden xs:inline text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30 shrink-0">
+                PWA
               </span>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
               <button
+                type="button"
                 onClick={() => setIsMinimized(true)}
-                className="p-1 rounded-lg bg-slate-900 text-slate-400 hover:text-white transition-colors"
+                aria-label="Minimize widget"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl bg-slate-900 text-slate-400 hover:text-white transition-colors cursor-pointer"
                 title="छोटा करें"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setIsOpen(false);
                   setIsMinimized(true);
                 }}
-                className="p-1 rounded-lg bg-slate-900 text-slate-400 hover:text-white transition-colors"
+                aria-label="Close widget"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl bg-slate-900 text-slate-400 hover:text-white transition-colors cursor-pointer"
                 title="बंद करें"
               >
                 <X className="w-3.5 h-3.5" />

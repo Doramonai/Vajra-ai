@@ -24,9 +24,12 @@ export interface RateLimitConsumeResult {
   fallbackReason?: string;
 }
 
+import { validateRedisUrl, type DatastoreVarState } from './datastoreConfig.ts';
+
 export interface RateLimiterBackendStatus {
   backend: 'redis' | 'memory';
   redisConfigured: boolean;
+  redisConfigState: DatastoreVarState;
   redisConnected: boolean;
   fallbackActive: boolean;
   distributedDeployment: boolean;
@@ -139,111 +142,12 @@ export function normalizeAndValidateRedisConfig(rawUrl: string): {
   isArcjetKey: boolean;
   reason?: string;
 } {
-  let trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!trimmed) {
-    return { valid: false, normalizedUrl: '', isArcjetKey: false };
-  }
-
-  // Strip accidental matching surrounding quotes copied from .env / Upstash UI
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
-  ) {
-    trimmed = trimmed.slice(1, -1).trim();
-  }
-
-  // Detect Arcjet project key mistakenly entered as REDIS_URL
-  if (/^(aj_|aj_prj_key_)/i.test(trimmed)) {
-    return {
-      valid: false,
-      normalizedUrl: '',
-      isArcjetKey: true,
-      reason: 'Arcjet project key mistakenly configured as REDIS_URL',
-    };
-  }
-
-  // Detect Upstash/Redis HTTP REST URL mistakenly pasted instead of TCP rediss:// URL
-  if (/^https?:\/\//i.test(trimmed)) {
-    return {
-      valid: false,
-      normalizedUrl: '',
-      isArcjetKey: false,
-      reason: 'HTTP/HTTPS REST URL detected in REDIS_URL — use TCP Redis URL (rediss://default:PASSWORD@HOST:6379)',
-    };
-  }
-
-  // Detect CLI command or KEY=VALUE snippet pasted into secret value
-  if (/^redis-cli\b/i.test(trimmed)) {
-    return {
-      valid: false,
-      normalizedUrl: '',
-      isArcjetKey: false,
-      reason: 'redis-cli command pasted into REDIS_URL — paste only the rediss://... or redis://... URL',
-    };
-  }
-  if (/^REDIS_URL=/i.test(trimmed)) {
-    return {
-      valid: false,
-      normalizedUrl: '',
-      isArcjetKey: false,
-      reason: 'REDIS_URL= prefix pasted into secret value — paste only the rediss://... or redis://... URL',
-    };
-  }
-
-  // Reject known API keys, tokens or placeholder patterns
-  if (
-    /^(gsk_|nvapi-|sk-|AIza|<)/i.test(trimmed) ||
-    trimmed.includes(' ') ||
-    trimmed.toLowerCase().includes('placeholder') ||
-    trimmed.toLowerCase().includes('changeme')
-  ) {
-    return {
-      valid: false,
-      normalizedUrl: '',
-      isArcjetKey: false,
-      reason: 'Invalid API key or placeholder passed as REDIS_URL',
-    };
-  }
-
-  // Validate redis:// or rediss:// or unix://
-  if (/^(redis|rediss|unix):\/\//i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'unix:') {
-        if (!parsed.hostname || !/^[a-zA-Z0-9.-]+$/.test(parsed.hostname)) {
-          return {
-            valid: false,
-            normalizedUrl: '',
-            isArcjetKey: false,
-            reason: 'Invalid hostname in Redis URL',
-          };
-        }
-      }
-      return { valid: true, normalizedUrl: trimmed, isArcjetKey: false };
-    } catch {
-      return {
-        valid: false,
-        normalizedUrl: '',
-        isArcjetKey: false,
-        reason: 'Malformed Redis URL format',
-      };
-    }
-  }
-
-  // Validate host:port format
-  const hostPortMatch = trimmed.match(/^([a-zA-Z0-9.-]+):([0-9]+)$/);
-  if (hostPortMatch) {
-    const port = parseInt(hostPortMatch[2], 10);
-    if (port > 0 && port <= 65535) {
-      return { valid: true, normalizedUrl: trimmed, isArcjetKey: false };
-    }
-  }
-
+  const res = validateRedisUrl(rawUrl);
   return {
-    valid: false,
-    normalizedUrl: '',
-    isArcjetKey: false,
-    reason: 'Unrecognized REDIS_URL format',
+    valid: res.valid,
+    normalizedUrl: res.normalizedUrl,
+    isArcjetKey: res.isArcjetKey,
+    ...(res.reason ? { reason: res.reason } : {}),
   };
 }
 
@@ -255,6 +159,8 @@ export class RateLimiterManager {
   private readonly redisClientFactory: (url: string) => RedisClientLike;
 
   private configuredRedisUrl: string;
+  private redisRawPresent = false;
+  private redisConfigState: DatastoreVarState = 'missing';
   private redisClient: RedisClientLike | null = null;
   private redisConnected = false;
   private fallbackActive = false;
@@ -269,7 +175,9 @@ export class RateLimiterManager {
     this.redisClientFactory = options.redisClientFactory || defaultRedisFactory;
 
     const rawUrl = (options.redisUrl ?? process.env.REDIS_URL ?? '').trim();
-    const configCheck = normalizeAndValidateRedisConfig(rawUrl);
+    const configCheck = validateRedisUrl(rawUrl);
+    this.redisRawPresent = configCheck.present;
+    this.redisConfigState = configCheck.state;
 
     if (configCheck.isArcjetKey) {
       if (!process.env.ARCJET_KEY) {
@@ -433,7 +341,9 @@ export class RateLimiterManager {
 
   public syncEnvConfig(): void {
     const rawUrl = (process.env.REDIS_URL || '').trim();
-    const configCheck = normalizeAndValidateRedisConfig(rawUrl);
+    const configCheck = validateRedisUrl(rawUrl);
+    this.redisRawPresent = configCheck.present;
+    this.redisConfigState = configCheck.state;
 
     if (configCheck.isArcjetKey) {
       if (!process.env.ARCJET_KEY) {
@@ -462,6 +372,9 @@ export class RateLimiterManager {
       this.redisClient = null;
       this.redisConnected = false;
       if (targetUrl) {
+        this.lastFallbackReason = null;
+        this.distributedWarning = null;
+        this.fallbackActive = false;
         this.initializeRedisClient(targetUrl);
       } else {
         this.evaluateNoRedisWarning();
@@ -627,11 +540,12 @@ export class RateLimiterManager {
   }
 
   public getStatus(): RateLimiterBackendStatus {
-    const redisConfigured = Boolean(this.configuredRedisUrl || this.redisClient);
+    const redisConfigured = Boolean(this.redisRawPresent || this.configuredRedisUrl || this.redisClient);
     const activeRedis = Boolean(this.redisClient && this.redisConnected && !this.fallbackActive);
     return {
       backend: activeRedis ? 'redis' : 'memory',
       redisConfigured,
+      redisConfigState: this.redisClient && this.redisConfigState === 'missing' ? 'valid' : this.redisConfigState,
       redisConnected: this.redisConnected,
       fallbackActive: this.fallbackActive || (redisConfigured && !activeRedis),
       distributedDeployment: this.isDistributed(),

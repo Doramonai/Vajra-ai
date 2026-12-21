@@ -152,7 +152,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
         aria-expanded={isExpanded}
         aria-controls={panelId}
         onClick={toggleExpand}
-        className={`inline-flex items-center gap-1.5 py-1 px-3 rounded-full text-xs font-medium transition-all cursor-pointer group shadow-sm ${
+        className={`inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full text-xs font-medium transition-all cursor-pointer group shadow-sm max-w-full ${
           isExpanded
             ? 'bg-[#181c28] text-slate-200 border border-[#2e3448]'
             : 'bg-[#10131b]/90 hover:bg-[#161a25] text-slate-400 hover:text-slate-200 border border-[#202534] hover:border-[#2e3448]'
@@ -175,7 +175,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
           ) : (
             <>
               <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" aria-hidden="true" />
-              <span className="flex items-center gap-1.5 truncate max-w-[280px] font-medium text-slate-200">
+              <span className="flex items-center gap-1.5 truncate max-w-[calc(100vw-7rem)] sm:max-w-[280px] font-medium text-slate-200">
                 <span className="truncate">{runningStep?.label || 'Processing...'}</span>
                 <span className="font-mono text-[11px] text-cyan-300/90 tabular-nums shrink-0">
                   {elapsedSeconds}s

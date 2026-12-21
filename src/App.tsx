@@ -136,7 +136,7 @@ const DEFAULT_INITIAL_SESSION: ChatSession = {
 
 import { storage } from './lib/storage';
 
-import { apiUrl, getApiBaseUrl, isCapacitorOrAndroidWebView, formatSafeApiErrorDiagnostic } from './lib/apiBase';
+import { apiUrl, getApiBaseUrl, diagnoseApiBaseConfig, isCapacitorOrAndroidWebView, formatSafeApiErrorDiagnostic } from './lib/apiBase';
 
 // ... (existing imports)
 
@@ -1197,7 +1197,9 @@ function AppContent() {
               const rawTxt = await res.text();
               if (rawTxt && (rawTxt.trim().startsWith('<') || rawTxt.includes('<!DOCTYPE'))) {
                 isHtmlErr = true;
-                errorMsg = `सर्वर ने अमान्य HTML त्रुटि पृष्ठ भेजा (HTTP ${res.status})।${diag}`;
+                const baseDiag = diagnoseApiBaseConfig('/api/chat');
+                const apkHint = baseDiag.issue ? ` ${baseDiag.issue}` : '';
+                errorMsg = `सर्वर ने अमान्य HTML त्रुटि पृष्ठ भेजा (HTTP ${res.status})।${apkHint}${diag}`;
               } else if (rawTxt) {
                 const parsed = JSON.parse(rawTxt);
                 if (parsed?.error) errorMsg = `${parsed.error}${diag}`;
@@ -2111,7 +2113,7 @@ function AppContent() {
   };
 
   return (
-    <div className="min-h-screen bg-[#08090C] text-slate-100 flex flex-col font-sans selection:bg-violet-600/30 selection:text-violet-200">
+    <div className="min-h-app overflow-x-clip bg-[#08090C] text-slate-100 flex flex-col font-sans selection:bg-violet-600/30 selection:text-violet-200">
       {/* Offline Toast */}
       <OfflineIndicator queuedCount={offlineQueue.length} isFlushing={isFlushingOfflineQueue} />
 
@@ -2276,16 +2278,17 @@ function AppContent() {
         )}
 
         {currentScreen === 'studio' && (
-          <div className="h-[100dvh] bg-[#08090C] flex flex-col overflow-hidden">
-            <header className="shrink-0 px-4 py-3 flex items-center justify-between border-b border-[#262935] bg-[#08090C]/90 backdrop-blur-md z-20 safe-top">
+          <div className="h-app bg-[#08090C] flex flex-col overflow-hidden">
+            <header className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 border-b border-[#262935] bg-[#08090C]/90 backdrop-blur-md z-20 safe-top">
               <button
+                type="button"
                 onClick={() => setCurrentScreen('chat')}
-                className="min-h-[44px] px-2.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+                className="min-h-[44px] px-2.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <ArrowLeft className="w-4 h-4" />
+                <ArrowLeft className="w-4 h-4 shrink-0" />
                 <span>चैट पर वापस जाएं</span>
               </button>
-              <span className="font-display font-bold text-sm text-violet-300">
+              <span className="font-display font-bold text-xs sm:text-sm text-violet-300 truncate min-w-0">
                 नींव मॉडल स्टूडियो (DAG Reasoner)
               </span>
             </header>

@@ -208,7 +208,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
       // Regular paragraph
       return (
-        <p key={idx} className="text-slate-200 text-xs md:text-sm leading-relaxed mb-2.5 whitespace-pre-wrap">
+        <p key={idx} className="text-slate-200 text-xs md:text-sm leading-relaxed mb-2.5 whitespace-pre-wrap prose-wrap">
           {sec}
         </p>
       );
@@ -217,10 +217,10 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
   return (
     <div
-      className={`flex gap-3 p-4 md:p-5 rounded-2xl transition-all ${
+      className={`flex gap-2.5 sm:gap-3 p-3 sm:p-4 md:p-5 rounded-2xl transition-all min-w-0 overflow-hidden ${
         isAgent
           ? 'bg-slate-900/60 border border-cyan-500/20 shadow-md shadow-black/20'
-          : 'bg-slate-950/40 border border-slate-800/80 ml-auto max-w-3xl'
+          : 'bg-slate-950/40 border border-slate-800/80 ml-auto max-w-[92%] sm:max-w-3xl'
       }`}
     >
       {/* Avatar */}
@@ -254,11 +254,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
-            <span>{message.timestamp}</span>
+          <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+            <span className="mr-0.5 tabular-nums">{message.timestamp}</span>
             <button
+              type="button"
               onClick={handleCopyText}
-              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+              aria-label={t.copyBtn}
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
               title={t.copyBtn}
             >
               {copied ? (
@@ -272,7 +274,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 <button
                   type="button"
                   onClick={handleDownloadMarkdown}
-                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                  aria-label="Download Markdown"
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
                   title="Markdown (.md) डाउनलोड करें"
                 >
                   <FileDown className="w-3.5 h-3.5" />
@@ -281,7 +284,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   type="button"
                   onClick={handleExportPdf}
                   disabled={isExportingPdf}
-                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-50"
+                  aria-label="Export PDF"
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-50"
                   title="PDF डॉक्यूमेंट एक्सपोर्ट करें"
                 >
                   {isExportingPdf ? (
@@ -302,7 +306,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       })
                     );
                   }}
-                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                  aria-label="Open Desi Audio Notes"
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
                   title="🎙️ Desi Audio Notes / 2-Speaker AI Podcast"
                 >
                   <Radio className="w-3.5 h-3.5" />
@@ -318,7 +323,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       })
                     );
                   }}
-                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-amber-300 transition-colors cursor-pointer"
+                  aria-label="Quiz me on this response"
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-amber-300 transition-colors cursor-pointer"
                   title="📝 Quiz Me (स्मार्ट अभ्यास क्विज़ बनाएं)"
                 >
                   <GraduationCap className="w-3.5 h-3.5" />

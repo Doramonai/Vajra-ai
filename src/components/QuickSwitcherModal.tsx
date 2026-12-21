@@ -134,13 +134,17 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
   const [adding, setAdding] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
-      setQuery('');
-      setTemplates(loadPromptTemplates());
-      setAdding(false);
-      setEditingId(null);
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    setQuery('');
+    setTemplates(loadPromptTemplates());
+    setAdding(false);
+    setEditingId(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   const actions = useMemo<QuickSwitcherAction[]>(
     () => [
@@ -337,14 +341,17 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[8vh] p-3 bg-black/75 backdrop-blur-md"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Quick switcher"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[6vh] sm:pt-[8vh] p-3 safe-top safe-bottom bg-black/75 backdrop-blur-md"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl rounded-3xl border border-[#2a2f3f] bg-[#101218] shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
+      <div className="w-full max-w-xl rounded-3xl border border-[#2a2f3f] bg-[#101218] shadow-2xl overflow-hidden flex flex-col max-h-[82dvh]">
         {/* Search Bar */}
-        <div className="px-4 py-3 border-b border-[#222634] flex items-center gap-2.5 bg-[#141722]">
+        <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-[#222634] flex items-center gap-2.5 bg-[#141722] shrink-0">
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             type="text"
@@ -352,15 +359,16 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to Chat, Dev Studio, Memory, Workspace, or Prompt Template..."
-            className="flex-1 bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-sm text-white placeholder-slate-500 outline-none"
           />
-          <kbd className="hidden sm:inline text-[10px] font-mono px-1.5 py-0.5 rounded border border-[#2e3447] text-slate-400">
+          <kbd className="hidden sm:inline text-[10px] font-mono px-1.5 py-0.5 rounded border border-[#2e3447] text-slate-400 shrink-0">
             ESC
           </kbd>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+            aria-label="Close quick switcher"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

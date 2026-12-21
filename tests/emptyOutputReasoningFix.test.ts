@@ -43,9 +43,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(nvStandard.maxTokens, 32768);
+  assert.equal(nvStandard.maxTokens, 16384);
   assert.equal(nvStandard.retryMaxTokens, 16384);
-  assert.equal(nvStandard.timeoutMs, 90_000);
+  assert.equal(nvStandard.timeoutMs, 240_000);
 
   for (const heavyModel of [
     'nvidia/nemotron-3-ultra-550b-a55b',
@@ -58,9 +58,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
       isLargeCodeTask: false,
       isStream: true,
     });
-    assert.equal(nvHeavy.maxTokens, 65536);
-    assert.equal(nvHeavy.retryMaxTokens, 32768);
-    assert.equal(nvHeavy.timeoutMs, 180_000, `Expected 180_000ms timeout for ${heavyModel}`);
+    assert.equal(nvHeavy.maxTokens, 16384);
+    assert.equal(nvHeavy.retryMaxTokens, 16384);
+    assert.equal(nvHeavy.timeoutMs, 240_000, `Expected 240_000ms timeout for ${heavyModel}`);
   }
 
   // OpenRouter non-large
@@ -70,8 +70,8 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(orCasual.maxTokens, 8192);
-  assert.equal(orCasual.retryMaxTokens, 6144);
+  assert.equal(orCasual.maxTokens, 16384);
+  assert.equal(orCasual.retryMaxTokens, 16384);
 
   // Cloudflare non-large
   const cfCasual = resolveProviderCodingTuning({
@@ -80,8 +80,8 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: false,
   });
-  assert.equal(cfCasual.maxTokens, 8192);
-  assert.equal(cfCasual.retryMaxTokens, 6144);
+  assert.equal(cfCasual.maxTokens, 16384);
+  assert.equal(cfCasual.retryMaxTokens, 16384);
 
   // Gemini Helium + 4-Hydrogen & non-deep casual budget preserved
   const geminiTierModels = AVAILABLE_MODELS.filter((m) => m.tier === 'gemini' && !m.backgroundOnly).map((m) => m.id);
@@ -462,10 +462,10 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(orPayloads.length, 2);
     // Attempt 0 (!allowReasoning because short casual chat) MUST send reasoning: { effort: 'none', exclude: true }
     assert.deepEqual(orPayloads[0].reasoning, { effort: 'none', exclude: true });
-    assert.equal(orPayloads[0].max_tokens, 8192);
-    // Attempt 1 (cleanAttempt === 1 / useMinimal) MUST still send reasoning: { effort: 'none', exclude: true } AND max_tokens >= 6144
+    assert.equal(orPayloads[0].max_tokens, 16384);
+    // Attempt 1 (cleanAttempt === 1 / useMinimal) MUST still send reasoning: { effort: 'none', exclude: true } AND max_tokens >= 16384
     assert.deepEqual(orPayloads[1].reasoning, { effort: 'none', exclude: true });
-    assert.ok(orPayloads[1].max_tokens >= 6144, `Expected retry max_tokens >= 6144, got ${orPayloads[1].max_tokens}`);
+    assert.ok(orPayloads[1].max_tokens >= 16384, `Expected retry max_tokens >= 16384, got ${orPayloads[1].max_tokens}`);
 
     // Verify [EmptyOutputGuard] logged attempt 0's empty visible output with token/reasoning/finish_reason diagnostics
     assert.ok(emptyGuardLogs.length >= 1, 'Expected [EmptyOutputGuard] log when OpenRouter stream attempt 0 returned empty visible text');

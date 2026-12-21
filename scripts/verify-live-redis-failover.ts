@@ -22,9 +22,12 @@ import {
   issueToolConfirmationToken,
   verifyToolConfirmationTokenDistributed,
 } from '../src/lib/toolSecurity.ts';
+import { redactConnectionSecrets, validateRedisUrl } from '../src/lib/datastoreConfig.ts';
 
 const requireLive = process.argv.includes('--require-live');
-const redisUrl = String(process.env.REDIS_URL || '').trim();
+const rawRedisUrl = String(process.env.REDIS_URL || '');
+const redisCheck = validateRedisUrl(rawRedisUrl);
+const redisUrl = redisCheck.normalizedUrl;
 
 async function waitForRedisHealth(store: HybridRuntimeStore, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs;
@@ -37,14 +40,20 @@ async function waitForRedisHealth(store: HybridRuntimeStore, timeoutMs = 8_000) 
 }
 
 async function main() {
-  if (!redisUrl) {
-    const msg = '[redis-failover-verify] SKIPPED — REDIS_URL is not configured in this environment.';
+  if (!redisCheck.present && redisCheck.state !== 'arcjet_redirected') {
+    const msg = '[redis-failover-verify] MISSING — REDIS_URL is not configured in this environment.';
     if (requireLive) {
       console.error(`${msg} (--require-live set)`);
       process.exit(1);
     }
     console.log(msg);
     process.exit(0);
+  }
+
+  if (!redisCheck.valid) {
+    const msg = `[redis-failover-verify] INVALID_FORMAT — ${redisCheck.reason || 'REDIS_URL is invalid'} (state=${redisCheck.state}).`;
+    console.error(msg);
+    process.exit(1);
   }
 
   const runId = crypto.randomBytes(6).toString('hex');
@@ -171,6 +180,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[redis-failover-verify] FAIL:', err?.message || err);
+  console.error('[redis-failover-verify] CONNECTION_FAILED:', redactConnectionSecrets(err?.message || err));
   process.exit(1);
 });

@@ -30,8 +30,17 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
         setIsOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   const accentStyles = {
@@ -56,11 +65,15 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
   if (!user) {
     return (
       <button
+        type="button"
         onClick={onOpenAuthModal}
-        className={`px-3 py-1.5 rounded-xl ${accentStyles.btn} text-xs font-semibold flex items-center gap-1.5 shadow-md transition-all active:scale-95 cursor-pointer`}
+        aria-label="Sign In"
+        className={`min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 py-1.5 rounded-xl ${accentStyles.btn} text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-md transition-all active:scale-95 cursor-pointer`}
       >
-        <UserIcon className="w-3.5 h-3.5" />
-        <span>साइन इन (Sign In)</span>
+        <UserIcon className="w-3.5 h-3.5 shrink-0" />
+        <span className="xs:hidden">लॉगिन</span>
+        <span className="hidden xs:inline sm:hidden">साइन इन</span>
+        <span className="hidden sm:inline">साइन इन (Sign In)</span>
       </button>
     );
   }
@@ -68,28 +81,35 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
   return (
     <div className="relative" ref={menuRef}>
       <button
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2 p-1 pl-1.5 pr-2 rounded-xl bg-[#151821] border border-[#262935] hover:border-slate-500 text-slate-200 transition-colors cursor-pointer"
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        aria-label={`Account menu: ${user.displayName || user.email || 'User'}`}
+        className="min-h-[40px] sm:min-h-[42px] flex items-center gap-1.5 sm:gap-2 px-2 py-1 rounded-xl bg-[#151821] border border-[#262935] hover:border-slate-500 text-slate-200 transition-colors cursor-pointer shrink-0"
       >
         {user.photoUrl ? (
           <img
             src={user.photoUrl}
             alt={user.displayName || 'User'}
-            className="w-6 h-6 rounded-lg object-cover border border-[#262935]"
+            className="w-6 h-6 rounded-lg object-cover border border-[#262935] shrink-0"
           />
         ) : (
-          <div className="w-6 h-6 rounded-lg bg-blue-950 border border-blue-500/40 text-blue-300 flex items-center justify-center text-xs font-bold">
+          <div className="w-6 h-6 rounded-lg bg-blue-950 border border-blue-500/40 text-blue-300 flex items-center justify-center text-xs font-bold shrink-0">
             {(user.displayName || user.email || 'U')[0].toUpperCase()}
           </div>
         )}
         <span className="text-xs font-medium max-w-[110px] truncate hidden sm:inline">
           {user.displayName || user.email}
         </span>
-        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
       </button>
 
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-64 bg-[#111318] border border-[#262935] rounded-2xl shadow-2xl p-3 z-50 space-y-2.5 animate-fadeIn">
+        <div
+          role="menu"
+          className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-1rem)] bg-[#111318] border border-[#262935] rounded-2xl shadow-2xl p-3 z-50 space-y-2.5 animate-fadeIn"
+        >
           {/* User Details */}
           <div className="p-2 rounded-xl bg-[#08090C] border border-[#202330] space-y-1">
             <div className="font-bold text-xs text-white truncate">

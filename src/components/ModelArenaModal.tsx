@@ -88,10 +88,18 @@ export const ModelArenaModal: React.FC<ModelArenaModalProps> = ({
     } else {
       cancelAllComparisons();
     }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isOpen && e.key === 'Escape') {
+        cancelAllComparisons();
+        onClose();
+      }
+    };
+    if (isOpen) window.addEventListener('keydown', onKeyDown);
     return () => {
+      window.removeEventListener('keydown', onKeyDown);
       cancelAllComparisons();
     };
-  }, [isOpen, initialPrompt, selectableModels, modelA, modelB]);
+  }, [isOpen, initialPrompt, selectableModels, modelA, modelB, onClose]);
 
   if (!isOpen) return null;
 
@@ -216,7 +224,7 @@ export const ModelArenaModal: React.FC<ModelArenaModalProps> = ({
             value={selectedId}
             disabled={isRunning}
             onChange={(e) => onSelect(e.target.value)}
-            className="w-full rounded-xl bg-[#08090C] border border-[#2b3040] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 outline-none"
+            className="w-full rounded-xl bg-[#08090C] border border-[#2b3040] px-2.5 py-1.5 min-h-[38px] text-[16px] sm:text-xs text-slate-100 focus:border-cyan-500 outline-none"
           >
             {selectableModels.map((m) => (
               <option key={m.id} value={m.id}>
@@ -280,21 +288,32 @@ export const ModelArenaModal: React.FC<ModelArenaModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md">
-      <div className="w-full max-w-5xl max-h-[92vh] rounded-3xl border border-[#262935] bg-[#101218] shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#222634] bg-[#151822] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Model Arena comparison"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 safe-top safe-bottom bg-black/80 backdrop-blur-md"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          cancelAllComparisons();
+          onClose();
+        }
+      }}
+    >
+      <div className="w-full max-w-5xl max-h-[92dvh] rounded-3xl border border-[#262935] bg-[#101218] shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-[#222634] bg-[#151822] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 shrink-0">
               <Swords className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                <span>Model Arena — Side-by-Side Compare</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-950 text-violet-300 border border-violet-500/30">
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-white flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="truncate">Model Arena — Side-by-Side Compare</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-950 text-violet-300 border border-violet-500/30 whitespace-nowrap shrink-0">
                   Parallel Free Providers
                 </span>
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-400 truncate">
                 दो मॉडलों के उत्तर, लेटेंसी (ms) और टोकन लंबाई की सीधी तुलना करें
               </p>
             </div>
@@ -302,19 +321,20 @@ export const ModelArenaModal: React.FC<ModelArenaModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            aria-label="Close model arena"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleCompare} className="p-4 border-b border-[#222634] bg-[#0c0e14] flex flex-col sm:flex-row gap-2.5">
+        <form onSubmit={handleCompare} className="p-3 sm:p-4 border-b border-[#222634] bg-[#0c0e14] flex flex-col sm:flex-row gap-2.5 shrink-0">
           <input
             type="text"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="Compare karne ke liye apna prompt likhein..."
-            className="flex-1 rounded-xl bg-[#151822] border border-[#2b3040] px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-cyan-500 outline-none"
+            className="flex-1 min-w-0 rounded-xl bg-[#151822] border border-[#2b3040] px-3.5 py-2.5 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:border-cyan-500 outline-none"
           />
           {isRunning ? (
             <button

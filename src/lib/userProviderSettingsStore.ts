@@ -121,9 +121,22 @@ const TRIVIAL_WEAK_SECRETS = new Set([
   '0000000000000000',
 ]);
 
+const MAX_DERIVED_KEY_CACHE_SIZE = 16;
+const MAX_CREDENTIAL_CACHE_SIZE = 1000;
+
 let ephemeralDevKey: Buffer | null = null;
 let warnedEphemeralKey = false;
 const derivedKeyCache = new Map<string, Buffer>();
+
+function setBoundedDerivedKeyCache(rawSecret: string, derived: Buffer): void {
+  if (derivedKeyCache.has(rawSecret)) {
+    derivedKeyCache.delete(rawSecret);
+  } else if (derivedKeyCache.size >= MAX_DERIVED_KEY_CACHE_SIZE) {
+    const oldestKey = derivedKeyCache.keys().next().value;
+    if (oldestKey !== undefined) derivedKeyCache.delete(oldestKey);
+  }
+  derivedKeyCache.set(rawSecret, derived);
+}
 
 export function isStrictSecretValidationMode(): boolean {
   return (
@@ -252,7 +265,7 @@ function deriveEncryptionKeyForSecret(rawSecret: string): Buffer {
       32
     )
   );
-  derivedKeyCache.set(rawSecret, derived);
+  setBoundedDerivedKeyCache(rawSecret, derived);
   return derived;
 }
 
@@ -326,6 +339,13 @@ function decryptPayloadWithKey(
   const iv = Buffer.from(envelope.iv, 'base64');
   const tag = Buffer.from(envelope.tag, 'base64');
   const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+
+  if (iv.length !== 12) {
+    throw new Error('Invalid AES-256-GCM IV length (expected 12 bytes).');
+  }
+  if (tag.length !== 16) {
+    throw new Error('Invalid AES-256-GCM authentication tag length (expected 16 bytes).');
+  }
 
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAAD(Buffer.from(`uid:${uid}`, 'utf8'));
@@ -752,6 +772,19 @@ let configuredRepository: ProviderSettingsRepository | null = null;
 const inMemoryCache = new Map<string, { envelope: EncryptedRecordEnvelope; creds: StoredProviderCredentials }>();
 const uidWriteQueues = new Map<string, Promise<unknown>>();
 
+function setBoundedCredentialCache(
+  uid: string,
+  entry: { envelope: EncryptedRecordEnvelope; creds: StoredProviderCredentials }
+): void {
+  if (inMemoryCache.has(uid)) {
+    inMemoryCache.delete(uid);
+  } else if (inMemoryCache.size >= MAX_CREDENTIAL_CACHE_SIZE) {
+    const oldestUid = inMemoryCache.keys().next().value;
+    if (oldestUid !== undefined) inMemoryCache.delete(oldestUid);
+  }
+  inMemoryCache.set(uid, entry);
+}
+
 function withUidWriteLock<T>(uid: string, fn: () => Promise<T>): Promise<T> {
   const previous = uidWriteQueues.get(uid) || Promise.resolve();
   const next = previous.then(fn, fn);
@@ -824,7 +857,7 @@ export async function saveProviderSettingsRecord(
   await repo.set(safeUid, encryptedRecord);
   try {
     const decrypted = decryptPayload(safeUid, encryptedRecord);
-    inMemoryCache.set(safeUid, { envelope: encryptedRecord, creds: decrypted });
+    setBoundedCredentialCache(safeUid, { envelope: encryptedRecord, creds: decrypted });
   } catch {
     inMemoryCache.delete(safeUid);
   }
@@ -854,7 +887,7 @@ export async function getUserProviderCredentialsAsync(rawUid: string): Promise<S
 
   try {
     const creds = decryptPayload(uid, envelope);
-    inMemoryCache.set(uid, { envelope, creds });
+    setBoundedCredentialCache(uid, { envelope, creds });
     return creds;
   } catch (err: any) {
     if (err instanceof ProviderSettingsConfigError) {
@@ -936,7 +969,7 @@ async function readExistingCredentialsForUpdateAsync(uid: string): Promise<Store
 
   try {
     const creds = decryptPayload(uid, envelope);
-    inMemoryCache.set(uid, { envelope, creds });
+    setBoundedCredentialCache(uid, { envelope, creds });
     return creds;
   } catch (err: any) {
     if (err instanceof ProviderSettingsConfigError) {
@@ -1021,7 +1054,7 @@ export function getUserProviderCredentials(rawUid: string): StoredProviderCreden
 
   try {
     const creds = decryptPayload(uid, envelope);
-    inMemoryCache.set(uid, { envelope, creds });
+    setBoundedCredentialCache(uid, { envelope, creds });
     return creds;
   } catch (err: any) {
     if (err instanceof ProviderSettingsConfigError) {
@@ -1089,7 +1122,8 @@ export function saveUserProviderCredentials(
     isProductionServerEnv() &&
     !process.env.USER_PROVIDER_SETTINGS_PATH?.trim() &&
     !configuredRepository &&
-    !getSupabaseAdmin()
+    !getSupabaseAdmin() &&
+    !getAdminDb()
   ) {
     throw new Error(
       'Firestore database is required for user provider settings in production. Silent local file fallback is disabled.'
@@ -1112,6 +1146,7 @@ export function saveUserProviderCredentials(
         const backupPath = `${filePath}.pre-rekey.${Date.now()}.bak`;
         if (fs.existsSync(filePath)) {
           fs.copyFileSync(filePath, backupPath);
+          try { fs.chmodSync(backupPath, 0o600); } catch { /* best-effort on non-POSIX */ }
         }
       } catch {
         // ignore backup copy error
@@ -1152,7 +1187,7 @@ export function saveUserProviderCredentials(
   const encrypted = encryptPayload(uid, next);
   store.records[uid] = encrypted;
   writeSettingsFileAtomic(filePath, store);
-  inMemoryCache.set(uid, { envelope: encrypted, creds: next });
+  setBoundedCredentialCache(uid, { envelope: encrypted, creds: next });
 
   // If a durable async repository (Supabase/Firestore) is configured, sync in the background
   try {
@@ -1213,6 +1248,7 @@ export function rotateUserProviderEncryptionKey(options: {
   const backupPath = `${filePath}.pre-rotate.${Date.now()}.bak`;
   if (fs.existsSync(filePath)) {
     fs.copyFileSync(filePath, backupPath);
+    try { fs.chmodSync(backupPath, 0o600); } catch { /* best-effort on non-POSIX */ }
   }
 
   let count = 0;
@@ -1223,6 +1259,10 @@ export function rotateUserProviderEncryptionKey(options: {
       const iv = Buffer.from(envelope.iv, 'base64');
       const tag = Buffer.from(envelope.tag, 'base64');
       const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+
+      if (iv.length !== 12 || tag.length !== 16) {
+        throw new Error('Invalid AES-256-GCM IV or authentication tag length.');
+      }
 
       const decipher = crypto.createDecipheriv('aes-256-gcm', oldKey, iv);
       decipher.setAAD(Buffer.from(`uid:${uid}`, 'utf8'));

@@ -29,7 +29,7 @@ import {
 } from '../lib/googleDocs';
 
 import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from '../lib/brandIdentity';
-import { isCapacitorOrAndroidWebView } from '../lib/apiBase';
+import { hasNativeCapacitorGooglePlugin, isCapacitorOrAndroidWebView } from '../lib/apiBase';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -46,6 +46,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
   const isAndroidApk = isCapacitorOrAndroidWebView();
+  const hasNativeGooglePlugin = hasNativeCapacitorGooglePlugin();
   const {
     user,
     signInWithGoogle,
@@ -88,8 +89,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     const unsub = subscribeToAuth(() => {
       setWorkspaceSession(getWorkspaceSessionInfo());
     });
-    return () => unsub();
-  }, [isOpen, user?.id, user?.displayName, firebaseAuthIssue]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      unsub();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, user?.id, user?.displayName, firebaseAuthIssue, onClose]);
 
   if (!isOpen) return null;
 
@@ -296,48 +304,50 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const socialButtonsSection = (
     <div className="space-y-2">
-      <button
-        type="button"
-        onClick={handleGoogleAuth}
-        disabled={isSubmitting}
-        className={`w-full flex items-center justify-center gap-3 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border ${accentStyles.border} font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs`}
-      >
-        <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 48 48">
-          <path
-            fill="#EA4335"
-            d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-          />
-          <path
-            fill="#4285F4"
-            d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-          />
-          <path
-            fill="#FBBC05"
-            d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-          />
-          <path
-            fill="#34A853"
-            d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-          />
-        </svg>
-        <span>किसी भी Google / Gmail से जारी रखें</span>
-      </button>
-
-      {isAndroidApk && (
+      {(!isAndroidApk || hasNativeGooglePlugin) ? (
+        <button
+          type="button"
+          onClick={handleGoogleAuth}
+          disabled={isSubmitting}
+          className={`w-full flex items-center justify-center gap-3 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border ${accentStyles.border} font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs`}
+        >
+          <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 48 48">
+            <path
+              fill="#EA4335"
+              d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+            />
+            <path
+              fill="#4285F4"
+              d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+            />
+            <path
+              fill="#34A853"
+              d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+            />
+          </svg>
+          <span>किसी भी Google / Gmail से जारी रखें</span>
+        </button>
+      ) : (
         <p className="text-[11px] leading-relaxed text-amber-200 bg-amber-950/50 border border-amber-500/30 rounded-xl px-3 py-2 text-center">
-          APK में Google Sign-In के लिए native plugin जरूरी है — अभी Email/Password से तुरंत लॉगिन करें।
+          इस APK बिल्ड में Google/GitHub OAuth शामिल नहीं है — ऊपर Email/Password से लॉगिन या नया खाता (Register) उपयोग करें।
         </p>
       )}
 
-      <button
-        type="button"
-        onClick={handleGithubAuth}
-        disabled={isSubmitting}
-        className="w-full flex items-center justify-center gap-2.5 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border border-[#2a2d3d] font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs"
-      >
-        <Github className="w-4 h-4 text-slate-100" />
-        <span>Continue with GitHub</span>
-      </button>
+      {!isAndroidApk && (
+        <button
+          type="button"
+          onClick={handleGithubAuth}
+          disabled={isSubmitting}
+          className="w-full flex items-center justify-center gap-2.5 bg-[#181a20] hover:bg-[#20232b] text-slate-100 border border-[#2a2d3d] font-semibold px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-60 cursor-pointer text-xs"
+        >
+          <Github className="w-4 h-4 text-slate-100" />
+          <span>Continue with GitHub</span>
+        </button>
+      )}
 
       {!isAndroidApk && !showRedirectHelper && (
         <div className="flex justify-center">
@@ -382,7 +392,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="उदा. राहुल शर्मा"
-              className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
+              className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none`}
             />
           </div>
         </div>
@@ -398,7 +408,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="name@gmail.com"
-            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
+            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none`}
             required
           />
         </div>
@@ -428,7 +438,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
-            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-9 py-2 text-xs text-white placeholder-slate-500 focus:outline-none`}
+            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-9 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none`}
             required
           />
           <button
@@ -460,22 +470,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
-      <div className="bg-[#111318] border border-[#262935] rounded-3xl max-w-md w-full shadow-2xl overflow-hidden flex flex-col">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Authentication modal"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom bg-black/80 backdrop-blur-md animate-fadeIn"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="bg-[#111318] border border-[#262935] rounded-3xl max-w-md w-full max-h-[90dvh] shadow-2xl overflow-hidden flex flex-col">
         {/* Header */}
-        <div className="p-4 px-6 border-b border-[#262935] flex items-center justify-between bg-[#151821]">
-          <div className="flex items-center gap-2">
-            <div className={`p-1.5 rounded-xl border ${accentStyles.iconBadge}`}>
+        <div className="p-3.5 px-4 sm:p-4 sm:px-6 border-b border-[#262935] flex items-center justify-between gap-2 bg-[#151821] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className={`p-1.5 rounded-xl border shrink-0 ${accentStyles.iconBadge}`}>
               <ShieldCheck className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-bold text-sm text-white flex items-center gap-1.5">
-                <span>{isSignedInAccount ? `${brand.fullName} — खाता सुरक्षा` : `${brand.fullName} प्रमाणीकरण`}</span>
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/30 text-emerald-300 font-mono">
+            <div className="min-w-0">
+              <h3 className="font-bold text-sm text-white flex flex-wrap items-center gap-1.5">
+                <span className="truncate">{isSignedInAccount ? `${brand.fullName} — खाता सुरक्षा` : `${brand.fullName} प्रमाणीकरण`}</span>
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/30 text-emerald-300 font-mono shrink-0">
                   {isSignedInAccount ? user!.provider.toUpperCase() : 'Firebase Active'}
                 </span>
               </h3>
-              <p className="text-[10px] text-slate-400">
+              <p className="text-[10px] text-slate-400 truncate">
                 {isSignedInAccount
                   ? 'मल्टी-यूज़र आइसोलेशन व लाइव सेशन सुरक्षा'
                   : `${brand.fullName} • Zero-Trust प्रमाणीकरण व सत्र सुरक्षा`}
@@ -483,8 +501,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label="Close authentication modal"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -576,7 +596,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   value={editingName}
                   onChange={(e) => setEditingName(e.target.value)}
                   placeholder="आपका नाम बदलें"
-                  className={`flex-1 bg-[#111318] border border-[#262935] ${accentStyles.inputFocus} rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none`}
+                  className={`flex-1 min-w-0 bg-[#111318] border border-[#262935] ${accentStyles.inputFocus} rounded-xl px-3 py-1.5 text-[16px] sm:text-xs text-white focus:outline-none`}
                 />
                 <button
                   type="submit"
@@ -654,38 +674,41 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           /* SIGNED-OUT / GUEST AUTH VIEW */
           <>
             {/* Tab Switcher */}
-            <div className="px-6 pt-4 flex items-center gap-1.5 border-b border-[#202330] pb-3 text-xs">
+            <div className="px-4 sm:px-6 pt-3.5 flex items-center gap-1.5 border-b border-[#202330] pb-3 text-xs overflow-x-auto no-scrollbar shrink-0">
               <button
+                type="button"
                 onClick={() => {
                   setMode('signin');
                   setErrorMessage(null);
                   setSuccessMessage(null);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   mode === 'signin' ? accentStyles.tabActive : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
               >
                 साइन इन (Sign In)
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setMode('signup');
                   setErrorMessage(null);
                   setSuccessMessage(null);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   mode === 'signup' ? accentStyles.tabActive : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
               >
                 नया खाता (Register)
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setMode('forgot');
                   setErrorMessage(null);
                   setSuccessMessage(null);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   mode === 'forgot' ? accentStyles.tabActive : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
               >
@@ -694,7 +717,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             {/* Content Body */}
-            <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto custom-scrollbar">
+            <div className="p-4 sm:p-6 space-y-4 flex-1 min-h-0 max-h-[75dvh] overflow-y-auto custom-scrollbar">
               {user?.provider === 'guest' && (
                 <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-[11px] text-amber-200">
                   आप अभी अतिथि मोड (Guest Mode) में हैं। क्लाउड मेमोरी व व्यक्तिगत सेटिंग्स सुरक्षित रखने के लिए अपने Google या ईमेल खाते से लॉगिन करें।
@@ -744,7 +767,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder="name@gmail.com"
-                        className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none`}
+                        className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2.5 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none`}
                         required
                       />
                     </div>

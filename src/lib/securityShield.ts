@@ -1150,6 +1150,10 @@ export function isAllowedCorsOrigin(
     (parsedOrigin.protocol === 'capacitor:' || parsedOrigin.protocol === 'ionic:') &&
     parsedOrigin.hostname.toLowerCase() === 'localhost' &&
     !parsedOrigin.port;
+  const isCapacitorHttpLocalhost =
+    (parsedOrigin.protocol === 'https:' || parsedOrigin.protocol === 'http:') &&
+    parsedOrigin.hostname.toLowerCase() === 'localhost' &&
+    !parsedOrigin.port;
   if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:' && !isCapacitorLocalhost) {
     return false;
   }
@@ -1176,6 +1180,15 @@ export function isAllowedCorsOrigin(
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+
+  // Capacitor/Ionic mobile APK WebView shells run locally on portless localhost origins;
+  // allow those exact app-container origins even when ALLOWED_ORIGINS is set unless explicitly disabled.
+  const allowMobileApkOrigins =
+    typeof process === 'undefined' ||
+    String(process.env?.DISABLE_MOBILE_APK_CORS || '').trim().toLowerCase() !== 'true';
+  if (allowMobileApkOrigins && (isCapacitorLocalhost || isCapacitorHttpLocalhost)) {
+    return true;
+  }
 
   // When ALLOWED_ORIGINS is explicitly configured, treat it as a strict allow-list (no wildcard fallback).
   if (envOrigins.length > 0) {

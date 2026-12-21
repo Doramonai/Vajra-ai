@@ -26,7 +26,7 @@ import {
   type FirebaseAuthIssueState,
 } from '../lib/firebase';
 import { setInMemoryAccessToken, clearWorkspaceSession } from '../lib/googleDocs';
-import { getApiBaseUrl, apiUrl, isCapacitorOrAndroidWebView } from '../lib/apiBase';
+import { getApiBaseUrl, apiUrl, isCapacitorOrAndroidWebView, hasNativeCapacitorGooglePlugin } from '../lib/apiBase';
 import { doc, setDoc, getDocFromServer } from 'firebase/firestore';
 
 export interface AppUser {
@@ -130,7 +130,7 @@ interface NativeGoogleSignInResult {
 }
 
 function getNativeGoogleSignInFn(): (() => Promise<NativeGoogleSignInResult>) | null {
-  if (typeof window === 'undefined') return null;
+  if (!hasNativeCapacitorGooglePlugin()) return null;
   const fn = (window as any).Capacitor?.Plugins?.FirebaseAuthentication?.signInWithGoogle;
   return typeof fn === 'function' ? fn.bind((window as any).Capacitor.Plugins.FirebaseAuthentication) : null;
 }
@@ -304,7 +304,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           Authorization: `Bearer ${token}`,
         };
 
-        // 1. Sync to Supabase / Vector DB users collection via server endpoint
+        // 1. Sync to Supabase / Vector DB users collection via server endpoint (bounded timeout so slow APK networks never hang login)
+        const timeoutSignal =
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(6000)
+            : undefined;
         await fetch(apiUrl('/api/users/sync'), {
           method: 'POST',
           headers,
@@ -313,6 +317,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             displayName: appUser.displayName || '',
             photoUrl: appUser.photoUrl || '',
           }),
+          ...(timeoutSignal ? { signal: timeoutSignal } : {}),
         }).catch(() => {});
       }
 
@@ -649,6 +654,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGithub = async (): Promise<AppUser> => {
     setIsLoading(true);
     try {
+      if (isCapacitorOrAndroidWebView()) {
+        const webViewErr = new Error(
+          'Android APK / WebView में GitHub OAuth पॉपअप समर्थित नहीं है। कृपया Email / Password से साइन इन करें या लाइव वेब ऐप / PWA में GitHub उपयोग करें।'
+        ) as Error & { code?: string };
+        webViewErr.code = NATIVE_PLUGIN_REQUIRED_CODE;
+        throw webViewErr;
+      }
+
       const prevUid = auth.currentUser?.uid || null;
       const githubProvider = new GithubAuthProvider();
       const result = await signInWithPopup(auth, githubProvider);
@@ -672,7 +685,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(appUser);
       setFirebaseAuthIssue(null);
       localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
-      await syncUserToDatabase(appUser, token);
+      void syncUserToDatabase(appUser, token);
       return appUser;
     } catch (err) {
       throw buildMappedAuthError(err);
@@ -707,7 +720,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(appUser);
       setFirebaseAuthIssue(null);
       localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
-      await syncUserToDatabase(appUser, token);
+      void syncUserToDatabase(appUser, token);
       return appUser;
     } catch (err) {
       throw buildMappedAuthError(err);
@@ -746,7 +759,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(appUser);
       setFirebaseAuthIssue(null);
       localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(appUser));
-      await syncUserToDatabase(appUser, token);
+      void syncUserToDatabase(appUser, token);
       return appUser;
     } catch (err) {
       throw buildMappedAuthError(err);

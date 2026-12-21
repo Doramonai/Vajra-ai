@@ -4,7 +4,15 @@
  */
 
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getAuth,
+  initializeAuth,
+  indexedDBLocalPersistence,
+  browserLocalPersistence,
+  inMemoryPersistence,
+  GoogleAuthProvider,
+  type Auth,
+} from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
@@ -16,7 +24,18 @@ import firebaseConfig from '../../firebase-applet-config.json' with { type: 'jso
 import { isCapacitorOrAndroidWebView } from './apiBase';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
+
+function createAuthInstance(): Auth {
+  try {
+    return initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence],
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+
+export const auth = createAuthInstance();
 export const googleAuthProvider = new GoogleAuthProvider();
 // Keep public app sign-in strictly limited to basic identity scopes (profile + email).
 // Google Workspace restricted scopes are requested separately in src/lib/googleDocs.ts.
@@ -142,12 +161,17 @@ export function mapFirebaseAuthError(err: unknown): MappedFirebaseAuthError {
     };
   }
 
-  if (code === 'auth/operation-not-allowed') {
+  if (
+    code === 'auth/operation-not-allowed' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
     const inWebView = isCapacitorOrAndroidWebView();
     return {
       code,
       message: inWebView
-        ? 'यह साइन-इन तरीका अभी Firebase Console में सक्रिय नहीं है। APK में बिना redirect hang के तुरंत लॉगिन के लिए Firebase Console → Authentication → Sign-in method में Email/Password चालू करें (native Google plugin लगाने के बाद ही APK Google Sign-In चलेगा)।'
+        ? code === 'auth/operation-not-supported-in-this-environment'
+          ? 'Android WebView में यह साइन-इन तरीका समर्थित नहीं है। कृपया Email / Password से लॉगिन करें।'
+          : 'यह साइन-इन तरीका अभी Firebase Console में सक्रिय नहीं है। APK में तुरंत लॉगिन के लिए Firebase Console → Authentication → Sign-in method में Email/Password चालू करें।'
         : 'यह साइन-इन प्रदाता अभी Firebase Console में सक्रिय नहीं है। कृपया Firebase Console → Authentication → Sign-in method में इस तरीके (Email/Password या Google) को सक्रिय करें या एडमिन से संपर्क करें।',
       isCancelled: false,
       isPopupBlocked: false,

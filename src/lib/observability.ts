@@ -10,9 +10,11 @@
  */
 
 import crypto from 'node:crypto';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { Request, Response, NextFunction } from 'express';
 
 const LATENCY_BUCKETS_SEC = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15, 60];
+const MAX_PROVIDER_ERROR_SOURCES = 64;
 
 interface RouteMetricBucket {
   count: number;
@@ -22,11 +24,59 @@ interface RouteMetricBucket {
   bucketCounts: number[]; // matches LATENCY_BUCKETS_SEC + +Inf at index length
 }
 
+export interface RuntimeGaugeSnapshot {
+  backend?: string;
+  durability?: string;
+  degraded?: boolean;
+  redisConnected?: boolean;
+  supabaseHealthy?: boolean;
+  openCircuitBreakers?: number;
+  eventLoopLagSec?: number;
+}
+
 const routeMetrics = new Map<string, RouteMetricBucket>();
 const providerErrorCounters = new Map<string, number>();
 let activeHttpRequests = 0;
 let totalHttpRequests = 0;
 let totalUnhandledErrors = 0;
+
+let eventLoopHistogram: ReturnType<typeof monitorEventLoopDelay> | null = null;
+try {
+  eventLoopHistogram = monitorEventLoopDelay({ resolution: 20 });
+  eventLoopHistogram.enable();
+} catch {
+  eventLoopHistogram = null;
+}
+
+export function redactSensitiveTelemetryText(raw: string, maxLen = 500): string {
+  if (!raw) return 'Unknown error';
+  const redacted = String(raw)
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]')
+    .replace(/\b(AIza[0-9A-Za-z\-_]{20,}|gsk_[0-9A-Za-z]{16,}|nvapi-[0-9A-Za-z\-_]{16,}|sk-or-[0-9A-Za-z\-_]{16,}|sk-[0-9A-Za-z\-_]{16,}|cf_[0-9A-Za-z\-_]{16,})/g, '[REDACTED_KEY]')
+    .replace(/\b((?:redis|rediss|postgres|postgresql|mysql):\/\/)[^\s@/]+@/gi, '$1[REDACTED]@')
+    .replace(/([?&](?:api[_-]?key|token|access[_-]?token|secret|password|key)=)[^&\s"'`]+/gi, '$1[REDACTED]')
+    .replace(/("(?:api[_-]?key|authorization|token|access[_-]?token|secret|password|client_secret)"\s*:\s*")[^"]+"/gi, '$1[REDACTED]"')
+    .replace(/\b(x-api-key|x-admin-secret|x-internal-token|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+  return redacted.slice(0, maxLen);
+}
+
+function escapePromLabel(val: string): string {
+  return String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, ' ');
+}
+
+function normalizeErrorSource(source: string): string {
+  const cleaned = String(source || 'unknown').trim().slice(0, 64).replace(/[^a-zA-Z0-9._:/-]/g, '_') || 'unknown';
+  if (providerErrorCounters.has(cleaned)) return cleaned;
+  if (providerErrorCounters.size >= MAX_PROVIDER_ERROR_SOURCES) return 'other';
+  return cleaned;
+}
+
+function readEventLoopLagSec(): number {
+  if (!eventLoopHistogram) return 0;
+  const meanNs = Number(eventLoopHistogram.mean || 0);
+  const lagSec = Number.isFinite(meanNs) && meanNs > 0 ? meanNs / 1e9 : 0;
+  return Number(Math.min(lagSec, 60).toFixed(6));
+}
 
 function normalizeRouteGroup(rawPath: string): string {
   const path = (rawPath || '/').split('?')[0];
@@ -151,8 +201,9 @@ export function captureErrorTelemetry(
   context: { requestId?: string; traceId?: string; statusCode?: number; route?: string } = {}
 ): void {
   totalUnhandledErrors += 1;
-  const prev = providerErrorCounters.get(source) || 0;
-  providerErrorCounters.set(source, prev + 1);
+  const safeSource = normalizeErrorSource(source);
+  const prev = providerErrorCounters.get(safeSource) || 0;
+  providerErrorCounters.set(safeSource, prev + 1);
 
   const dsn = process.env.SENTRY_DSN?.trim();
   if (!dsn || process.env.NODE_TEST_CONTEXT) return;
@@ -165,7 +216,7 @@ export function captureErrorTelemetry(
 
     const envelopeUrl = `${parsed.protocol}//${parsed.host}/api/${projectId}/envelope/`;
     const eventId = crypto.randomUUID().replace(/-/g, '');
-    const message = String((err as any)?.message || err || 'Unknown error').slice(0, 500);
+    const message = redactSensitiveTelemetryText(String((err as any)?.message || err || 'Unknown error'), 500);
     const header = JSON.stringify({
       event_id: eventId,
       sent_at: new Date().toISOString(),
@@ -254,8 +305,15 @@ export function renderPrometheusMetrics(extra: {
   processUptimeSec?: number;
   rssBytes?: number;
   heapUsedBytes?: number;
+  runtime?: RuntimeGaugeSnapshot;
 } = {}): string {
   const mem = process.memoryUsage();
+  const runtime = extra.runtime;
+  const lagSec =
+    typeof runtime?.eventLoopLagSec === 'number' && Number.isFinite(runtime.eventLoopLagSec)
+      ? runtime.eventLoopLagSec
+      : readEventLoopLagSec();
+
   const lines: string[] = [
     '# HELP omniagent_http_requests_active Current in-flight HTTP requests',
     '# TYPE omniagent_http_requests_active gauge',
@@ -275,9 +333,43 @@ export function renderPrometheusMetrics(extra: {
     '# HELP omniagent_process_heap_used_bytes V8 heap used in bytes',
     '# TYPE omniagent_process_heap_used_bytes gauge',
     `omniagent_process_heap_used_bytes ${extra.heapUsedBytes ?? mem.heapUsed}`,
-    '# HELP omniagent_http_request_duration_seconds HTTP request latency histogram',
-    '# TYPE omniagent_http_request_duration_seconds histogram',
+    '# HELP omniagent_event_loop_lag_seconds Mean event loop delay in seconds',
+    '# TYPE omniagent_event_loop_lag_seconds gauge',
+    `omniagent_event_loop_lag_seconds ${lagSec}`,
   ];
+
+  if (runtime) {
+    lines.push('# HELP omniagent_runtime_store_degraded Whether the runtime state store is degraded (1) or healthy (0)');
+    lines.push('# TYPE omniagent_runtime_store_degraded gauge');
+    lines.push(`omniagent_runtime_store_degraded ${runtime.degraded ? 1 : 0}`);
+    lines.push('# HELP omniagent_runtime_store_redis_connected Whether Redis backing store is connected (1) or not (0)');
+    lines.push('# TYPE omniagent_runtime_store_redis_connected gauge');
+    lines.push(`omniagent_runtime_store_redis_connected ${runtime.redisConnected ? 1 : 0}`);
+    lines.push('# HELP omniagent_runtime_store_supabase_healthy Whether Supabase backing store is healthy (1) or not (0)');
+    lines.push('# TYPE omniagent_runtime_store_supabase_healthy gauge');
+    lines.push(`omniagent_runtime_store_supabase_healthy ${runtime.supabaseHealthy ? 1 : 0}`);
+    lines.push('# HELP omniagent_circuit_breakers_open Number of provider circuit breakers currently OPEN');
+    lines.push('# TYPE omniagent_circuit_breakers_open gauge');
+    lines.push(`omniagent_circuit_breakers_open ${Math.max(0, Math.round(runtime.openCircuitBreakers ?? 0))}`);
+    if (runtime.backend || runtime.durability) {
+      lines.push('# HELP omniagent_runtime_durability_info Current runtime store backend and durability mode');
+      lines.push('# TYPE omniagent_runtime_durability_info gauge');
+      lines.push(
+        `omniagent_runtime_durability_info{backend="${escapePromLabel(runtime.backend || 'unknown')}",durability="${escapePromLabel(runtime.durability || 'unknown')}"} 1`
+      );
+    }
+  }
+
+  if (providerErrorCounters.size > 0) {
+    lines.push('# HELP omniagent_provider_errors_total Captured errors grouped by source');
+    lines.push('# TYPE omniagent_provider_errors_total counter');
+    for (const [source, count] of providerErrorCounters.entries()) {
+      lines.push(`omniagent_provider_errors_total{source="${escapePromLabel(source)}"} ${count}`);
+    }
+  }
+
+  lines.push('# HELP omniagent_http_request_duration_seconds HTTP request latency histogram');
+  lines.push('# TYPE omniagent_http_request_duration_seconds histogram');
 
   for (const [route, stats] of routeMetrics.entries()) {
     for (let i = 0; i < LATENCY_BUCKETS_SEC.length; i++) {

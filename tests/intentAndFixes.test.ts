@@ -1708,7 +1708,7 @@ test('Security & /api/chat integration: secures all 12 Enterprise/MCP/Workspace/
 });
 
 test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact budgets across all 6 providers', () => {
-  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 45_000);
+  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 180_000);
   assert.equal(MAX_AUTO_CODE_CONTINUATION_LOOPS, 2);
 
   // 1. Gemini (large code vs casual chat)
@@ -1720,7 +1720,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
     isStream: true,
   });
   assert.equal(gemLarge.maxTokens, 65536);
-  assert.equal(gemLarge.temperature, 0.25);
+  assert.equal(gemLarge.temperature, undefined);
   assert.ok(gemLarge.timeoutMs >= 150_000 && gemLarge.timeoutMs <= 240_000);
 
   const gemCasual = resolveProviderCodingTuning({
@@ -1733,7 +1733,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
   assert.equal(gemCasual.maxTokens, 16384);
   assert.equal(gemCasual.temperature, undefined);
 
-  // 2. Cloudflare, Sarvam, OpenRouter, NVIDIA
+  // 2. Cloudflare, OpenRouter, NVIDIA (32768/16384/240s) and Sarvam (16384/8192/120s)
   for (const prov of ['cloudflare', 'sarvam', 'openrouter', 'nvidia'] as const) {
     const codeCfg = resolveProviderCodingTuning({
       provider: prov,
@@ -1741,11 +1741,14 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
       isLargeCodeTask: true,
       hasImage: false,
     });
-    assert.equal(codeCfg.maxTokens, 16384, `${prov} large code maxTokens must be 16384`);
-    assert.equal(codeCfg.retryMaxTokens, 8192, `${prov} large code retryMaxTokens must be 8192`);
+    const expectedMax = prov === 'sarvam' ? 16384 : 32768;
+    const expectedRetry = prov === 'sarvam' ? 8192 : 16384;
+    const expectedTimeout = prov === 'sarvam' ? 120_000 : 240_000;
+    assert.equal(codeCfg.maxTokens, expectedMax, `${prov} large code maxTokens must be ${expectedMax}`);
+    assert.equal(codeCfg.retryMaxTokens, expectedRetry, `${prov} large code retryMaxTokens must be ${expectedRetry}`);
     assert.equal(codeCfg.temperature, 0.25, `${prov} large code temperature must be 0.25`);
-    assert.equal(codeCfg.timeoutMs, 120_000, `${prov} large code timeoutMs must be 120000`);
-    assert.equal(codeCfg.idleChunkTimeoutMs, 45_000, `${prov} idle chunk timeout must be 45000`);
+    assert.equal(codeCfg.timeoutMs, expectedTimeout, `${prov} large code timeoutMs must be ${expectedTimeout}`);
+    assert.equal(codeCfg.idleChunkTimeoutMs, 180_000, `${prov} idle chunk timeout must be 180000`);
   }
 
   // 3. Groq (16384 standard, 8192 smaller 8B/instant models, 4096 vision Qwen)
@@ -1915,8 +1918,8 @@ test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 te
           stream: Boolean(body.stream),
           sysPrompt,
         });
-        // First call sends max_tokens=16384 -> simulate CF model rejecting 16384 with HTTP 400
-        if (body.max_tokens === 16384) {
+        // First calls send max_tokens > 8192 (32768 -> 16384) -> simulate CF model rejecting above 8192 with HTTP 400
+        if (body.max_tokens > 8192) {
           return new Response(
             JSON.stringify({ success: false, errors: [{ message: 'max_tokens exceeds model limit 8192' }] }),
             { status: 400, headers: { 'Content-Type': 'application/json' } }
@@ -2003,11 +2006,12 @@ test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 te
     });
     assert.equal(cfChatRes.status, 200, `Expected 200 from CF /api/chat, got ${cfChatRes.status}`);
     const cfJson: any = await cfChatRes.json();
-    assert.equal(cfRequests.length, 3, 'Expected 1st request (16384->400), 2nd retry (8192), and 3rd auto-continuation request');
-    assert.equal(cfRequests[0].max_tokens, 16384);
+    assert.equal(cfRequests.length, 4, 'Expected step-down (32768->400, 16384->400), retry (8192), and auto-continuation request');
+    assert.equal(cfRequests[0].max_tokens, 32768);
     assert.equal(cfRequests[0].temperature, 0.25);
-    assert.equal(cfRequests[1].max_tokens, 8192);
+    assert.equal(cfRequests[1].max_tokens, 16384);
     assert.equal(cfRequests[2].max_tokens, 8192);
+    assert.equal(cfRequests[3].max_tokens, 8192);
     assert.ok(cfRequests[0].sysPrompt.includes('widget:Portfolio'), 'Expected upgraded Portfolio directive in system prompt');
     assert.ok(cfRequests[0].sysPrompt.includes('Dark/Light') || cfRequests[0].sysPrompt.includes('CSS variables'), 'Expected upgraded Portfolio features in directive');
     assert.ok(cfJson.text.includes('</html>'), 'Non-stream auto-continuation must produce closing </html>');
@@ -2030,7 +2034,7 @@ test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 te
     assert.equal(orSseRes.status, 200);
     const sseRaw = await orSseRes.text();
     assert.ok(orRequests.length >= 2, 'Expected initial SSE stream plus auto-continuation stream');
-    assert.equal(orRequests[0].max_tokens, 16384);
+    assert.equal(orRequests[0].max_tokens, 32768);
     assert.equal(orRequests[0].temperature, 0.25);
     const doneMatch = sseRaw
       .split('\n\n')

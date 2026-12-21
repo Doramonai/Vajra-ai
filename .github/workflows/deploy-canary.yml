@@ -42,11 +42,12 @@ jobs:
       - name: Typecheck, Lint & Production Build
         run: |
           bun run typecheck
+          bun run lint
           bun run build
 
       - name: Regression Tests (critical state & security)
         run: |
-          bunx tsx --test tests/multiInstanceRedis.test.ts tests/geminiHeliumAndReliability.test.ts tests/supabaseBackendStorage.test.ts tests/priorityBugFixesRegression.test.ts
+          bunx tsx --test tests/multiInstanceRedis.test.ts tests/geminiHeliumAndReliability.test.ts tests/supabaseBackendStorage.test.ts tests/priorityBugFixesRegression.test.ts tests/redTeamSecurity.test.ts tests/securityRegressionOwasp.test.ts tests/omniagentZip20MasterUpgrade.test.ts tests/emptyOutputReasoningFix.test.ts tests/zip22ProductionHardening.test.ts tests/datastoreConfigAudit.test.ts
 
       - name: Backup & Restore Drill
         run: bun run ops:backup-drill

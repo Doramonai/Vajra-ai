@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+@theme {
+  --breakpoint-xs: 420px;
+}
+
 @layer base {
   :root,
   [data-theme="violet"] {
@@ -53,6 +57,7 @@
   }
 
   #root {
+    min-height: 100vh;
     min-height: 100dvh;
     overflow-x: clip;
     max-width: 100%;
@@ -60,6 +65,11 @@
 
   input, textarea, button, select {
     touch-action: manipulation;
+  }
+
+  :where(button, a, input, textarea, select, [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid rgba(34, 211, 238, 0.78);
+    outline-offset: 2px;
   }
 
   input:-webkit-autofill,
@@ -124,13 +134,68 @@
   background: #3B4252;
 }
 
-/* Safe area padding for Android gesture bar and notches */
+/* Safe area padding for Android gesture bar, notches, and cutouts */
 .safe-bottom {
-  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 .safe-top {
-  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-top: max(0.625rem, env(safe-area-inset-top));
+}
+
+.safe-left {
+  padding-left: max(0.625rem, env(safe-area-inset-left));
+}
+
+.safe-right {
+  padding-right: max(0.625rem, env(safe-area-inset-right));
+}
+
+.safe-x {
+  padding-left: max(0.625rem, env(safe-area-inset-left));
+  padding-right: max(0.625rem, env(safe-area-inset-right));
+}
+
+/* Viewport height utilities with Android WebView 100vh fallback */
+.h-app {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.min-h-app {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* Long unbroken URLs / tokens wrap cleanly inside chat bubbles */
+.prose-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.prose-wrap table,
+.prose-wrap th,
+.prose-wrap td,
+.prose-wrap pre {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.prose-wrap th,
+.prose-wrap td {
+  white-space: nowrap;
+}
+
+/* Thin cross-browser scrollbar for chat & drawers */
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #262935 transparent;
+}
+
+/* Subtle right-edge fade hint on horizontal chip strips */
+.scroll-fade-x {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 24px), transparent 100%);
 }
 
 @keyframes scanBeam {
@@ -176,13 +241,57 @@
   }
 }
 
-.animate-msg-in {
+@keyframes slideDownFast {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes slideInRightFast {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-msg-in,
+.animate-msgEnter {
   animation: msgEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
   will-change: transform, opacity;
 }
 
 .animate-fadeIn {
   animation: fadeInFast 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-slideDown {
+  animation: slideDownFast 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-slideInRight {
+  animation: slideInRightFast 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-spin-slow {
+  animation: spinSlow 6s linear infinite;
 }
 
 .skeleton-shimmer {
@@ -215,7 +324,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-msg-in,
+  .animate-msgEnter,
   .animate-fadeIn,
+  .animate-slideDown,
+  .animate-slideInRight,
+  .animate-spin-slow,
   .skeleton-shimmer::after,
   .animate-pulse,
   .animate-spin,

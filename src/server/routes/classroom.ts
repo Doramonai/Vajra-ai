@@ -89,7 +89,15 @@ async function verifyGoogleWorkspaceOAuthTokenBinding(
           error: 'Google OAuth tokeninfo returned malformed response.',
         };
       }
-      const expiresInSec = Number(tiData.expires_in || tiData.exp ? Number(tiData.expires_in || 3600) : 3600);
+      const nowSec = Math.floor(now / 1000);
+      const rawExpiresIn = tiData.expires_in !== undefined ? Number(tiData.expires_in) : undefined;
+      const rawExp = tiData.exp !== undefined ? Number(tiData.exp) : undefined;
+      const expiresInSec =
+        rawExpiresIn !== undefined && Number.isFinite(rawExpiresIn)
+          ? rawExpiresIn
+          : rawExp !== undefined && Number.isFinite(rawExp)
+          ? rawExp - nowSec
+          : 0;
       if (!Number.isFinite(expiresInSec) || expiresInSec <= 0) {
         return {
           ok: false,
@@ -109,15 +117,12 @@ async function verifyGoogleWorkspaceOAuthTokenBinding(
       if (googleTokenInfoCache.size > 500) googleTokenInfoCache.clear();
       googleTokenInfoCache.set(tokenHash, info);
     } catch {
-      if (process.env.VERIFY_GOOGLE_OAUTH_TOKENINFO === 'true') {
-        return {
-          ok: false,
-          status: 503,
-          errorCode: 'GOOGLE_OAUTH_VERIFICATION_UNAVAILABLE',
-          error: 'Could not verify Google OAuth token binding.',
-        };
-      }
-      return { ok: true };
+      return {
+        ok: false,
+        status: 503,
+        errorCode: 'GOOGLE_OAUTH_VERIFICATION_UNAVAILABLE',
+        error: 'Could not verify Google OAuth token binding.',
+      };
     }
   }
 
@@ -134,7 +139,7 @@ async function verifyGoogleWorkspaceOAuthTokenBinding(
       error: 'Google Workspace OAuth account does not match signed-in Firebase user.',
     };
   }
-  if (info.scopes.length > 0 && !info.scopes.some((s) => s.includes('classroom'))) {
+  if (!info.scopes.some((s) => s.includes('classroom'))) {
     return {
       ok: false,
       status: 403,

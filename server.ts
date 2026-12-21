@@ -665,6 +665,8 @@ if (process.env.REDIS_URL && /^(aj_|aj_prj_key_)/i.test(process.env.REDIS_URL.tr
   delete process.env.REDIS_URL;
 }
 defaultRateLimiterManager.syncEnvConfig();
+runtimeStore.syncEnvConfig();
+semanticCacheManager.syncEnvConfig();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -672,9 +674,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// Slowloris & connection-exhaustion protection (keep requestTimeout above 240s MAX_CHAT_REQUEST_DEADLINE_MS)
+// Slowloris & connection-exhaustion protection (keep requestTimeout above 360s MAX_CHAT_REQUEST_DEADLINE_MS)
 server.headersTimeout = 15000;
-server.requestTimeout = 300000;
+server.requestTimeout = 420000;
 server.keepAliveTimeout = 65000;
 
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -1097,8 +1099,15 @@ const io = new SocketIOServer(server, {
           'Content-Type',
           'Authorization',
           'Accept',
+          'Origin',
+          'X-Requested-With',
+          'Idempotency-Key',
+          'x-request-id',
+          'x-workspace-id',
+          'cf-turnstile-response',
           'x-gemini-api-key',
           'x-groq-api-key',
+          'x-nvidia-api-key',
           'x-openrouter-api-key',
           'x-sarvam-api-key',
           'x-cloudflare-account-id',
@@ -1110,6 +1119,8 @@ const io = new SocketIOServer(server, {
           'x-app-name',
           'x-internal-token',
           'x-admin-secret',
+          'x-upload-id',
+          'x-chunk-index',
         ],
       });
     } else {
@@ -1308,8 +1319,9 @@ app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Accept, x-gemini-api-key, x-groq-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret, x-upload-id, x-chunk-index'
+    'Content-Type, Authorization, Accept, Origin, X-Requested-With, Idempotency-Key, x-request-id, x-workspace-id, cf-turnstile-response, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret, x-upload-id, x-chunk-index'
   );
+  res.setHeader('Access-Control-Max-Age', '86400');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
@@ -2128,7 +2140,6 @@ const CASCADE_MODELS = [
   'gemini-helium',
   'gemini-4-hydrogen',
   'gemini-3.8-flash',
-  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-3-flash-preview',
@@ -2517,15 +2528,6 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     name: 'Gemini 3.8 Flash',
     tier: 'gemini',
     role: 'Flagship Multimodal & Heavy Files Engine',
-    roleCategory: 'chat',
-    modalities: ['text', 'image', 'pdf', 'video'],
-    status: 'active',
-  },
-  {
-    id: 'gemini-3.6-flash',
-    name: 'Gemini 3.6 Flash',
-    tier: 'gemini',
-    role: 'Multimodal & Document Cascade Engine',
     roleCategory: 'chat',
     modalities: ['text', 'image', 'pdf', 'video'],
     status: 'active',
@@ -3268,8 +3270,8 @@ function calculateCooldown(errMsg: string, status?: number, retryAfterMs?: numbe
     return 25_000;
   }
 
-  // Short 20s cooldown for transient 503s, timeouts, or server spikes
-  return 20_000;
+  // 3-minute cooldown for transient HTTP 503 / UNAVAILABLE / high-demand spikes so overloaded models are skipped immediately
+  return 180_000;
 }
 
 function markModelExhausted(
@@ -3278,7 +3280,7 @@ function markModelExhausted(
   scopeKey: string = 'env',
   reason?: string
 ) {
-  const clamped = Math.max(5_000, Math.min(45_000, Number(cooldownDurationMs) || 25_000));
+  const clamped = Math.max(5_000, Math.min(180_000, Number(cooldownDurationMs) || 25_000));
   const scopedKey = makeScopedExhaustionKey(modelName, scopeKey);
   const expiresAt = Date.now() + clamped;
   const ttlSec = Math.max(5, Math.ceil(clamped / 1000));
@@ -5305,7 +5307,7 @@ Routing rules:
   if (geminiKey) {
     const parsed = await runWithRemainingBudget(async (signal) => {
       const r = await fetch(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
         {
           method: 'POST',
           headers: {
@@ -5363,7 +5365,7 @@ Routing rules:
 
 export type CodingProviderTier = 'gemini' | 'cloudflare' | 'sarvam' | 'openrouter' | 'nvidia' | 'groq';
 
-export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 45_000;
+export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000;
 export const MAX_AUTO_CODE_CONTINUATION_LOOPS = 2;
 
 export interface ProviderCodingTuning {
@@ -5409,39 +5411,25 @@ export function resolveProviderCodingTuning(options: {
 
   switch (provider) {
     case 'gemini': {
-      const isAutoCascade = !requestedModel || requestedModel === 'auto';
-      const isHeliumModel = modelId === 'gemini-helium';
-      const isReasoningAutoGeminiModel =
-        isHeliumModel ||
+      const isGemini3Or4Model =
+        modelId === 'gemini-helium' ||
         modelId === 'gemini-4-hydrogen' ||
-        modelId === 'gemini-3.8-flash' ||
-        modelId === 'gemini-3.6-flash';
-      const isExplicitOrHigh =
-        (Boolean(modelId) && requestedModel === modelId) ||
-        upperThinkingLevel === 'XHIGH' ||
-        upperThinkingLevel === 'HIGH';
-      const timeoutMs = isExplicitOrHigh
-        ? 240_000
-        : isLargeCodeTask
-        ? 150_000
-        : isStream
-        ? (isAutoCascade && isReasoningAutoGeminiModel ? 120_000 : 150_000)
-        : 120_000;
+        modelId === 'gemini-3.8-flash';
       return {
-        maxTokens: isLargeCodeTask ? 65536 : (isDeepThinkingMode ? 65536 : 16384),
+        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 65536 : 16384,
         retryMaxTokens: isLargeCodeTask ? 65536 : 16384,
-        // Never pass legacy temperature/topP overrides for gemini-helium when using thinkingConfig
-        temperature: isHeliumModel ? undefined : (isLargeCodeTask ? 0.25 : undefined),
-        timeoutMs,
+        // Never pass legacy temperature/topP overrides for Gemini 3/4 models
+        temperature: isGemini3Or4Model ? undefined : (isLargeCodeTask ? 0.25 : undefined),
+        timeoutMs: 240_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
     case 'cloudflare':
       return {
-        maxTokens: isLargeCodeTask ? 16384 : 8192,
-        retryMaxTokens: isLargeCodeTask ? 8192 : 6144,
+        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 32768 : 16384,
+        retryMaxTokens: 16384,
         temperature: isLargeCodeTask ? 0.25 : 0.65,
-        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        timeoutMs: 240_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'sarvam':
@@ -5454,19 +5442,18 @@ export function resolveProviderCodingTuning(options: {
       };
     case 'openrouter':
       return {
-        maxTokens: isLargeCodeTask ? 16384 : 8192,
-        retryMaxTokens: isLargeCodeTask ? 8192 : 6144,
+        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 32768 : 16384,
+        retryMaxTokens: 16384,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.65),
-        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        timeoutMs: 240_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'nvidia': {
-      const isHeavyNvidiaReasoningModel = /nemotron-3-ultra-550b-a55b|deepseek|kimi/i.test(modelId);
       return {
-        maxTokens: isLargeCodeTask ? 65536 : (isHeavyNvidiaReasoningModel ? 65536 : 32768),
-        retryMaxTokens: isHeavyNvidiaReasoningModel ? 32768 : 16384,
+        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 32768 : 16384,
+        retryMaxTokens: 16384,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.6),
-        timeoutMs: (isLargeCodeTask || isHeavyNvidiaReasoningModel) ? 180_000 : 90_000,
+        timeoutMs: 240_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5506,9 +5493,29 @@ export function buildCodeContinuationPrompt(accumulatedText: string): string {
     `Continue seamlessly from the exact character where you stopped.\n` +
     `RULES:\n` +
     `- Do NOT repeat already-written lines, tags, explanations, or opening \`\`\` fences.\n` +
-    `- Output ONLY the remaining continuation until </html> and closing \`\`\` (if open).\n` +
+    `- STRICTLY FORBIDDEN: placeholder stubs ("// TODO", "/* rest of code */", "...", or truncated functions).\n` +
+    `- Maintain mobile-responsive CSS, clean visual hierarchy, and error-free JavaScript.\n` +
+    `- Output ONLY the remaining continuation with complete closing tags (</body></html> and closing \`\`\` if open).\n` +
     `Last ending characters of your output:\n` +
     `---END_ANCHOR---\n${tailSnippet}\n---CONTINUE_HERE---`
+  );
+}
+
+const TOKEN_LIMIT_ERROR_RE = /max_tokens|max.?completion|context.?length|token.?limit|exceeds?\s+(?:model|context)?\s*(?:limit|window)|too\s+many\s+tokens/i;
+
+export function getNextSteppedDownMaxTokens(currentMaxTokens: number, errText: string): number | null {
+  if (!TOKEN_LIMIT_ERROR_RE.test(errText || '')) return null;
+  if (currentMaxTokens > 16384) return 16384;
+  if (currentMaxTokens > 8192) return 8192;
+  return null;
+}
+
+function getGeminiMinimalThinkingConfig(modelName: string) {
+  return buildGeminiThinkingConfig(
+    modelName,
+    modelName === 'gemini-helium' ? 'MINIMAL' : 'LOW',
+    false,
+    false
   );
 }
 
@@ -6071,11 +6078,16 @@ app.get('/readyz', async (_req, res) => {
       gemini: Boolean(resolveGeminiApiKey()),
       cloudflare: Boolean(resolveCloudflareCredentials().apiToken),
       openrouter: Boolean(resolveOpenRouterApiKey()),
+      sarvam: Boolean(resolveSarvamApiKey()),
     };
-    const ready = Boolean(dbHealth?.available);
+    const distributedRequired =
+      String(process.env.DISTRIBUTED_DEPLOYMENT || '').trim().toLowerCase() === 'true';
+    const distributedReady = !distributedRequired || rtHealth.backend !== 'memory';
+    const ready = Boolean(dbHealth?.available) && distributedReady;
     return res.status(ready ? 200 : 503).json({
       ok: ready,
       ready,
+      distributedRequired,
       store: {
         available: Boolean(dbHealth?.available),
         storageEngineKind: dbHealth?.storageEngineKind || 'embedded_json_persistent_store',
@@ -6088,6 +6100,7 @@ app.get('/readyz', async (_req, res) => {
         durability: rtHealth.durability,
         degraded: rtHealth.degraded,
         redisConfigured: rtHealth.redisConfigured,
+        redisConfigState: rtHealth.redisConfigState || (rtHealth.redisConfigured ? 'valid' : 'missing'),
         redisConnected: rtHealth.redisConnected,
         supabaseConfigured: rtHealth.supabaseConfigured,
         supabaseHealthy: rtHealth.supabaseHealthy,
@@ -6098,6 +6111,7 @@ app.get('/readyz', async (_req, res) => {
       rateLimiter: {
         backend: rateLimiter.backend,
         redisConfigured: rateLimiter.redisConfigured,
+        redisConfigState: rateLimiter.redisConfigState,
         redisConnected: rateLimiter.redisConnected,
         fallbackActive: rateLimiter.fallbackActive,
         distributedDeployment: rateLimiter.distributedDeployment,
@@ -8960,7 +8974,6 @@ app.post('/api/ping/gemini', burstRateLimitMiddleware, async (req, res) => {
     'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
     'gemini-3-flash-preview',
@@ -11367,7 +11380,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     };
     const rawDeadlineMs = Number(process.env.MAX_CHAT_REQUEST_DEADLINE_MS);
-    const requestDeadlineMs = Number.isFinite(rawDeadlineMs) && rawDeadlineMs > 0 ? rawDeadlineMs : 240_000;
+    const requestDeadlineMs = Number.isFinite(rawDeadlineMs) && rawDeadlineMs > 0 ? rawDeadlineMs : 360_000;
     isDeadlineAborted = false;
     requestDeadlineTimer = setTimeout(() => {
       if (!isClientDisconnected) {
@@ -12647,10 +12660,10 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
     let dynamicIntentDirective = '';
     if (asksPortfolioIntent) {
       dynamicIntentDirective = `🎯 [STRICT INTENT LOCK — WORLD-CLASS INTERACTIVE PORTFOLIO]:
-- CRITICAL: NEVER output "...", "// TODO", "// rest of code", or abbreviated/truncated stubs! Deliver ONE 100% COMPLETE, responsive single-file HTML5 document (from \`<!DOCTYPE html>\` to \`</html>\`) inside ONE \`\`\`widget:Portfolio\`\`\` block!
+- CRITICAL: NEVER output "...", "// TODO", "/* rest of code */", or abbreviated/truncated stubs! Deliver ONE 100% COMPLETE, responsive single-file HTML5 document (from \`<!DOCTYPE html>\` to complete closing \`</body></html>\`) inside ONE \`\`\`widget:Portfolio\`\`\` block!
 - Design System & Aesthetic:
   * Define CSS custom properties (\`:root\` dark slate \`#0c0e14\`, surface \`#12151e\`, crisp contrast \`#f1f5f9\`, cyan/emerald/violet accents AND a \`[data-theme="light"]\` theme palette) with an interactive working Dark/Light Theme Toggle button persisted in \`localStorage\`.
-  * Modern typography hierarchy, clean container spacing, responsive CSS Grid/Flexbox mobile + desktop layout (\`width: 100%\`), glassmorphic cards, and zero horizontal overflow.
+  * Clean visual hierarchy, modern typography, container spacing, mobile-responsive CSS Grid/Flexbox layout (\`width: 100%\`), glassmorphic cards, error-free JavaScript, and zero horizontal overflow.
 - Required Interactive Sections:
   1. Sticky Navbar: Brand logo, smooth anchor links, active scroll section highlight, Dark/Light toggle button, and mobile menu toggle.
   2. Hero Section: Crisp headline with animated role typewriter/rotator, 'Available for Work' status badge, primary CTA buttons ('View Projects', 'Contact Me'), and highlight stats row.
@@ -12718,8 +12731,8 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
 - Mandatory Quality Bar: Clamped delta-time \`requestAnimationFrame\` animations, \`ResizeObserver\` responsive sizing (\`width: 100%\`), dark theme styling matching \`#0c0e14\` (cards \`#12151e\`, crisp \`#f1f5f9\` text), and interactive controls (sliders, Play/Pause toggle, Reset, and hover/click tooltips) inside ONE collapsible bottom HUD bar.`;
     } else if (asksExplicitAppProject) {
       dynamicIntentDirective = `🎯 [STRICT INTENT LOCK — FULL INTERACTIVE APP / WEBSITE / HTML5 BUILDER]:
-- CRITICAL: NEVER output "...", "// TODO", "// rest of code", or abbreviated/truncated functions! Output ONE COMPLETE, single-file, zero-external-dependency runnable HTML5 document (from \`<!DOCTYPE html>\` to \`</html>\`) inside ONE \`\`\`widget:App Title\`\`\` HTML block so the user can run it immediately inside Chat AND open it in Development Labs!
-- Initialize ALL JavaScript cleanly inside \`document.addEventListener('DOMContentLoaded', () => { ... });\` with null-safe DOM queries, crisp modern dark-slate UI (#0c0e14, #111318), responsive mobile+desktop layout (width: 100%), real working buttons/inputs/forms/tabs/game loops/localStorage state, and clean error-free inline JS (avoid external CDN scripts when self-contained Canvas/DOM/SVG suffices, avoid nested template bugs, and avoid window.alert).`;
+- CRITICAL: NEVER output "...", "// TODO", "/* rest of code */", or abbreviated/truncated functions! Output ONE COMPLETE, single-file, zero-external-dependency runnable HTML5 document (from \`<!DOCTYPE html>\` to complete closing \`</body></html>\`) inside ONE \`\`\`widget:App Title\`\`\` HTML block so the user can run it immediately inside Chat AND open it in Development Labs!
+- Initialize ALL JavaScript cleanly inside \`document.addEventListener('DOMContentLoaded', () => { ... });\` with null-safe DOM queries, clean visual hierarchy, crisp modern dark-slate UI (#0c0e14, #111318), mobile-responsive layout (width: 100%), real working buttons/inputs/forms/tabs/game loops/localStorage state, and error-free inline JS (avoid external CDN scripts when self-contained Canvas/DOM/SVG suffices, avoid nested template bugs, and avoid window.alert).`;
     }
 
     const needsLargeOutputBudget = asksYouTubeIntent
@@ -14080,10 +14093,10 @@ row1_val1,row1_val2,row1_val3
         let currentText = opts.initialText;
         let currentFinishReason = opts.initialFinishReason;
         let extraThought = '';
-        if (!isLargeCodeTask || isClientDisconnected) {
+        if (isClientDisconnected) {
           return { text: currentText, thought: extraThought };
         }
-        const assistantTailLimit = opts.providerLabel === 'Groq' ? 12000 : 28000;
+        const assistantTailLimit = opts.providerLabel === 'Groq' ? 20000 : 28000;
 
         for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
           if (isClientDisconnected || !needsAutoCodeContinuation(currentText, currentFinishReason)) {
@@ -14854,7 +14867,7 @@ row1_val1,row1_val2,row1_val3
             }
 
             if (streamedAnyChunk && accumulatedText.trim()) {
-              if (isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastGroqFinishReason)) {
+              if (!isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastGroqFinishReason)) {
                 const contOut = await runOpenAiCompatStreamingContinuation({
                   providerLabel: 'Groq',
                   modelId: groqModel,
@@ -15140,6 +15153,7 @@ row1_val1,row1_val2,row1_val3
                 }
                 const connectTimer = setTimeout(() => controller.abort(new Error(`NVIDIA connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
 
+                let activeNvMaxTokens = nvTuning.maxTokens;
                 const sendNvidiaRequest = async (opts: {
                   msgs: any[];
                   withTools: boolean;
@@ -15152,7 +15166,7 @@ row1_val1,row1_val2,row1_val3
                     model: nvModel,
                     messages: opts.msgs,
                     temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
-                    max_tokens: opts.maxTokensOverride ?? nvTuning.maxTokens,
+                    max_tokens: opts.maxTokensOverride ?? activeNvMaxTokens,
                     stream: opts.stream,
                   };
                   if (opts.disableThinkingKwargs && isNvidiaThinkingModel) {
@@ -15199,6 +15213,28 @@ row1_val1,row1_val2,row1_val3
                 });
 
                 let prefetchedErrBody: string | null = null;
+                if (!nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
+                  const tokErrPeek = await nvRes.clone().text().catch(() => '');
+                  let stepped = getNextSteppedDownMaxTokens(activeNvMaxTokens, tokErrPeek);
+                  while (stepped !== null && !nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
+                    await nvRes.text().catch(() => '');
+                    activeNvMaxTokens = stepped;
+                    nvRes = await sendNvidiaRequest({
+                      msgs: activeMessages,
+                      withTools: allowTools && toolRound <= 3,
+                      toolChoiceMode: toolRound === 3 ? 'none' : 'auto',
+                      stream: true,
+                      disableThinkingKwargs: disableThinkingFirst,
+                      maxTokensOverride: activeNvMaxTokens,
+                    });
+                    if (!nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
+                      const nextPeek = await nvRes.clone().text().catch(() => '');
+                      stepped = getNextSteppedDownMaxTokens(activeNvMaxTokens, nextPeek);
+                    } else {
+                      break;
+                    }
+                  }
+                }
                 if (!nvRes.ok && (allowTools || disableThinkingFirst) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
                   const initialErrBody = await nvRes.text().catch(() => '');
                   const rejectedThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
@@ -15565,7 +15601,7 @@ row1_val1,row1_val2,row1_val3
                 ) {
                   triedNvLengthRecovery = true;
                   allowTools = false;
-                  const recoveryMaxTokens = Math.max(nvTuning.maxTokens, 8192);
+                  const recoveryMaxTokens = Math.max(nvTuning.maxTokens, 16384);
                   let lenRecRes = await sendNvidiaRequest({
                     msgs: activeMessages,
                     withTools: false,
@@ -15639,6 +15675,7 @@ row1_val1,row1_val2,row1_val3
                     toolChoiceMode: 'auto',
                     stream: false,
                     disableThinkingKwargs: isNvidiaThinkingModel,
+                    maxTokensOverride: Math.max(nvTuning.retryMaxTokens, 16384),
                   });
                   if (!nonStreamRes.ok && isNvidiaThinkingModel && (nonStreamRes.status === 400 || nonStreamRes.status === 422)) {
                     const nsErrBody = await nonStreamRes.text().catch(() => '');
@@ -15649,6 +15686,7 @@ row1_val1,row1_val2,row1_val3
                         toolChoiceMode: 'auto',
                         stream: false,
                         disableThinkingKwargs: false,
+                        maxTokensOverride: Math.max(nvTuning.retryMaxTokens, 16384),
                       });
                     }
                   }
@@ -15730,7 +15768,7 @@ row1_val1,row1_val2,row1_val3
             }
 
             if (streamedAnyChunk && accumulatedText.trim()) {
-              if (isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastNvFinishReason)) {
+              if (!isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastNvFinishReason)) {
                 const contOut = await runOpenAiCompatStreamingContinuation({
                   providerLabel: 'NVIDIA NIM',
                   modelId: nvModel,
@@ -16016,7 +16054,7 @@ row1_val1,row1_val2,row1_val3
                     isDeepThinkingMode || upperThinkingLevel === 'HIGH' || upperThinkingLevel === 'XHIGH',
                     isDeepThinkingMode
                   )
-                : undefined;
+                : getGeminiMinimalThinkingConfig(modelName);
               if (thinkingConfig) {
                 config.thinkingConfig = thinkingConfig;
               }
@@ -16298,6 +16336,7 @@ row1_val1,row1_val2,row1_val3
                           systemInstruction: compactPlaygroundSystemInstruction,
                           safetySettings: RELAXED_SAFETY_SETTINGS,
                           maxOutputTokens: gemTuning.maxTokens,
+                          thinkingConfig: getGeminiMinimalThinkingConfig(modelName),
                           ...(typeof gemTuning.temperature === 'number' ? { temperature: gemTuning.temperature } : {}),
                         },
                       }),
@@ -16372,7 +16411,7 @@ row1_val1,row1_val2,row1_val3
                 continue;
               }
 
-              if (isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastGemFinishReason)) {
+              if (!isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastGemFinishReason)) {
                 const gemContRedactor = createStreamingSecretRedactor();
                 for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
                   if (isClientDisconnected || !needsAutoCodeContinuation(accumulatedText, lastGemFinishReason)) break;
@@ -16752,11 +16791,23 @@ row1_val1,row1_val2,row1_val3
                   disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
                 }
               );
-              if (!cfRes.ok && cfRes.status === 400 && isLargeCodeTask && activeCfMaxTokens > cfTuning.retryMaxTokens) {
-                const err400Text = await cfRes.text().catch(() => '');
+              if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422)) {
+                const err400Text = await cfRes.clone().text().catch(() => '');
                 const err400Detail = extractCloudflareErrorMessage(err400Text);
-                if (!isCloudflareQuotaError(400, err400Detail || err400Text)) {
-                  activeCfMaxTokens = cfTuning.retryMaxTokens;
+                if (isCloudflareQuotaError(cfRes.status, err400Detail || err400Text)) {
+                  await cfRes.text().catch(() => '');
+                  hitDailyQuota = true;
+                  markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
+                  apiHealthManager.recordFailure('cloudflare', cfModel, err400Detail || err400Text || `HTTP ${cfRes.status}`, cfRes.status);
+                  lastFallbackFrom = cfModel;
+                  lastFallbackReason = 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)';
+                  cfHandledErrorLogged = true;
+                  break;
+                }
+                const steppedCf = getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail || err400Text);
+                if (steppedCf !== null) {
+                  await cfRes.text().catch(() => '');
+                  activeCfMaxTokens = steppedCf;
                   cfRes = await callCloudflareChatModel(
                     cfModel,
                     isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
@@ -16769,14 +16820,27 @@ row1_val1,row1_val2,row1_val3
                       disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
                     }
                   );
-                } else {
-                  hitDailyQuota = true;
-                  markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
-                  apiHealthManager.recordFailure('cloudflare', cfModel, err400Detail || err400Text || 'HTTP 400', 400);
-                  lastFallbackFrom = cfModel;
-                  lastFallbackReason = 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)';
-                  cfHandledErrorLogged = true;
-                  break;
+                  if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422) && activeCfMaxTokens > 8192) {
+                    const err400Text2 = await cfRes.clone().text().catch(() => '');
+                    const err400Detail2 = extractCloudflareErrorMessage(err400Text2);
+                    const steppedCf2 = getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail2 || err400Text2);
+                    if (steppedCf2 !== null) {
+                      await cfRes.text().catch(() => '');
+                      activeCfMaxTokens = steppedCf2;
+                      cfRes = await callCloudflareChatModel(
+                        cfModel,
+                        isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
+                        clientCfCreds,
+                        {
+                          maxTokens: activeCfMaxTokens,
+                          temperature: cfTuning.temperature ?? 0.65,
+                          timeoutMs: cfTuning.timeoutMs,
+                          stream: !isCleanRetry,
+                          disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                        }
+                      );
+                    }
+                  }
                 }
               }
               if (!cfRes.ok) {
@@ -17084,20 +17148,7 @@ row1_val1,row1_val2,row1_val3
                     completionTokens: lastCfCompletionTokens,
                     reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length),
                     finishReason: lastCfFinishReason ?? null,
-                    reason: 'Cloudflare stream returned empty visible content (attempt 0; retrying clean)',
-                  });
-                }
-                if (!streamedAnyChunk && !isCleanRetry) {
-                  logEmptyProviderOutput({
-                    requestId,
-                    provider: 'Cloudflare Workers AI',
-                    model: cfModel,
-                    mode: 'stream',
-                    promptTokens: lastCfPromptTokens,
-                    completionTokens: lastCfCompletionTokens,
-                    reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length),
-                    finishReason: lastCfFinishReason ?? null,
-                    reason: 'Cloudflare stream returned empty visible content (attempt 0; retrying clean)',
+                    reason: 'Cloudflare stream returned empty visible content (attempt 0; retrying clean non-stream)',
                   });
                 }
               }
@@ -17105,7 +17156,7 @@ row1_val1,row1_val2,row1_val3
 
             if (hitDailyQuota) break;
 
-            if (streamedAnyChunk && accumulatedText.trim() && isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastCfFinishReason)) {
+            if (streamedAnyChunk && accumulatedText.trim() && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastCfFinishReason)) {
               const contOut = await runOpenAiCompatStreamingContinuation({
                 providerLabel: 'Cloudflare Workers AI',
                 modelId: cfModel,
@@ -17326,13 +17377,15 @@ row1_val1,row1_val2,row1_val3
               for (let toolRound = 0; toolRound < 4; toolRound++) {
                 roundThought = '';
                 const orSecretRedactor = createStreamingSecretRedactor();
+                let activeOrMaxTokens = orTuning.maxTokens;
                 const sendOpenRouterStreamReq = async (
                   msgs: any[],
                   withTools: boolean,
                   toolChoiceMode: 'auto' | 'none' = 'auto',
                   withReasoning: boolean = allowReasoning,
                   forceMinimalPayload: boolean = false,
-                  useStream: boolean = true
+                  useStream: boolean = true,
+                  maxTokensOverride?: number
                 ) => {
                   const controller = new AbortController();
                   const onClientAbort = () => controller.abort(new Error('Client disconnected'));
@@ -17346,20 +17399,20 @@ row1_val1,row1_val2,row1_val3
                     modelTimeoutMs
                   );
                   const useMinimal = forceMinimalPayload;
-                  const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 6144);
+                  const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 16384);
                   const reqPayload: Record<string, any> = useMinimal
                     ? {
                         model: actualOrModel,
                         messages: msgs,
                         ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
-                        max_tokens: effectiveRetryMaxTokens,
+                        max_tokens: maxTokensOverride ?? effectiveRetryMaxTokens,
                         stream: useStream,
                       }
                     : {
                         model: actualOrModel,
                         messages: msgs,
                         temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65),
-                        max_tokens: orTuning.maxTokens,
+                        max_tokens: maxTokensOverride ?? activeOrMaxTokens,
                         stream: useStream,
                       };
                   if (!reasoningRejectedByUpstream && isReasoningFreeModel) {
@@ -17395,6 +17448,23 @@ row1_val1,row1_val2,row1_val3
                 const useMinimalThisTurn = forceMinimalNextRound;
                 forceMinimalNextRound = false;
                 let orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, useMinimalThisTurn, true);
+
+                // Step down max_tokens once to 16384 (then 8192) on HTTP 400/422 mentioning max_tokens / context length
+                if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                  const orTokPeek = await orRes.clone().text().catch(() => '');
+                  let steppedOr = getNextSteppedDownMaxTokens(activeOrMaxTokens, orTokPeek);
+                  while (steppedOr !== null && !orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                    await orRes.text().catch(() => '');
+                    activeOrMaxTokens = steppedOr;
+                    orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, useMinimalThisTurn, true, activeOrMaxTokens);
+                    if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                      const nextPeek = await orRes.clone().text().catch(() => '');
+                      steppedOr = getNextSteppedDownMaxTokens(activeOrMaxTokens, nextPeek);
+                    } else {
+                      break;
+                    }
+                  }
+                }
 
                 // On HTTP 400/404/422 when tools, reasoning, or optional params are rejected by :free endpoints, inspect error and strip only rejected field(s)
                 if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
@@ -17797,12 +17867,12 @@ row1_val1,row1_val2,row1_val3
 
                 // Non-stream clean fallback on the SAME OpenRouter model if SSE yielded 0 visible chunks on final retry
                 if (!streamedAnyChunk && !isClientDisconnected && isCleanRetry) {
-                  let nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false);
+                  let nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false, Math.max(orTuning.retryMaxTokens, 16384));
                   if (!nonStreamOrRes.ok && !reasoningRejectedByUpstream && (nonStreamOrRes.status === 400 || nonStreamOrRes.status === 422)) {
                     const nsOrErr = await nonStreamOrRes.text().catch(() => '');
                     if (/\breasoning\b|effort|exclude/i.test(nsOrErr)) {
                       reasoningRejectedByUpstream = true;
-                      nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false);
+                      nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false, Math.max(orTuning.retryMaxTokens, 16384));
                     }
                   }
                   if (nonStreamOrRes.ok) {
@@ -17879,7 +17949,7 @@ row1_val1,row1_val2,row1_val3
               }
             }
 
-            if (streamedAnyChunk && accumulatedText.trim() && isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastOrFinishReason)) {
+            if (streamedAnyChunk && accumulatedText.trim() && !isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastOrFinishReason)) {
               const contOut = await runOpenAiCompatStreamingContinuation({
                 providerLabel: 'OpenRouter',
                 modelId: orModel,
@@ -18465,7 +18535,7 @@ row1_val1,row1_val2,row1_val3
               }
             }
 
-            if (streamedAnyChunk && accumulatedSarvamText.trim() && isLargeCodeTask && !isClientDisconnected && needsAutoCodeContinuation(accumulatedSarvamText, lastSarvamFinishReason)) {
+            if (streamedAnyChunk && accumulatedSarvamText.trim() && !isClientDisconnected && needsAutoCodeContinuation(accumulatedSarvamText, lastSarvamFinishReason)) {
               const contOut = await runOpenAiCompatStreamingContinuation({
                 providerLabel: 'Sarvam',
                 modelId: sarvamModel,
@@ -19065,6 +19135,7 @@ row1_val1,row1_val2,row1_val3
               activeMsgs = buildCompactPlaygroundMessages(baseMessages, 6);
             }
             for (let toolRound = 0; toolRound < 4; toolRound++) {
+              let activeNvNsMaxTokens = nvTuning.maxTokens;
               const sendNvNonStream = async (withTools: boolean, disableThinkingKwargs: boolean, maxTokensOverride?: number) => {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), nvTimeoutMs);
@@ -19072,7 +19143,7 @@ row1_val1,row1_val2,row1_val3
                   model: nvModel,
                   messages: activeMsgs,
                   temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
-                  max_tokens: maxTokensOverride ?? nvTuning.maxTokens,
+                  max_tokens: maxTokensOverride ?? activeNvNsMaxTokens,
                   stream: false,
                 };
                 if (disableThinkingKwargs && isNvidiaThinkingModel) {
@@ -19100,6 +19171,21 @@ row1_val1,row1_val2,row1_val3
               let nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingOnTurn);
 
               let prefetchedErrBody: string | null = null;
+              if (!nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
+                const nvTokPeek = await nvRes.clone().text().catch(() => '');
+                let steppedNv = getNextSteppedDownMaxTokens(activeNvNsMaxTokens, nvTokPeek);
+                while (steppedNv !== null && !nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
+                  await nvRes.text().catch(() => '');
+                  activeNvNsMaxTokens = steppedNv;
+                  nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingOnTurn, activeNvNsMaxTokens);
+                  if (!nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
+                    const nextPeek = await nvRes.clone().text().catch(() => '');
+                    steppedNv = getNextSteppedDownMaxTokens(activeNvNsMaxTokens, nextPeek);
+                  } else {
+                    break;
+                  }
+                }
+              }
               if (!nvRes.ok && (useToolsThisTurn || disableThinkingOnTurn) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
                 const initialErrBody = await nvRes.text().catch(() => '');
                 const rejectsThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
@@ -19167,7 +19253,7 @@ row1_val1,row1_val2,row1_val3
                 // Same-model length recovery when NVIDIA exhausts tokens in reasoning_content before emitting content
                 if (!nvCheck.valid && !triedNvNsLengthRecovery && extracted.finishReason === 'length' && (extracted.reasoning || '').trim().length > 0) {
                   triedNvNsLengthRecovery = true;
-                  const recoveryMaxTokens = Math.max(nvTuning.maxTokens, 8192);
+                  const recoveryMaxTokens = Math.max(nvTuning.maxTokens, 16384);
                   let lenRecRes = await sendNvNonStream(false, isNvidiaThinkingModel, recoveryMaxTokens);
                   if (!lenRecRes.ok && isNvidiaThinkingModel && (lenRecRes.status === 400 || lenRecRes.status === 422)) {
                     const lenErrBody = await lenRecRes.text().catch(() => '');
@@ -19368,7 +19454,7 @@ row1_val1,row1_val2,row1_val3
             }
             const thinkingConfig = useThinking
               ? buildGeminiThinkingConfig(modelName, effectiveNonStreamThinkingLevel, false, isDeepThinkingMode)
-              : undefined;
+              : getGeminiMinimalThinkingConfig(modelName);
             if (thinkingConfig) {
               config.thinkingConfig = thinkingConfig;
             }
@@ -19597,11 +19683,22 @@ row1_val1,row1_val2,row1_val3
                 disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
               }
             );
-            if (!cfRes.ok && cfRes.status === 400 && isLargeCodeTask && activeCfMaxTokens > cfTuning.retryMaxTokens) {
-              const err400Text = await cfRes.text().catch(() => '');
+            if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422)) {
+              const err400Text = await cfRes.clone().text().catch(() => '');
               const err400Detail = extractCloudflareErrorMessage(err400Text);
-              if (!isCloudflareQuotaError(400, err400Detail || err400Text)) {
-                activeCfMaxTokens = cfTuning.retryMaxTokens;
+              if (isCloudflareQuotaError(cfRes.status, err400Detail || err400Text)) {
+                await cfRes.text().catch(() => '');
+                hitDailyQuota = true;
+                markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
+                apiHealthManager.recordFailure('cloudflare', cfModel, err400Detail || err400Text || `HTTP ${cfRes.status}`, cfRes.status);
+                nonStreamFallbackFrom = cfModel;
+                nonStreamFallbackReason = 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)';
+                break;
+              }
+              const steppedCf = getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail || err400Text);
+              if (steppedCf !== null) {
+                await cfRes.text().catch(() => '');
+                activeCfMaxTokens = steppedCf;
                 cfRes = await callCloudflareChatModel(
                   cfModel,
                   isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
@@ -19614,13 +19711,27 @@ row1_val1,row1_val2,row1_val3
                     disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
                   }
                 );
-              } else {
-                hitDailyQuota = true;
-                markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
-                apiHealthManager.recordFailure('cloudflare', cfModel, err400Detail || err400Text || 'HTTP 400', 400);
-                nonStreamFallbackFrom = cfModel;
-                nonStreamFallbackReason = 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)';
-                break;
+                if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422) && activeCfMaxTokens > 8192) {
+                  const err400Text2 = await cfRes.clone().text().catch(() => '');
+                  const err400Detail2 = extractCloudflareErrorMessage(err400Text2);
+                  const steppedCf2 = getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail2 || err400Text2);
+                  if (steppedCf2 !== null) {
+                    await cfRes.text().catch(() => '');
+                    activeCfMaxTokens = steppedCf2;
+                    cfRes = await callCloudflareChatModel(
+                      cfModel,
+                      isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
+                      clientCfCreds,
+                      {
+                        maxTokens: activeCfMaxTokens,
+                        temperature: cfTuning.temperature ?? 0.65,
+                        timeoutMs: cfTuning.timeoutMs,
+                        stream: false,
+                        disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                      }
+                    );
+                  }
+                }
               }
             }
             if (cfRes.ok) {
@@ -19812,30 +19923,32 @@ row1_val1,row1_val2,row1_val3
               allowReasoning = false;
             }
             for (let toolRound = 0; toolRound < 4; toolRound++) {
+              let activeOrNsMaxTokens = orTuning.maxTokens;
               const sendOpenRouterNonStreamReq = async (
                 msgs: any[],
                 withTools: boolean,
                 toolChoiceMode: 'auto' | 'none' = 'auto',
                 withReasoning: boolean = allowReasoning,
-                forceMinimalPayload: boolean = false
+                forceMinimalPayload: boolean = false,
+                maxTokensOverride?: number
               ) => {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), orTimeoutMs);
                 const useMinimal = forceMinimalPayload;
-                const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 6144);
+                const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 16384);
                 const payloadBody: Record<string, any> = useMinimal
                   ? {
                       model: actualOrModel,
                       messages: msgs,
                       ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
-                      max_tokens: effectiveRetryMaxTokens,
+                      max_tokens: maxTokensOverride ?? effectiveRetryMaxTokens,
                       stream: false,
                     }
                   : {
                       model: actualOrModel,
                       messages: msgs,
                       temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65),
-                      max_tokens: orTuning.maxTokens,
+                      max_tokens: maxTokensOverride ?? activeOrNsMaxTokens,
                       stream: false,
                     };
                 if (!reasoningRejectedByUpstream && isReasoningFreeModel) {
@@ -19866,6 +19979,22 @@ row1_val1,row1_val2,row1_val3
               const useToolsThisTurn = allowTools && toolRound <= 3;
               const toolChoiceThisTurn: 'auto' | 'none' = toolRound === 3 ? 'none' : 'auto';
               let orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, isCleanRetry);
+
+              if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                const orNsTokPeek = await orRes.clone().text().catch(() => '');
+                let steppedOrNs = getNextSteppedDownMaxTokens(activeOrNsMaxTokens, orNsTokPeek);
+                while (steppedOrNs !== null && !orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                  await orRes.text().catch(() => '');
+                  activeOrNsMaxTokens = steppedOrNs;
+                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, isCleanRetry, activeOrNsMaxTokens);
+                  if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                    const nextPeek = await orRes.clone().text().catch(() => '');
+                    steppedOrNs = getNextSteppedDownMaxTokens(activeOrNsMaxTokens, nextPeek);
+                  } else {
+                    break;
+                  }
+                }
+              }
 
               if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
                 const errPeek1 = await orRes.text().catch(() => '');
@@ -19976,7 +20105,7 @@ row1_val1,row1_val2,row1_val3
                   nonStreamProvider = 'OpenRouter';
                   nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === orModel)?.name || `OpenRouter (${orModel})`;
                   nonStreamFinishReason = extracted.finishReason;
-                  nonStreamMaxTokensUsed = isCleanRetry ? Math.max(orTuning.retryMaxTokens, 6144) : orTuning.maxTokens;
+                  nonStreamMaxTokensUsed = isCleanRetry ? Math.max(orTuning.retryMaxTokens, 16384) : orTuning.maxTokens;
                   recordAttemptDiagnostic({
                     provider: 'openrouter',
                     model: orModel,
@@ -20383,7 +20512,7 @@ row1_val1,row1_val2,row1_val3
       });
     }
 
-    if (isLargeCodeTask && needsAutoCodeContinuation(nonStreamResponseText, nonStreamFinishReason)) {
+    if (needsAutoCodeContinuation(nonStreamResponseText, nonStreamFinishReason)) {
       const providerKeyMap: Record<string, CodingProviderTier> = {
         'Google Gemini': 'gemini',
         Groq: 'groq',
@@ -20405,7 +20534,7 @@ row1_val1,row1_val2,row1_val3
           isStream: false,
         });
         const contMaxTok = nonStreamMaxTokensUsed || contTuning.maxTokens;
-        const assistantTailCap = contTier === 'groq' ? 12000 : 28000;
+        const assistantTailCap = contTier === 'groq' ? 20000 : 28000;
         for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
           if (!needsAutoCodeContinuation(nonStreamResponseText, nonStreamFinishReason)) break;
           try {
@@ -25994,6 +26123,7 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
 app.use(
   createDiagnosticsRouter({
     requireAdminMiddleware,
+    getRateLimiterStatus: getRateLimiterBackendStatus,
   })
 );
 app.use(
@@ -26061,8 +26191,23 @@ app.get(
     return requireAdminMiddleware(req, res, next);
   },
   (_req, res) => {
+    const rtStats = runtimeStore.getStats();
+    const openCircuitBreakers = providerCircuitBreaker
+      .getAllSnapshots()
+      .filter((snap) => snap.state === 'OPEN').length;
     res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
-    res.send(renderPrometheusMetrics());
+    res.send(
+      renderPrometheusMetrics({
+        runtime: {
+          backend: rtStats.backend,
+          durability: rtStats.durability,
+          degraded: rtStats.degraded,
+          redisConnected: rtStats.redisConnected,
+          supabaseHealthy: rtStats.supabaseHealthy,
+          openCircuitBreakers,
+        },
+      })
+    );
   }
 );
 
@@ -26088,7 +26233,7 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
   const traceId = String((req as any).traceId || '');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Accept, x-request-id, Idempotency-Key, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret'
+    'Content-Type, Authorization, Accept, Origin, X-Requested-With, x-request-id, Idempotency-Key, x-workspace-id, cf-turnstile-response, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret, x-upload-id, x-chunk-index'
   );
   const status = typeof err?.status === 'number' ? err.status : err?.type === 'entity.parse.failed' ? 400 : 500;
   captureErrorTelemetry('express-error-boundary', err, { requestId, traceId, statusCode: status, route: req.originalUrl });
@@ -26226,6 +26371,26 @@ async function startServer() {
         `[RateLimiter] Production warning: Neither REDIS_URL nor ARCJET_KEY is configured — rate limiting is running in single-instance memory mode${strictTightened ? ' (STRICT_DISTRIBUTED_RATE_LIMIT=true: per-IP limits tightened by 50%)' : ''}.`
       );
     }
+    const toolSecret = (process.env.TOOL_CONFIRMATION_SECRET || '').trim();
+    if (isStrictSecretValidationMode() && (!toolSecret || isWeakOrPlaceholderSecret(toolSecret))) {
+      logger.warn(
+        '[Security] Production warning: TOOL_CONFIRMATION_SECRET is unset or weak; tool confirmation HMAC signing is degraded.'
+      );
+    }
+    const distributedDeployment =
+      String(process.env.DISTRIBUTED_DEPLOYMENT || '').trim().toLowerCase() === 'true';
+    const rtStartupStats = runtimeStore.getStats();
+    if (distributedDeployment && rtStartupStats.backend === 'memory') {
+      logger.warn(
+        {
+          backend: rtStartupStats.backend,
+          durability: rtStartupStats.durability,
+          redisConfigured: rtStartupStats.redisConfigured,
+          supabaseConfigured: rtStartupStats.supabaseConfigured,
+        },
+        '[RuntimeStore] Production warning: DISTRIBUTED_DEPLOYMENT=true but neither Redis nor Supabase is active — /readyz will report 503 until a shared backend is connected.'
+      );
+    }
   });
 }
 
@@ -26246,6 +26411,7 @@ const handleGracefulShutdown = (signal: string) => {
     }
     liveWss.close(() => {});
     io.close();
+    void runtimeStore.close().catch(() => {});
   } catch (err) {
     logger.error({ err: sanitizeErrorMessage(err) }, '[Graceful Shutdown] Pre-close cleanup error');
   }
@@ -26260,7 +26426,7 @@ const handleGracefulShutdown = (signal: string) => {
         (server as any).closeAllConnections?.();
       } catch {}
       process.exit(0);
-    }, 1500);
+    }, 8000);
     if (typeof forceTimer.unref === 'function') {
       forceTimer.unref();
     }
@@ -26285,12 +26451,14 @@ process.on('beforeExit', () => {
 let unhandledRejectionCount = 0;
 process.on('unhandledRejection', (reason) => {
   unhandledRejectionCount += 1;
+  captureErrorTelemetry('unhandledRejection', reason, { route: 'process' });
   logger.error(
     { err: sanitizeErrorMessage(reason), unhandledRejectionCount },
     '[Unhandled Rejection Guard]'
   );
 });
 process.on('uncaughtException', (err) => {
+  captureErrorTelemetry('uncaughtException', err, { route: 'process' });
   logger.fatal({ err: sanitizeErrorMessage(err) }, '[Uncaught Exception Guard] Flushing state and exiting with code 1');
   try {
     chromaDb.flushSync();
