@@ -18,7 +18,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 
-RUN mkdir -p /var/data/omniagent && chown -R node:node /var/data/omniagent
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* && \
+  mkdir -p /var/data/omniagent && chown -R node:node /var/data/omniagent
 
 COPY --from=builder --chown=node:node /app/package.json ./
 COPY --from=builder --chown=node:node /app/firebase-applet-config.json ./firebase-applet-config.json

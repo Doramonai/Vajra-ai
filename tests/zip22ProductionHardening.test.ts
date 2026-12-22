@@ -194,7 +194,7 @@ describe('ZIP22 Production Hardening Regression Suite', () => {
     assert.equal(oversizedPath.success, false);
 
     const devlabSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/routes/devlab.ts'), 'utf8');
-    assert.match(devlabSrc, /releaseIdempotencyKey\(\s*idemStorageKey\s*,\s*idemOwnerId\s*\)/);
+    assert.match(devlabSrc, /releaseIdempotencyKey\(\s*(?:keyToRelease|idemStorageKey)\s*,\s*idemOwnerId\s*\)/);
   });
 
   it('classroom router fails closed (503) on tokeninfo outage and rejects empty scopes or expires_in=0', async () => {

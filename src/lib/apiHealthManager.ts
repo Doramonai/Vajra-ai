@@ -198,7 +198,7 @@ class CentralApiHealthManager {
     this.providers.set('gemini', {
       provider: 'gemini',
       displayName: 'Google Gemini API (4 Hydrogen / 3.1 / 3.5)',
-      connectivity: 'connected',
+      connectivity: 'unconfigured',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
       rollingLatencyMs: 0,
@@ -215,7 +215,7 @@ class CentralApiHealthManager {
     this.providers.set('groq', {
       provider: 'groq',
       displayName: 'Groq Cloud Inference (GPT-OSS / Qwen / Whisper / Guard)',
-      connectivity: 'connected',
+      connectivity: 'unconfigured',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
       rollingLatencyMs: 0,
@@ -232,7 +232,7 @@ class CentralApiHealthManager {
     this.providers.set('nvidia', {
       provider: 'nvidia',
       displayName: 'NVIDIA NIM Cloud (Nemotron / Mistral / Kimi / Flux / Riva)',
-      connectivity: 'connected',
+      connectivity: 'unconfigured',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
       rollingLatencyMs: 0,
@@ -249,7 +249,7 @@ class CentralApiHealthManager {
     this.providers.set('cloudflare', {
       provider: 'cloudflare',
       displayName: 'Cloudflare Workers AI (Flux.2 / Gemma 4 / Llama 4 / Qwen 3)',
-      connectivity: 'connected',
+      connectivity: 'unconfigured',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
       rollingLatencyMs: 0,
@@ -266,7 +266,7 @@ class CentralApiHealthManager {
     this.providers.set('openrouter', {
       provider: 'openrouter',
       displayName: 'OpenRouter Free Cascade (Auto / Gemma 4 / Nemotron / Muse / Flint)',
-      connectivity: 'connected',
+      connectivity: 'unconfigured',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
       rollingLatencyMs: 0,
@@ -283,7 +283,7 @@ class CentralApiHealthManager {
     this.providers.set('sarvam', {
       provider: 'sarvam',
       displayName: 'Sarvam AI (Sarvam-105B / Saaras v4 STT / Bulbul v3 TTS)',
-      connectivity: 'connected',
+      connectivity: 'unconfigured',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
       rollingLatencyMs: 0,
@@ -300,7 +300,7 @@ class CentralApiHealthManager {
     this.providers.set('tavily', {
       provider: 'tavily',
       displayName: 'Tavily Live Web Search',
-      connectivity: 'connected',
+      connectivity: 'unconfigured',
       authStatus: 'missing_key',
       quotaStatus: 'ok',
       rollingLatencyMs: 0,
@@ -632,7 +632,11 @@ class CentralApiHealthManager {
     providerCircuitBreaker.reset(provider);
     const p = this.providers.get(provider);
     if (!p) return;
-    p.connectivity = 'connected';
+    if (p.authStatus === 'missing_key') {
+      p.connectivity = 'unconfigured';
+    } else if (p.authStatus !== 'invalid_key') {
+      p.connectivity = 'connected';
+    }
     p.quotaStatus = 'ok';
     p.lastErrorClass = 'OK';
     p.lastErrorMessage = null;

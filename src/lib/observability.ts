@@ -386,12 +386,322 @@ export function renderPrometheusMetrics(extra: {
     lines.push(`omniagent_http_responses_4xx_total{route="${route}"} ${stats.error4xx}`);
   }
 
+  if (agentEvalCounters.runsTotal > 0 || modelEvalMetrics.size > 0 || toolEvalMetrics.size > 0) {
+    lines.push('# HELP omniagent_agent_runs_total Total autonomous agent runs');
+    lines.push('# TYPE omniagent_agent_runs_total counter');
+    lines.push(`omniagent_agent_runs_total ${agentEvalCounters.runsTotal}`);
+    lines.push('# HELP omniagent_agent_runs_verified_total Total autonomous agent runs passing verification');
+    lines.push('# TYPE omniagent_agent_runs_verified_total counter');
+    lines.push(`omniagent_agent_runs_verified_total ${agentEvalCounters.runsVerified}`);
+    lines.push('# HELP omniagent_agent_runs_partial_total Total autonomous agent runs ending in partial success');
+    lines.push('# TYPE omniagent_agent_runs_partial_total counter');
+    lines.push(`omniagent_agent_runs_partial_total ${agentEvalCounters.runsPartial}`);
+    lines.push('# HELP omniagent_agent_runs_failed_total Total autonomous agent runs failing or cancelled');
+    lines.push('# TYPE omniagent_agent_runs_failed_total counter');
+    lines.push(`omniagent_agent_runs_failed_total ${agentEvalCounters.runsFailed}`);
+    lines.push('# HELP omniagent_agent_replans_total Total bounded replans triggered across agent runs');
+    lines.push('# TYPE omniagent_agent_replans_total counter');
+    lines.push(`omniagent_agent_replans_total ${agentEvalCounters.totalReplans}`);
+
+    if (toolEvalMetrics.size > 0) {
+      lines.push('# HELP omniagent_tool_calls_total Total agent tool calls grouped by tool and outcome');
+      lines.push('# TYPE omniagent_tool_calls_total counter');
+      for (const [toolName, stats] of toolEvalMetrics.entries()) {
+        const lbl = escapePromLabel(toolName);
+        lines.push(`omniagent_tool_calls_total{tool="${lbl}",outcome="success"} ${stats.successes}`);
+        lines.push(`omniagent_tool_calls_total{tool="${lbl}",outcome="failure"} ${stats.failures}`);
+        lines.push(`omniagent_tool_calls_total{tool="${lbl}",outcome="blocked"} ${stats.blocked}`);
+        lines.push(`omniagent_tool_calls_total{tool="${lbl}",outcome="cancelled"} ${stats.cancelled}`);
+      }
+    }
+
+    if (modelEvalMetrics.size > 0) {
+      lines.push('# HELP omniagent_model_routing_requests_total Total model routing outcomes grouped by provider and model');
+      lines.push('# TYPE omniagent_model_routing_requests_total counter');
+      for (const stats of modelEvalMetrics.values()) {
+        const prov = escapePromLabel(stats.provider);
+        const mod = escapePromLabel(stats.model);
+        lines.push(`omniagent_model_routing_requests_total{provider="${prov}",model="${mod}",outcome="success"} ${stats.successes}`);
+        lines.push(`omniagent_model_routing_requests_total{provider="${prov}",model="${mod}",outcome="empty"} ${stats.emptyResponses}`);
+        lines.push(`omniagent_model_routing_requests_total{provider="${prov}",model="${mod}",outcome="timeout"} ${stats.timeouts}`);
+        lines.push(`omniagent_model_routing_requests_total{provider="${prov}",model="${mod}",outcome="error"} ${stats.errors}`);
+      }
+    }
+  }
+
   return `${lines.join('\n')}\n`;
+}
+
+export interface AgentRunMetricInput {
+  requestId?: string;
+  taskId: string;
+  mode: string;
+  complexity: string;
+  ok: boolean;
+  partialSuccess: boolean;
+  aborted: boolean;
+  durationMs: number;
+  stepCount: number;
+  toolCallCount: number;
+  replanCount: number;
+  selectedModel?: string;
+  actualModel?: string;
+  errorCategory?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+export interface ToolEvalMetricInput {
+  toolName: string;
+  evaluation: 'success' | 'verified' | 'failure' | 'blocked' | 'cancelled' | 'inconclusive' | 're_planned';
+  durationMs: number;
+  attempts: number;
+  errorCategory?: string;
+}
+
+export interface ModelRoutingEvalMetricInput {
+  requestId?: string;
+  provider: string;
+  selectedModel: string;
+  actualModel: string;
+  fallbackReason?: string;
+  ttftMs?: number;
+  latencyMs: number;
+  success: boolean;
+  emptyResponse?: boolean;
+  timedOut?: boolean;
+  structuredOutputValid?: boolean;
+  promptTokens?: number;
+  completionTokens?: number;
+  errorCategory?: string;
+}
+
+const MAX_AGENT_EVENT_RING = 200;
+const MAX_TOOL_BUCKETS = 64;
+const MAX_MODEL_BUCKETS = 96;
+
+const agentEvalCounters = {
+  runsTotal: 0,
+  runsVerified: 0,
+  runsPartial: 0,
+  runsFailed: 0,
+  totalDurationMs: 0,
+  totalReplans: 0,
+  totalToolCalls: 0,
+  totalPromptTokens: 0,
+  totalCompletionTokens: 0,
+};
+
+const toolEvalMetrics = new Map<string, {
+  calls: number;
+  successes: number;
+  failures: number;
+  blocked: number;
+  cancelled: number;
+  retries: number;
+  sumDurationMs: number;
+  lastErrorCategory?: string;
+}>();
+
+const modelEvalMetrics = new Map<string, {
+  provider: string;
+  model: string;
+  requests: number;
+  successes: number;
+  emptyResponses: number;
+  timeouts: number;
+  errors: number;
+  fallbacksUsed: number;
+  structuredValid: number;
+  structuredTotal: number;
+  sumTtftMs: number;
+  ttftSamples: number;
+  sumLatencyMs: number;
+  sumPromptTokens: number;
+  sumCompletionTokens: number;
+}>();
+
+const recentAgentRuns: Array<{
+  taskId: string;
+  requestId?: string;
+  mode: string;
+  complexity: string;
+  status: 'verified' | 'partial' | 'failed' | 'cancelled';
+  durationMs: number;
+  stepCount: number;
+  toolCallCount: number;
+  replanCount: number;
+  actualModel?: string;
+  errorCategory?: string;
+  timestamp: string;
+}> = [];
+
+export function recordAgentRunMetric(input: AgentRunMetricInput): void {
+  agentEvalCounters.runsTotal += 1;
+  const status: 'verified' | 'partial' | 'failed' | 'cancelled' = input.aborted
+    ? 'cancelled'
+    : input.ok
+    ? 'verified'
+    : input.partialSuccess
+    ? 'partial'
+    : 'failed';
+  if (status === 'verified') agentEvalCounters.runsVerified += 1;
+  else if (status === 'partial') agentEvalCounters.runsPartial += 1;
+  else agentEvalCounters.runsFailed += 1;
+
+  const safeDur = Math.max(0, Number(input.durationMs) || 0);
+  agentEvalCounters.totalDurationMs += safeDur;
+  agentEvalCounters.totalReplans += Math.max(0, Number(input.replanCount) || 0);
+  agentEvalCounters.totalToolCalls += Math.max(0, Number(input.toolCallCount) || 0);
+  agentEvalCounters.totalPromptTokens += Math.max(0, Number(input.promptTokens) || 0);
+  agentEvalCounters.totalCompletionTokens += Math.max(0, Number(input.completionTokens) || 0);
+
+  recentAgentRuns.push({
+    taskId: String(input.taskId || 'unknown').slice(0, 120),
+    ...(input.requestId ? { requestId: String(input.requestId).slice(0, 120) } : {}),
+    mode: String(input.mode || 'autonomous').slice(0, 40),
+    complexity: String(input.complexity || 'simple').slice(0, 24),
+    status,
+    durationMs: Math.round(safeDur),
+    stepCount: Math.max(0, Number(input.stepCount) || 0),
+    toolCallCount: Math.max(0, Number(input.toolCallCount) || 0),
+    replanCount: Math.max(0, Number(input.replanCount) || 0),
+    ...(input.actualModel ? { actualModel: String(input.actualModel).slice(0, 100) } : {}),
+    ...(input.errorCategory ? { errorCategory: redactSensitiveTelemetryText(input.errorCategory, 64) } : {}),
+    timestamp: new Date().toISOString(),
+  });
+  if (recentAgentRuns.length > MAX_AGENT_EVENT_RING) {
+    recentAgentRuns.splice(0, recentAgentRuns.length - MAX_AGENT_EVENT_RING);
+  }
+}
+
+export function recordToolEvalMetric(input: ToolEvalMetricInput): void {
+  const rawName = String(input.toolName || 'unknown').trim().slice(0, 64).replace(/[^a-zA-Z0-9._:-]/g, '_') || 'unknown';
+  const key = toolEvalMetrics.has(rawName) || toolEvalMetrics.size < MAX_TOOL_BUCKETS ? rawName : 'other';
+  let bucket = toolEvalMetrics.get(key);
+  if (!bucket) {
+    bucket = { calls: 0, successes: 0, failures: 0, blocked: 0, cancelled: 0, retries: 0, sumDurationMs: 0 };
+    toolEvalMetrics.set(key, bucket);
+  }
+  bucket.calls += 1;
+  bucket.sumDurationMs += Math.max(0, Number(input.durationMs) || 0);
+  bucket.retries += Math.max(0, (Number(input.attempts) || 1) - 1);
+  if (input.evaluation === 'success' || input.evaluation === 'verified') {
+    bucket.successes += 1;
+  } else if (input.evaluation === 'blocked') {
+    bucket.blocked += 1;
+  } else if (input.evaluation === 'cancelled') {
+    bucket.cancelled += 1;
+  } else {
+    bucket.failures += 1;
+  }
+  if (input.errorCategory) {
+    bucket.lastErrorCategory = redactSensitiveTelemetryText(input.errorCategory, 64);
+  }
+}
+
+export function recordModelRoutingEvalMetric(input: ModelRoutingEvalMetricInput): void {
+  const provider = String(input.provider || 'unknown').trim().slice(0, 32).replace(/[^a-zA-Z0-9._-]/g, '_') || 'unknown';
+  const model = String(input.actualModel || input.selectedModel || 'unknown').trim().slice(0, 96).replace(/[^a-zA-Z0-9._:/-]/g, '_') || 'unknown';
+  const rawKey = `${provider}::${model}`;
+  const key = modelEvalMetrics.has(rawKey) || modelEvalMetrics.size < MAX_MODEL_BUCKETS ? rawKey : 'other::other';
+  let bucket = modelEvalMetrics.get(key);
+  if (!bucket) {
+    bucket = {
+      provider: key === 'other::other' ? 'other' : provider,
+      model: key === 'other::other' ? 'other' : model,
+      requests: 0,
+      successes: 0,
+      emptyResponses: 0,
+      timeouts: 0,
+      errors: 0,
+      fallbacksUsed: 0,
+      structuredValid: 0,
+      structuredTotal: 0,
+      sumTtftMs: 0,
+      ttftSamples: 0,
+      sumLatencyMs: 0,
+      sumPromptTokens: 0,
+      sumCompletionTokens: 0,
+    };
+    modelEvalMetrics.set(key, bucket);
+  }
+  bucket.requests += 1;
+  bucket.sumLatencyMs += Math.max(0, Number(input.latencyMs) || 0);
+  bucket.sumPromptTokens += Math.max(0, Number(input.promptTokens) || 0);
+  bucket.sumCompletionTokens += Math.max(0, Number(input.completionTokens) || 0);
+  if (typeof input.ttftMs === 'number' && Number.isFinite(input.ttftMs) && input.ttftMs >= 0) {
+    bucket.sumTtftMs += input.ttftMs;
+    bucket.ttftSamples += 1;
+  }
+  if (input.selectedModel && input.actualModel && input.selectedModel !== input.actualModel) {
+    bucket.fallbacksUsed += 1;
+  }
+  if (typeof input.structuredOutputValid === 'boolean') {
+    bucket.structuredTotal += 1;
+    if (input.structuredOutputValid) bucket.structuredValid += 1;
+  }
+  if (input.timedOut) bucket.timeouts += 1;
+  else if (input.emptyResponse) bucket.emptyResponses += 1;
+  else if (input.success) bucket.successes += 1;
+  else bucket.errors += 1;
+}
+
+export function getAgentObservabilitySnapshot() {
+  const runs = agentEvalCounters.runsTotal;
+  const tools = Array.from(toolEvalMetrics.entries()).map(([toolName, s]) => ({
+    toolName,
+    ...s,
+    successRate: s.calls > 0 ? Number((s.successes / s.calls).toFixed(4)) : 0,
+    avgDurationMs: s.calls > 0 ? Math.round(s.sumDurationMs / s.calls) : 0,
+  }));
+  const models = Array.from(modelEvalMetrics.values()).map((s) => ({
+    provider: s.provider,
+    model: s.model,
+    requests: s.requests,
+    successRate: s.requests > 0 ? Number((s.successes / s.requests).toFixed(4)) : 0,
+    emptyRate: s.requests > 0 ? Number((s.emptyResponses / s.requests).toFixed(4)) : 0,
+    timeoutRate: s.requests > 0 ? Number((s.timeouts / s.requests).toFixed(4)) : 0,
+    fallbackFrequency: s.requests > 0 ? Number((s.fallbacksUsed / s.requests).toFixed(4)) : 0,
+    avgTtftMs: s.ttftSamples > 0 ? Math.round(s.sumTtftMs / s.ttftSamples) : null,
+    avgLatencyMs: s.requests > 0 ? Math.round(s.sumLatencyMs / s.requests) : 0,
+    structuredOutputValidity:
+      s.structuredTotal > 0 ? Number((s.structuredValid / s.structuredTotal).toFixed(4)) : null,
+    totalPromptTokens: s.sumPromptTokens,
+    totalCompletionTokens: s.sumCompletionTokens,
+  }));
+
+  return {
+    summary: {
+      ...agentEvalCounters,
+      verificationPassRate: runs > 0 ? Number((agentEvalCounters.runsVerified / runs).toFixed(4)) : 0,
+      avgDurationMs: runs > 0 ? Math.round(agentEvalCounters.totalDurationMs / runs) : 0,
+    },
+    tools,
+    models,
+    recentRuns: recentAgentRuns.slice(-20),
+  };
+}
+
+export function resetAgentObservabilityForTests(): void {
+  agentEvalCounters.runsTotal = 0;
+  agentEvalCounters.runsVerified = 0;
+  agentEvalCounters.runsPartial = 0;
+  agentEvalCounters.runsFailed = 0;
+  agentEvalCounters.totalDurationMs = 0;
+  agentEvalCounters.totalReplans = 0;
+  agentEvalCounters.totalToolCalls = 0;
+  agentEvalCounters.totalPromptTokens = 0;
+  agentEvalCounters.totalCompletionTokens = 0;
+  toolEvalMetrics.clear();
+  modelEvalMetrics.clear();
+  recentAgentRuns.length = 0;
 }
 
 export function resetObservabilityMetricsForTests(): void {
   routeMetrics.clear();
   providerErrorCounters.clear();
+  resetAgentObservabilityForTests();
   activeHttpRequests = 0;
   totalHttpRequests = 0;
   totalUnhandledErrors = 0;

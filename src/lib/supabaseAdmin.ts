@@ -31,11 +31,15 @@ function isPlaceholderOrInvalid(val?: string | null): boolean {
   return false;
 }
 
+const isTestEnvironment = (): boolean =>
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.argv.some((arg) => /\.test\.[cm]?[jt]sx?$/.test(arg));
+
 /**
  * Checks if Supabase server-side environment variables are configured.
  */
 export function isSupabaseConfigured(): boolean {
-  if (testClient !== null) {
+  if (testClient !== null && isTestEnvironment()) {
     return true;
   }
   const url = process.env.SUPABASE_URL?.trim();
@@ -48,7 +52,7 @@ export function isSupabaseConfigured(): boolean {
  * Returns null cleanly if SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY are unset or invalid.
  */
 export function getSupabaseAdmin(): SupabaseClient | null {
-  if (testClient !== null) {
+  if (testClient !== null && isTestEnvironment()) {
     return testClient;
   }
 
@@ -82,8 +86,12 @@ export function getSupabaseAdmin(): SupabaseClient | null {
 
 /**
  * Registers a mock Supabase admin client exclusively for automated unit test runs.
+ * Refuses registration in production / normal server runtime.
  */
 export function setSupabaseAdminForTests(client: SupabaseClient | null): void {
+  if (!isTestEnvironment()) {
+    throw new Error('Test Supabase admin override is forbidden outside test execution.');
+  }
   testClient = client;
 }
 

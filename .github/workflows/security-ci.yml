@@ -34,7 +34,9 @@ jobs:
         fi
 
     - name: Typecheck (TypeScript)
-      run: bun run typecheck
+      run: |
+        bun run typecheck
+        bun run typecheck:strict-scripts
 
     - name: Lint Check (Strict Enforcement)
       run: bun run lint
@@ -65,9 +67,17 @@ jobs:
         bunx tsx --test tests/apkHtmlResponseAndRouting.test.ts
         bunx tsx --test tests/emptyOutputReasoningFix.test.ts
         bunx tsx --test tests/intentAndFixes.test.ts
+        bunx tsx --test tests/thinkingPrivacyAndCancellation.test.ts
+        bunx tsx --test tests/v25MasterFix.test.ts
+        bunx tsx --test tests/zip24ProductionReliability.test.ts
+        bunx tsx --test tests/deepBugHunterZip24.test.ts
+        bunx tsx --test tests/evals/agentArchitectureEval.test.ts
+        bunx tsx --test tests/chaosStressHunter.test.ts
 
-    - name: Backup & Restore Drill
-      run: bun run ops:backup-drill
+    - name: Backup & Restore Drill & Deploy Config Validation
+      run: |
+        bun run ops:backup-drill
+        bun run validate:deploy
 
     - name: Production Build & Bundle Size Summary
       run: |

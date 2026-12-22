@@ -174,6 +174,29 @@ async function handleClassroomProxyError(response: Response, res: express.Respon
   });
 }
 
+async function sendClassroomJson(response: Response, res: express.Response) {
+  const ctype = (response.headers.get('content-type') || '').toLowerCase();
+  const raw = await response.text();
+  const trimmed = raw.trim();
+  if (ctype.includes('text/html') || trimmed.startsWith('<')) {
+    return res.status(502).json({
+      ok: false,
+      errorCategory: 'CLASSROOM_API_ERROR',
+      error: 'Google Classroom upstream returned unexpected HTML instead of JSON.',
+    });
+  }
+  try {
+    const data = trimmed ? JSON.parse(trimmed) : {};
+    return res.json(data);
+  } catch {
+    return res.status(502).json({
+      ok: false,
+      errorCategory: 'CLASSROOM_API_ERROR',
+      error: 'Google Classroom upstream returned malformed JSON.',
+    });
+  }
+}
+
 export function createClassroomRouter(deps: ClassroomRouterDeps): express.Router {
   const router = express.Router();
 
@@ -205,8 +228,7 @@ export function createClassroomRouter(deps: ClassroomRouterDeps): express.Router
         signal: AbortSignal.timeout(12000),
       });
       if (!response.ok) return await handleClassroomProxyError(response, res);
-      const data = await response.json();
-      res.json(data);
+      return await sendClassroomJson(response, res);
     } catch (err: any) {
       res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courses fetch failed') });
     }
@@ -244,8 +266,7 @@ export function createClassroomRouter(deps: ClassroomRouterDeps): express.Router
         signal: AbortSignal.timeout(12000),
       });
       if (!response.ok) return await handleClassroomProxyError(response, res);
-      const data = await response.json();
-      res.json(data);
+      return await sendClassroomJson(response, res);
     } catch (err: any) {
       res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courseWork fetch failed') });
     }
@@ -283,8 +304,7 @@ export function createClassroomRouter(deps: ClassroomRouterDeps): express.Router
         signal: AbortSignal.timeout(12000),
       });
       if (!response.ok) return await handleClassroomProxyError(response, res);
-      const data = await response.json();
-      res.json(data);
+      return await sendClassroomJson(response, res);
     } catch (err: any) {
       res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom announcements fetch failed') });
     }

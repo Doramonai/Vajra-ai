@@ -186,8 +186,8 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
     const remainingMs = (entry?.cooldownUntil || 0) - Date.now();
     assert.ok(remainingMs > 0 && remainingMs <= 45_500, `Expected <=45s cooldown, got ${remainingMs}ms`);
 
-    // calculateCooldown uses 180s for transient 503 spikes and caps daily quota at 45s
-    assert.equal(calculateCooldown('503 Unavailable', 503), 180_000);
+    // calculateCooldown uses 20s for transient 503 spikes and caps daily quota at 45s
+    assert.equal(calculateCooldown('503 Unavailable', 503), 20_000);
     assert.equal(calculateCooldown('daily limit 0', 429), 45_000);
   });
 
@@ -200,7 +200,7 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
     assert.match(chatViewSrc, /\{attachedFiles\.length\}\/\{MAX_ATTACHED_FILES\} फ़ाइलें/);
 
     const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
-    assert.match(serverSrc, /maxTokens:\s*isLargeCodeTask\s*\|\|\s*isDeepThinkingMode\s*\?\s*65536\s*:\s*16384/);
+    assert.equal(/maxTokens:\s*isLargeCodeTask\s*\|\|\s*isDeepThinkingMode\s*\?\s*65536\s*:\s*32768/.test(serverSrc), true);
     assert.match(serverSrc, /idleChunkTimeoutMs:\s*STREAM_CHUNK_IDLE_TIMEOUT_MS/);
     assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after \$\{gemTuning\.idleChunkTimeoutMs\}ms/);
     assert.match(serverSrc, /DOMContentLoaded/);

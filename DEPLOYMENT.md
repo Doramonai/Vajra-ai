@@ -108,7 +108,7 @@ Public `VITE_FIREBASE_API_KEY` values identify the Firebase project in client bu
 
 ## 6. Database (`pgvector` HNSW), Observability (P4) & Load Testing (R6/P7)
 
-- **Supabase `pgvector` HNSW**: Apply `supabase/migrations/001_init_memory_tables.sql` followed by `supabase/migrations/002_pgvector_hnsw_hybrid.sql`, then benchmark with `npm run bench:pgvector`.
+- **Supabase `pgvector` HNSW**: Apply `supabase/migrations/001_omniagent_core_tables.sql` followed by `supabase/migrations/002_pgvector_hnsw_hybrid.sql`, then benchmark with `npm run bench:pgvector`.
 - **Observability & Alerts**:
   - Every response carries W3C `traceparent` + `x-trace-id`.
   - Scrape Prometheus metrics from `GET /metrics` (admin-protected by default, or set `METRICS_PUBLIC=true` on private VPC networks) using alert rules in `ops/prometheus-alerts.yml`.
@@ -117,10 +117,15 @@ Public `VITE_FIREBASE_API_KEY` values identify the Firebase project in client bu
   - Local 50-VU concurrency smoke test: `npm run test:load`
   - Remote `k6` 60-VU test: `k6 run -e BASE_URL=https://staging.example.com tests/load/k6-omniagent-load.js`
   - Encrypted restore drill: `npm run ops:backup-drill`
+- **Multi-Instance Durability Note**:
+  - Distributed rate limits, locks, and idempotency keys use Redis / Supabase runtime store when configured.
+  - `WorkspaceRbacManager` (`src/lib/workspaceRbac.ts`) currently reports `backend: 'memory'` / `durable: false` / `distributed: false`; multi-instance workspace sharing requires wiring snapshot persistence to Postgres/Supabase or Firestore.
 
 ---
 
-## 7. Secret Manager & 10% Canary Rollout (P6 / P8)
+## 7. Package Manager, Secret Manager & 10% Canary Rollout (P6 / P8)
 
-Use `ops/cloudrun-deploy-canary.sh` (or trigger `.github/workflows/deploy-canary.yml`) to deploy a tagged `canary` revision bound to Google Cloud Secret Manager (`--set-secrets`), probe `/healthz` + `/readyz`, and shift 10% traffic before full promotion.
+- **Authoritative Lockfile**: CI (`.github/workflows/security-ci.yml`) and `Dockerfile` install from `bun.lock` (`bun install --frozen-lockfile`). Keep `package-lock.json` only if needed for npm-based tooling, and run `bun audit --audit-level=high` before releases.
+- **Canary Rollout**: Use `ops/cloudrun-deploy-canary.sh` (or trigger `.github/workflows/deploy-canary.yml`) to deploy a tagged `canary` revision bound to Google Cloud Secret Manager (`--set-secrets`/`--update-secrets`) with `CLOUD_RUN_TIMEOUT_SEC=540` (matching `server.requestTimeout = 540_000`), probe `/livez` + `/healthz` + `/readyz`, and shift 10% traffic before full promotion.
+- **Operational Runbooks**: See `docs/PRODUCTION_RUNBOOK.md` for incident playbooks, alert triage, rollback commands, and threat model.
 

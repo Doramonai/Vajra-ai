@@ -24,9 +24,28 @@ import { queryRagMemoryRecords } from '../db/store.ts';
 import { resolveNvidiaApiKey } from './nvidiaGateway.ts';
 import { stripThinkTags } from './cloudflareGateway.ts';
 import { isPlaceholderOrEmptyCredential } from './userProviderSettingsStore.ts';
-import { validateModelText } from './modelResponseValidator.ts';
+import { stripReasoningTags, validateModelText } from './modelResponseValidator.ts';
+import { getToolPolicy, type ToolRiskTier, type ToolSideEffect } from './toolSecurity.ts';
+import { redactSecretPatterns, stripInvisibleUnicode } from './securityShield.ts';
+import { recordAgentRunMetric, recordToolEvalMetric } from './observability.ts';
+import { frameUntrustedDataForAgent, packContextBudget, type ContextBudgetItem } from './agentContextBudget.ts';
+import { liteLLMRouter } from './litellmRouter.ts';
+import { apiHealthManager } from './apiHealthManager.ts';
+import { providerCircuitBreaker } from './circuitBreaker.ts';
 
 export type AgentRole = 'planner' | 'researcher' | 'executor' | 'verifier' | 'synthesizer';
+
+export interface AgentSubtaskRetryPolicy {
+  maxAttempts: number;
+  backoffMs?: number;
+  retryOnTimeout?: boolean;
+}
+
+export interface AgentSubtaskValidationResult {
+  passed: boolean;
+  issues: string[];
+  checkedAt: string;
+}
 
 export interface AgentSubtask {
   id: string;
@@ -37,8 +56,76 @@ export interface AgentSubtask {
   toolInput?: Record<string, any>;
   dependencies: string[];
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped' | 'blocked' | 'cancelled';
+  deadlineMs?: number;
+  retryPolicy?: AgentSubtaskRetryPolicy;
+  expectedOutputSchema?: z.ZodTypeAny;
+  validationResult?: AgentSubtaskValidationResult;
+  idempotencyKey?: string;
+  checkpointStatus?: 'none' | 'saved' | 'resumed';
   result?: any;
   error?: string;
+}
+
+export interface AgentCheckpoint {
+  id: string;
+  prompt: string;
+  userId?: string;
+  workspaceId?: string;
+  plan: AgentTaskPlan;
+  steps: AgentExecutionStep[];
+  completedSubtaskIds: string[];
+  failedSubtaskIds: string[];
+  recoveredFailedIds: string[];
+  skippedSubtaskIds: string[];
+  blockedSubtaskIds: string[];
+  cancelledSubtaskIds: string[];
+  attemptedSubtaskIds: string[];
+  priorObservations: Array<[string, any]>;
+  toolsInvoked: string[];
+  totalToolCalls: number;
+  replanCount: number;
+  recovered: boolean;
+  fallbackToOriginalMap?: Array<[string, string]>;
+  toolAuditEvents?: AutonomousAgentRunResult['auditLog']['toolAuditEvents'];
+  sensitiveActionsDetected?: Array<{ tool: string; description: string; approved: boolean }>;
+  updatedAt: string;
+}
+
+export interface AgentCheckpointStore {
+  save(checkpoint: AgentCheckpoint): Promise<void> | void;
+  load(checkpointId: string): Promise<AgentCheckpoint | null> | AgentCheckpoint | null;
+  delete?(checkpointId: string): Promise<void> | void;
+}
+
+export class InMemoryAgentCheckpointStore implements AgentCheckpointStore {
+  private readonly store = new Map<string, AgentCheckpoint>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = 100) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  save(checkpoint: AgentCheckpoint): void {
+    const cloned: AgentCheckpoint = JSON.parse(JSON.stringify(checkpoint));
+    if (this.store.size >= this.maxEntries && !this.store.has(checkpoint.id)) {
+      const oldest = this.store.keys().next().value;
+      if (oldest) this.store.delete(oldest);
+    }
+    this.store.set(checkpoint.id, cloned);
+  }
+
+  load(checkpointId: string): AgentCheckpoint | null {
+    const found = this.store.get(checkpointId);
+    return found ? JSON.parse(JSON.stringify(found)) : null;
+  }
+
+  delete(checkpointId: string): void {
+    this.store.delete(checkpointId);
+  }
+
+  size(): number {
+    return this.store.size;
+  }
 }
 
 export interface AgentTaskPlan {
@@ -47,6 +134,9 @@ export interface AgentTaskPlan {
   goalSummary: string;
   complexity: 'simple' | 'moderate' | 'complex';
   planningStrategy: 'deterministic_rules' | 'llm_assisted';
+  needsClarification?: boolean;
+  clarificationQuestions?: string[];
+  clarificationReasons?: string[];
   subtasks: AgentSubtask[];
 }
 
@@ -95,12 +185,17 @@ export interface AutonomousAgentRunOptions {
   searchEnabled?: boolean;
   useLlmPlanning?: boolean;
   userId?: string;
+  workspaceId?: string;
+  requestId?: string;
+  checkpointId?: string;
+  checkpointStore?: AgentCheckpointStore;
   maxSteps?: number;
   maxDurationMs?: number;
   maxToolCalls?: number;
   signal?: AbortSignal;
   userApprovalGranted?: boolean;
   contextHistory?: Array<{ role: string; content: string }>;
+  generateTextFn?: (systemPrompt: string, userPrompt: string) => Promise<{ text: string; model?: string; provider?: string }>;
   scopedKeys?: {
     customGeminiKey?: string;
     customGroqKey?: string;
@@ -143,12 +238,20 @@ export interface AutonomousAgentRunResult {
       subtaskId: string;
       toolName: string;
       permissionLevel: 'read_only' | 'data_modification' | 'sensitive' | 'admin' | 'reasoning';
+      riskTier?: ToolRiskTier;
+      sideEffect?: ToolSideEffect;
+      idempotent?: boolean;
       schemaValid: boolean;
       attempts: number;
       timeoutMs: number;
       durationMs: number;
+      startTime?: string;
+      endTime?: string;
+      sanitizedInputSummary?: string;
+      validatedOutputSummary?: string;
       evaluation: AgentExecutionStep['evaluation'];
       errorCode?: string;
+      errorCategory?: string;
     }>;
     completedCount: number;
     failedCount: number;
@@ -157,7 +260,10 @@ export interface AutonomousAgentRunResult {
     cancelledCount: number;
     aborted: boolean;
     isComplete: boolean;
+    checkpointId?: string;
+    resumedFromCheckpoint?: boolean;
     verificationVerdict: string;
+    outputQualityCheck?: AgentOutputQualityResult;
     evidenceSummary?: {
       counts: Record<EvidenceCategory, number>;
       entries: AgentEvidenceEntry[];
@@ -213,11 +319,16 @@ export const AGENT_TOOLS: Record<string, ToolDefinition> = {
     description: 'Perform precise mathematical calculations and arithmetic evaluations.',
     permissionLevel: 'read_only',
     timeoutMs: 3000,
-    schema: z.object({
-      expression: z.string().min(1).max(500),
-    }),
+    schema: z
+      .object({
+        expression: z.string().min(1).max(500).optional(),
+        expr: z.string().min(1).max(500).optional(),
+      })
+      .refine((v) => Boolean((v.expression && v.expression.trim()) || (v.expr && v.expr.trim())), {
+        message: 'Math expression is required',
+      }),
     execute: async (input) => {
-      return executeCalculateMathTool(input.expression);
+      return executeCalculateMathTool(String(input.expression || input.expr || '').trim());
     },
   },
   get_global_weather: {
@@ -353,6 +464,22 @@ export const AGENT_TOOLS: Record<string, ToolDefinition> = {
       });
     },
   },
+  get_global_datetime: {
+    name: 'get_global_datetime',
+    description: 'Alias for get_datetime: authoritative current date, time, and timezone lookup.',
+    permissionLevel: 'read_only',
+    timeoutMs: 5000,
+    schema: z.object({
+      location: z.string().optional(),
+      timezone: z.string().optional(),
+    }),
+    execute: async (input) => {
+      return await executePythonDateTimeTool({
+        location: input.location,
+        timezone: input.timezone,
+      });
+    },
+  },
   sensitive_system_action: {
     name: 'sensitive_system_action',
     description: 'Privileged external action requiring explicit user authorization (e.g. system write or deletion).',
@@ -418,9 +545,111 @@ function buildAgentSignal(timeoutMs: number, externalSignal?: AbortSignal): Abor
     ac.abort(externalSignal.reason);
     return ac.signal;
   }
-  externalSignal.addEventListener('abort', () => ac.abort(externalSignal.reason), { once: true });
-  timeoutSig.addEventListener('abort', () => ac.abort(timeoutSig.reason), { once: true });
+  if (timeoutSig.aborted) {
+    ac.abort(timeoutSig.reason);
+    return ac.signal;
+  }
+  const cleanup = () => {
+    externalSignal.removeEventListener('abort', onExternalAbort);
+    timeoutSig.removeEventListener('abort', onTimeoutAbort);
+  };
+  const onExternalAbort = () => {
+    cleanup();
+    ac.abort(externalSignal.reason);
+  };
+  const onTimeoutAbort = () => {
+    cleanup();
+    ac.abort(timeoutSig.reason);
+  };
+  externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
   return ac.signal;
+}
+
+function summarizeAuditPayload(val: unknown, maxLen = 180): string {
+  try {
+    const raw = typeof val === 'string' ? val : JSON.stringify(val ?? {});
+    return redactSecretPatterns(stripInvisibleUnicode(stripReasoningTags(raw))).slice(0, maxLen);
+  } catch {
+    return '[unserializable]';
+  }
+}
+
+function categorizeAgentError(errCode?: string, message?: string): string {
+  const combined = `${errCode || ''} ${message || ''}`.toLowerCase();
+  if (combined.includes('abort') || combined.includes('cancel')) return 'cancelled';
+  if (combined.includes('timeout') || combined.includes('timed out')) return 'timeout';
+  if (combined.includes('permission') || combined.includes('forbidden')) return 'permission_denied';
+  if (combined.includes('auth')) return 'auth_required';
+  if (combined.includes('invalid') || combined.includes('validation') || combined.includes('schema')) {
+    return 'validation_error';
+  }
+  if (combined.includes('not_found')) return 'not_found';
+  if (combined.includes('429') || combined.includes('rate')) return 'rate_limited';
+  if (combined.includes('network') || combined.includes('fetch')) return 'network_error';
+  return 'execution_error';
+}
+
+export interface AgentOutputQualityResult {
+  passed: boolean;
+  issues: string[];
+  checksPerformed: string[];
+}
+
+/**
+ * Bounded, single-pass task-specific self-verification helper.
+ * Never claims external checks ran when no tool executed.
+ */
+export function verifyAgentOutputQuality(params: {
+  outputText: string;
+  toolsInvoked: string[];
+  expectJson?: boolean;
+  expectedSchema?: z.ZodTypeAny;
+  requireGroundedToolData?: boolean;
+}): AgentOutputQualityResult {
+  const issues: string[] = [];
+  const checksPerformed: string[] = ['non_empty', 'no_raw_reasoning_tags', 'no_secret_leak'];
+  const text = String(params.outputText || '').trim();
+
+  if (!text) {
+    issues.push('Final output is empty.');
+  }
+  if (/<\/?(?:think|thought|reasoning|analysis|internal_thought|chain_of_thought)\b/i.test(text)) {
+    issues.push('Raw internal reasoning tag detected in final output.');
+  }
+  if (redactSecretPatterns(text) !== text) {
+    issues.push('Potential secret or API key pattern detected in final output.');
+  }
+
+  if (params.expectJson || params.expectedSchema) {
+    checksPerformed.push('json_validity');
+    const jsonBlock = text.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim() || text;
+    try {
+      const parsed = JSON.parse(jsonBlock);
+      if (params.expectedSchema) {
+        checksPerformed.push('schema_validation');
+        const check = params.expectedSchema.safeParse(parsed);
+        if (!check.success) {
+          issues.push(`Output JSON failed schema validation: ${check.error.issues[0]?.message || 'invalid shape'}`);
+        }
+      }
+    } catch {
+      issues.push('Expected valid JSON output but parsing failed.');
+    }
+  }
+
+  if (params.requireGroundedToolData && params.toolsInvoked.length === 0) {
+    checksPerformed.push('tool_grounding');
+    if (/\b(?:i\s+(?:just\s+)?(?:checked|fetched|verified|searched|ran)\s+(?:the\s+)?(?:live|real-time|latest)\b)/i.test(text)) {
+      issues.push('Output claims live tool verification even though no tool was executed.');
+    }
+  }
+
+  return {
+    passed: issues.length === 0,
+    issues,
+    checksPerformed,
+  };
 }
 
 async function raceWithAbortSignal<T>(
@@ -501,116 +730,181 @@ async function callModelForText(
       durationMs: Date.now() - t0,
     };
   }
+  if (typeof options.generateTextFn === 'function') {
+    const injected = await options.generateTextFn(systemPrompt, userPrompt);
+    return {
+      text: stripThinkTags(String(injected?.text || '')),
+      model: injected?.model || 'injected-generator',
+      provider: injected?.provider || 'local',
+      durationMs: Date.now() - t0,
+    };
+  }
   const groqKey = resolveAgentKey(options.scopedKeys?.customGroqKey, 'GROQ_API_KEY', 6);
   const nvidiaKey = resolveNvidiaApiKey(options.scopedKeys?.customNvidiaKey);
   const geminiKey = resolveAgentKey(options.scopedKeys?.customGeminiKey, 'GEMINI_API_KEY', 6);
 
-  if (groqKey && !options.signal?.aborted) {
-    try {
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${groqKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'openai/gpt-oss-120b',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature: 0.3,
-          max_tokens: 3000,
-          reasoning_effort: 'low',
-        }),
-        signal: buildAgentSignal(20000, options.signal),
-      });
-      if (res.ok) {
-        const data: any = await res.json();
-        const content = data?.choices?.[0]?.message?.content;
-        const cleaned = typeof content === 'string' ? stripThinkTags(content) : '';
-        const checked = validateModelText(cleaned);
-        if (checked.valid) {
-          return {
-            text: checked.normalized,
-            model: 'openai/gpt-oss-120b',
-            provider: 'groq',
-            durationMs: Date.now() - t0,
-          };
-        }
-      }
-    } catch {
-      // cascade next unless aborted
+  const routing = liteLLMRouter.getEligibleModelsForCapabilities('general-chat', 'auto', {
+    preferLowLatency: options.mode !== 'council',
+  });
+  const candidatesByProvider: Array<'groq' | 'gemini' | 'nvidia'> = [];
+  for (const modelId of routing.candidates) {
+    const prov =
+      modelId.startsWith('gemini-')
+        ? 'gemini'
+        : modelId.startsWith('openai/') || modelId === 'qwen/qwen3.8-27b'
+        ? 'groq'
+        : modelId.includes('/')
+        ? 'nvidia'
+        : null;
+    if (prov && !candidatesByProvider.includes(prov) && providerCircuitBreaker.canAttempt(prov)) {
+      candidatesByProvider.push(prov);
+    }
+  }
+  for (const fallbackProv of ['groq', 'gemini', 'nvidia'] as const) {
+    if (!candidatesByProvider.includes(fallbackProv) && providerCircuitBreaker.canAttempt(fallbackProv)) {
+      candidatesByProvider.push(fallbackProv);
     }
   }
 
-  if (geminiKey && !options.signal?.aborted) {
-    try {
-      const ai = createGeminiClient(geminiKey);
-      if (ai) {
-        const resp = await raceWithAbortSignal(
-          ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: userPrompt,
-            config: {
-              systemInstruction: systemPrompt,
-              maxOutputTokens: 8192,
-            },
+  for (const prov of candidatesByProvider) {
+    if (options.signal?.aborted) break;
+
+    if (prov === 'groq' && groqKey) {
+      const modelId = routing.candidates.find((c) => c === 'openai/gpt-oss-120b' || c === 'openai/gpt-oss-20b') || 'openai/gpt-oss-120b';
+      const callStart = Date.now();
+      liteLLMRouter.startRequest(modelId);
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${groqKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: modelId,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature: 0.3,
+            max_tokens: 3000,
+            reasoning_effort: 'low',
           }),
-          options.signal,
-          25000,
-          'Gemini generateContent'
-        );
-        const checked = validateModelText(stripThinkTags(resp.text || ''));
-        if (checked.valid) {
-          return {
-            text: checked.normalized,
-            model: 'gemini-3.5-flash-lite',
-            provider: 'gemini',
-            durationMs: Date.now() - t0,
-          };
+          signal: buildAgentSignal(20000, options.signal),
+        });
+        if (res.ok) {
+          const data: any = await res.json();
+          const content = data?.choices?.[0]?.message?.content;
+          const cleaned = typeof content === 'string' ? stripThinkTags(content) : '';
+          const checked = validateModelText(cleaned);
+          if (checked.valid) {
+            const lat = Date.now() - callStart;
+            liteLLMRouter.recordSuccess(modelId, lat);
+            apiHealthManager.recordSuccess('groq', modelId, lat);
+            return {
+              text: checked.normalized,
+              model: modelId,
+              provider: 'groq',
+              durationMs: Date.now() - t0,
+            };
+          }
         }
+        liteLLMRouter.recordFailure(modelId, `HTTP ${res.status}`, res.status);
+        apiHealthManager.recordFailure('groq', modelId, `HTTP ${res.status}`, res.status);
+      } catch (err: any) {
+        liteLLMRouter.recordFailure(modelId, err);
+        apiHealthManager.recordFailure('groq', modelId, err);
       }
-    } catch {
-      // cascade next unless aborted
     }
-  }
 
-  if (nvidiaKey && !options.signal?.aborted) {
-    try {
-      const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${nvidiaKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature: 0.3,
-          max_tokens: 2500,
-        }),
-        signal: buildAgentSignal(25000, options.signal),
-      });
-      if (res.ok) {
-        const data: any = await res.json();
-        const content = data?.choices?.[0]?.message?.content;
-        const cleaned = typeof content === 'string' ? stripThinkTags(content) : '';
-        const checked = validateModelText(cleaned);
-        if (checked.valid) {
-          return {
-            text: checked.normalized,
-            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-            provider: 'nvidia',
-            durationMs: Date.now() - t0,
-          };
+    if (prov === 'gemini' && geminiKey) {
+      const modelId =
+        routing.candidates.find((c) => c.startsWith('gemini-') && c !== 'gemini-helium') || 'gemini-3.5-flash-lite';
+      const callStart = Date.now();
+      liteLLMRouter.startRequest(modelId);
+      try {
+        const ai = createGeminiClient(geminiKey);
+        if (ai) {
+          const resp = await raceWithAbortSignal(
+            ai.models.generateContent({
+              model: modelId,
+              contents: userPrompt,
+              config: {
+                systemInstruction: systemPrompt,
+                maxOutputTokens: 8192,
+              },
+            }),
+            options.signal,
+            25000,
+            'Gemini generateContent'
+          );
+          const checked = validateModelText(stripThinkTags(resp.text || ''));
+          if (checked.valid) {
+            const lat = Date.now() - callStart;
+            liteLLMRouter.recordSuccess(modelId, lat);
+            apiHealthManager.recordSuccess('gemini', modelId, lat);
+            return {
+              text: checked.normalized,
+              model: modelId,
+              provider: 'gemini',
+              durationMs: Date.now() - t0,
+            };
+          }
         }
+        liteLLMRouter.recordFailure(modelId, 'Empty or invalid Gemini response');
+      } catch (err: any) {
+        liteLLMRouter.recordFailure(modelId, err);
+        apiHealthManager.recordFailure('gemini', modelId, err);
       }
-    } catch {
-      // ignore
+    }
+
+    if (prov === 'nvidia' && nvidiaKey) {
+      const modelId =
+        routing.candidates.find((c) => c === 'nvidia/nemotron-3.5-lightning-30b-a3b' || c === 'nvidia/nemotron-3.5-super-vl-120b-a12b') ||
+        'nvidia/nemotron-3.5-lightning-30b-a3b';
+      const callStart = Date.now();
+      liteLLMRouter.startRequest(modelId);
+      try {
+        const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${nvidiaKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: modelId,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature: 0.3,
+            max_tokens: 2500,
+          }),
+          signal: buildAgentSignal(25000, options.signal),
+        });
+        if (res.ok) {
+          const data: any = await res.json();
+          const content = data?.choices?.[0]?.message?.content;
+          const cleaned = typeof content === 'string' ? stripThinkTags(content) : '';
+          const checked = validateModelText(cleaned);
+          if (checked.valid) {
+            const lat = Date.now() - callStart;
+            liteLLMRouter.recordSuccess(modelId, lat);
+            apiHealthManager.recordSuccess('nvidia', modelId, lat);
+            return {
+              text: checked.normalized,
+              model: modelId,
+              provider: 'nvidia',
+              durationMs: Date.now() - t0,
+            };
+          }
+        }
+        liteLLMRouter.recordFailure(modelId, `HTTP ${res.status}`, res.status);
+        apiHealthManager.recordFailure('nvidia', modelId, `HTTP ${res.status}`, res.status);
+      } catch (err: any) {
+        liteLLMRouter.recordFailure(modelId, err);
+        apiHealthManager.recordFailure('nvidia', modelId, err);
+      }
     }
   }
 
@@ -679,13 +973,27 @@ function extractWeatherLocationsFromPrompt(prompt: string): string[] {
     }
   }
 
+  const nonCityStopwords = new Set([
+    'today', 'tomorrow', 'yesterday', 'now', 'current', 'right', 'please',
+    'convert', 'calculate', 'check', 'find', 'search', 'multiply', 'divide', 'add', 'subtract',
+    'difference', 'compare', 'weather', 'temperature', 'forecast', 'news', 'price', 'rate',
+    'usd', 'inr', 'eur', 'gbp', 'jpy', 'btc', 'bitcoin', 'gold', 'silver', 'the', 'two', 'both',
+  ]);
+
   // Extract generic "weather in <City>" or "temperature in <City1> and <City2>"
-  const clauseMatch = prompt.match(/(?:weather|temperature|forecast|मौसम)\s+(?:in|of|at|for|में|का)\s+([A-Za-z][A-Za-z\s,]{1,60})/i);
+  const clauseMatch = prompt.match(/(?:weather|temperature|forecast|मौसम)\s+(?:in|of|at|for|में|का)\s+([A-Za-z][A-Za-z\s]{1,50})/i);
   if (clauseMatch?.[1]) {
-    const parts = clauseMatch[1]
-      .split(/\b(?:and|vs|versus)\b|,/i)
-      .map((s) => s.replace(/\b(?:today|now|calculate|difference|compare|in|temperature).*$/i, '').trim())
-      .filter((s) => s.length >= 2 && s.length <= 40);
+    const boundedClause = clauseMatch[1].split(
+      /\b(?:and|then)\s+(?:convert|calculate|check|find|search|multiply|divide|what|tell|show|get|please)\b|[;,.\n]/i
+    )[0] || '';
+    const parts = boundedClause
+      .split(/\b(?:and|vs|versus)\b/i)
+      .map((s) => s.replace(/\b(?:today|tomorrow|yesterday|now|calculate|difference|compare|temperature|right\s+now).*$/i, '').trim())
+      .filter((s) => {
+        if (s.length < 2 || s.length > 40) return false;
+        const words = s.toLowerCase().split(/\s+/);
+        return !words.every((w) => nonCityStopwords.has(w)) && !nonCityStopwords.has(s.toLowerCase());
+      });
     for (const part of parts) {
       pushLoc(part);
     }
@@ -695,17 +1003,22 @@ function extractWeatherLocationsFromPrompt(prompt: string): string[] {
 }
 
 function extractMathExpressionFromPrompt(prompt: string): string | null {
-  const stripped = prompt.replace(/[^0-9+\-*/().^%\s]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (/[0-9].*[+\-*/^%].*[0-9]/.test(stripped)) {
-    return stripped;
-  }
-  const pctMatch = prompt.match(/(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)/i);
+  const withoutUrlsOrZones = (prompt || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[A-Za-z_]+\/[A-Za-z_]+/g, ' ');
+  const pctMatch = withoutUrlsOrZones.match(/(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)/i);
   if (pctMatch) {
     return `${pctMatch[1]}% of ${pctMatch[2]}`;
   }
-  const fnMatch = prompt.match(/\b(?:sqrt|abs|round|floor|ceil|sin|cos|tan|log|log10|log2|ln)\s*\([^)]+\)/i);
+  const fnMatch = withoutUrlsOrZones.match(/\b(?:sqrt|abs|round|floor|ceil|sin|cos|tan|log|log10|log2|ln)\s*\([^)]+\)/i);
   if (fnMatch) {
     return fnMatch[0];
+  }
+  const arithMatch = withoutUrlsOrZones.match(
+    /(?:\(\s*)?-?\d+(?:\.\d+)?(?:\s*[+\-*/^%]\s*(?:\(\s*)?-?\d+(?:\.\d+)?(?:\s*\))?)+/
+  );
+  if (arithMatch) {
+    return arithMatch[0].replace(/\s+/g, ' ').trim();
   }
   return null;
 }
@@ -861,6 +1174,137 @@ Return STRICT valid JSON only (no markdown):
   }
 }
 
+export function detectPromptAmbiguity(cleanPrompt: string): {
+  needsClarification: boolean;
+  clarificationQuestions: string[];
+  clarificationReasons: string[];
+} {
+  const pLower = (cleanPrompt || '').toLowerCase();
+  const questions: string[] = [];
+  const reasons: string[] = [];
+
+  const asksWeather = /\b(?:weather|temperature|forecast)\b/i.test(pLower) || pLower.includes('मौसम');
+  if (
+    asksWeather &&
+    extractWeatherLocationsFromPrompt(cleanPrompt).length === 0 &&
+    !/\b(?:my\s+location|current\s+location|here)\b/i.test(pLower)
+  ) {
+    questions.push('Which city or location would you like the weather forecast for?');
+    reasons.push('missing_weather_location');
+  }
+
+  const currencyInfo = parseCurrencyPrompt(cleanPrompt);
+  if (currencyInfo) {
+    const hasExplicitAmount =
+      /\b\d+(?:\.\d+)?\s*(?:usd|inr|eur|gbp|jpy|aud|cad|chf|cny|sgd|aed|rs\.?|rupees?|dollars?|euros?|pounds?)\b/i.test(pLower) ||
+      /(?:₹|\$|€|£)\s*\d+/.test(cleanPrompt) ||
+      /\b(?:convert|exchange)\s+\d+/i.test(pLower);
+    if (!hasExplicitAmount) {
+      questions.push(
+        `How much ${currencyInfo.from}${currencyInfo.to ? ` to ${currencyInfo.to}` : ''} would you like to convert?`
+      );
+      reasons.push('missing_currency_amount');
+    }
+    if (!currencyInfo.to && /\bconvert\b/i.test(pLower) && !/\bto\s+[a-z]{3}\b/i.test(pLower)) {
+      questions.push(`Which target currency should ${currencyInfo.from} be converted into (e.g., INR, EUR, GBP)?`);
+      reasons.push('missing_target_currency');
+    }
+  }
+
+  if (
+    /\b(?:compare|choose\s+between|difference\s+between)\s+(?:the\s+two|both|them|these|those)\b/i.test(pLower) &&
+    cleanPrompt.length < 70
+  ) {
+    questions.push('Which specific options or entities would you like me to compare?');
+    reasons.push('ambiguous_comparison_subjects');
+  }
+
+  return {
+    needsClarification: questions.length > 0,
+    clarificationQuestions: questions,
+    clarificationReasons: reasons,
+  };
+}
+
+export function validateAgentPlanDag(plan: Pick<AgentTaskPlan, 'subtasks'>): {
+  valid: boolean;
+  hasCycle: boolean;
+  maxDepth: number;
+  invalidTools: string[];
+} {
+  const subtasks = plan.subtasks || [];
+  const hasCycle = hasCyclicDependencies(subtasks);
+  const invalidTools = subtasks
+    .filter((s) => s.requiredTool && s.requiredTool !== 'sensitive_system_action' && !AGENT_TOOLS[s.requiredTool])
+    .map((s) => String(s.requiredTool));
+
+  const depthMap = new Map<string, number>();
+  const visiting = new Set<string>();
+  const byId = new Map(subtasks.map((s) => [s.id, s]));
+
+  const computeDepth = (id: string): number => {
+    if (depthMap.has(id)) return depthMap.get(id)!;
+    if (visiting.has(id)) return 1;
+    visiting.add(id);
+    const st = byId.get(id);
+    const deps = st?.dependencies || [];
+    const d = deps.length === 0 ? 1 : 1 + Math.max(...deps.map((dep) => computeDepth(dep)));
+    visiting.delete(id);
+    depthMap.set(id, d);
+    return d;
+  };
+
+  let maxDepth = 0;
+  for (const s of subtasks) {
+    maxDepth = Math.max(maxDepth, computeDepth(s.id));
+  }
+
+  return {
+    valid: !hasCycle && invalidTools.length === 0 && maxDepth <= 6,
+    hasCycle,
+    maxDepth,
+    invalidTools,
+  };
+}
+
+function extractDependentMathDirective(cleanPrompt: string): {
+  op: 'multiply' | 'divide' | 'add' | 'subtract';
+  operand: number;
+  label: string;
+} | null {
+  const mulMatch = cleanPrompt.match(
+    /\b(?:multiply(?:\s+(?:the\s+)?(?:result|price|temperature|temp|rate|amount|value|it))?\s+by|times)\s+(-?\d+(?:\.\d+)?)\b/i
+  );
+  if (mulMatch) {
+    return { op: 'multiply', operand: Number(mulMatch[1]), label: `Multiply upstream result by ${mulMatch[1]}` };
+  }
+  if (/\b(?:double|twice)\s+(?:the\s+)?(?:temperature|temp|result|price|value|amount|rate)\b/i.test(cleanPrompt)) {
+    return { op: 'multiply', operand: 2, label: 'Double upstream result (x2)' };
+  }
+  if (/\b(?:half|halve)\s+(?:the\s+)?(?:temperature|temp|result|price|value|amount|rate)\b/i.test(cleanPrompt)) {
+    return { op: 'divide', operand: 2, label: 'Halve upstream result (/2)' };
+  }
+  const divMatch = cleanPrompt.match(
+    /\bdivide(?:\s+(?:the\s+)?(?:result|price|temperature|temp|rate|amount|value|it))?\s+by\s+(-?\d+(?:\.\d+)?)\b/i
+  );
+  if (divMatch && Number(divMatch[1]) !== 0) {
+    return { op: 'divide', operand: Number(divMatch[1]), label: `Divide upstream result by ${divMatch[1]}` };
+  }
+  const addMatch = cleanPrompt.match(
+    /\badd\s+(-?\d+(?:\.\d+)?)\s+to(?:\s+the)?\s+(?:result|price|temperature|temp|rate|amount|value)\b/i
+  );
+  if (addMatch) {
+    return { op: 'add', operand: Number(addMatch[1]), label: `Add ${addMatch[1]} to upstream result` };
+  }
+  const subMatch = cleanPrompt.match(
+    /\bsubtract\s+(-?\d+(?:\.\d+)?)\s+from(?:\s+the)?\s+(?:result|price|temperature|temp|rate|amount|value)\b/i
+  );
+  if (subMatch) {
+    return { op: 'subtract', operand: Number(subMatch[1]), label: `Subtract ${subMatch[1]} from upstream result` };
+  }
+  return null;
+}
+
 export async function planAgentTask(
   prompt: string,
   options: AutonomousAgentRunOptions
@@ -868,6 +1312,12 @@ export async function planAgentTask(
   if (options.useLlmPlanning === true) {
     const aiPlan = await planTaskWithLlm(prompt, options);
     if (aiPlan) {
+      const ambig = detectPromptAmbiguity(prompt);
+      if (ambig.needsClarification) {
+        aiPlan.needsClarification = true;
+        aiPlan.clarificationQuestions = ambig.clarificationQuestions;
+        aiPlan.clarificationReasons = ambig.clarificationReasons;
+      }
       return aiPlan;
     }
   }
@@ -876,6 +1326,7 @@ export async function planAgentTask(
   const pLower = cleanPrompt.toLowerCase();
   const subtasks: AgentSubtask[] = [];
   let complexity: AgentTaskPlan['complexity'] = 'simple';
+  const ambiguity = detectPromptAmbiguity(cleanPrompt);
 
   const isSensitiveRequest =
     /\b(?:purge\s+database|delete\s+all\s+records|drop\s+table|wipe\s+(?:database|records|disk)|modify\s+core\s+system|format\s+disk|rm\s+-rf|shutdown\s+server)\b/i.test(
@@ -885,19 +1336,19 @@ export async function planAgentTask(
   const needsWeather =
     /\b(?:weather|temperature|forecast)\b/i.test(pLower) || pLower.includes('मौसम');
   const needsMath =
-    /\b(?:calculate|math|difference|variance|sum|total|percent(?:age)?|ratio)\b/i.test(pLower) ||
-    /[0-9]+\s*[+\-*/^]\s*[0-9]+/.test(cleanPrompt);
-  const currencyParsed = !needsWeather ? parseCurrencyPrompt(cleanPrompt) : null;
+    /\b(?:calculate|math|difference|variance|sum|total|percent(?:age)?|ratio|multiply|divide|double|twice|halve)\b/i.test(
+      pLower
+    ) || /[0-9]+\s*[+\-*/^]\s*[0-9]+/.test(cleanPrompt);
+  const currencyParsed = parseCurrencyPrompt(cleanPrompt);
   const needsCurrency = Boolean(currencyParsed);
   const needsMarket =
     /\b(?:gold|silver|bitcoin|btc|ethereum|nifty|sensex|crude\s*oil)\b/i.test(pLower) &&
     !/cooking\s*oil|edible\s*oil/i.test(pLower);
   const needsDatetime =
-    /\b(?:current\s*time|time\s*in|date\s*today|timezone|what\s*time|today's\s*date)\b/i.test(pLower) &&
-    !needsWeather;
+    /\b(?:current\s*time|time\s*in|date\s*today|timezone|what\s*time|today's\s*date)\b/i.test(pLower);
   const needsSearch =
     Boolean(options.searchEnabled) ||
-    /\b(?:search|news|latest|headlines|khojo)\b/i.test(pLower) ||
+    /\b(?:search|news|latest|headlines|find\s+news|khojo)\b/i.test(pLower) ||
     pLower.includes('ढूंढो');
   const needsWiki =
     /\b(?:who\s+is|what\s+is|wikipedia|biography|history\s+of)\b/i.test(pLower) ||
@@ -936,13 +1387,16 @@ export async function planAgentTask(
     });
   }
 
+  let primaryWeatherId: string | null = null;
   if (needsWeather) {
     const locations = extractWeatherLocationsFromPrompt(cleanPrompt);
     if (locations.length >= 2) {
       complexity = 'complex';
       locations.forEach((loc, idx) => {
+        const wId = `step-weather-${idx + 1}`;
+        if (!primaryWeatherId) primaryWeatherId = wId;
         subtasks.push({
-          id: `step-weather-${idx + 1}`,
+          id: wId,
           title: `Fetch weather for ${loc}`,
           description: `Retrieve real-time weather metrics for ${loc}`,
           assignedRole: 'executor',
@@ -965,10 +1419,13 @@ export async function planAgentTask(
         });
       }
     } else {
+      primaryWeatherId = 'step-weather-1';
       subtasks.push({
-        id: 'step-weather-1',
+        id: primaryWeatherId,
         title: 'Fetch real-time weather',
-        description: 'Retrieve weather for specified location',
+        description: locations[0]
+          ? `Retrieve weather for ${locations[0]}`
+          : 'Retrieve weather (clarification recommended for city)',
         assignedRole: 'executor',
         requiredTool: 'get_global_weather',
         toolInput: { location: locations[0] || 'Delhi' },
@@ -976,10 +1433,14 @@ export async function planAgentTask(
         status: 'pending',
       });
     }
-  } else if (needsCurrency && currencyParsed) {
-    complexity = needsMath ? 'complex' : 'moderate';
+  }
+
+  let currencyStepId: string | null = null;
+  if (needsCurrency && currencyParsed) {
+    currencyStepId = 'step-curr-1';
+    complexity = needsMath || subtasks.length > 0 ? 'complex' : 'moderate';
     subtasks.push({
-      id: 'step-curr-1',
+      id: currencyStepId,
       title: 'Exchange rate lookup',
       description: `Fetch live currency conversion rate (${currencyParsed.from} -> ${currencyParsed.to || 'major currencies'})`,
       assignedRole: 'executor',
@@ -992,31 +1453,25 @@ export async function planAgentTask(
       dependencies: [],
       status: 'pending',
     });
-    const explicitExpr = extractMathExpressionFromPrompt(cleanPrompt);
-    if (needsMath && explicitExpr) {
-      subtasks.push({
-        id: 'step-math-1',
-        title: 'Compute final monetary calculation',
-        description: 'Perform mathematical evaluation requested alongside currency conversion',
-        assignedRole: 'executor',
-        requiredTool: 'calculate_math',
-        toolInput: { expression: explicitExpr },
-        dependencies: ['step-curr-1'],
-        status: 'pending',
-      });
-    }
-  } else if (needsMarket) {
+  }
+
+  let marketStepId: string | null = null;
+  if (needsMarket) {
+    marketStepId = 'step-market-1';
+    const marketAssetMatch = cleanPrompt.match(/\b(gold|silver|bitcoin|btc|ethereum|nifty|sensex|crude\s*oil)\b/i);
     subtasks.push({
-      id: 'step-market-1',
+      id: marketStepId,
       title: 'Live financial market lookup',
       description: 'Fetch live financial market or commodity quote',
       assignedRole: 'researcher',
       requiredTool: 'get_market_prices',
-      toolInput: { query: cleanPrompt.slice(0, 100) },
+      toolInput: { query: marketAssetMatch ? marketAssetMatch[1] : cleanPrompt.slice(0, 100) },
       dependencies: [],
       status: 'pending',
     });
-  } else if (needsDatetime) {
+  }
+
+  if (needsDatetime) {
     subtasks.push({
       id: 'step-datetime-1',
       title: 'Authoritative date/time lookup',
@@ -1027,7 +1482,9 @@ export async function planAgentTask(
       dependencies: [],
       status: 'pending',
     });
-  } else if (needsWiki && !needsSearch) {
+  }
+
+  if (needsWiki && !needsSearch) {
     subtasks.push({
       id: 'step-wiki-1',
       title: 'Encyclopedia factual lookup',
@@ -1038,19 +1495,24 @@ export async function planAgentTask(
       dependencies: [],
       status: 'pending',
     });
-  } else if (needsSearch) {
+  }
+
+  if (needsSearch) {
     complexity = 'moderate';
+    const newsClause = cleanPrompt.match(/(?:news|headlines|search|latest)\s+(?:about|on|for)?\s*([^,;]+)/i);
     subtasks.push({
       id: 'step-search-1',
       title: 'Grounded web discovery',
       description: 'Query live web sources for fresh context',
       assignedRole: 'researcher',
       requiredTool: 'web_search',
-      toolInput: { query: cleanPrompt.slice(0, 150) },
+      toolInput: { query: (newsClause?.[1] || cleanPrompt).trim().slice(0, 150) },
       dependencies: [],
       status: 'pending',
     });
-  } else if (needsMemory && options.userId) {
+  }
+
+  if (needsMemory && options.userId) {
     subtasks.push({
       id: 'step-mem-1',
       title: 'Recall user semantic memory',
@@ -1061,20 +1523,41 @@ export async function planAgentTask(
       dependencies: [],
       status: 'pending',
     });
-  } else if (needsMath) {
-    const mathExpr = extractMathExpressionFromPrompt(cleanPrompt);
-    if (mathExpr) {
+  }
+
+  // Independent or dependency-chained mathematical calculation (never skipped just because weather/currency/market matched!)
+  if (needsMath && !subtasks.some((s) => s.id === 'step-math-diff')) {
+    const depMath = extractDependentMathDirective(cleanPrompt);
+    const upstreamTargetId = currencyStepId || primaryWeatherId || marketStepId;
+    const explicitExpr = extractMathExpressionFromPrompt(cleanPrompt);
+
+    if (depMath && upstreamTargetId) {
       subtasks.push({
-        id: 'step-math-calc',
+        id: 'step-math-dep-1',
+        title: depMath.label,
+        description: `Perform dependent mathematical operation on ${upstreamTargetId} result`,
+        assignedRole: 'executor',
+        requiredTool: 'calculate_math',
+        toolInput: {
+          __fromSubtask: upstreamTargetId,
+          __op: depMath.op,
+          __operand: depMath.operand,
+        },
+        dependencies: [upstreamTargetId],
+        status: 'pending',
+      });
+    } else if (explicitExpr) {
+      subtasks.push({
+        id: 'step-math-1',
         title: 'Mathematical evaluation',
         description: 'Evaluate explicit mathematical expression',
         assignedRole: 'executor',
         requiredTool: 'calculate_math',
-        toolInput: { expression: mathExpr },
+        toolInput: { expression: explicitExpr },
         dependencies: [],
         status: 'pending',
       });
-    } else if (!isSensitiveRequest) {
+    } else if (!isSensitiveRequest && subtasks.length === 0) {
       subtasks.push({
         id: 'step-reason-math-1',
         title: 'Quantitative conceptual analysis',
@@ -1084,7 +1567,9 @@ export async function planAgentTask(
         status: 'pending',
       });
     }
-  } else if (!isSensitiveRequest && subtasks.length === 0) {
+  }
+
+  if (!isSensitiveRequest && subtasks.length === 0) {
     subtasks.push({
       id: 'step-reason-1',
       title: 'Domain conceptual analysis',
@@ -1117,6 +1602,13 @@ export async function planAgentTask(
     goalSummary: `Accomplish user goal with ${subtasks.length} ordered, dependency-tracked subtasks (rule-based planner).`,
     complexity,
     planningStrategy: 'deterministic_rules',
+    ...(ambiguity.needsClarification
+      ? {
+          needsClarification: true,
+          clarificationQuestions: ambiguity.clarificationQuestions,
+          clarificationReasons: ambiguity.clarificationReasons,
+        }
+      : {}),
     subtasks,
   };
 }
@@ -1127,6 +1619,30 @@ function extractNumericTemperature(val: any): number | null {
   if (typeof val.temperature === 'number' && Number.isFinite(val.temperature)) return val.temperature;
   if (typeof val.current?.temperature_2m === 'number' && Number.isFinite(val.current.temperature_2m)) {
     return val.current.temperature_2m;
+  }
+  return null;
+}
+
+function extractUpstreamNumericValue(val: any): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (!val || typeof val !== 'object') return null;
+  if (val.output && typeof val.output === 'object') {
+    const nested = extractUpstreamNumericValue(val.output);
+    if (nested !== null) return nested;
+  }
+  if (val.toolResult && typeof val.toolResult === 'object') {
+    const nested = extractUpstreamNumericValue(val.toolResult);
+    if (nested !== null) return nested;
+  }
+  const temp = extractNumericTemperature(val);
+  if (temp !== null) return temp;
+  for (const key of ['convertedAmount', 'converted', 'result', 'price', 'numericValue', 'rate', 'amount'] as const) {
+    const candidate = (val as any)[key];
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) return candidate;
+  }
+  if (val.rates && typeof val.rates === 'object') {
+    const firstRate = Object.values(val.rates).find((v) => typeof v === 'number' && Number.isFinite(v)) as number | undefined;
+    if (firstRate !== undefined) return firstRate;
   }
   return null;
 }
@@ -1186,13 +1702,50 @@ export async function executeAgentSubtask(
   }
 
   if (!toolName || !AGENT_TOOLS[toolName]) {
+    const budgetItems: ContextBudgetItem[] = [
+      {
+        id: 'sys-subtask',
+        category: 'system',
+        text: 'You are the Research & Execution Agent. Provide a concise, factual analysis for the subtask.',
+        required: true,
+      },
+      {
+        id: 'usr-subtask',
+        category: 'user_query',
+        text: `Subtask: ${subtask.title}\nDescription: ${subtask.description}`,
+        required: true,
+      },
+      ...Array.from(context.priorObservations.entries()).map(([k, v]) => ({
+        id: `obs-${k}`,
+        category: 'tool_output' as const,
+        text: frameUntrustedDataForAgent(JSON.stringify(v).slice(0, 1200), `agent:${k}`),
+        untrustedExternal: false,
+      })),
+    ];
+    const packed = packContextBudget({
+      maxTokens: 6000,
+      reservedOutputTokens: 1024,
+      items: budgetItems,
+    });
+    const sysText = packed.included.find((i) => i.id === 'sys-subtask')?.text || '';
+    const usrText = packed.included.find((i) => i.id === 'usr-subtask')?.text || '';
+    const obsBlock = packed.included
+      .filter((i) => i.category === 'tool_output')
+      .map((i) => i.text)
+      .join('\n\n');
     const reasoning = await callModelForText(
-      'You are the Research & Execution Agent. Provide a concise, factual analysis for the subtask.',
-      `Subtask: ${subtask.title}\nDescription: ${subtask.description}\nPrior Context: ${JSON.stringify(
-        Array.from(context.priorObservations.entries())
-      )}`,
+      sysText,
+      `${usrText}${obsBlock ? `\n\nPrior Observations:\n${obsBlock}` : ''}`,
       context.options
     );
+    if (context.signal?.aborted || reasoning.model === 'aborted') {
+      return {
+        output: { error: 'Execution cancelled by abort signal', reasoning: reasoning.text },
+        evaluation: 'cancelled',
+        observation: `Subtask ${subtask.id} cancelled during reasoning execution.`,
+        durationMs: Date.now() - t0,
+      };
+    }
     return {
       output: { reasoning: reasoning.text },
       evaluation: subtask.assignedRole === 'verifier' ? 'verified' : 'success',
@@ -1202,6 +1755,39 @@ export async function executeAgentSubtask(
   }
 
   const def = AGENT_TOOLS[toolName];
+  const policy = getToolPolicy(toolName, subtask.toolInput);
+  const startIso = new Date(t0).toISOString();
+  const sanitizedInputSummary = summarizeAuditPayload(subtask.toolInput || {});
+  const buildAudit = (params: {
+    schemaValid: boolean;
+    attempts: number;
+    timeoutMs: number;
+    evaluation: AgentExecutionStep['evaluation'];
+    errorCode?: string;
+    outputSummary?: string;
+    errorMsg?: string;
+  }) => ({
+    subtaskId: subtask.id,
+    toolName,
+    permissionLevel: def.permissionLevel,
+    riskTier: policy.riskTier,
+    sideEffect: policy.sideEffect,
+    idempotent: policy.idempotent,
+    schemaValid: params.schemaValid,
+    attempts: params.attempts,
+    timeoutMs: params.timeoutMs,
+    durationMs: Date.now() - t0,
+    startTime: startIso,
+    endTime: new Date().toISOString(),
+    sanitizedInputSummary,
+    ...(params.outputSummary ? { validatedOutputSummary: params.outputSummary } : {}),
+    evaluation: params.evaluation,
+    ...(params.errorCode ? { errorCode: params.errorCode } : {}),
+    ...(params.errorCode || params.errorMsg
+      ? { errorCategory: categorizeAgentError(params.errorCode, params.errorMsg) }
+      : {}),
+  });
+
   if (
     (def.permissionLevel === 'admin' || def.permissionLevel === 'sensitive') &&
     !context.options.userApprovalGranted
@@ -1211,17 +1797,13 @@ export async function executeAgentSubtask(
       evaluation: 'blocked',
       observation: `Tool ${toolName} blocked: explicit user/admin authorization required (${def.permissionLevel}).`,
       durationMs: Date.now() - t0,
-      auditEvent: {
-        subtaskId: subtask.id,
-        toolName,
-        permissionLevel: def.permissionLevel,
+      auditEvent: buildAudit({
         schemaValid: false,
         attempts: 0,
-        timeoutMs: def.timeoutMs ?? 12000,
-        durationMs: Date.now() - t0,
-        evaluation: 'blocked' as const,
+        timeoutMs: def.timeoutMs ?? policy.timeoutMs,
+        evaluation: 'blocked',
         errorCode: 'PERMISSION_DENIED',
-      },
+      }),
     };
   }
   if (def.permissionLevel === 'data_modification' && !context.userId) {
@@ -1230,47 +1812,72 @@ export async function executeAgentSubtask(
       evaluation: 'blocked',
       observation: `Tool ${toolName} blocked: verified userId required.`,
       durationMs: Date.now() - t0,
-      auditEvent: {
-        subtaskId: subtask.id,
-        toolName,
-        permissionLevel: def.permissionLevel,
+      auditEvent: buildAudit({
         schemaValid: false,
         attempts: 0,
-        timeoutMs: def.timeoutMs ?? 12000,
-        durationMs: Date.now() - t0,
-        evaluation: 'blocked' as const,
+        timeoutMs: def.timeoutMs ?? policy.timeoutMs,
+        evaluation: 'blocked',
         errorCode: 'AUTH_REQUIRED',
-      },
+      }),
     };
   }
   const rawInput = { ...(subtask.toolInput || {}) };
 
-  if (toolName === 'calculate_math' && !rawInput.expression) {
-    const temps: number[] = [];
-    for (const depId of subtask.dependencies) {
-      const obs = context.priorObservations.get(depId);
-      const t = extractNumericTemperature(obs);
-      if (t !== null) temps.push(t);
-    }
-    if (temps.length < 2) {
-      for (const [, val] of context.priorObservations) {
-        const t = extractNumericTemperature(val);
-        if (t !== null && !temps.includes(t)) temps.push(t);
+  if (toolName === 'calculate_math' && !rawInput.expression && !rawInput.expr) {
+    const depOp = rawInput.__op as 'multiply' | 'divide' | 'add' | 'subtract' | undefined;
+    const depOperand = typeof rawInput.__operand === 'number' ? rawInput.__operand : undefined;
+    const depFromId = typeof rawInput.__fromSubtask === 'string' ? rawInput.__fromSubtask : undefined;
+    delete rawInput.__op;
+    delete rawInput.__operand;
+    delete rawInput.__fromSubtask;
+
+    if (depOp && depOperand !== undefined && depFromId) {
+      const obs = context.priorObservations.get(depFromId);
+      const numVal = extractUpstreamNumericValue(obs);
+      if (numVal !== null) {
+        const sym = depOp === 'multiply' ? '*' : depOp === 'divide' ? '/' : depOp === 'add' ? '+' : '-';
+        rawInput.expression = `${numVal} ${sym} ${depOperand}`;
+      } else {
+        return {
+          output: {
+            error: `Missing numeric observation from upstream step "${depFromId}"`,
+          },
+          evaluation: 'failure',
+          observation: `Cannot run calculate_math: upstream step "${depFromId}" produced no numeric value.`,
+          durationMs: Date.now() - t0,
+        };
+      }
+    } else {
+      const nums: number[] = [];
+      for (const depId of subtask.dependencies) {
+        const obs = context.priorObservations.get(depId);
+        const val = extractUpstreamNumericValue(obs);
+        if (val !== null) nums.push(val);
+      }
+      if (nums.length < 2) {
+        for (const [, val] of context.priorObservations) {
+          const num = extractUpstreamNumericValue(val);
+          if (num !== null && !nums.includes(num)) nums.push(num);
+        }
+      }
+      if (nums.length >= 2) {
+        rawInput.expression = `abs(${nums[0]} - ${nums[1]})`;
+      } else {
+        return {
+          output: {
+            error: 'Missing required numeric observations from upstream steps to compute expression',
+            availableObservations: nums.length,
+          },
+          evaluation: 'failure',
+          observation: 'Cannot run calculate_math: fewer than 2 numeric observations available.',
+          durationMs: Date.now() - t0,
+        };
       }
     }
-    if (temps.length >= 2) {
-      rawInput.expression = `abs(${temps[0]} - ${temps[1]})`;
-    } else {
-      return {
-        output: {
-          error: 'Missing required numeric observations from upstream steps to compute expression',
-          availableObservations: temps.length,
-        },
-        evaluation: 'failure',
-        observation: 'Cannot run calculate_math: fewer than 2 numeric temperature observations available.',
-        durationMs: Date.now() - t0,
-      };
-    }
+  } else {
+    delete rawInput.__op;
+    delete rawInput.__operand;
+    delete rawInput.__fromSubtask;
   }
 
   const validation = def.schema.safeParse(rawInput);
@@ -1280,24 +1887,31 @@ export async function executeAgentSubtask(
       evaluation: 'failure',
       observation: `Argument validation failed for ${toolName}: ${validation.error.message}`,
       durationMs: Date.now() - t0,
-      auditEvent: {
-        subtaskId: subtask.id,
-        toolName,
-        permissionLevel: def.permissionLevel,
+      auditEvent: buildAudit({
         schemaValid: false,
         attempts: 0,
-        timeoutMs: def.timeoutMs ?? 12000,
-        durationMs: Date.now() - t0,
-        evaluation: 'failure' as const,
+        timeoutMs: def.timeoutMs ?? policy.timeoutMs,
+        evaluation: 'failure',
         errorCode: 'INVALID_TOOL_ARGUMENTS',
-      },
+        errorMsg: validation.error.message,
+      }),
     };
   }
 
   let attempts = 0;
   let lastErr: any = null;
-  const maxAttempts = 2;
-  const timeoutMs = def.timeoutMs ?? 12000;
+  // Never blindly retry non-idempotent side-effecting tools; respect explicit retryPolicy bounded by policy
+  const policyMaxAttempts = policy.idempotent ? Math.max(1, Math.min(2, policy.maxRetries + 1)) : 1;
+  const maxAttempts = subtask.retryPolicy?.maxAttempts
+    ? policy.idempotent
+      ? Math.max(1, Math.min(3, subtask.retryPolicy.maxAttempts))
+      : 1
+    : policyMaxAttempts;
+  const timeoutMs = Math.min(
+    def.timeoutMs ?? policy.timeoutMs,
+    subtask.deadlineMs && subtask.deadlineMs > 0 ? subtask.deadlineMs : def.timeoutMs ?? policy.timeoutMs
+  );
+  const baseBackoffMs = Math.max(50, Math.min(1000, subtask.retryPolicy?.backoffMs ?? 250));
 
   while (attempts < maxAttempts) {
     if (context.signal?.aborted) {
@@ -1306,17 +1920,13 @@ export async function executeAgentSubtask(
         evaluation: 'cancelled',
         observation: `Subtask ${subtask.id} cancelled during tool retry.`,
         durationMs: Date.now() - t0,
-        auditEvent: {
-          subtaskId: subtask.id,
-          toolName,
-          permissionLevel: def.permissionLevel,
+        auditEvent: buildAudit({
           schemaValid: true,
           attempts,
           timeoutMs,
-          durationMs: Date.now() - t0,
-          evaluation: 'cancelled' as const,
+          evaluation: 'cancelled',
           errorCode: 'ABORTED',
-        },
+        }),
       };
     }
     attempts++;
@@ -1331,36 +1941,55 @@ export async function executeAgentSubtask(
         context.signal
       );
 
-      const isSuccess = Boolean(
+      let isSuccess = Boolean(
         res &&
           !res.error &&
           res.status !== 'error' &&
           res.status !== 'not_found' &&
           res.status !== 'pending_user_confirmation'
       );
-      if (isSuccess || attempts >= maxAttempts || isNonRetryableAgentError(res)) {
+
+      let outputSchemaError: string | undefined;
+      if (isSuccess && subtask.expectedOutputSchema) {
+        const outCheck = subtask.expectedOutputSchema.safeParse(res);
+        subtask.validationResult = {
+          passed: outCheck.success,
+          issues: outCheck.success ? [] : outCheck.error.issues.map((i) => i.message),
+          checkedAt: new Date().toISOString(),
+        };
+        if (!outCheck.success) {
+          isSuccess = false;
+          outputSchemaError = `Output schema validation failed: ${outCheck.error.issues[0]?.message || 'invalid shape'}`;
+        }
+      } else if (isSuccess) {
+        subtask.validationResult = { passed: true, issues: [], checkedAt: new Date().toISOString() };
+      }
+
+      if (isSuccess || attempts >= maxAttempts || isNonRetryableAgentError(res) || Boolean(outputSchemaError)) {
         const evalStatus = isSuccess ? ('success' as const) : ('failure' as const);
         return {
           output: res,
           evaluation: evalStatus,
           observation: isSuccess
-            ? `Successfully executed ${toolName}: ${JSON.stringify(res).slice(0, 240)}`
-            : `Tool ${toolName} reported issue: ${res?.error || res?.message || res?.status || 'Empty result'}`,
+            ? `Successfully executed ${toolName}: ${summarizeAuditPayload(res, 240)}`
+            : outputSchemaError || `Tool ${toolName} reported issue: ${res?.error || res?.message || res?.status || 'Empty result'}`,
           durationMs: Date.now() - t0,
-          auditEvent: {
-            subtaskId: subtask.id,
-            toolName,
-            permissionLevel: def.permissionLevel,
+          auditEvent: buildAudit({
             schemaValid: true,
             attempts,
             timeoutMs,
-            durationMs: Date.now() - t0,
             evaluation: evalStatus,
-            errorCode: isSuccess ? undefined : String(res?.status || 'TOOL_REPORTED_ERROR'),
-          },
+            outputSummary: isSuccess ? summarizeAuditPayload(res, 180) : undefined,
+            errorCode: isSuccess
+              ? undefined
+              : outputSchemaError
+              ? 'OUTPUT_SCHEMA_INVALID'
+              : String(res?.status || 'TOOL_REPORTED_ERROR'),
+            errorMsg: outputSchemaError || res?.error || res?.message,
+          }),
         };
       }
-      await delayWithAbortSignal(Math.min(1500, 250 * 2 ** (attempts - 1)), context.signal);
+      await delayWithAbortSignal(Math.min(1500, baseBackoffMs * 2 ** (attempts - 1)), context.signal);
     } catch (err: any) {
       lastErr = err;
       if (err?.name === 'AbortError' || context.signal?.aborted) {
@@ -1369,39 +1998,31 @@ export async function executeAgentSubtask(
           evaluation: 'cancelled',
           observation: `Subtask ${subtask.id} cancelled during execution.`,
           durationMs: Date.now() - t0,
-          auditEvent: {
-            subtaskId: subtask.id,
-            toolName,
-            permissionLevel: def.permissionLevel,
+          auditEvent: buildAudit({
             schemaValid: true,
             attempts,
             timeoutMs,
-            durationMs: Date.now() - t0,
-            evaluation: 'cancelled' as const,
+            evaluation: 'cancelled',
             errorCode: 'ABORTED',
-          },
+          }),
         };
       }
       if (attempts >= maxAttempts || isNonRetryableAgentError(err)) break;
       try {
-        await delayWithAbortSignal(Math.min(1500, 250 * 2 ** (attempts - 1)), context.signal);
+        await delayWithAbortSignal(Math.min(1500, baseBackoffMs * 2 ** (attempts - 1)), context.signal);
       } catch {
         return {
           output: { error: 'Execution cancelled during retry backoff' },
           evaluation: 'cancelled',
           observation: `Subtask ${subtask.id} cancelled during retry backoff.`,
           durationMs: Date.now() - t0,
-          auditEvent: {
-            subtaskId: subtask.id,
-            toolName,
-            permissionLevel: def.permissionLevel,
+          auditEvent: buildAudit({
             schemaValid: true,
             attempts,
             timeoutMs,
-            durationMs: Date.now() - t0,
-            evaluation: 'cancelled' as const,
+            evaluation: 'cancelled',
             errorCode: 'ABORTED',
-          },
+          }),
         };
       }
     }
@@ -1412,17 +2033,14 @@ export async function executeAgentSubtask(
     evaluation: 'failure',
     observation: `Execution error in ${toolName}: ${lastErr?.message || 'Tool failed'}`,
     durationMs: Date.now() - t0,
-    auditEvent: {
-      subtaskId: subtask.id,
-      toolName,
-      permissionLevel: def.permissionLevel,
+    auditEvent: buildAudit({
       schemaValid: true,
       attempts,
       timeoutMs,
-      durationMs: Date.now() - t0,
-      evaluation: 'failure' as const,
-      errorCode: 'EXECUTION_EXCEPTION',
-    },
+      evaluation: 'failure',
+      errorCode: /timed out/i.test(String(lastErr?.message || '')) ? 'TIMEOUT' : 'EXECUTION_EXCEPTION',
+      errorMsg: lastErr?.message,
+    }),
   };
 }
 
@@ -1768,7 +2386,9 @@ Observations: ${observedData}`;
 const RETRIEVAL_AGENT_TOOLS = new Set([
   'web_search',
   'search_wikipedia',
+  'fetch_webpage',
   'fetch_url',
+  'recall_session_memory',
   'recall_memory',
   'summarize_youtube',
   'search_youtube',
@@ -1940,25 +2560,89 @@ export async function runAutonomousAgent(
   const maxDurationMs = Math.min(Math.max(options.maxDurationMs ?? 90_000, 1_000), 180_000);
   const maxToolCalls = Math.min(Math.max(options.maxToolCalls ?? 15, 1), 30);
   const MAX_PARALLEL_TASKS = 3;
-  const steps: AgentExecutionStep[] = [];
-  const priorObservations = new Map<string, any>();
-  const toolsInvoked: string[] = [];
-  const toolAuditEvents: NonNullable<AutonomousAgentRunResult['auditLog']['toolAuditEvents']> = [];
-  const sensitiveActionsDetected: Array<{ tool: string; description: string; approved: boolean }> = [];
-  let replanCount = 0;
-  let recovered = false;
-  let totalToolCalls = 0;
+  const loadedCheckpoint =
+    options.checkpointStore && options.checkpointId
+      ? await options.checkpointStore.load(options.checkpointId)
+      : null;
+  const resumedFromCheckpoint = Boolean(
+    loadedCheckpoint &&
+      (!options.userId || !loadedCheckpoint.userId || loadedCheckpoint.userId === options.userId) &&
+      (!options.workspaceId || !loadedCheckpoint.workspaceId || loadedCheckpoint.workspaceId === options.workspaceId)
+  );
 
-  const plan = await planAgentTask(prompt, options);
+  const steps: AgentExecutionStep[] = resumedFromCheckpoint ? [...loadedCheckpoint!.steps] : [];
+  const priorObservations = new Map<string, any>(
+    resumedFromCheckpoint ? loadedCheckpoint!.priorObservations : []
+  );
+  const toolsInvoked: string[] = resumedFromCheckpoint ? [...loadedCheckpoint!.toolsInvoked] : [];
+  const toolAuditEvents: NonNullable<AutonomousAgentRunResult['auditLog']['toolAuditEvents']> =
+    resumedFromCheckpoint && Array.isArray(loadedCheckpoint?.toolAuditEvents)
+      ? [...loadedCheckpoint!.toolAuditEvents]
+      : [];
+  const sensitiveActionsDetected: Array<{ tool: string; description: string; approved: boolean }> =
+    resumedFromCheckpoint && Array.isArray(loadedCheckpoint?.sensitiveActionsDetected)
+      ? [...loadedCheckpoint!.sensitiveActionsDetected]
+      : [];
+  let replanCount = resumedFromCheckpoint ? loadedCheckpoint!.replanCount : 0;
+  let recovered = resumedFromCheckpoint ? loadedCheckpoint!.recovered : false;
+  let totalToolCalls = resumedFromCheckpoint ? loadedCheckpoint!.totalToolCalls : 0;
 
-  const completedSubtaskIds = new Set<string>();
-  const failedSubtaskIds = new Set<string>();
-  const recoveredFailedIds = new Set<string>();
-  const skippedSubtaskIds = new Set<string>();
-  const blockedSubtaskIds = new Set<string>();
-  const cancelledSubtaskIds = new Set<string>();
-  const attemptedSubtaskIds = new Set<string>();
-  const fallbackToOriginalMap = new Map<string, string>();
+  const plan = resumedFromCheckpoint ? loadedCheckpoint!.plan : await planAgentTask(prompt, options);
+  const checkpointId = options.checkpointId || plan.id;
+
+  const completedSubtaskIds = new Set<string>(resumedFromCheckpoint ? loadedCheckpoint!.completedSubtaskIds : []);
+  const failedSubtaskIds = new Set<string>(resumedFromCheckpoint ? loadedCheckpoint!.failedSubtaskIds : []);
+  const recoveredFailedIds = new Set<string>(resumedFromCheckpoint ? loadedCheckpoint!.recoveredFailedIds : []);
+  const skippedSubtaskIds = new Set<string>(resumedFromCheckpoint ? loadedCheckpoint!.skippedSubtaskIds : []);
+  const blockedSubtaskIds = new Set<string>(resumedFromCheckpoint ? loadedCheckpoint!.blockedSubtaskIds : []);
+  const cancelledSubtaskIds = new Set<string>(resumedFromCheckpoint ? loadedCheckpoint!.cancelledSubtaskIds : []);
+  const attemptedSubtaskIds = new Set<string>(resumedFromCheckpoint ? loadedCheckpoint!.attemptedSubtaskIds : []);
+  const fallbackToOriginalMap = new Map<string, string>(
+    resumedFromCheckpoint && Array.isArray(loadedCheckpoint?.fallbackToOriginalMap)
+      ? loadedCheckpoint!.fallbackToOriginalMap
+      : []
+  );
+
+  if (resumedFromCheckpoint) {
+    for (const st of plan.subtasks) {
+      if (completedSubtaskIds.has(st.id)) {
+        st.checkpointStatus = 'resumed';
+      } else if (st.status === 'cancelled' || st.status === 'in_progress') {
+        // Allow previously interrupted tasks to resume cleanly
+        st.status = 'pending';
+        cancelledSubtaskIds.delete(st.id);
+        attemptedSubtaskIds.delete(st.id);
+      }
+    }
+  }
+
+  const persistCheckpoint = async () => {
+    if (!options.checkpointStore) return;
+    await options.checkpointStore.save({
+      id: checkpointId,
+      prompt,
+      userId: options.userId,
+      workspaceId: options.workspaceId,
+      plan,
+      steps,
+      completedSubtaskIds: Array.from(completedSubtaskIds),
+      failedSubtaskIds: Array.from(failedSubtaskIds),
+      recoveredFailedIds: Array.from(recoveredFailedIds),
+      skippedSubtaskIds: Array.from(skippedSubtaskIds),
+      blockedSubtaskIds: Array.from(blockedSubtaskIds),
+      cancelledSubtaskIds: Array.from(cancelledSubtaskIds),
+      attemptedSubtaskIds: Array.from(attemptedSubtaskIds),
+      priorObservations: Array.from(priorObservations.entries()),
+      toolsInvoked,
+      totalToolCalls,
+      replanCount,
+      recovered,
+      fallbackToOriginalMap: Array.from(fallbackToOriginalMap.entries()),
+      toolAuditEvents,
+      sensitiveActionsDetected,
+      updatedAt: new Date().toISOString(),
+    });
+  };
 
   const isTerminalCountReached = () =>
     completedSubtaskIds.size +
@@ -2170,6 +2854,13 @@ export async function runAutonomousAgent(
     for (const { subtask: candidate, result } of waveResults) {
       if (result?.auditEvent) {
         toolAuditEvents.push(result.auditEvent);
+        recordToolEvalMetric({
+          toolName: result.auditEvent.toolName,
+          evaluation: result.auditEvent.evaluation,
+          durationMs: result.auditEvent.durationMs,
+          attempts: result.auditEvent.attempts,
+          errorCategory: result.auditEvent.errorCategory,
+        });
       }
 
       steps.push({
@@ -2215,17 +2906,34 @@ export async function runAutonomousAgent(
         // Generalized bounded replanning (max 2 replans) across lookup tools
         const canReplanLookup =
           (candidate.requiredTool === 'search_wikipedia' ||
+            candidate.requiredTool === 'fetch_webpage' ||
             candidate.requiredTool === 'fetch_url' ||
+            candidate.requiredTool === 'get_market_prices' ||
+            candidate.requiredTool === 'get_global_weather' ||
             candidate.requiredTool === 'web_search') &&
           replanCount < 2;
         if (canReplanLookup) {
           replanCount++;
           const fallbackTool =
             candidate.requiredTool === 'web_search' ? 'search_wikipedia' : 'web_search';
+          const seedQuery = String(
+            candidate.toolInput?.query ||
+              candidate.toolInput?.location ||
+              candidate.toolInput?.topic ||
+              candidate.toolInput?.url ||
+              prompt
+          ).trim();
           const fallbackInput =
             fallbackTool === 'search_wikipedia'
-              ? { topic: String(candidate.toolInput?.query || prompt).slice(0, 80) }
-              : { query: String(candidate.toolInput?.topic || candidate.toolInput?.url || prompt).slice(0, 100) };
+              ? { query: seedQuery.slice(0, 120) }
+              : {
+                  query:
+                    candidate.requiredTool === 'get_global_weather'
+                      ? `current weather ${seedQuery}`.slice(0, 150)
+                      : candidate.requiredTool === 'get_market_prices'
+                      ? `latest ${seedQuery} price today`.slice(0, 150)
+                      : seedQuery.slice(0, 150),
+                };
           const fallbackId = `replan-${fallbackTool}-${Date.now()}-${replanCount}`;
           fallbackToOriginalMap.set(fallbackId, candidate.id);
           plan.subtasks.splice(plan.subtasks.indexOf(candidate) + 1, 0, {
@@ -2255,8 +2963,10 @@ export async function runAutonomousAgent(
           cancelledSubtaskIds.add(rem.id);
         }
       }
+      await persistCheckpoint();
       break;
     }
+    await persistCheckpoint();
   }
 
   const completedCount = completedSubtaskIds.size;
@@ -2307,9 +3017,49 @@ export async function runAutonomousAgent(
     .map((s) => `Step ${s.stepNumber} [${s.action}] (${s.evaluation}): ${s.observation}`)
     .join('\n');
 
+  const clarificationNote =
+    plan.needsClarification && plan.clarificationQuestions?.length
+      ? `\nCLARIFICATION RECOMMENDED FOR USER:\n- ${plan.clarificationQuestions.join('\n- ')}\n`
+      : '';
+
+  const finalBudgetItems: ContextBudgetItem[] = [
+    {
+      id: 'sys-final',
+      category: 'system',
+      text: 'You are the Final Response Agent. Deliver the definitive, grounded solution strictly adhering to observed results.',
+      required: true,
+    },
+    {
+      id: 'usr-final',
+      category: 'user_query',
+      text: `User Query: "${prompt}"\nLanguage: ${options.language || 'hi'}${clarificationNote}`,
+      required: true,
+    },
+    ...steps.map((s) => ({
+      id: s.subtaskId,
+      category: 'checkpoint' as const,
+      text: frameUntrustedDataForAgent(
+        `Step ${s.stepNumber} [${s.action}] (${s.evaluation}): ${s.observation}`,
+        `step-${s.stepNumber}:${s.toolName || s.agentRole}`
+      ),
+    })),
+  ];
+
+  const packedFinalPrompt = packContextBudget({
+    maxTokens: 12000,
+    reservedOutputTokens: 2048,
+    items: finalBudgetItems,
+  });
+
+  const packedSystemText = packedFinalPrompt.included.find((i) => i.id === 'sys-final')?.text || '';
+  const packedUserText = packedFinalPrompt.included.find((i) => i.id === 'usr-final')?.text || '';
+  const packedEvidenceBlock = packedFinalPrompt.included
+    .filter((i) => i.category === 'checkpoint')
+    .map((i) => i.text)
+    .join('\n\n');
+
   const finalSynthesisPrompt = `The Autonomous Agent has completed multi-step execution.
-User Query: "${prompt}"
-Language: ${options.language || 'hi'}
+${packedUserText}
 
 EXECUTION SUMMARY:
 - Completed: ${completedCount}
@@ -2322,21 +3072,58 @@ EXECUTION SUMMARY:
 - Evidence Breakdown: ${JSON.stringify(evidenceSummary.counts)}
 ${evidenceSummary.contradictionsDetected.length > 0 ? `- CONTRADICTIONS: ${evidenceSummary.contradictionsDetected.join(' | ')}` : ''}
 
-REAL EXECUTION OBSERVATIONS:
-${observationsSummary}
+REAL EXECUTION OBSERVATIONS (BOUNDED & FRAMED):
+${packedEvidenceBlock || 'No tool observations recorded.'}
 
 ${consensus ? `MULTI-MODEL COUNCIL EVALUATION:\n${consensus.consensusSummary}` : ''}
 
-Synthesize a comprehensive, authoritative answer strictly based on real execution results. Distinguish verified tool outputs/sources from inferred conclusions, highlight any contradictions, and if tasks failed, were cancelled, skipped, or lacked approval, state that clearly.`;
+Synthesize a comprehensive, authoritative answer strictly based on real execution results. Distinguish verified tool outputs/sources from inferred conclusions, highlight any contradictions, ask the user any clarification question if ambiguity was detected, and if tasks failed, were cancelled, skipped, or lacked approval, state that clearly.`;
 
-  const finalResponse = await callModelForText(
-    'You are the Final Response Agent. Deliver the definitive, grounded solution strictly adhering to observed results.',
-    finalSynthesisPrompt,
-    options
-  );
+  const finalResponse = aborted
+    ? {
+        text: `Execution cancelled prior to completion (Completed: ${completedCount}, Cancelled: ${cancelledCount}, Pending: ${pendingCount}).${
+          observationsSummary ? `\n\nPartial observations collected before cancellation:\n${observationsSummary.slice(0, 800)}` : ''
+        }`,
+        model: 'aborted',
+        provider: 'local',
+        durationMs: 0,
+      }
+    : await callModelForText(
+        packedSystemText,
+        finalSynthesisPrompt,
+        options
+      );
 
   const codeMatch = finalResponse.text.match(/```(?:javascript|js|typescript|ts|html|python|json)?\n([\s\S]*?)```/);
   const codeArtifact = codeMatch ? codeMatch[1].trim() : null;
+  const outputQualityCheck = verifyAgentOutputQuality({
+    outputText: finalResponse.text,
+    toolsInvoked,
+    requireGroundedToolData: toolsInvoked.length === 0,
+  });
+  const totalExecutionMs = Date.now() - t0;
+
+  recordAgentRunMetric({
+    requestId: options.requestId,
+    taskId: plan.id,
+    mode: options.mode || 'autonomous',
+    complexity: plan.complexity,
+    ok: verificationResult.verified,
+    partialSuccess: verificationResult.partialSuccess,
+    aborted,
+    durationMs: totalExecutionMs,
+    stepCount: steps.length,
+    toolCallCount: totalToolCalls,
+    replanCount,
+    actualModel: finalResponse.model,
+    errorCategory: aborted
+      ? 'cancelled'
+      : verificationResult.verified
+      ? undefined
+      : unrecoveredFailedCount > 0
+      ? 'subtask_failure'
+      : 'incomplete',
+  });
 
   return {
     ok: verificationResult.verified,
@@ -2350,7 +3137,7 @@ Synthesize a comprehensive, authoritative answer strictly based on real executio
     usedModel: finalResponse.model,
     modelsConsulted: consensus?.models.filter((m) => m.available).map((m) => m.model) || [finalResponse.model],
     consensus,
-    executionTimeMs: Date.now() - t0,
+    executionTimeMs: totalExecutionMs,
     auditLog: {
       startTime: startTime.toISOString(),
       endTime: new Date().toISOString(),
@@ -2366,7 +3153,10 @@ Synthesize a comprehensive, authoritative answer strictly based on real executio
       cancelledCount,
       aborted,
       isComplete: verificationResult.verified,
+      checkpointId,
+      resumedFromCheckpoint,
       verificationVerdict: verificationResult.verdict,
+      outputQualityCheck,
       evidenceSummary,
     },
   };

@@ -646,8 +646,20 @@ function buildCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): A
     ac.abort(externalSignal.reason);
     return ac.signal;
   }
-  externalSignal.addEventListener('abort', () => ac.abort(externalSignal.reason), { once: true });
-  timeoutSignal.addEventListener('abort', () => ac.abort(timeoutSignal.reason), { once: true });
+  if (timeoutSignal.aborted) {
+    ac.abort(timeoutSignal.reason);
+    return ac.signal;
+  }
+  const onExt = () => {
+    timeoutSignal.removeEventListener('abort', onTimeout);
+    ac.abort(externalSignal.reason);
+  };
+  const onTimeout = () => {
+    externalSignal.removeEventListener('abort', onExt);
+    ac.abort(timeoutSignal.reason);
+  };
+  externalSignal.addEventListener('abort', onExt, { once: true });
+  timeoutSignal.addEventListener('abort', onTimeout, { once: true });
   return ac.signal;
 }
 
@@ -671,7 +683,15 @@ export function getCloudflareModelMaxOutputCap(modelId?: string): number {
   if (m.includes('qwen2.5-coder-32b-instruct') || m.includes('llama-3.1-8b-instruct-fp8-fast') || m.includes('moondream3.1')) {
     return 16_384;
   }
-  if (m.includes('mistral-small-3.1-24b-instruct') || m.includes('gemma-sea-lion-v4-27b-it') || m.includes('llama-3.2-11b-vision') || m.includes('llama-4-scout')) {
+  if (
+    m.includes('mistral-small-3.1-24b-instruct') ||
+    m.includes('gemma-sea-lion-v4-27b-it') ||
+    m.includes('gemma-4-26b-a4b-it') ||
+    m.includes('gpt-oss-120b') ||
+    m.includes('gpt-oss-20b') ||
+    m.includes('llama-3.2-11b-vision') ||
+    m.includes('llama-4-scout')
+  ) {
     return 16_384;
   }
   return 32_768;

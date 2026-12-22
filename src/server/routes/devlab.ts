@@ -12,6 +12,11 @@ import express from 'express';
 import { z } from 'zod';
 import { extractDevLabProjectFromOutput } from '../../lib/devlabParser.ts';
 import type { CloudflareCredentials } from '../../lib/cloudflareGateway.ts';
+import {
+  validateGameOrAppProject,
+  type GameQualityValidationResult,
+  type ValidatableFile,
+} from '../../lib/gameQualityValidator.ts';
 import { sanitizeErrorMessage } from '../../lib/securityShield.ts';
 import {
   acquireIdempotencyKey,
@@ -21,6 +26,39 @@ import {
   heartbeatIdempotencyKey,
   releaseIdempotencyKey,
 } from '../state/idempotency.ts';
+
+export function evaluateDevLabBuildQuality(
+  project: {
+    files?: Array<{ path?: string; language?: string; content?: string }>;
+    previewHtml?: string;
+  },
+  options: { target?: string; isGame?: boolean } = {}
+): GameQualityValidationResult {
+  const validatableFiles: ValidatableFile[] = [];
+  const rawFiles = Array.isArray(project.files) ? project.files : [];
+  for (const f of rawFiles) {
+    if (f && typeof f.path === 'string' && typeof f.content === 'string') {
+      validatableFiles.push({
+        path: f.path,
+        language: f.language,
+        content: f.content,
+      });
+    }
+  }
+  const hasIndexHtml = validatableFiles.some((f) => /^index\.html?$/i.test(f.path.replace(/^\.?\//, '')));
+  if (typeof project.previewHtml === 'string' && project.previewHtml.trim()) {
+    validatableFiles.push({
+      path: hasIndexHtml ? 'preview.html' : 'index.html',
+      language: 'html',
+      content: project.previewHtml,
+    });
+  }
+  return validateGameOrAppProject(validatableFiles, {
+    target: options.target,
+    isGame: options.isGame,
+    strictImports: false,
+  });
+}
 
 export const devlabBuildSchema = z
   .object({
@@ -197,14 +235,18 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
             const ownerToClose = idemOwnerId;
             idemStorageKey = undefined;
             if (keyToClose && fpToClose) {
-              void completeIdempotencyKey(
-                keyToClose,
-                fpToClose,
-                res.statusCode,
-                payload,
-                300,
-                ownerToClose
-              );
+              if (res.statusCode >= 200 && res.statusCode < 300) {
+                void completeIdempotencyKey(
+                  keyToClose,
+                  fpToClose,
+                  res.statusCode,
+                  payload,
+                  300,
+                  ownerToClose
+                );
+              } else {
+                void releaseIdempotencyKey(keyToClose, ownerToClose);
+              }
             }
             return origJson(payload);
           }) as typeof res.json;
@@ -654,13 +696,132 @@ CRITICAL QUALITY RULES:
           if (attemptLogs.length > 0) {
             console.warn('[DevLab Build Failed Attempts]:', attemptLogs.slice(0, 8).join(' | '));
           }
-          await releaseIdempotencyKey(idemStorageKey, idemOwnerId);
+          const keyToRelease = idemStorageKey;
+          idemStorageKey = undefined;
+          await releaseIdempotencyKey(keyToRelease, idemOwnerId);
           return res.status(503).json({
             ok: false,
             requestId,
             error: 'सभी AI मॉडल वर्तमान में व्यस्त हैं या वैध प्रोजेक्ट आउटपुट नहीं दे सके। कृपया पुनः प्रयास करें।',
             diagnostics: attemptLogs.slice(0, 5),
           });
+        }
+
+        let qualityReport = evaluateDevLabBuildQuality(builtProject, {
+          target,
+          isGame: isGameRequest,
+        });
+        let autoRepaired = false;
+
+        // Bounded 1-pass deterministic repair when static validation detects critical structural errors
+        if (
+          !qualityReport.valid &&
+          action !== 'fix' &&
+          !devlabClientAbort.signal.aborted &&
+          remainingBudgetMs() > 18_000
+        ) {
+          const repairHints = qualityReport.errors
+            .slice(0, 6)
+            .map((e) => `- [${e.code}] ${e.file}${e.line ? `:${e.line}` : ''}: ${e.message}`)
+            .join('\n');
+          const repairUserMessage = `Repair these static build errors in the generated ${target} project and return complete valid JSON with fixed files and previewHtml:\n${repairHints}\n\nOriginal request: ${cleanPrompt}\nCurrent previewHtml snippet:\n${String(builtProject.previewHtml || '').slice(0, 12000)}`;
+          try {
+            let repairedRaw = '';
+            if (providerUsed === 'Google Gemini' && resolvedGeminiKey) {
+              const ai = deps.getAiClient(resolvedGeminiKey);
+              const cfg: any = {
+                systemInstruction: systemPrompt,
+                safetySettings: deps.RELAXED_SAFETY_SETTINGS,
+                maxOutputTokens: modelUsed === 'gemini-helium' ? 32768 : 16384,
+              };
+              const thinkCfg = deps.buildGeminiThinkingConfig(modelUsed, 'LOW', false, false);
+              if (thinkCfg) cfg.thinkingConfig = thinkCfg;
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                const resp = await Promise.race([
+                  ai.models.generateContent({ model: modelUsed, contents: repairUserMessage, config: cfg }),
+                  new Promise<never>((_, rej) => {
+                    timer = setTimeout(() => rej(new Error('Repair timeout')), Math.min(45_000, remainingBudgetMs()));
+                  }),
+                ]);
+                repairedRaw = resp?.text ? resp.text.trim() : '';
+              } finally {
+                if (timer) clearTimeout(timer);
+              }
+            } else if (providerUsed === 'Groq' && clientGroqKey) {
+              const repairCtrl = new AbortController();
+              const onAbort = () => repairCtrl.abort();
+              devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
+              const timer = setTimeout(() => repairCtrl.abort(), Math.min(35_000, remainingBudgetMs()));
+              try {
+                const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${clientGroqKey}`, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    model: modelUsed,
+                    messages: [
+                      { role: 'system', content: systemPrompt },
+                      { role: 'user', content: repairUserMessage },
+                    ],
+                    temperature: 0.2,
+                    max_tokens: 16000,
+                  }),
+                  signal: repairCtrl.signal,
+                });
+                if (r.ok) {
+                  const j: any = await r.json();
+                  repairedRaw = String(j?.choices?.[0]?.message?.content || '').trim();
+                }
+              } finally {
+                clearTimeout(timer);
+                devlabClientAbort.signal.removeEventListener('abort', onAbort);
+              }
+            } else if (providerUsed === 'NVIDIA NIM' && resolvedNvidiaKey) {
+              const repairCtrl = new AbortController();
+              const onAbort = () => repairCtrl.abort();
+              devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
+              const timer = setTimeout(() => repairCtrl.abort(), Math.min(45_000, remainingBudgetMs()));
+              try {
+                const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${resolvedNvidiaKey}`, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    model: modelUsed,
+                    messages: [
+                      { role: 'system', content: systemPrompt },
+                      { role: 'user', content: repairUserMessage },
+                    ],
+                    temperature: 0.2,
+                    max_tokens: 16384,
+                  }),
+                  signal: repairCtrl.signal,
+                });
+                if (r.ok) {
+                  const j: any = await r.json();
+                  repairedRaw = String(j?.choices?.[0]?.message?.content || '').trim();
+                }
+              } finally {
+                clearTimeout(timer);
+                devlabClientAbort.signal.removeEventListener('abort', onAbort);
+              }
+            }
+            if (repairedRaw) {
+              const repairedCandidate = parseDevLabOutputSafely(repairedRaw);
+              if (repairedCandidate.isUsable) {
+                const repairedReport = evaluateDevLabBuildQuality(repairedCandidate, {
+                  target,
+                  isGame: isGameRequest,
+                });
+                if (repairedReport.valid || repairedReport.errors.length < qualityReport.errors.length) {
+                  builtProject = repairedCandidate;
+                  qualityReport = repairedReport;
+                  autoRepaired = true;
+                }
+              }
+            }
+          } catch {
+            // Preserve original candidate and surface honest qualityReport
+          }
         }
 
         return res.json({
@@ -676,20 +837,24 @@ CRITICAL QUALITY RULES:
             modelUsed,
             providerUsed,
             latencyMs: Date.now() - startTime,
+            qualityReport,
+            autoRepaired,
           },
         });
       } catch (err: any) {
         stopIdemHeartbeat();
-        if (idemStorageKey && idemFingerprint) {
+        const keyToFail = idemStorageKey;
+        idemStorageKey = undefined;
+        if (keyToFail && idemFingerprint) {
           await failIdempotencyKey(
-            idemStorageKey,
+            keyToFail,
             idemFingerprint,
             err?.message || 'Dev Lab build error',
             60,
             idemOwnerId
           );
         } else {
-          await releaseIdempotencyKey(idemStorageKey, idemOwnerId);
+          await releaseIdempotencyKey(keyToFail, idemOwnerId);
         }
         return res.status(500).json({ ok: false, requestId, error: sanitizeErrorMessage(err, 'Dev Lab build error') });
       } finally {

@@ -65,10 +65,10 @@ test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window
     isLargeCodeTask: true,
     isStream: true,
   });
-  assert.equal(nvTuning.timeoutMs, 480_000);
-  assert.equal(nvTuning.idleChunkTimeoutMs, 360_000);
-  assert.ok(nvTuning.connectTimeoutMs >= 20_000 && nvTuning.connectTimeoutMs <= 40_000);
-  assert.ok(nvTuning.firstChunkTimeoutMs >= 40_000 && nvTuning.firstChunkTimeoutMs <= 90_000);
+  assert.equal(nvTuning.timeoutMs, 360_000);
+  assert.equal(nvTuning.idleChunkTimeoutMs, 180_000);
+  assert.ok(nvTuning.connectTimeoutMs === 90_000);
+  assert.ok(nvTuning.firstChunkTimeoutMs === 150_000);
 
   const gemTuning = resolveProviderCodingTuning({
     provider: 'gemini',
@@ -76,9 +76,9 @@ test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(gemTuning.timeoutMs, 480_000);
-  assert.ok(gemTuning.connectTimeoutMs <= 40_000);
-  assert.ok(gemTuning.firstChunkTimeoutMs <= 60_000);
+  assert.equal(gemTuning.timeoutMs, 360_000);
+  assert.equal(gemTuning.connectTimeoutMs, 120_000);
+  assert.equal(gemTuning.firstChunkTimeoutMs, 120_000);
 
   // LiteLLM coding task detection captures Hindi & app/website requests
   assert.equal(liteLLMRouter.detectTask('Ek modern portfolio website banao'), 'coding');
@@ -387,9 +387,9 @@ test('6. OpenRouter normalizes reasoning for non-effort models, recovers from ma
           );
         }
 
-        // Next model: gemma-4 sends { enabled: false, exclude: true }, rejects first attempt as mandatory reasoning, recovers with { exclude: true }
+        // Next model: gemma-4 sends { effort: 'none', exclude: true }, rejects first attempt as mandatory reasoning, recovers with { exclude: true }
         if (body.model === 'google/gemma-4-31b-it:free') {
-          if (body.reasoning && 'enabled' in body.reasoning && body.reasoning.enabled === false) {
+          if (body.reasoning && (body.reasoning.effort === 'none' || body.reasoning.enabled === false)) {
             return new Response(
               JSON.stringify({
                 error: {
@@ -461,7 +461,7 @@ test('6. OpenRouter normalizes reasoning for non-effort models, recovers from ma
     assert.equal(res2.status, 200);
     const body2 = await res2.text();
     assert.ok(body2.includes('Gemma 4 mandatory reasoning recovered'), `Expected Gemma 4 recovery, got: ${body2}`);
-    assert.deepEqual(orPayloads[0].reasoning, { enabled: false, exclude: true });
+    assert.deepEqual(orPayloads[0].reasoning, { effort: 'none', exclude: true });
     assert.deepEqual(orPayloads[1].reasoning, { exclude: true });
   } finally {
     globalThis.fetch = originalFetch;
@@ -491,8 +491,8 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
       isLargeCodeTask: true,
       isStream: true,
     });
-    assert.equal(large.maxTokens, 32768, `${prov} large code maxTokens must be 32768`);
-    assert.equal(large.retryMaxTokens, 16384, `${prov} large code retryMaxTokens must be 16384`);
+    assert.equal(large.maxTokens, 16384, `${prov} large code maxTokens must be 16384`);
+    assert.equal(large.retryMaxTokens, 8192, `${prov} large code retryMaxTokens must be 8192`);
   }
 
   // 2. Gemini Helium thinkingLevel defaults

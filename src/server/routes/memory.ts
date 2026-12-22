@@ -52,7 +52,11 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
       const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 100) : 20;
       const offset = Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0;
 
-      const result = await searchMemoryMessages(q, userId);
+      const result = await searchMemoryMessages(q, userId, {
+        limit: Math.min(200, Math.max(100, limit + offset)),
+        offset: 0,
+        sessionId: sessionId || undefined,
+      });
       const allItems = Array.isArray((result as any)?.items)
         ? (result as any).items
         : Array.isArray((result as any)?.messages)

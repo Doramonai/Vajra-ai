@@ -510,8 +510,8 @@ export class RateLimiterManager {
       }
     }
 
-    // In-memory limiter execution (either zero-config single-node or explicit fallback during Redis outage)
-    const fallbackTriggered = isRedisConfigured || this.isDistributed();
+    // In-memory limiter execution (either zero-config single-node or explicit fallback during Redis outage/invalid config)
+    const fallbackTriggered = isRedisConfigured || this.isDistributed() || this.fallbackActive;
     try {
       const memRes = await entry.memoryLimiter.consume(key, 1);
       return {
@@ -674,8 +674,17 @@ export function consumeFeatureBucketAndBudget(params: {
   const bucketScopeKey = `${params.feature}:u:${uid}:w:${wsId}`;
   const limitPerMin = Math.max(1, params.customPerMinLimit ?? FEATURE_BUCKET_LIMITS[params.feature]);
 
-  if (featureWindowTracker.size > MAX_TRACKER_ENTRIES) {
-    featureWindowTracker.clear();
+  if (featureWindowTracker.size >= MAX_TRACKER_ENTRIES && !featureWindowTracker.has(bucketScopeKey)) {
+    for (const [k, hits] of featureWindowTracker.entries()) {
+      const fresh = hits.filter((ts) => now - ts < 60_000);
+      if (fresh.length === 0) featureWindowTracker.delete(k);
+      else featureWindowTracker.set(k, fresh);
+    }
+    while (featureWindowTracker.size >= MAX_TRACKER_ENTRIES) {
+      const oldestKey = featureWindowTracker.keys().next().value;
+      if (oldestKey === undefined) break;
+      featureWindowTracker.delete(oldestKey);
+    }
   }
   const existingHits = (featureWindowTracker.get(bucketScopeKey) || []).filter((ts) => now - ts < 60_000);
   if (existingHits.length >= limitPerMin) {
@@ -715,9 +724,14 @@ export function consumeFeatureBucketAndBudget(params: {
       Number(uid === 'guest' ? process.env.DAILY_GUEST_TOKEN_LIMIT || 150_000 : process.env.DAILY_USER_TOKEN_LIMIT || 2_000_000)
   );
 
-  if (dailyBudgetTracker.size > MAX_TRACKER_ENTRIES) {
+  if (dailyBudgetTracker.size >= MAX_TRACKER_ENTRIES && !dailyBudgetTracker.has(`budget:u:${uid}:w:${wsId}`)) {
     for (const [k, v] of dailyBudgetTracker.entries()) {
       if (v.dayKey !== dayKey) dailyBudgetTracker.delete(k);
+    }
+    while (dailyBudgetTracker.size >= MAX_TRACKER_ENTRIES) {
+      const oldestKey = dailyBudgetTracker.keys().next().value;
+      if (oldestKey === undefined) break;
+      dailyBudgetTracker.delete(oldestKey);
     }
   }
 
@@ -816,6 +830,11 @@ export type AcquireIdempotencyResult =
   | { status: 'in_flight'; scopeKey: string }
   | { status: 'replay'; scopeKey: string; entry: { statusCode: number; responseBody: any } };
 
+/**
+ * @deprecated Legacy process-local in-memory idempotency helper retained only for
+ * backward-compatible unit tests (`tests/securityRegressionOwasp.test.ts`).
+ * Production routes MUST use durable `src/server/state/idempotency.ts`.
+ */
 export function acquireIdempotencyKey(
   paramsOrScopeKey:
     | {

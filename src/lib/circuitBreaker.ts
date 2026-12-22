@@ -166,10 +166,37 @@ export class ProviderCircuitBreaker {
     );
   }
 
+  private static readonly MAX_CIRCUIT_ENTRIES = 500;
+
+  private evictIfNeeded(): void {
+    if (this.circuits.size < ProviderCircuitBreaker.MAX_CIRCUIT_ENTRIES) return;
+    for (const [k, v] of this.circuits.entries()) {
+      if (v.state === 'CLOSED' && v.failureTimestamps.length === 0) {
+        if (v.opossumBreaker) v.opossumBreaker.shutdown();
+        this.circuits.delete(k);
+        if (this.circuits.size < ProviderCircuitBreaker.MAX_CIRCUIT_ENTRIES) return;
+      }
+    }
+    for (const [k, v] of this.circuits.entries()) {
+      if (v.state === 'CLOSED') {
+        if (v.opossumBreaker) v.opossumBreaker.shutdown();
+        this.circuits.delete(k);
+        if (this.circuits.size < ProviderCircuitBreaker.MAX_CIRCUIT_ENTRIES) return;
+      }
+    }
+    const oldestKey = this.circuits.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = this.circuits.get(oldestKey);
+      if (oldest?.opossumBreaker) oldest.opossumBreaker.shutdown();
+      this.circuits.delete(oldestKey);
+    }
+  }
+
   private getOrCreate(provider: string, initOpossum: boolean = false): InternalCircuitEntry {
     const key = String(provider || 'unknown').toLowerCase().trim() || 'unknown';
     let entry = this.circuits.get(key);
     if (!entry) {
+      this.evictIfNeeded();
       entry = {
         state: 'CLOSED',
         failureTimestamps: [],

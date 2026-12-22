@@ -63,15 +63,70 @@ const ROLE_PERMISSIONS: Record<WorkspaceRole, Set<WorkspacePermission>> = {
   viewer: new Set([]),
 };
 
+export const MAX_WORKSPACES = 1000;
+
+export interface WorkspacePersistenceInfo {
+  backend: 'memory';
+  durable: false;
+  distributed: false;
+  count: number;
+  maxEntries: number;
+}
+
 export class WorkspaceRbacManager {
   private static instance: WorkspaceRbacManager;
   private workspaces: Map<string, Workspace> = new Map();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries: number = MAX_WORKSPACES) {
+    this.maxEntries = Math.max(1, Math.floor(maxEntries));
+  }
 
   public static getInstance(): WorkspaceRbacManager {
     if (!WorkspaceRbacManager.instance) {
       WorkspaceRbacManager.instance = new WorkspaceRbacManager();
     }
     return WorkspaceRbacManager.instance;
+  }
+
+  public getPersistenceInfo(): WorkspacePersistenceInfo {
+    return {
+      backend: 'memory',
+      durable: false,
+      distributed: false,
+      count: this.workspaces.size,
+      maxEntries: this.maxEntries,
+    };
+  }
+
+  public exportSnapshot(): Workspace[] {
+    return Array.from(this.workspaces.values()).map((ws) => ({
+      ...ws,
+      members: ws.members.map((m) => ({ ...m })),
+      allowedModels: Array.isArray(ws.allowedModels) ? [...ws.allowedModels] : ws.allowedModels,
+    }));
+  }
+
+  public importSnapshot(snapshot: Workspace[]): number {
+    if (!Array.isArray(snapshot)) {
+      throw new Error('Invalid workspace snapshot: expected array.');
+    }
+    if (snapshot.length > this.maxEntries) {
+      throw new Error(`Workspace snapshot exceeds maximum capacity (${this.maxEntries}).`);
+    }
+    const next = new Map<string, Workspace>();
+    for (const ws of snapshot) {
+      if (!ws || typeof ws.id !== 'string' || !ws.id.trim() || typeof ws.ownerUid !== 'string' || !ws.ownerUid.trim()) {
+        throw new Error('Invalid workspace entry in snapshot.');
+      }
+      next.set(ws.id, {
+        ...ws,
+        members: Array.isArray(ws.members) ? ws.members.map((m) => ({ ...m })) : [],
+        allowedModels: Array.isArray(ws.allowedModels) ? [...ws.allowedModels] : 'all',
+      });
+    }
+    this.workspaces = next;
+    return this.workspaces.size;
   }
 
   public hasWorkspace(workspaceId: string): boolean {
@@ -81,6 +136,9 @@ export class WorkspaceRbacManager {
   public createWorkspace(name: string, ownerUid: string, ownerEmail: string): Workspace {
     if (!name.trim()) throw new Error('Workspace name cannot be empty.');
     if (!ownerUid.trim()) throw new Error('Valid owner UID is required.');
+    if (this.workspaces.size >= this.maxEntries) {
+      throw new Error(`Workspace limit reached (${this.maxEntries}).`);
+    }
     const cleanEmail = String(ownerEmail || '').trim();
 
     const id = 'ws-' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);

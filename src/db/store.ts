@@ -85,6 +85,9 @@ export interface StoredMemory {
   embeddingVersion?: string;
   embeddingKind?: EmbeddingKind;
   sectionHeading?: string;
+  isSuperseded?: boolean;
+  supersededBy?: string;
+  factTopicKey?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -290,6 +293,48 @@ function tokenJaccardSimilarity(a: string, b: string): number {
   }
   const union = setA.size + setB.size - intersection;
   return union > 0 ? intersection / union : 0;
+}
+
+const STOPWORDS_EN = new Set([
+  'the', 'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being', 'a', 'an', 'and', 'or', 'but',
+  'if', 'then', 'than', 'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'about', 'from', 'as',
+  'into', 'like', 'through', 'after', 'over', 'between', 'out', 'against', 'during', 'without',
+  'before', 'under', 'around', 'among', 'what', 'which', 'who', 'whom', 'this', 'that', 'these',
+  'those', 'my', 'your', 'his', 'her', 'its', 'our', 'their', 'me', 'you', 'him', 'she', 'it',
+  'we', 'they', 'do', 'does', 'did', 'have', 'has', 'had', 'will', 'would', 'should', 'could',
+  'can', 'may', 'might', 'must', 'actually', 'really', 'now', 'currently', 'today', 'please',
+]);
+
+function extractMeaningfulTerms(text: string): string[] {
+  return tokenizeText(text).filter((t) => t.length >= 2 && !STOPWORDS_EN.has(t));
+}
+
+export function extractMemoryPreferenceTopicKey(text: string): string | null {
+  const clean = (text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+
+  const favMatch = clean.match(/\b(?:my\s+)?favou?rite\s+([a-z]{2,24})\s+(?:is|are)\b/);
+  if (favMatch?.[1]) return `pref:favorite:${favMatch[1]}`;
+
+  const prefSlotMatch = clean.match(/\bi\s+(?:now\s+|actually\s+)?prefer\s+(?:the\s+)?([a-z]{2,24})\s+(?:theme|mode|language|model|editor|browser)\b/);
+  if (prefSlotMatch?.[1]) return `pref:setting:${prefSlotMatch[1]}`;
+
+  if (/\b(?:dark\s+mode|light\s+mode|ui\s+theme|color\s+theme)\b/.test(clean)) {
+    return 'pref:ui_theme';
+  }
+  if (/\b(?:i\s+live\s+in|i\s+moved\s+to|i\s+am\s+based\s+in|my\s+(?:current\s+)?city\s+is)\b/.test(clean)) {
+    return 'profile:location';
+  }
+  if (/\b(?:my\s+name\s+is|call\s+me)\b/.test(clean)) {
+    return 'profile:name';
+  }
+  if (/\b(?:i\s+work\s+as|my\s+(?:job|role|title)\s+is)\b/.test(clean)) {
+    return 'profile:role';
+  }
+  if (/\bmy\s+timezone\s+is\b/.test(clean)) {
+    return 'profile:timezone';
+  }
+  return null;
 }
 
 function getGeminiKeyForEmbeddings(customKey?: string): string {
@@ -773,6 +818,29 @@ export async function saveLongTermMemory(input: {
       }
     }
 
+    const topicKey = extractMemoryPreferenceTopicKey(`${cleanQuery} ${input.summary || ''}`);
+    if (topicKey) {
+      for (const prior of userMemsAll) {
+        if (!isStrictUserOwner(uid, prior.metadata.userId)) continue;
+        if (prior.metadata.isSuperseded) continue;
+        const priorTopic =
+          prior.metadata.factTopicKey ||
+          extractMemoryPreferenceTopicKey(`${prior.metadata.userQuery || ''} ${prior.metadata.summary || ''}`);
+        if (priorTopic === topicKey) {
+          await memoriesCol.updateAsync(prior.id, {
+            metadata: {
+              ...prior.metadata,
+              isSuperseded: true,
+              supersededBy: memoryId,
+              factTopicKey: topicKey,
+              importanceScore: Math.min(Number(prior.metadata.importanceScore) || 0.5, 0.2),
+              updatedAt: now,
+            },
+          });
+        }
+      }
+    }
+
     const memMeta: StoredMemory = {
       id: memoryId,
       userId: uid,
@@ -791,6 +859,8 @@ export async function saveLongTermMemory(input: {
       embeddingVersion: finalVersion,
       embeddingKind: finalKind,
       sectionHeading: input.sectionHeading,
+      isSuperseded: false,
+      factTopicKey: topicKey || undefined,
       createdAt: now,
       updatedAt: now,
     };
@@ -851,7 +921,7 @@ export async function getLongTermPersistentMemory(
   retrievalMode: 'neural_dense_hybrid' | 'lexical_hash_v2';
 }> {
   const verifiedUid = normalizeAuthenticatedUserId(userId);
-  const limit = Math.max(1, Math.min(50, Number(options.limit) || 10));
+  const limit = Math.max(1, Math.min(200, Number(options.limit) || 10));
   const offset = Math.max(0, Number(options.offset) || 0);
   if (!verifiedUid) {
     return {
@@ -870,6 +940,7 @@ export async function getLongTermPersistentMemory(
     const m = doc.metadata;
     if (!isStrictUserOwner(verifiedUid, m.userId)) return false;
     if (m.memoryTier === 'short_term') return false;
+    if (options.sessionId && m.sessionId !== options.sessionId) return false;
     if (options.category && m.category !== options.category) return false;
     if (options.sourceType && m.sourceType !== options.sourceType) return false;
     if (!Number.isNaN(fromMs) && new Date(doc.createdAt).getTime() < fromMs) return false;
@@ -898,7 +969,7 @@ export async function getLongTermPersistentMemory(
     };
   }
 
-  const scoreMap = new Map<string, { doc: ChromaVectorDocument<StoredMemory>; score: number; kind: EmbeddingKind }>();
+  const scoreMap = new Map<string, { doc: ChromaVectorDocument<StoredMemory>; score: number; kind: EmbeddingKind; rawVectorSim: number }>();
   let usedNeural = false;
 
   // 1. Neural dense memory search (across active per-embedder neural collections where this user has records)
@@ -933,7 +1004,7 @@ export async function getLongTermPersistentMemory(
         const boosted = Math.min(1, r.similarity + 0.15 + sessBoost);
         const prev = scoreMap.get(r.document.id);
         if (!prev || boosted > prev.score) {
-          scoreMap.set(r.document.id, { doc: r.document, score: boosted, kind: 'neural_dense' });
+          scoreMap.set(r.document.id, { doc: r.document, score: boosted, kind: 'neural_dense', rawVectorSim: r.similarity });
         }
       }
     }
@@ -952,14 +1023,70 @@ export async function getLongTermPersistentMemory(
     const score = Math.min(1, r.similarity + sessBoost);
     const prev = scoreMap.get(r.document.id);
     if (!prev) {
-      scoreMap.set(r.document.id, { doc: r.document, score, kind: 'lexical_hash_v2' });
+      scoreMap.set(r.document.id, { doc: r.document, score, kind: 'lexical_hash_v2', rawVectorSim: r.similarity });
     } else {
       // Reciprocal-like fusion blend when both neural & lexical match
       prev.score = Math.min(1, prev.score * 0.8 + score * 0.2);
     }
   }
 
-  const ranked = Array.from(scoreMap.values()).sort((a, b) => b.score - a.score);
+  const queryTerms = extractMeaningfulTerms(q);
+  const qLower = q.toLowerCase();
+  const nowMs = Date.now();
+
+  const filteredAndScored: Array<{ doc: ChromaVectorDocument<StoredMemory>; score: number; kind: EmbeddingKind }> = [];
+  for (const entry of scoreMap.values()) {
+    const m = entry.doc.metadata;
+    const hay = `${m.userQuery || ''} ${m.aiResponse || ''} ${m.keywords || ''} ${m.summary || ''}`.toLowerCase();
+    const docTerms = new Set(extractMeaningfulTerms(hay));
+    let termOverlap = 0;
+    for (const term of queryTerms) {
+      if (docTerms.has(term) || hay.includes(term)) termOverlap++;
+    }
+    const exactPhraseMatch = qLower.length >= 4 && hay.includes(qLower);
+
+    // Relevance gating: drop completely unrelated noise records when neither lexical overlap nor high neural dense similarity exists
+    if (queryTerms.length > 0 && termOverlap === 0 && !exactPhraseMatch) {
+      if (entry.kind === 'neural_dense') {
+        if (entry.rawVectorSim < 0.72) continue;
+      } else {
+        if (entry.rawVectorSim < 0.65) continue;
+      }
+    }
+
+    let finalScore = entry.score;
+    const overlapRatio = queryTerms.length > 0 ? termOverlap / queryTerms.length : 0;
+    finalScore += overlapRatio * 0.2;
+    if (exactPhraseMatch) finalScore += 0.12;
+
+    const imp = Number(m.importanceScore);
+    if (Number.isFinite(imp)) {
+      finalScore += (imp - 0.5) * 0.08;
+    }
+
+    const updatedMs = Date.parse(m.updatedAt || m.createdAt || '');
+    if (!Number.isNaN(updatedMs)) {
+      const ageDays = Math.max(0, (nowMs - updatedMs) / 86_400_000);
+      finalScore += Math.max(0, 0.05 - ageDays * 0.002);
+    }
+
+    // Strongly demote superseded preferences/facts so active preference ranks #1
+    if (m.isSuperseded) {
+      finalScore *= 0.25;
+    }
+
+    filteredAndScored.push({
+      doc: entry.doc,
+      score: Math.min(1, Math.max(0, finalScore)),
+      kind: entry.kind,
+    });
+  }
+
+  const ranked = filteredAndScored.sort((a, b) => {
+    const diff = b.score - a.score;
+    if (Math.abs(diff) > 0.001) return diff;
+    return Date.parse(b.doc.updatedAt || b.doc.createdAt || '0') - Date.parse(a.doc.updatedAt || a.doc.createdAt || '0');
+  });
   const page = ranked.slice(offset, offset + limit);
 
   return {
@@ -1001,6 +1128,8 @@ export async function searchMemoryMessages(
     memoryTier?: MemoryTier;
     embeddingKind?: EmbeddingKind;
     embeddingModel?: string;
+    pinned?: boolean;
+    tags?: string[];
   }>;
   total: number;
   limit: number;
@@ -1008,7 +1137,7 @@ export async function searchMemoryMessages(
   hasMore: boolean;
 }> {
   const verifiedUid = normalizeAuthenticatedUserId(userId);
-  const limit = Math.max(1, Math.min(50, Number(options.limit) || 20));
+  const limit = Math.max(1, Math.min(200, Number(options.limit) || 20));
   const offset = Math.max(0, Number(options.offset) || 0);
   if (!verifiedUid) {
     return { items: [], total: 0, limit, offset, hasMore: false };
@@ -1035,6 +1164,8 @@ export async function searchMemoryMessages(
         memoryTier: 'long_term',
         embeddingKind: m.retrievalKind,
         embeddingModel: m.embeddingModel,
+        pinned: Boolean((m as any).pinned),
+        tags: Array.isArray((m as any).tags) ? (m as any).tags : undefined,
       })),
       total: lt.total,
       limit: lt.limit,
@@ -1060,6 +1191,8 @@ export async function searchMemoryMessages(
         memoryTier: 'short_term' as const,
         embeddingKind: d.embeddingKind || ('lexical_hash_v2' as const),
         embeddingModel: d.embeddingModel || BASELINE_EMBEDDER_MODEL,
+        pinned: Boolean((d.metadata as any).pinned),
+        tags: Array.isArray((d.metadata as any).tags) ? (d.metadata as any).tags : undefined,
       }));
 
     let combined: Array<{
@@ -1072,10 +1205,12 @@ export async function searchMemoryMessages(
       memoryTier: MemoryTier;
       embeddingKind: EmbeddingKind;
       embeddingModel: string;
+      pinned?: boolean;
+      tags?: string[];
     }> = shortItems;
     if (tier === 'all') {
       const lt = await getLongTermPersistentMemory(verifiedUid, undefined, {
-        limit: Math.min(50, limit + offset),
+        limit: Math.min(200, limit + offset),
         offset: 0,
         sessionId: options.sessionId,
         category: options.category,
@@ -1090,6 +1225,8 @@ export async function searchMemoryMessages(
         memoryTier: 'long_term' as const,
         embeddingKind: m.retrievalKind,
         embeddingModel: m.embeddingModel || BASELINE_EMBEDDER_MODEL,
+        pinned: Boolean((m as any).pinned),
+        tags: Array.isArray((m as any).tags) ? (m as any).tags : undefined,
       }));
       combined = [...shortItems, ...ltItems];
     }
@@ -1123,6 +1260,8 @@ export async function searchMemoryMessages(
     memoryTier: 'short_term' as const,
     embeddingKind: r.embeddingKind,
     embeddingModel: r.document.embeddingModel || BASELINE_EMBEDDER_MODEL,
+    pinned: Boolean((r.document.metadata as any).pinned),
+    tags: Array.isArray((r.document.metadata as any).tags) ? (r.document.metadata as any).tags : undefined,
   }));
 
   let merged: Array<{
@@ -1135,10 +1274,12 @@ export async function searchMemoryMessages(
     memoryTier: MemoryTier;
     embeddingKind: EmbeddingKind;
     embeddingModel: string;
+    pinned?: boolean;
+    tags?: string[];
   }> = shortMapped;
   if (tier === 'all') {
     const lt = await getLongTermPersistentMemory(verifiedUid, targetQuery, {
-      limit: Math.min(50, limit + offset),
+      limit: Math.min(200, limit + offset),
       offset: 0,
       sessionId: options.sessionId,
       category: options.category,
@@ -1153,6 +1294,8 @@ export async function searchMemoryMessages(
       memoryTier: 'long_term' as const,
       embeddingKind: m.retrievalKind,
       embeddingModel: m.embeddingModel || BASELINE_EMBEDDER_MODEL,
+      pinned: Boolean((m as any).pinned),
+      tags: Array.isArray((m as any).tags) ? (m as any).tags : undefined,
     }));
     merged = [...shortMapped, ...ltMapped].sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0));
   }

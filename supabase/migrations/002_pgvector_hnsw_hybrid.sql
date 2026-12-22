@@ -252,7 +252,7 @@ AS $$
   LIMIT GREATEST(1, LEAST(COALESCE(match_count, 8), 100));
 $$;
 
-REVOKE ALL ON FUNCTION public.match_vector_memories(vector(1024), TEXT, INTEGER, DOUBLE PRECISION, TEXT, TEXT) FROM anon;
+REVOKE ALL ON FUNCTION public.match_vector_memories(vector(1024), TEXT, INTEGER, DOUBLE PRECISION, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.match_vector_memories(vector(1024), TEXT, INTEGER, DOUBLE PRECISION, TEXT, TEXT) TO authenticated, service_role;
 
 -- 6. Trigger to auto-sync session_id, embedding_dimensions, and embedding_vec (1024d) on insert/update
@@ -371,3 +371,5 @@ CREATE TRIGGER trg_vector_memories_sync_derived
   BEFORE INSERT OR UPDATE ON public.vector_memories
   FOR EACH ROW
   EXECUTE FUNCTION public.vector_memories_sync_derived();
+
+REVOKE ALL ON FUNCTION public.vector_memories_sync_derived() FROM PUBLIC, anon;

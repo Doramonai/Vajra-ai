@@ -405,3 +405,30 @@ export function routeAutoHybridCascade(
     reason: 'Standard conversational or grounded query -> Route through Auto Hybrid Cascade router with tool calling.',
   };
 }
+
+export function explainCascadeDecision(
+  decision: CascadeRoutingDecision,
+  options: { requiredContextTokens?: number; requireVision?: boolean } = {}
+): CascadeRoutingDecision & { capabilityMatch: boolean; capabilityNote: string } {
+  const needsLongContext = typeof options.requiredContextTokens === 'number' && options.requiredContextTokens > 131_072;
+  let adjustedModel = decision.recommendedModel;
+  let capabilityMatch = true;
+  let capabilityNote = 'Model satisfies context and modality requirements.';
+
+  if (needsLongContext && decision.recommendedModel !== 'gemini-helium' && decision.recommendedModel !== 'gemini-4-hydrogen') {
+    adjustedModel = 'gemini-helium';
+    capabilityMatch = true;
+    capabilityNote = `Long-context input (~${options.requiredContextTokens} tokens > 128K) promoted to 1M-context gemini-helium.`;
+  } else if (options.requireVision && decision.intent === 'GENERAL_CHAT') {
+    adjustedModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    capabilityNote = 'Vision attachment detected -> routed to VLM-capable model.';
+  }
+
+  return {
+    ...decision,
+    recommendedModel: adjustedModel,
+    capabilityMatch,
+    capabilityNote,
+  };
+}
+

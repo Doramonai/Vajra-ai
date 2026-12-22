@@ -78,3 +78,37 @@ groups:
           summary: "OmniAgent unhandled error rate exceeded 0.1/s over 5 minutes"
           description: "Inspect server error telemetry and omniagent_provider_errors_total by source."
 
+      - alert: OmniAgentSupabaseUnhealthy
+        expr: omniagent_runtime_store_supabase_healthy == 0
+        for: 3m
+        labels:
+          severity: warning
+          service: omniagent
+        annotations:
+          summary: "OmniAgent Supabase runtime backing store is unhealthy"
+          description: "Verify SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, network reachability, and runtime_store table availability."
+
+      - alert: OmniAgentCircuitBreakersOpen
+        expr: omniagent_circuit_breakers_open > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: omniagent
+        annotations:
+          summary: "One or more OmniAgent provider circuit breakers are open"
+          description: "Upstream provider failures triggered circuit-breaker isolation. Inspect provider health and fallback routing."
+
+      - alert: OmniAgentAgentRunsFailing
+        expr: |
+          sum(rate(omniagent_agent_runs_failed_total[10m]))
+            /
+          clamp_min(sum(rate(omniagent_agent_runs_total[10m])), 0.01) > 0.25
+          and
+          sum(increase(omniagent_agent_runs_total[10m])) >= 4
+        for: 10m
+        labels:
+          severity: warning
+          service: omniagent
+        annotations:
+          summary: "OmniAgent autonomous agent failure rate exceeded 25% over 10 minutes"
+          description: "Inspect tool execution errors, verification rejections, and upstream model timeouts."

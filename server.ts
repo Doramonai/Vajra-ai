@@ -48,6 +48,10 @@ import {
   parseRetryAfterHeaderMs,
   extractOpenAiChoiceContent,
   extractGeminiResponseContent,
+  REASONING_TAG_NAMES,
+  stripReasoningTags,
+  stripLeakedLeadingThought,
+  isPartialPrefixOfThought,
   type ModelResult,
   type SanitizedRequestDiagnostics,
   type NormalizedUsage,
@@ -97,9 +101,6 @@ import {
   getRateLimitLimits,
   consumeFeatureBucketAndBudget,
   recordActualTokenUsage,
-  acquireIdempotencyKey,
-  completeIdempotencyKey,
-  releaseIdempotencyKey,
   resetFeatureBudgetsAndIdempotencyForTests,
   type FeatureRateBucket,
 } from './src/lib/rateLimiter.ts';
@@ -341,13 +342,35 @@ function redactSecretsForLog(obj: any): any {
 }
 
 export function createThinkTagFilter() {
-  let insideThink = false;
+  let activeTag: string | null = null;
   let carry = '';
   let sawThinking = false;
   let emittedTextCount = 0;
 
+  const openTags = REASONING_TAG_NAMES.map((name) => ({ name, tag: `<${name}>` }));
+  const closeTags = REASONING_TAG_NAMES.map((name) => ({ name, tag: `</${name}>` }));
+  const allTagStrings = [
+    ...openTags.map((t) => t.tag),
+    ...closeTags.map((t) => t.tag),
+  ];
+
   const findCaseInsensitiveTag = (buf: string, tag: string): number => {
     return buf.toLowerCase().indexOf(tag);
+  };
+
+  const findEarliestTag = (
+    buf: string,
+    tags: Array<{ name: string; tag: string }>
+  ): { idx: number; name: string; tag: string } | null => {
+    const lowerBuf = buf.toLowerCase();
+    let best: { idx: number; name: string; tag: string } | null = null;
+    for (const entry of tags) {
+      const idx = lowerBuf.indexOf(entry.tag);
+      if (idx !== -1 && (best === null || idx < best.idx)) {
+        best = { idx, name: entry.name, tag: entry.tag };
+      }
+    }
+    return best;
   };
 
   const findPartialSuffixLen = (buf: string, targetTags: string[]): number => {
@@ -373,15 +396,16 @@ export function createThinkTagFilter() {
       let texts = '';
 
       while (buf.length > 0) {
-        if (insideThink) {
-          const closeIdx = findCaseInsensitiveTag(buf, '</think>');
+        if (activeTag) {
+          const closeTag = `</${activeTag}>`;
+          const closeIdx = findCaseInsensitiveTag(buf, closeTag);
           if (closeIdx !== -1) {
             sawThinking = true;
             thoughts += buf.slice(0, closeIdx);
-            buf = buf.slice(closeIdx + 8);
-            insideThink = false;
+            buf = buf.slice(closeIdx + closeTag.length);
+            activeTag = null;
           } else {
-            const partial = findPartialSuffixLen(buf, ['</think>']);
+            const partial = findPartialSuffixLen(buf, [closeTag]);
             if (partial > 0) {
               thoughts += buf.slice(0, buf.length - partial);
               carry = buf.slice(buf.length - partial);
@@ -392,30 +416,30 @@ export function createThinkTagFilter() {
             break;
           }
         } else {
-          const openIdx = findCaseInsensitiveTag(buf, '<think>');
-          const orphanCloseIdx = findCaseInsensitiveTag(buf, '</think>');
-          if (orphanCloseIdx !== -1 && (openIdx === -1 || orphanCloseIdx < openIdx)) {
-            // Model opened thinking in prompt template before delta stream; strip orphan </think>
+          const openMatch = findEarliestTag(buf, openTags);
+          const closeMatch = findEarliestTag(buf, closeTags);
+          if (closeMatch && (!openMatch || closeMatch.idx < openMatch.idx)) {
+            // Model opened thinking in prompt template before delta stream; strip orphan closing tag
             sawThinking = true;
-            const beforeClose = buf.slice(0, orphanCloseIdx);
+            const beforeClose = buf.slice(0, closeMatch.idx);
             if (emittedTextCount === 0 && texts.length === 0) {
               thoughts += beforeClose;
             } else {
               texts += beforeClose;
               emittedTextCount += beforeClose.length;
             }
-            buf = buf.slice(orphanCloseIdx + 8);
+            buf = buf.slice(closeMatch.idx + closeMatch.tag.length);
             continue;
           }
-          if (openIdx !== -1) {
-            const beforeOpen = buf.slice(0, openIdx);
+          if (openMatch) {
+            const beforeOpen = buf.slice(0, openMatch.idx);
             texts += beforeOpen;
             emittedTextCount += beforeOpen.length;
-            buf = buf.slice(openIdx + 7);
-            insideThink = true;
+            buf = buf.slice(openMatch.idx + openMatch.tag.length);
+            activeTag = openMatch.name;
             sawThinking = true;
           } else {
-            const partial = findPartialSuffixLen(buf, ['<think>', '</think>']);
+            const partial = findPartialSuffixLen(buf, allTagStrings);
             if (partial > 0) {
               const safeText = buf.slice(0, buf.length - partial);
               texts += safeText;
@@ -436,11 +460,16 @@ export function createThinkTagFilter() {
       const rem = carry;
       carry = '';
       if (!rem) return { thoughts: '', texts: '' };
-      if (insideThink) {
+      if (activeTag) {
         sawThinking = true;
         return { thoughts: rem, texts: '' };
       }
-      if (rem.toLowerCase() === '</think>') {
+      const lowerRem = rem.toLowerCase();
+      if (closeTags.some((ct) => ct.tag === lowerRem)) {
+        sawThinking = true;
+        return { thoughts: '', texts: '' };
+      }
+      if (openTags.some((ot) => ot.tag === lowerRem)) {
         sawThinking = true;
         return { thoughts: '', texts: '' };
       }
@@ -448,7 +477,7 @@ export function createThinkTagFilter() {
       return { thoughts: '', texts: rem };
     },
     hasThinking(): boolean {
-      return sawThinking || insideThink;
+      return sawThinking || activeTag !== null;
     },
   };
 }
@@ -542,9 +571,43 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
   const thinkFilter = createThinkTagFilter();
   const isCloudflare = Boolean(opts.isCloudflare);
   let reasoningChars = 0;
+  let accumulatedThought = '';
+  let leadingBuffer = '';
+  let prefixResolved = false;
   let promptTokens: number | null = null;
   let completionTokens: number | null = null;
   let finishReason: string | null = null;
+
+  const emitVisibleText = (rawClean: string): void => {
+    if (!rawClean) return;
+    if (prefixResolved) {
+      opts.onText(rawClean);
+      return;
+    }
+    const thoughtTrimmed = accumulatedThought.trim();
+    if (!thoughtTrimmed) {
+      prefixResolved = true;
+      opts.onText(rawClean);
+      return;
+    }
+    leadingBuffer += rawClean;
+    const visTrimmed = leadingBuffer.trimStart();
+    if (!visTrimmed) {
+      return;
+    }
+    if (
+      visTrimmed.length <= thoughtTrimmed.length + 4 &&
+      isPartialPrefixOfThought(leadingBuffer, accumulatedThought)
+    ) {
+      return;
+    }
+    const deduped = stripLeakedLeadingThought(leadingBuffer, accumulatedThought);
+    leadingBuffer = '';
+    prefixResolved = true;
+    if (deduped) {
+      opts.onText(deduped);
+    }
+  };
 
   return {
     pushPayload(parsed: any): { finishReason?: string } {
@@ -553,6 +616,7 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
       const combinedThought = `${parts.reasoning || ''}${filtered.thoughts || ''}`;
       if (combinedThought) {
         reasoningChars += combinedThought.length;
+        accumulatedThought += combinedThought;
         opts.onThought(combinedThought);
       }
       if (parts.finishReason) {
@@ -564,7 +628,7 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
       }
       const cleanText = filtered.texts ? opts.secretRedactor.push(filtered.texts) : '';
       if (cleanText) {
-        opts.onText(cleanText);
+        emitVisibleText(cleanText);
       }
       return parts.finishReason ? { finishReason: parts.finishReason } : {};
     },
@@ -573,26 +637,42 @@ export function createOpenAiCompatStreamThinkRouter(opts: {
       const filtered = thinkFilter.push(rawText);
       if (filtered.thoughts) {
         reasoningChars += filtered.thoughts.length;
+        accumulatedThought += filtered.thoughts;
         opts.onThought(filtered.thoughts);
       }
       const cleanText = filtered.texts ? opts.secretRedactor.push(filtered.texts) : '';
       if (cleanText) {
-        opts.onText(cleanText);
+        emitVisibleText(cleanText);
       }
     },
     flush(): void {
       const tail = thinkFilter.flush();
       if (tail.thoughts) {
         reasoningChars += tail.thoughts.length;
+        accumulatedThought += tail.thoughts;
         opts.onThought(tail.thoughts);
       }
       const tailText = opts.secretRedactor.push(tail.texts || '') + opts.secretRedactor.flush();
-      if (tailText) {
-        opts.onText(tailText);
+      if (leadingBuffer || tailText) {
+        const combined = leadingBuffer + tailText;
+        leadingBuffer = '';
+        prefixResolved = true;
+        const deduped = accumulatedThought.trim()
+          ? stripLeakedLeadingThought(combined, accumulatedThought)
+          : combined;
+        if (deduped) {
+          opts.onText(deduped);
+        }
       }
     },
     flushOnError(): string {
-      return opts.secretRedactor.flush();
+      const remRedacted = opts.secretRedactor.flush();
+      const combined = leadingBuffer + remRedacted;
+      leadingBuffer = '';
+      prefixResolved = true;
+      return accumulatedThought.trim()
+        ? stripLeakedLeadingThought(combined, accumulatedThought)
+        : combined;
     },
     hasThinking(): boolean {
       return thinkFilter.hasThinking();
@@ -675,9 +755,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// Slowloris & connection-exhaustion protection (keep requestTimeout above 360s MAX_CHAT_REQUEST_DEADLINE_MS)
+// Slowloris & connection-exhaustion protection (keep requestTimeout above 480s DEFAULT_CHAT_REQUEST_DEADLINE_MS)
 server.headersTimeout = 15000;
-server.requestTimeout = 420000;
+server.requestTimeout = 540_000;
 server.keepAliveTimeout = 65000;
 
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -2151,7 +2231,6 @@ const CASCADE_MODELS = [
   'gemini-helium',
   'gemini-4-hydrogen',
   'gemini-3-flash-preview',
-  'gemini-4-helium',
   'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
@@ -2567,15 +2646,6 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     name: 'Gemini 3 Flash Preview',
     tier: 'gemini',
     role: 'Preview Multimodal Engine',
-    roleCategory: 'chat',
-    modalities: ['text', 'image', 'pdf', 'video'],
-    status: 'active',
-  },
-  {
-    id: 'gemini-4-helium',
-    name: 'Gemini 4 Helium',
-    tier: 'gemini',
-    role: 'Fast Adaptive Reasoning & Multimodal Backup Engine',
     roleCategory: 'chat',
     modalities: ['text', 'image', 'pdf', 'video'],
     status: 'active',
@@ -3216,6 +3286,41 @@ async function raceWithTimeout<T>(promise: Promise<T>, ms: number, errorMessage:
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+export function createLinkedAbortController(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  timeoutMessage: string
+): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason || new Error('Client disconnected'));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason || new Error('Client disconnected'));
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0 && !controller.signal.aborted) {
+    timer = setTimeout(() => {
+      controller.abort(new Error(timeoutMessage));
+    }, timeoutMs);
+    if (typeof (timer as any).unref === 'function') (timer as any).unref();
+  }
+  const cleanup = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  };
+  return { controller, cleanup };
 }
 
 // Smart Free-Tier Quota & Health Tracker (per-API-key / user-scoped so one user's 429 never locks out others)
@@ -5400,7 +5505,8 @@ Routing rules:
 
 export type CodingProviderTier = 'gemini' | 'cloudflare' | 'sarvam' | 'openrouter' | 'nvidia' | 'groq';
 
-export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 360_000;
+export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000;
+export const DEFAULT_CHAT_REQUEST_DEADLINE_MS = 480_000;
 export const MAX_AUTO_CODE_CONTINUATION_LOOPS = 4;
 
 export interface ProviderCodingTuning {
@@ -5459,50 +5565,50 @@ export function resolveProviderCodingTuning(options: {
         retryMaxTokens: isLargeCodeTask ? 65536 : 32768,
         // Never pass legacy temperature/topP overrides for Gemini 3/4 models
         temperature: isHeliumModel ? undefined : (isLargeCodeTask ? 0.25 : undefined),
-        timeoutMs: 480_000,
-        connectTimeoutMs: 36_000,
-        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 90_000 : 50_000,
+        timeoutMs: 360_000,
+        connectTimeoutMs: 120_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 180_000 : 120_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
     case 'cloudflare':
       return {
-        maxTokens: isLargeCodeTask ? 32768 : 4096,
-        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
+        maxTokens: isLargeCodeTask ? 16384 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
         temperature: isLargeCodeTask ? 0.25 : 0.65,
-        timeoutMs: 480_000,
-        connectTimeoutMs: 30_000,
-        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 70_000 : 45_000,
+        timeoutMs: 360_000,
+        connectTimeoutMs: 90_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 150_000 : 90_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'sarvam':
       return {
-        maxTokens: isLargeCodeTask ? 32768 : 4096,
-        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
+        maxTokens: isLargeCodeTask ? 16384 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
         temperature: isLargeCodeTask ? 0.25 : 0.65,
-        timeoutMs: isLargeCodeTask ? 240_000 : 120_000,
-        connectTimeoutMs: 30_000,
-        firstChunkTimeoutMs: isLargeCodeTask ? 70_000 : 45_000,
+        timeoutMs: 240_000,
+        connectTimeoutMs: 90_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 150_000 : 90_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'openrouter':
       return {
-        maxTokens: isLargeCodeTask ? 32768 : 4096,
-        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
+        maxTokens: isLargeCodeTask ? 16384 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.65),
-        timeoutMs: 480_000,
-        connectTimeoutMs: 30_000,
-        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 70_000 : 45_000,
+        timeoutMs: 360_000,
+        connectTimeoutMs: 90_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 150_000 : 90_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'nvidia': {
       return {
-        maxTokens: isLargeCodeTask ? 32768 : 4096,
-        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
+        maxTokens: isLargeCodeTask ? 16384 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.6),
-        timeoutMs: 480_000,
-        connectTimeoutMs: 30_000,
-        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 70_000 : 45_000,
+        timeoutMs: 360_000,
+        connectTimeoutMs: 90_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 150_000 : 90_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5512,9 +5618,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: cap,
         retryMaxTokens: isLargeCodeTask ? Math.min(cap, 16384) : 2048,
         temperature: isLargeCodeTask ? 0.25 : 0.7,
-        timeoutMs: isLargeCodeTask ? 240_000 : 120_000,
-        connectTimeoutMs: 24_000,
-        firstChunkTimeoutMs: isLargeCodeTask ? 60_000 : 40_000,
+        timeoutMs: 240_000,
+        connectTimeoutMs: 60_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 120_000 : 80_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5596,10 +5702,13 @@ function buildOpenRouterReasoningPayload(
   if (mandatoryOnlyExclude) {
     return { exclude: true };
   }
-  if (OPENROUTER_EFFORT_FREE_MODELS.test(modelId || '')) {
-    return withReasoning ? { effort: 'low' } : { effort: 'none', exclude: true };
+  if (!withReasoning) {
+    return { effort: 'none', exclude: true };
   }
-  return withReasoning ? { enabled: true } : { enabled: false, exclude: true };
+  if (OPENROUTER_EFFORT_FREE_MODELS.test(modelId || '')) {
+    return { effort: 'low' };
+  }
+  return { enabled: true };
 }
 
 function isOpenRouterNonRecoverableError(status: number, errText: string = ''): boolean {
@@ -11480,7 +11589,10 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     };
     const rawDeadlineMs = Number(process.env.MAX_CHAT_REQUEST_DEADLINE_MS);
-    const requestDeadlineMs = Number.isFinite(rawDeadlineMs) && rawDeadlineMs > 0 ? rawDeadlineMs : 720_000;
+    const requestDeadlineMs =
+      Number.isFinite(rawDeadlineMs) && rawDeadlineMs > 0
+        ? rawDeadlineMs
+        : DEFAULT_CHAT_REQUEST_DEADLINE_MS;
     isDeadlineAborted = false;
     requestDeadlineTimer = setTimeout(() => {
       if (!isClientDisconnected) {
@@ -13982,12 +14094,14 @@ row1_val1,row1_val2,row1_val3
       provider: string;
       model: string;
       rawText: string;
+      thoughtSummary?: string;
       finishReason?: string;
       ttftMs?: number;
       errorCategory?: string;
     }): string => {
       const redacted = redactSecretPatterns(opts.rawText || '');
-      const sanitized = sanitizeAiOutboundLinks(redacted);
+      const deThought = stripLeakedLeadingThought(stripReasoningTags(redacted), opts.thoughtSummary || '');
+      const sanitized = sanitizeAiOutboundLinks(deThought);
       const estOutTokens = Math.max(1, Math.ceil(sanitized.length / 4));
       recordActualTokenUsage(budgetActorKey, requestedWorkspaceId, estOutTokens);
       if (!traceEmitted) {
@@ -14164,19 +14278,31 @@ row1_val1,row1_val2,row1_val3
         timeoutMs: number,
         label: string
       ) => {
+        if (clientAbortController.signal.aborted) {
+          reader.cancel().catch(() => {});
+          throw new Error(`${label} aborted (client disconnected or deadline exceeded)`);
+        }
         let timer: ReturnType<typeof setTimeout> | null = null;
+        let onAbort: (() => void) | null = null;
         try {
           return await Promise.race([
             reader.read(),
             new Promise<never>((_, reject) => {
+              onAbort = () => {
+                reader.cancel().catch(() => {});
+                reject(new Error(`${label} aborted (client disconnected or deadline exceeded)`));
+              };
+              clientAbortController.signal.addEventListener('abort', onAbort, { once: true });
               timer = setTimeout(() => {
                 reader.cancel().catch(() => {});
                 reject(new Error(`${label} timeout (${timeoutMs}ms)`));
               }, timeoutMs);
+              if (typeof (timer as any).unref === 'function') (timer as any).unref();
             }),
           ]);
         } finally {
           if (timer !== null) clearTimeout(timer);
+          if (onAbort) clientAbortController.signal.removeEventListener('abort', onAbort);
         }
       };
 
@@ -14252,17 +14378,6 @@ row1_val1,row1_val2,row1_val3
             const combinedContJsonThought = `${extracted.reasoning || ''}${contJsonPushed.thoughts || ''}${contJsonTail.thoughts || ''}`;
             if (combinedContJsonThought) {
               extraThought += combinedContJsonThought;
-              res.write(
-                `data: ${JSON.stringify({
-                  type: 'thought_delta',
-                  thought: combinedContJsonThought,
-                  model: opts.modelId,
-                  provider: opts.providerLabel,
-                  modelId: opts.modelId,
-                  friendlyName: opts.friendlyName,
-                  thinkingLevel: upperThinkingLevel,
-                })}\n\n`
-              );
             }
             const cleanChunk = `${contJsonPushed.texts || ''}${contJsonTail.texts || ''}`;
             const redactedChunk = opts.secretRedactor
@@ -14342,17 +14457,6 @@ row1_val1,row1_val2,row1_val3
             secretRedactor: contRedactor,
             onThought: (thoughtChunk) => {
               extraThought += thoughtChunk;
-              res.write(
-                `data: ${JSON.stringify({
-                  type: 'thought_delta',
-                  thought: thoughtChunk,
-                  model: opts.modelId,
-                  provider: opts.providerLabel,
-                  modelId: opts.modelId,
-                  friendlyName: opts.friendlyName,
-                  thinkingLevel: upperThinkingLevel,
-                })}\n\n`
-              );
             },
             onText: emitMergedChunk,
           });
@@ -14514,7 +14618,8 @@ row1_val1,row1_val2,row1_val3
                   withTools: boolean,
                   toolChoiceMode: 'auto' | 'none' = 'auto',
                   withQwenReasoning: boolean = includeQwenReasoning,
-                  useStream: boolean = true
+                  useStream: boolean = true,
+                  withIncludeReasoning: boolean = true
                 ) => {
                   const controller = new AbortController();
                   const connectTimeoutMs = groqTuning.connectTimeoutMs;
@@ -14547,7 +14652,11 @@ row1_val1,row1_val2,row1_val3
                       reqPayload.reasoning_effort = 'default';
                     }
                   } else if (isGptOssModel) {
-                    reqPayload.reasoning_effort = !withQwenReasoning ? 'low' : (isDeepThinkingMode ? 'medium' : 'low');
+                    const suppressReasoning = !withQwenReasoning || !isDeepThinkingMode || isShortCasualChat;
+                    reqPayload.reasoning_effort = suppressReasoning ? 'low' : 'medium';
+                    if (suppressReasoning && withIncludeReasoning) {
+                      reqPayload.include_reasoning = false;
+                    }
                   }
                   if (withTools) {
                     if (isGptOssModel) {
@@ -14592,6 +14701,26 @@ row1_val1,row1_val2,row1_val3
                   await groqRes.text().catch(() => '');
                   includeQwenReasoning = false;
                   groqRes = await sendGroqStreamReq(activeGroqMessages, activeGroqMaxTokens, allowGroqTools && toolRound <= 3, toolChoiceThisTurn, false);
+                }
+
+                if (
+                  !groqRes.ok &&
+                  (groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b') &&
+                  (groqRes.status === 400 || groqRes.status === 422)
+                ) {
+                  const gptOssErrPeek = await groqRes.clone().text().catch(() => '');
+                  if (/include_reasoning/i.test(gptOssErrPeek)) {
+                    await groqRes.text().catch(() => '');
+                    groqRes = await sendGroqStreamReq(
+                      activeGroqMessages,
+                      activeGroqMaxTokens,
+                      allowGroqTools && toolRound <= 3,
+                      toolChoiceThisTurn,
+                      includeQwenReasoning,
+                      true,
+                      false
+                    );
+                  }
                 }
 
                 if (!groqRes.ok && groqRes.status === 413 && !didCompact413Retry) {
@@ -14671,15 +14800,6 @@ row1_val1,row1_val2,row1_val3
                     const thought = `${inspected.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
                     if (thought) {
                       accumulatedThought += thought;
-                      res.write(`data: ${JSON.stringify({
-                        type: 'thought_delta',
-                        thought,
-                        model: groqModel,
-                        provider: 'Groq',
-                        modelId: groqModel,
-                        friendlyName: successfulFriendlyName,
-                        thinkingLevel: upperThinkingLevel,
-                      })}\n\n`);
                     }
                     const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
                     if (checked.valid) {
@@ -14729,15 +14849,6 @@ row1_val1,row1_val2,row1_val3
                   secretRedactor: groqSecretRedactor,
                   onThought: (thoughtChunk) => {
                     accumulatedThought += thoughtChunk;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: thoughtChunk,
-                      model: groqModel,
-                      provider: 'Groq',
-                      modelId: groqModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
                   },
                   onText: (cleanDelta) => {
                     if (!streamedAnyChunk && !cleanDelta.trim()) return;
@@ -14838,6 +14949,7 @@ row1_val1,row1_val2,row1_val3
                     provider: 'Groq',
                     model: groqModel,
                     rawText: accumulatedText,
+                    thoughtSummary: accumulatedThought,
                     errorCategory: 'STREAM_INTERRUPTED',
                   });
                   res.write(`data: ${JSON.stringify({
@@ -14852,7 +14964,7 @@ row1_val1,row1_val2,row1_val3
                     fullText: safePartialGroq,
                     sources: researchSources,
                     processSteps,
-                    thoughtSummary: accumulatedThought || undefined,
+                    reasoningChars: Math.max(lastGroqReasoningChars, accumulatedThought.length) || undefined,
                     thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                     latencyMs: Date.now() - startTime,
                   })}\n\n`);
@@ -14931,15 +15043,6 @@ row1_val1,row1_val2,row1_val3
                       const groqNsThought = `${groqNsInspected.reasoning || ''}${groqNsPushed.thoughts || ''}${groqNsTail.thoughts || ''}`;
                       if (groqNsThought) {
                         accumulatedThought += groqNsThought;
-                        res.write(`data: ${JSON.stringify({
-                          type: 'thought_delta',
-                          thought: groqNsThought,
-                          model: groqModel,
-                          provider: 'Groq',
-                          modelId: groqModel,
-                          friendlyName: successfulFriendlyName,
-                          thinkingLevel: upperThinkingLevel,
-                        })}\n\n`);
                       }
                       const groqNsChecked = validateModelText(`${groqNsPushed.texts || ''}${groqNsTail.texts || ''}`);
                       if (groqNsChecked.valid) {
@@ -14988,8 +15091,8 @@ row1_val1,row1_val2,row1_val3
                       clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
                     }
                     const connectTimer = setTimeout(
-                      () => controller.abort(new Error(`Groq connect timeout (${groqTuning.connectTimeoutMs}ms)`)),
-                      groqTuning.connectTimeoutMs
+                      () => controller.abort(new Error(`Groq continuation timeout (${groqTuning.firstChunkTimeoutMs}ms)`)),
+                      groqTuning.firstChunkTimeoutMs
                     );
                     const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
                     const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
@@ -15005,6 +15108,7 @@ row1_val1,row1_val2,row1_val3
                       payloadBody.reasoning_format = 'hidden';
                     } else if (isGptOssModel) {
                       payloadBody.reasoning_effort = 'low';
+                      payloadBody.include_reasoning = false;
                     }
                     return fetch('https://api.groq.com/openai/v1/chat/completions', {
                       method: 'POST',
@@ -15057,6 +15161,7 @@ row1_val1,row1_val2,row1_val3
                 provider: 'Groq',
                 model: groqModel,
                 rawText: accumulatedText,
+                thoughtSummary: accumulatedThought,
                 finishReason: lastGroqFinishReason,
               });
               if (!safeGroqText.trim()) {
@@ -15120,7 +15225,7 @@ row1_val1,row1_val2,row1_val3
                 fullText: safeGroqText,
                 sources: researchSources,
                 processSteps,
-                thoughtSummary: accumulatedThought || undefined,
+                reasoningChars: Math.max(lastGroqReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
@@ -15214,7 +15319,8 @@ row1_val1,row1_val2,row1_val3
             isStream: true,
           });
           const modelTimeoutMs = nvTuning.timeoutMs;
-          const isNvidiaThinkingModel = /nemotron|deepseek|qwen/i.test(nvModel);
+          const isNvidiaThinkingModel = /nemotron|deepseek|qwen|kimi/i.test(nvModel);
+          const isNvidiaKimiModel = /kimi/i.test(nvModel);
 
           emitProcessStep({
             id: `model-${nvModel}`,
@@ -15250,15 +15356,7 @@ row1_val1,row1_val2,row1_val3
 
               for (let toolRound = 0; toolRound < 4; toolRound++) {
                 if (isClientDisconnected) break;
-                const controller = new AbortController();
                 const connectTimeoutMs = nvTuning.connectTimeoutMs;
-                const onClientAbort = () => controller.abort(new Error('Client disconnected'));
-                if (clientAbortController.signal.aborted) {
-                  controller.abort(new Error('Client disconnected'));
-                } else {
-                  clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
-                }
-                const connectTimer = setTimeout(() => controller.abort(new Error(`NVIDIA connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs);
 
                 let activeNvMaxTokens = nvTuning.maxTokens;
                 const sendNvidiaRequest = async (opts: {
@@ -15285,7 +15383,11 @@ row1_val1,row1_val2,row1_val3
                         stream: opts.stream,
                       };
                   if (!opts.pureMinimal && opts.disableThinkingKwargs && isNvidiaThinkingModel) {
-                    reqPayload.chat_template_kwargs = { enable_thinking: false };
+                    if (isNvidiaKimiModel) {
+                      reqPayload.reasoning_effort = (!isDeepThinkingMode || isShortCasualChat) ? 'low' : 'medium';
+                    } else {
+                      reqPayload.chat_template_kwargs = { enable_thinking: false };
+                    }
                   }
                   if (!opts.pureMinimal && opts.withTools) {
                     reqPayload.tools = CHAT_TOOLS_OPENAI;
@@ -15314,11 +15416,9 @@ row1_val1,row1_val2,row1_val3
                   });
                 };
 
-                clearTimeout(connectTimer);
-                clientAbortController.signal.removeEventListener('abort', onClientAbort);
 
                 const disableThinkingFirst =
-                  !isCleanRetry && isNvidiaThinkingModel && (!isDeepThinkingMode || isShortCasualChat);
+                  !isCleanRetry && isNvidiaThinkingModel && (isNvidiaKimiModel || !isDeepThinkingMode || isShortCasualChat);
                 let nvRes = await sendNvidiaRequest({
                   msgs: activeMessages,
                   withTools: !isCleanRetry && allowTools && toolRound <= 3,
@@ -15366,7 +15466,7 @@ row1_val1,row1_val2,row1_val3
                     prefetchedErrBody = initialErrBody;
                     nvAbortCleanAttempts = true;
                   } else if (allowTools || disableThinkingFirst) {
-                    const rejectedThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
+                    const rejectedThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(initialErrBody);
                     const rejectedTools =
                       /tool|function_call|function\s+calling|schema/i.test(initialErrBody) ||
                       (/\bfunction\b/i.test(initialErrBody) && !/degraded|unavailable/i.test(initialErrBody));
@@ -15381,7 +15481,7 @@ row1_val1,row1_val2,row1_val3
                       });
                       if (!nvRes.ok && disableThinkingFirst && (nvRes.status === 400 || nvRes.status === 422)) {
                         const secondErrBody = await nvRes.text().catch(() => '');
-                        if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
+                        if (/chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(secondErrBody)) {
                           nvRes = await sendNvidiaRequest({
                             msgs: activeMessages,
                             withTools: false,
@@ -15490,15 +15590,6 @@ row1_val1,row1_val2,row1_val3
                     if (thought) {
                       lastNvReasoningChars += thought.length;
                       accumulatedThought += thought;
-                      res.write(`data: ${JSON.stringify({
-                        type: 'thought_delta',
-                        thought,
-                        model: nvModel,
-                        provider: 'NVIDIA NIM',
-                        modelId: nvModel,
-                        friendlyName: successfulFriendlyName,
-                        thinkingLevel: upperThinkingLevel,
-                      })}\n\n`);
                     }
                     const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
                     if (checked.valid) {
@@ -15544,15 +15635,6 @@ row1_val1,row1_val2,row1_val3
                   onThought: (thoughtChunk) => {
                     roundThinking += thoughtChunk;
                     accumulatedThought += thoughtChunk;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: thoughtChunk,
-                      model: nvModel,
-                      provider: 'NVIDIA NIM',
-                      modelId: nvModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
                   },
                   onText: (cleanDelta) => {
                     if (!streamedAnyChunk && !cleanDelta.trim()) return;
@@ -15654,6 +15736,7 @@ row1_val1,row1_val2,row1_val3
                     provider: 'NVIDIA NIM',
                     model: nvModel,
                     rawText: accumulatedText,
+                    thoughtSummary: accumulatedThought,
                     errorCategory: 'STREAM_INTERRUPTED',
                   });
                   res.write(`data: ${JSON.stringify({
@@ -15668,7 +15751,7 @@ row1_val1,row1_val2,row1_val3
                     fullText: safePartialNv,
                     sources: researchSources,
                     processSteps,
-                    thoughtSummary: accumulatedThought || undefined,
+                    reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length) || undefined,
                     thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                     latencyMs: Date.now() - startTime,
                   })}\n\n`);
@@ -15757,7 +15840,7 @@ row1_val1,row1_val2,row1_val3
                   });
                   if (!lenRecRes.ok && isNvidiaThinkingModel && (lenRecRes.status === 400 || lenRecRes.status === 422)) {
                     const lenErr = await lenRecRes.text().catch(() => '');
-                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(lenErr)) {
+                    if (/chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(lenErr)) {
                       lenRecRes = await sendNvidiaRequest({
                         msgs: activeMessages,
                         withTools: false,
@@ -15784,15 +15867,6 @@ row1_val1,row1_val2,row1_val3
                         roundThinking += lenThought;
                         accumulatedThought += lenThought;
                         lastNvReasoningChars += lenThought.length;
-                        res.write(`data: ${JSON.stringify({
-                          type: 'thought_delta',
-                          thought: lenThought,
-                          model: nvModel,
-                          provider: 'NVIDIA NIM',
-                          modelId: nvModel,
-                          friendlyName: successfulFriendlyName,
-                          thinkingLevel: upperThinkingLevel,
-                        })}\n\n`);
                       }
                       const lenChecked = validateModelText(`${lenPushed.texts || ''}${lenTail.texts || ''}`.trim());
                       if (lenChecked.valid) {
@@ -15825,7 +15899,7 @@ row1_val1,row1_val2,row1_val3
                   });
                   if (!nonStreamRes.ok && isNvidiaThinkingModel && (nonStreamRes.status === 400 || nonStreamRes.status === 422)) {
                     const nsErrBody = await nonStreamRes.text().catch(() => '');
-                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(nsErrBody)) {
+                    if (/chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(nsErrBody)) {
                       nonStreamRes = await sendNvidiaRequest({
                         msgs: activeMessages,
                         withTools: false,
@@ -15855,15 +15929,6 @@ row1_val1,row1_val2,row1_val3
                         roundThinking += nvNsThought;
                         accumulatedThought += nvNsThought;
                         lastNvReasoningChars += nvNsThought.length;
-                        res.write(`data: ${JSON.stringify({
-                          type: 'thought_delta',
-                          thought: nvNsThought,
-                          model: nvModel,
-                          provider: 'NVIDIA NIM',
-                          modelId: nvModel,
-                          friendlyName: successfulFriendlyName,
-                          thinkingLevel: upperThinkingLevel,
-                        })}\n\n`);
                       }
                       const nvVisible = `${nvNsPushed.texts || ''}${nvNsTail.texts || ''}`.trim();
                       const nvChecked = validateModelText(nvVisible);
@@ -15909,10 +15974,7 @@ row1_val1,row1_val2,row1_val3
               }
             }
 
-            if (!streamedAnyChunk && accumulatedThought.trim()) {
-              accumulatedText = accumulatedThought.trim();
-              streamedAnyChunk = true;
-            }
+            // Never promote raw internal reasoning into visible answer text.
 
             if (streamedAnyChunk && accumulatedText.trim()) {
               if (!isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastNvFinishReason)) {
@@ -15934,8 +15996,8 @@ row1_val1,row1_val2,row1_val3
                         clientAbortController.signal.addEventListener('abort', onReqAbort, { once: true });
                       }
                       const reqTimer = setTimeout(
-                        () => reqCtrl.abort(new Error(`NVIDIA connect timeout (${nvTuning.connectTimeoutMs}ms)`)),
-                        nvTuning.connectTimeoutMs
+                        () => reqCtrl.abort(new Error(`NVIDIA continuation timeout (${nvTuning.firstChunkTimeoutMs}ms)`)),
+                        nvTuning.firstChunkTimeoutMs
                       );
                       const payloadBody: Record<string, any> = {
                         model: nvModel,
@@ -15945,7 +16007,11 @@ row1_val1,row1_val2,row1_val3
                         stream: true,
                       };
                       if (disableThinkingKwargs && isNvidiaThinkingModel) {
-                        payloadBody.chat_template_kwargs = { enable_thinking: false };
+                        if (isNvidiaKimiModel) {
+                          payloadBody.reasoning_effort = 'low';
+                        } else {
+                          payloadBody.chat_template_kwargs = { enable_thinking: false };
+                        }
                       }
                       return fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
                         method: 'POST',
@@ -15964,7 +16030,7 @@ row1_val1,row1_val2,row1_val3
                     let contRes = await sendNvCont(isNvidiaThinkingModel);
                     if (!contRes.ok && isNvidiaThinkingModel && (contRes.status === 400 || contRes.status === 422)) {
                       const errBody = await contRes.clone().text().catch(() => '');
-                      if (/chat_template_kwargs|enable_thinking|extra_body/i.test(errBody)) {
+                      if (/chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(errBody)) {
                         await contRes.text().catch(() => '');
                         contRes = await sendNvCont(false);
                       }
@@ -16008,6 +16074,7 @@ row1_val1,row1_val2,row1_val3
                 provider: 'NVIDIA NIM',
                 model: nvModel,
                 rawText: accumulatedText,
+                thoughtSummary: accumulatedThought,
                 finishReason: lastNvFinishReason,
               });
               if (!safeNvText.trim()) {
@@ -16071,7 +16138,7 @@ row1_val1,row1_val2,row1_val3
                 fullText: safeNvText,
                 sources: researchSources,
                 processSteps,
-                thoughtSummary: accumulatedThought || undefined,
+                reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
@@ -16211,11 +16278,13 @@ row1_val1,row1_val2,row1_val3
               if (modelName === 'gemini-helium') {
                 lastResolvedThinkingLevel = effectiveHeliumThinkingLevel;
               }
+              // Never request or transmit raw internal Gemini thought summaries to clients.
+              const includeGemThoughts = false;
               const thinkingConfig = useThinking
                 ? buildGeminiThinkingConfig(
                     modelName,
                     effectiveHeliumThinkingLevel,
-                    isDeepThinkingMode || upperThinkingLevel === 'HIGH' || upperThinkingLevel === 'XHIGH',
+                    includeGemThoughts,
                     isDeepThinkingMode
                   )
                 : getGeminiMinimalThinkingConfig(modelName);
@@ -16232,8 +16301,8 @@ row1_val1,row1_val2,row1_val3
                 for (let toolRound = 0; toolRound < 4; toolRound++) {
                   if (isClientDisconnected) break;
                   const turnConfig = toolRound === 3 && config.tools
-                    ? { ...config, toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
-                    : config;
+                    ? { ...config, abortSignal: clientAbortController.signal, toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
+                    : { ...config, abortSignal: clientAbortController.signal };
 
                   const streamPromise = ai.models.generateContentStream({
                     model: modelName,
@@ -16269,28 +16338,17 @@ row1_val1,row1_val2,row1_val3
                   const collectedPartsForModelTurn: any[] = [];
                   const collectedFunctionCalls: Array<{ name: string; args: any; id?: string }> = [];
                   const gemThinkFilter = createThinkTagFilter();
+                  let gemLeadingBuf = '';
+                  let gemPrefixResolved = false;
 
                   const emitGemThought = (thoughtChunk: string) => {
                     if (!thoughtChunk) return;
                     accumulatedThought += thoughtChunk;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: thoughtChunk,
-                      model: modelName,
-                      provider: 'Google Gemini',
-                      modelId: modelName,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
                   };
 
-                  const emitGemText = (rawChunk: string) => {
-                    if (!rawChunk) return;
-                    const filtered = gemThinkFilter.push(rawChunk);
-                    if (filtered.thoughts) emitGemThought(filtered.thoughts);
-                    const safeGemDelta = gemSecretRedactor.push(filtered.texts || '');
-                    if (!safeGemDelta) return;
-                    if (!streamedAnyChunk && !safeGemDelta.trim()) return;
+                  const emitCleanGemText = (cleanDelta: string) => {
+                    if (!cleanDelta) return;
+                    if (!streamedAnyChunk && !cleanDelta.trim()) return;
                     if (!streamedAnyChunk) {
                       emitProcessStep({
                         id: `model-${modelName}`,
@@ -16302,8 +16360,41 @@ row1_val1,row1_val2,row1_val3
                       });
                     }
                     streamedAnyChunk = true;
-                    accumulatedText += safeGemDelta;
-                    res.write(`data: ${JSON.stringify({ text: safeGemDelta, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                    accumulatedText += cleanDelta;
+                    res.write(`data: ${JSON.stringify({ text: cleanDelta, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                  };
+
+                  const emitGemText = (rawChunk: string) => {
+                    if (!rawChunk) return;
+                    const filtered = gemThinkFilter.push(rawChunk);
+                    if (filtered.thoughts) emitGemThought(filtered.thoughts);
+                    const safeGemDelta = gemSecretRedactor.push(filtered.texts || '');
+                    if (!safeGemDelta) return;
+                    if (gemPrefixResolved) {
+                      emitCleanGemText(safeGemDelta);
+                      return;
+                    }
+                    const thoughtTrimmed = accumulatedThought.trim();
+                    if (!thoughtTrimmed) {
+                      gemPrefixResolved = true;
+                      emitCleanGemText(safeGemDelta);
+                      return;
+                    }
+                    gemLeadingBuf += safeGemDelta;
+                    const visTrimmed = gemLeadingBuf.trimStart();
+                    if (!visTrimmed) return;
+                    if (
+                      visTrimmed.length <= thoughtTrimmed.length + 4 &&
+                      isPartialPrefixOfThought(gemLeadingBuf, accumulatedThought)
+                    ) {
+                      return;
+                    }
+                    const deduped = stripLeakedLeadingThought(gemLeadingBuf, accumulatedThought);
+                    gemLeadingBuf = '';
+                    gemPrefixResolved = true;
+                    if (deduped) {
+                      emitCleanGemText(deduped);
+                    }
                   };
 
                   const processGeminiChunk = (chunkVal: any) => {
@@ -16367,30 +16458,30 @@ row1_val1,row1_val2,row1_val3
                       gemTuning.idleChunkTimeoutMs,
                       `Timeout reading stream chunk from ${modelName} after ${gemTuning.idleChunkTimeoutMs}ms`
                     );
-                  let step = await readNextGeminiChunk();
-                  while (!step.done) {
-                    if (isClientDisconnected) break;
-                    processGeminiChunk(step.value);
-                    step = await readNextGeminiChunk();
+                  try {
+                    let step = await readNextGeminiChunk();
+                    while (!step.done) {
+                      if (isClientDisconnected) break;
+                      processGeminiChunk(step.value);
+                      step = await readNextGeminiChunk();
+                    }
+                  } finally {
+                    if (isClientDisconnected || clientAbortController.signal.aborted) {
+                      iterator.return?.(undefined).catch?.(() => {});
+                    }
                   }
 
                   const gemThinkTail = gemThinkFilter.flush();
                   if (gemThinkTail.thoughts) emitGemThought(gemThinkTail.thoughts);
-                  const gemTailFlush = gemSecretRedactor.push(gemThinkTail.texts || '') + gemSecretRedactor.flush();
+                  const gemTailRaw = gemSecretRedactor.push(gemThinkTail.texts || '') + gemSecretRedactor.flush();
+                  const gemCombinedTail = gemLeadingBuf + gemTailRaw;
+                  gemLeadingBuf = '';
+                  gemPrefixResolved = true;
+                  const gemTailFlush = accumulatedThought.trim()
+                    ? stripLeakedLeadingThought(gemCombinedTail, accumulatedThought)
+                    : gemCombinedTail;
                   if (gemTailFlush && (gemTailFlush.trim().length > 0 || streamedAnyChunk)) {
-                    if (!streamedAnyChunk) {
-                      emitProcessStep({
-                        id: `model-${modelName}`,
-                        phase: isDeepThinkingMode ? 'thinking' : 'model',
-                        label: `${successfulFriendlyName} से उत्तर तैयार है`,
-                        detail: accumulatedThought ? 'गहन विचार प्रक्रिया पूर्ण' : undefined,
-                        status: 'done',
-                        latencyMs: Date.now() - geminiModelStartTime,
-                      });
-                    }
-                    streamedAnyChunk = true;
-                    accumulatedText += gemTailFlush;
-                    res.write(`data: ${JSON.stringify({ text: gemTailFlush, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                    emitCleanGemText(gemTailFlush);
                   }
 
                   if (collectedFunctionCalls.length > 0 && toolRound < 3) {
@@ -16502,6 +16593,7 @@ row1_val1,row1_val2,row1_val3
                           safetySettings: RELAXED_SAFETY_SETTINGS,
                           maxOutputTokens: gemTuning.maxTokens,
                           thinkingConfig: getGeminiMinimalThinkingConfig(modelName),
+                          abortSignal: clientAbortController.signal,
                           ...(typeof gemTuning.temperature === 'number' ? { temperature: gemTuning.temperature } : {}),
                         },
                       }),
@@ -16518,15 +16610,6 @@ row1_val1,row1_val2,row1_val3
                     const gemNsThought = `${extractedFb.thought || ''}${gemNsPushed.thoughts || ''}${gemNsTail.thoughts || ''}`;
                     if (gemNsThought) {
                       accumulatedThought += gemNsThought;
-                      res.write(`data: ${JSON.stringify({
-                        type: 'thought_delta',
-                        thought: gemNsThought,
-                        model: modelName,
-                        provider: 'Google Gemini',
-                        modelId: modelName,
-                        friendlyName: geminiFriendly,
-                        thinkingLevel: upperThinkingLevel,
-                      })}\n\n`);
                     }
                     const fallbackChecked = validateModelText(`${gemNsPushed.texts || ''}${gemNsTail.texts || ''}`);
                     if (fallbackChecked.valid) {
@@ -16596,6 +16679,7 @@ row1_val1,row1_val2,row1_val3
                       safetySettings: RELAXED_SAFETY_SETTINGS,
                       maxOutputTokens: gemTuning.maxTokens,
                       ...(contThinkingConfig ? { thinkingConfig: contThinkingConfig } : {}),
+                      abortSignal: clientAbortController.signal,
                       ...(typeof gemTuning.temperature === 'number' ? { temperature: gemTuning.temperature } : {}),
                     };
                     const contStream = await raceWithTimeout(
@@ -16604,8 +16688,8 @@ row1_val1,row1_val2,row1_val3
                         contents: contContents,
                         config: contCfg,
                       }),
-                      gemTuning.connectTimeoutMs,
-                      `Timeout connecting to ${modelName} continuation after ${gemTuning.connectTimeoutMs}ms`
+                      gemTuning.firstChunkTimeoutMs,
+                      `Timeout waiting for ${modelName} continuation after ${gemTuning.firstChunkTimeoutMs}ms`
                     );
                     const contIter = contStream[Symbol.asyncIterator]();
                     const gemContThinkFilter = createThinkTagFilter();
@@ -16618,26 +16702,18 @@ row1_val1,row1_val2,row1_val3
                     const emitGemContThought = (t: string) => {
                       if (!t) return;
                       accumulatedThought += t;
-                      res.write(`data: ${JSON.stringify({
-                        type: 'thought_delta',
-                        thought: t,
-                        model: modelName,
-                        provider: 'Google Gemini',
-                        modelId: modelName,
-                        friendlyName: successfulFriendlyName,
-                        thinkingLevel: upperThinkingLevel,
-                      })}\n\n`);
                     };
 
-                    while (true) {
-                      if (isClientDisconnected) break;
-                      const step = await raceWithTimeout(
-                        contIter.next(),
-                        contFirst ? gemTuning.firstChunkTimeoutMs : gemTuning.idleChunkTimeoutMs,
-                        `Timeout reading ${modelName} continuation chunk`
-                      );
-                      contFirst = false;
-                      if (step.done) break;
+                    try {
+                      while (true) {
+                        if (isClientDisconnected) break;
+                        const step = await raceWithTimeout(
+                          contIter.next(),
+                          contFirst ? gemTuning.firstChunkTimeoutMs : gemTuning.idleChunkTimeoutMs,
+                          `Timeout reading ${modelName} continuation chunk`
+                        );
+                        contFirst = false;
+                        if (step.done) break;
                       const cVal = step.value;
                       const cFr = cVal?.candidates?.[0]?.finishReason;
                       if (typeof cFr === 'string' && cFr) nextGemFinishReason = cFr;
@@ -16675,6 +16751,11 @@ row1_val1,row1_val2,row1_val3
                         accumulatedText += chunkText;
                         passAddedChars += chunkText.length;
                         res.write(`data: ${JSON.stringify({ text: chunkText, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
+                      }
+                    }
+                    } finally {
+                      if (isClientDisconnected || clientAbortController.signal.aborted) {
+                        contIter.return?.(undefined).catch?.(() => {});
                       }
                     }
                     const gemContThinkTail = gemContThinkFilter.flush();
@@ -16739,6 +16820,7 @@ row1_val1,row1_val2,row1_val3
               provider: 'Google Gemini',
               model: modelName,
               rawText: accumulatedText,
+              thoughtSummary: accumulatedThought,
               finishReason: lastGemFinishReason,
             });
             if (!safeGeminiText.trim()) {
@@ -16785,7 +16867,7 @@ row1_val1,row1_val2,row1_val3
               fullText: safeGeminiText,
               sources: researchSources,
               processSteps,
-              thoughtSummary: accumulatedThought || undefined,
+              reasoningChars: accumulatedThought.length || undefined,
               securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
               thinkingLevel: requestedThinkingLevel || 'MEDIUM',
               latencyMs: Date.now() - startTime,
@@ -16833,6 +16915,7 @@ row1_val1,row1_val2,row1_val3
                 provider: successfulProvider || 'Google Gemini',
                 model: successfulModel || modelName,
                 rawText: accumulatedText,
+                thoughtSummary: accumulatedThought,
                 errorCategory: 'STREAM_INTERRUPTED',
               });
               archiveTurnToChroma(
@@ -16868,7 +16951,7 @@ row1_val1,row1_val2,row1_val3
                 fullText: safePartialGeminiText,
                 sources: researchSources,
                 processSteps,
-                thoughtSummary: accumulatedThought || undefined,
+                reasoningChars: accumulatedThought.length || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
@@ -16960,6 +17043,7 @@ row1_val1,row1_val2,row1_val3
                   stream: true,
                   disableThinking: isCleanRetry ? false : (isShortCasualChat || !isDeepThinkingMode),
                   pureMinimal: isCleanRetry,
+                  signal: clientAbortController.signal,
                 }
               );
               if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422)) {
@@ -16994,6 +17078,7 @@ row1_val1,row1_val2,row1_val3
                       timeoutMs: cfTuning.timeoutMs,
                       stream: true,
                       disableThinking: isShortCasualChat || !isDeepThinkingMode,
+                      signal: clientAbortController.signal,
                     }
                   );
                   if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422) && activeCfMaxTokens > 8192) {
@@ -17013,6 +17098,7 @@ row1_val1,row1_val2,row1_val3
                           timeoutMs: cfTuning.timeoutMs,
                           stream: true,
                           disableThinking: isShortCasualChat || !isDeepThinkingMode,
+                          signal: clientAbortController.signal,
                         }
                       );
                     }
@@ -17113,15 +17199,6 @@ row1_val1,row1_val2,row1_val3
                 if (combinedCfJsonThought) {
                   lastCfReasoningChars += combinedCfJsonThought.length;
                   accumulatedThought += combinedCfJsonThought;
-                  res.write(`data: ${JSON.stringify({
-                    type: 'thought_delta',
-                    thought: combinedCfJsonThought,
-                    model: cfModel,
-                    provider: 'Cloudflare Workers AI',
-                    modelId: cfModel,
-                    friendlyName: cfFriendlyName,
-                    thinkingLevel: upperThinkingLevel,
-                  })}\n\n`);
                 }
                 const jsonText = `${cfJsonPushed.texts || ''}${cfJsonTail.texts || ''}`.trim();
                 if (!jsonText) {
@@ -17192,15 +17269,6 @@ row1_val1,row1_val2,row1_val3
                   onThought: (thoughtChunk) => {
                     ensureCfIdentity();
                     accumulatedThought += thoughtChunk;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: thoughtChunk,
-                      model: cfModel,
-                      provider: 'Cloudflare Workers AI',
-                      modelId: cfModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
                   },
                   onText: (cleanDelta) => {
                     ensureCfIdentity();
@@ -17285,6 +17353,7 @@ row1_val1,row1_val2,row1_val3
                     provider: 'Cloudflare Workers AI',
                     model: cfModel,
                     rawText: accumulatedText,
+                    thoughtSummary: accumulatedThought,
                     finishReason: lastCfFinishReason,
                     errorCategory: 'STREAM_INTERRUPTED',
                   });
@@ -17300,7 +17369,7 @@ row1_val1,row1_val2,row1_val3
                     fullText: safePartialCf,
                     sources: researchSources,
                     processSteps,
-                    thoughtSummary: accumulatedThought || undefined,
+                    reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length) || undefined,
                     thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                     latencyMs: Date.now() - startTime,
                   })}\n\n`);
@@ -17346,9 +17415,10 @@ row1_val1,row1_val2,row1_val3
                   callCloudflareChatModel(cfModel, contMsgs, clientCfCreds, {
                     maxTokens: activeCfMaxTokens,
                     temperature: cfTuning.temperature ?? 0.65,
-                    timeoutMs: cfTuning.connectTimeoutMs,
+                    timeoutMs: cfTuning.firstChunkTimeoutMs,
                     stream: true,
                     disableThinking: true,
+                    signal: clientAbortController.signal,
                   }),
               });
               accumulatedText = contOut.text;
@@ -17381,6 +17451,7 @@ row1_val1,row1_val2,row1_val3
                 provider: 'Cloudflare Workers AI',
                 model: cfModel,
                 rawText: accumulatedText,
+                thoughtSummary: accumulatedThought,
                 finishReason: lastCfFinishReason,
               });
               if (!safeCfText.trim()) {
@@ -17420,7 +17491,7 @@ row1_val1,row1_val2,row1_val3
                 fullText: safeCfText,
                 sources: researchSources,
                 processSteps,
-                thoughtSummary: accumulatedThought || undefined,
+                reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
@@ -17790,15 +17861,6 @@ row1_val1,row1_val2,row1_val3
                       lastOrReasoningChars += thought.length;
                       roundThought += thought;
                       accumulatedThought += thought;
-                      res.write(`data: ${JSON.stringify({
-                        type: 'thought_delta',
-                        thought,
-                        model: orModel,
-                        provider: 'OpenRouter',
-                        modelId: orModel,
-                        friendlyName: successfulFriendlyName,
-                        thinkingLevel: upperThinkingLevel,
-                      })}\n\n`);
                     }
                     const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
                     if (checked.valid) {
@@ -17850,15 +17912,6 @@ row1_val1,row1_val2,row1_val3
                   onThought: (thoughtChunk) => {
                     roundThought += thoughtChunk;
                     accumulatedThought += thoughtChunk;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought: thoughtChunk,
-                      model: orModel,
-                      provider: 'OpenRouter',
-                      modelId: orModel,
-                      friendlyName: successfulFriendlyName,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
                   },
                   onText: (cleanDelta) => {
                     if (!streamedAnyChunk && !cleanDelta.trim()) return;
@@ -17990,6 +18043,7 @@ row1_val1,row1_val2,row1_val3
                       provider: 'OpenRouter',
                       model: orModel,
                       rawText: accumulatedText,
+                      thoughtSummary: accumulatedThought,
                       finishReason: lastOrFinishReason,
                       errorCategory: 'STREAM_INTERRUPTED',
                     });
@@ -18005,7 +18059,7 @@ row1_val1,row1_val2,row1_val3
                       fullText: safePartialOr,
                       sources: researchSources,
                       processSteps,
-                      thoughtSummary: accumulatedThought || undefined,
+                      reasoningChars: Math.max(lastOrReasoningChars, roundThought.length, accumulatedThought.length) || undefined,
                       thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                       latencyMs: Date.now() - startTime,
                     })}\n\n`);
@@ -18119,15 +18173,6 @@ row1_val1,row1_val2,row1_val3
                         roundThought += orNsThought;
                         accumulatedThought += orNsThought;
                         lastOrReasoningChars += orNsThought.length;
-                        res.write(`data: ${JSON.stringify({
-                          type: 'thought_delta',
-                          thought: orNsThought,
-                          model: orModel,
-                          provider: 'OpenRouter',
-                          modelId: orModel,
-                          friendlyName: successfulFriendlyName,
-                          thinkingLevel: upperThinkingLevel,
-                        })}\n\n`);
                       }
                       const orChecked = validateModelText(`${orNsPushed.texts || ''}${orNsTail.texts || ''}`);
                       if (orChecked.valid) {
@@ -18193,8 +18238,8 @@ row1_val1,row1_val2,row1_val3
                     clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
                   }
                   const connectTimer = setTimeout(
-                    () => controller.abort(new Error(`OpenRouter continuation timeout (${orTuning.connectTimeoutMs}ms)`)),
-                    orTuning.connectTimeoutMs
+                    () => controller.abort(new Error(`OpenRouter continuation timeout (${orTuning.firstChunkTimeoutMs}ms)`)),
+                    orTuning.firstChunkTimeoutMs
                   );
                   const contMaxTok = !allowReasoning && forceMinimalNextRound ? orTuning.retryMaxTokens : orTuning.maxTokens;
                   const contPayload: Record<string, any> = {
@@ -18262,6 +18307,7 @@ row1_val1,row1_val2,row1_val3
                 provider: 'OpenRouter',
                 model: orModel,
                 rawText: accumulatedText,
+                thoughtSummary: accumulatedThought,
                 finishReason: lastOrFinishReason,
               });
               if (!safeOrText.trim()) {
@@ -18313,7 +18359,7 @@ row1_val1,row1_val2,row1_val3
                 fullText: safeOrText,
                 sources: researchSources,
                 processSteps,
-                thoughtSummary: accumulatedThought || undefined,
+                reasoningChars: Math.max(lastOrReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
@@ -18543,15 +18589,6 @@ row1_val1,row1_val2,row1_val3
                   const thought = `${inspectedSv.reasoning || ''}${pushed.thoughts || ''}${tail.thoughts || ''}`;
                   if (thought) {
                     accumulatedThought += thought;
-                    res.write(`data: ${JSON.stringify({
-                      type: 'thought_delta',
-                      thought,
-                      model: sarvamModel,
-                      provider: 'Sarvam',
-                      modelId: sarvamModel,
-                      friendlyName: sarvamFriendly,
-                      thinkingLevel: upperThinkingLevel,
-                    })}\n\n`);
                   }
                   const checked = validateModelText(`${pushed.texts || ''}${tail.texts || ''}`);
                   if (checked.valid) {
@@ -18593,15 +18630,6 @@ row1_val1,row1_val2,row1_val3
                 secretRedactor: sarvamSecretRedactor,
                 onThought: (thoughtChunk) => {
                   accumulatedThought += thoughtChunk;
-                  res.write(`data: ${JSON.stringify({
-                    type: 'thought_delta',
-                    thought: thoughtChunk,
-                    model: sarvamModel,
-                    provider: 'Sarvam',
-                    modelId: sarvamModel,
-                    friendlyName: sarvamFriendly,
-                    thinkingLevel: upperThinkingLevel,
-                  })}\n\n`);
                 },
                 onText: (safeDelta) => {
                   if (!streamedAnyChunk && !safeDelta.trim()) return;
@@ -18684,6 +18712,7 @@ row1_val1,row1_val2,row1_val3
                   provider: 'Sarvam',
                   model: sarvamModel,
                   rawText: accumulatedSarvamText,
+                  thoughtSummary: accumulatedThought,
                   finishReason: lastSarvamFinishReason,
                   errorCategory: 'STREAM_INTERRUPTED',
                 });
@@ -18699,7 +18728,7 @@ row1_val1,row1_val2,row1_val3
                   fullText: safePartialSarvam,
                   sources: researchSources,
                   processSteps,
-                  thoughtSummary: accumulatedThought || undefined,
+                  reasoningChars: accumulatedThought.length || undefined,
                   thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                   latencyMs: Date.now() - startTime,
                 })}\n\n`);
@@ -18735,15 +18764,6 @@ row1_val1,row1_val2,row1_val3
                     const svNsThought = `${nsExtracted.reasoning || ''}${svNsPushed.thoughts || ''}${svNsTail.thoughts || ''}`;
                     if (svNsThought) {
                       accumulatedThought += svNsThought;
-                      res.write(`data: ${JSON.stringify({
-                        type: 'thought_delta',
-                        thought: svNsThought,
-                        model: sarvamModel,
-                        provider: 'Sarvam',
-                        modelId: sarvamModel,
-                        friendlyName: sarvamFriendly,
-                        thinkingLevel: upperThinkingLevel,
-                      })}\n\n`);
                     }
                     const nsChecked = validateModelText(`${svNsPushed.texts || ''}${svNsTail.texts || ''}`);
                     if (nsChecked.valid) {
@@ -18821,6 +18841,7 @@ row1_val1,row1_val2,row1_val3
                 provider: 'Sarvam',
                 model: sarvamModel,
                 rawText: accumulatedSarvamText,
+                thoughtSummary: accumulatedThought,
                 finishReason: lastSarvamFinishReason,
               });
               if (!safeText.trim()) {
@@ -18859,7 +18880,7 @@ row1_val1,row1_val2,row1_val3
                 fullText: safeText,
                 sources: researchSources,
                 processSteps,
-                thoughtSummary: accumulatedThought || undefined,
+                reasoningChars: accumulatedThought.length || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
                 thinkingLevel: requestedThinkingLevel || 'MEDIUM',
                 latencyMs: Date.now() - startTime,
@@ -19002,7 +19023,8 @@ row1_val1,row1_val2,row1_val3
             fullText: noticeText,
             sources: researchSources,
             processSteps,
-            thoughtSummary: accumulatedThought || undefined,
+            reasoningChars: accumulatedThought.length || undefined,
+            hasReasoningOnly: !accumulatedText.trim() && accumulatedThought.length > 0 ? true : undefined,
             thinkingLevel: requestedThinkingLevel || 'MEDIUM',
             securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
             latencyMs: Date.now() - startTime,
@@ -19083,10 +19105,14 @@ row1_val1,row1_val2,row1_val3
                 maxTok: number,
                 withTools: boolean,
                 toolChoiceMode: 'auto' | 'none' = 'auto',
-                withQwenReasoning: boolean = includeQwenReasoning
+                withQwenReasoning: boolean = includeQwenReasoning,
+                withIncludeReasoning: boolean = true
               ) => {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), groqTuning.timeoutMs);
+                const { controller, cleanup } = createLinkedAbortController(
+                  clientAbortController.signal,
+                  groqTuning.timeoutMs,
+                  `Groq non-stream timeout (${groqTuning.timeoutMs}ms)`
+                );
                 const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
                 const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
                 const safeMsgs = isQwenThinkingModel && hasImage ? capGroqVisionImages(msgs, 3) : msgs;
@@ -19109,7 +19135,11 @@ row1_val1,row1_val2,row1_val3
                     payloadBody.reasoning_effort = 'default';
                   }
                 } else if (isGptOssModel) {
-                  payloadBody.reasoning_effort = isDeepThinkingMode ? 'medium' : 'low';
+                  const suppressReasoning = !isDeepThinkingMode || isShortCasualChat;
+                  payloadBody.reasoning_effort = suppressReasoning ? 'low' : 'medium';
+                  if (suppressReasoning && withIncludeReasoning) {
+                    payloadBody.include_reasoning = false;
+                  }
                 }
                 if (withTools) {
                   if (isGptOssModel) {
@@ -19128,7 +19158,7 @@ row1_val1,row1_val2,row1_val3
                   },
                   body: JSON.stringify(payloadBody),
                   signal: controller.signal,
-                }).finally(() => clearTimeout(timer));
+                }).finally(cleanup);
               };
 
               const useToolsThisTurn = allowTools && toolRound <= 3;
@@ -19153,6 +19183,25 @@ row1_val1,row1_val2,row1_val3
                 await groqRes.text().catch(() => '');
                 includeQwenReasoning = false;
                 groqRes = await sendGroqNonStreamReq(activeMsgs, activeMaxTokens, allowTools && toolRound <= 3, toolChoiceThisTurn, false);
+              }
+
+              if (
+                !groqRes.ok &&
+                (groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b') &&
+                (groqRes.status === 400 || groqRes.status === 422)
+              ) {
+                const gptOssNsErrPeek = await groqRes.clone().text().catch(() => '');
+                if (/include_reasoning/i.test(gptOssNsErrPeek)) {
+                  await groqRes.text().catch(() => '');
+                  groqRes = await sendGroqNonStreamReq(
+                    activeMsgs,
+                    activeMaxTokens,
+                    allowTools && toolRound <= 3,
+                    toolChoiceThisTurn,
+                    includeQwenReasoning,
+                    false
+                  );
+                }
               }
 
               if (!groqRes.ok && groqRes.status === 413 && !didCompact413Retry) {
@@ -19354,7 +19403,8 @@ row1_val1,row1_val2,row1_val3
           isStream: false,
         });
         const nvTimeoutMs = nvTuning.timeoutMs;
-        const isNvidiaThinkingModel = /nemotron|deepseek|qwen/i.test(nvModel);
+        const isNvidiaThinkingModel = /nemotron|deepseek|qwen|kimi/i.test(nvModel);
+        const isNvidiaKimiModel = /kimi/i.test(nvModel);
         try {
           let activeMsgs = [...baseMessages];
           let allowTools = shouldAttachTools && !NVIDIA_NO_TOOLS_MODELS.has(nvModel);
@@ -19371,8 +19421,11 @@ row1_val1,row1_val2,row1_val3
             for (let toolRound = 0; toolRound < 4; toolRound++) {
               let activeNvNsMaxTokens = nvTuning.maxTokens;
               const sendNvNonStream = async (withTools: boolean, disableThinkingKwargs: boolean, maxTokensOverride?: number) => {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), nvTimeoutMs);
+                const { controller, cleanup } = createLinkedAbortController(
+                  clientAbortController.signal,
+                  nvTimeoutMs,
+                  `NVIDIA non-stream timeout (${nvTimeoutMs}ms)`
+                );
                 const payloadBody: Record<string, any> = isCleanRetry
                   ? {
                       model: nvModel,
@@ -19388,7 +19441,11 @@ row1_val1,row1_val2,row1_val3
                       stream: false,
                     };
                 if (!isCleanRetry && disableThinkingKwargs && isNvidiaThinkingModel) {
-                  payloadBody.chat_template_kwargs = { enable_thinking: false };
+                  if (isNvidiaKimiModel) {
+                    payloadBody.reasoning_effort = (!isDeepThinkingMode || isShortCasualChat) ? 'low' : 'medium';
+                  } else {
+                    payloadBody.chat_template_kwargs = { enable_thinking: false };
+                  }
                 }
                 if (!isCleanRetry && withTools) {
                   payloadBody.tools = CHAT_TOOLS_OPENAI;
@@ -19403,11 +19460,11 @@ row1_val1,row1_val2,row1_val3
                   },
                   body: JSON.stringify(payloadBody),
                   signal: controller.signal,
-                }).finally(() => clearTimeout(timer));
+                }).finally(cleanup);
               };
 
               const useToolsThisTurn = !isCleanRetry && allowTools && toolRound <= 3;
-              const disableThinkingFirst = !isCleanRetry && isNvidiaThinkingModel && (!isDeepThinkingMode || isShortCasualChat);
+              const disableThinkingFirst = !isCleanRetry && isNvidiaThinkingModel && (isNvidiaKimiModel || !isDeepThinkingMode || isShortCasualChat);
               let disableThinkingOnTurn = disableThinkingFirst;
               let nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingOnTurn, isCleanRetry ? Math.min(activeNvNsMaxTokens, 4096) : undefined);
 
@@ -19441,7 +19498,7 @@ row1_val1,row1_val2,row1_val3
                   prefetchedErrBody = initialErrBody;
                   nvAbortCleanAttempts = true;
                 } else if (useToolsThisTurn || disableThinkingOnTurn) {
-                  const rejectsThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
+                  const rejectsThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(initialErrBody);
                   const rejectsTools =
                     /\b(?:tool|tools|function_call|schema|tool_choice)\b/i.test(initialErrBody) ||
                     (/\bfunction\b/i.test(initialErrBody) && !/degraded|unavailable/i.test(initialErrBody));
@@ -19453,7 +19510,7 @@ row1_val1,row1_val2,row1_val3
                     nvRes = await sendNvNonStream(shouldStripTools ? false : useToolsThisTurn, disableThinkingOnTurn);
                     if (!nvRes.ok && disableThinkingOnTurn && (nvRes.status === 400 || nvRes.status === 422)) {
                       const secondErrBody = await nvRes.text().catch(() => '');
-                      if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
+                      if (/chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(secondErrBody)) {
                         disableThinkingOnTurn = false;
                         nvRes = await sendNvNonStream(false, false);
                       } else {
@@ -19515,7 +19572,7 @@ row1_val1,row1_val2,row1_val3
                   let lenRecRes = await sendNvNonStream(false, isNvidiaThinkingModel, recoveryMaxTokens);
                   if (!lenRecRes.ok && isNvidiaThinkingModel && (lenRecRes.status === 400 || lenRecRes.status === 422)) {
                     const lenErrBody = await lenRecRes.text().catch(() => '');
-                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(lenErrBody)) {
+                    if (/chat_template_kwargs|enable_thinking|extra_body|reasoning_effort/i.test(lenErrBody)) {
                       lenRecRes = await sendNvNonStream(false, false, recoveryMaxTokens);
                     }
                   }
@@ -19739,8 +19796,8 @@ row1_val1,row1_val2,row1_val3
             try {
               for (let toolRound = 0; toolRound < 4; toolRound++) {
                 const turnConfig = toolRound === 3 && config.tools
-                  ? { ...config, toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
-                  : config;
+                  ? { ...config, abortSignal: clientAbortController.signal, toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
+                  : { ...config, abortSignal: clientAbortController.signal };
                 const callPromise = ai.models.generateContent({ model: modelName, contents: turnContents, config: turnConfig });
                 genaiResponse = await raceWithTimeout(
                   callPromise,
@@ -19955,6 +20012,7 @@ row1_val1,row1_val2,row1_val3
                 stream: false,
                 disableThinking: isCleanRetry ? false : (isShortCasualChat || !isDeepThinkingMode),
                 pureMinimal: isCleanRetry,
+                signal: clientAbortController.signal,
               }
             );
             if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422)) {
@@ -19988,6 +20046,7 @@ row1_val1,row1_val2,row1_val3
                     timeoutMs: cfTuning.timeoutMs,
                     stream: false,
                     disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                    signal: clientAbortController.signal,
                   }
                 );
                 if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422) && activeCfMaxTokens > 8192) {
@@ -20007,6 +20066,7 @@ row1_val1,row1_val2,row1_val3
                         timeoutMs: cfTuning.timeoutMs,
                         stream: false,
                         disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                        signal: clientAbortController.signal,
                       }
                     );
                   }
@@ -20214,8 +20274,11 @@ row1_val1,row1_val2,row1_val3
                 forceMinimalPayload: boolean = false,
                 maxTokensOverride?: number
               ) => {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), orTimeoutMs);
+                const { controller, cleanup } = createLinkedAbortController(
+                  clientAbortController.signal,
+                  orTimeoutMs,
+                  `OpenRouter non-stream timeout (${orTimeoutMs}ms)`
+                );
                 const useMinimal = forceMinimalPayload;
                 const effectiveRetryMaxTokens = Math.min(activeOrNsMaxTokens, orTuning.retryMaxTokens, 4096);
                 const payloadBody: Record<string, any> = useMinimal
@@ -20254,7 +20317,7 @@ row1_val1,row1_val2,row1_val3
                   },
                   body: JSON.stringify(payloadBody),
                   signal: controller.signal,
-                }).finally(() => clearTimeout(timer));
+                }).finally(cleanup);
               };
 
               const useToolsThisTurn = allowTools && toolRound <= 3;
@@ -20610,6 +20673,7 @@ row1_val1,row1_val2,row1_val3
               maxTokens: activeSarvamMaxTokens,
               timeoutMs: sarvamTuning.timeoutMs,
               reasoningEffort: desiredReasoningEffort,
+              signal: clientAbortController.signal,
             });
 
             if (!sarvamRes.ok && desiredReasoningEffort && (sarvamRes.status === 400 || sarvamRes.status === 422)) {
@@ -20623,6 +20687,7 @@ row1_val1,row1_val2,row1_val3
                 temperature: sarvamTuning.temperature ?? 0.65,
                 maxTokens: activeSarvamMaxTokens,
                 timeoutMs: sarvamTuning.timeoutMs,
+                signal: clientAbortController.signal,
               });
             }
             if (!sarvamRes.ok && isLargeCodeTask && activeSarvamMaxTokens > sarvamTuning.retryMaxTokens && (sarvamRes.status === 400 || sarvamRes.status === 422)) {
@@ -20637,6 +20702,7 @@ row1_val1,row1_val2,row1_val3
                 maxTokens: activeSarvamMaxTokens,
                 timeoutMs: sarvamTuning.timeoutMs,
                 ...(dropReasoningEffort ? {} : { reasoningEffort: desiredReasoningEffort }),
+                signal: clientAbortController.signal,
               });
             }
 
@@ -20898,6 +20964,7 @@ row1_val1,row1_val2,row1_val3
                     safetySettings: RELAXED_SAFETY_SETTINGS,
                     maxOutputTokens: contTuning.maxTokens,
                     ...(contGemThinkingConfig ? { thinkingConfig: contGemThinkingConfig } : {}),
+                    abortSignal: clientAbortController.signal,
                     ...(typeof contTuning.temperature === 'number' ? { temperature: contTuning.temperature } : {}),
                   },
                 }),
@@ -20914,6 +20981,7 @@ row1_val1,row1_val2,row1_val3
                 timeoutMs: contTuning.timeoutMs,
                 stream: false,
                 disableThinking: true,
+                signal: clientAbortController.signal,
               });
               if (cfContRes.ok) {
                 const jsonCont: any = safeJsonParse<any>(await cfContRes.text().catch(() => ''), null);
@@ -20934,6 +21002,7 @@ row1_val1,row1_val2,row1_val3
                 temperature: contTuning.temperature ?? 0.25,
                 maxTokens: contMaxTok,
                 timeoutMs: contTuning.timeoutMs,
+                signal: clientAbortController.signal,
               });
               if (sarvamContRes.ok) {
                 const jsonCont: any = safeJsonParse<any>(await sarvamContRes.text().catch(() => ''), null);
@@ -20960,8 +21029,11 @@ row1_val1,row1_val2,row1_val3
                   : contTier === 'nvidia'
                   ? resolvedNvidiaKey
                   : clientGroqKey;
-              const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), contTuning.timeoutMs);
+              const { controller, cleanup: cleanupCont } = createLinkedAbortController(
+                clientAbortController.signal,
+                contTuning.timeoutMs,
+                `Continuation timeout (${contTuning.timeoutMs}ms)`
+              );
               const headers: Record<string, string> = {
                 Authorization: `Bearer ${authKey}`,
                 'Content-Type': 'application/json',
@@ -20978,8 +21050,12 @@ row1_val1,row1_val2,row1_val3
                 max_tokens: contMaxTok,
                 stream: false,
               };
-              if (contTier === 'nvidia' && /nemotron|deepseek|qwen/i.test(nonStreamModel)) {
-                contPayload.chat_template_kwargs = { enable_thinking: false };
+              if (contTier === 'nvidia' && /nemotron|deepseek|qwen|kimi/i.test(nonStreamModel)) {
+                if (/kimi/i.test(nonStreamModel)) {
+                  contPayload.reasoning_effort = 'low';
+                } else {
+                  contPayload.chat_template_kwargs = { enable_thinking: false };
+                }
               } else if (contTier === 'openrouter' && isOpenRouterReasoningFreeModel(nonStreamModel)) {
                 contPayload.reasoning = buildOpenRouterReasoningPayload(nonStreamModel, false);
               } else if (contTier === 'groq') {
@@ -20988,6 +21064,7 @@ row1_val1,row1_val2,row1_val3
                   contPayload.reasoning_format = 'hidden';
                 } else if (nonStreamModel === 'openai/gpt-oss-120b' || nonStreamModel === 'openai/gpt-oss-20b') {
                   contPayload.reasoning_effort = 'low';
+                  contPayload.include_reasoning = false;
                 }
               }
               let contRes = await fetch(endpointUrl, {
@@ -20995,33 +21072,40 @@ row1_val1,row1_val2,row1_val3
                 headers,
                 body: JSON.stringify(contPayload),
                 signal: controller.signal,
-              }).finally(() => clearTimeout(timer));
+              }).finally(cleanupCont);
               if (!contRes.ok && (contRes.status === 400 || contRes.status === 422)) {
                 const contErrPeek = await contRes.text().catch(() => '');
-                if (contTier === 'nvidia' && contPayload.chat_template_kwargs) {
+                if (contTier === 'nvidia' && (contPayload.chat_template_kwargs || contPayload.reasoning_effort)) {
                   delete contPayload.chat_template_kwargs;
-                  const retryCtrl = new AbortController();
-                  const retryTimer = setTimeout(() => retryCtrl.abort(), contTuning.timeoutMs);
+                  delete contPayload.reasoning_effort;
+                  const { controller: retryCtrl, cleanup: cleanupRetry1 } = createLinkedAbortController(
+                    clientAbortController.signal,
+                    contTuning.timeoutMs,
+                    `Continuation retry timeout (${contTuning.timeoutMs}ms)`
+                  );
                   contRes = await fetch(endpointUrl, {
                     method: 'POST',
                     headers,
                     body: JSON.stringify(contPayload),
                     signal: retryCtrl.signal,
-                  }).finally(() => clearTimeout(retryTimer));
+                  }).finally(cleanupRetry1);
                 } else if (contTier === 'openrouter' && contPayload.reasoning && /\breasoning\b|effort|exclude|mandatory/i.test(contErrPeek)) {
                   if (/mandatory|required|cannot\s+be\s+disabled/i.test(contErrPeek)) {
                     contPayload.reasoning = { exclude: true };
                   } else {
                     delete contPayload.reasoning;
                   }
-                  const retryCtrl = new AbortController();
-                  const retryTimer = setTimeout(() => retryCtrl.abort(), contTuning.timeoutMs);
+                  const { controller: retryCtrl, cleanup: cleanupRetry2 } = createLinkedAbortController(
+                    clientAbortController.signal,
+                    contTuning.timeoutMs,
+                    `Continuation retry timeout (${contTuning.timeoutMs}ms)`
+                  );
                   contRes = await fetch(endpointUrl, {
                     method: 'POST',
                     headers,
                     body: JSON.stringify(contPayload),
                     signal: retryCtrl.signal,
-                  }).finally(() => clearTimeout(retryTimer));
+                  }).finally(cleanupRetry2);
                 }
               }
               if (contRes.ok) {
@@ -22451,6 +22535,7 @@ app.post('/api/generate-image', burstRateLimitMiddleware, expensiveAiRateLimitMi
   const requestId = String((req as any).requestId || (req as any).id || '');
   let imgIdemKey: string | undefined;
   let imgIdemFingerprint: string | undefined;
+  let imgIdemOwnerId: string | undefined;
   try {
     const parsedBody = generateImageSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
     if (!parsedBody.success) {
@@ -22491,14 +22576,16 @@ app.post('/api/generate-image', burstRateLimitMiddleware, expensiveAiRateLimitMi
       }
       imgIdemKey = idem.storageKey;
       imgIdemFingerprint = idem.fingerprint;
+      imgIdemOwnerId = idem.ownerId;
       const origJson = res.json.bind(res);
       res.json = ((payload: any) => {
         if (res.statusCode >= 200 && res.statusCode < 300) {
-          void completeRtIdempotencyKey(imgIdemKey, imgIdemFingerprint, res.statusCode, payload);
+          void completeRtIdempotencyKey(imgIdemKey, imgIdemFingerprint, res.statusCode, payload, undefined, imgIdemOwnerId);
         } else {
-          void releaseRtIdempotencyKey(imgIdemKey);
+          void releaseRtIdempotencyKey(imgIdemKey, imgIdemOwnerId);
         }
         imgIdemKey = undefined;
+        imgIdemOwnerId = undefined;
         return origJson(payload);
       }) as typeof res.json;
     }

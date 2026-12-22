@@ -298,7 +298,6 @@ export interface MobileChatMessage {
   artifacts?: InChatArtifact[];
   thinkingLevel?: string;
   processSteps?: ChatProcessStep[];
-  thoughtSummary?: string;
   crossVerify?: CrossVerifyConsensus;
 }
 

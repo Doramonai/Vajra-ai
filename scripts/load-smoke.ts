@@ -48,7 +48,7 @@ async function main() {
   let metricsStatus: number | null = null;
   let metricsEndpointOk = false;
   try {
-    const adminSecret = process.env.ADMIN_SECRET || process.env.OMNIAGENT_ADMIN_SECRET || '';
+    const adminSecret = process.env.ADMIN_API_SECRET || process.env.ADMIN_SECRET || process.env.OMNIAGENT_ADMIN_SECRET || '';
     const metricsRes = await fetch(`${BASE_URL}/metrics`, {
       headers: adminSecret ? { 'x-admin-secret': adminSecret } : undefined,
       signal: AbortSignal.timeout(8000),

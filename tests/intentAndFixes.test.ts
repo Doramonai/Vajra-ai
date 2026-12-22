@@ -1708,7 +1708,7 @@ test('Security & /api/chat integration: secures all 12 Enterprise/MCP/Workspace/
 });
 
 test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact budgets across all 6 providers', () => {
-  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 360_000);
+  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 180_000);
   assert.equal(MAX_AUTO_CODE_CONTINUATION_LOOPS, 4);
 
   // 1. Gemini (large code vs casual chat)
@@ -1721,7 +1721,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
   });
   assert.equal(gemLarge.maxTokens, 65536);
   assert.equal(gemLarge.temperature, undefined);
-  assert.equal(gemLarge.timeoutMs, 480_000);
+  assert.equal(gemLarge.timeoutMs, 360_000);
 
   const gemCasual = resolveProviderCodingTuning({
     provider: 'gemini',
@@ -1733,7 +1733,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
   assert.equal(gemCasual.maxTokens, 32768);
   assert.equal(gemCasual.temperature, undefined);
 
-  // 2. Cloudflare, OpenRouter, NVIDIA (32768/16384/480s) and Sarvam (32768/16384/240s)
+  // 2. Cloudflare, OpenRouter, NVIDIA (16384/8192/360s) and Sarvam (16384/8192/240s)
   for (const prov of ['cloudflare', 'sarvam', 'openrouter', 'nvidia'] as const) {
     const codeCfg = resolveProviderCodingTuning({
       provider: prov,
@@ -1741,14 +1741,14 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
       isLargeCodeTask: true,
       hasImage: false,
     });
-    const expectedMax = 32768;
-    const expectedRetry = 16384;
-    const expectedTimeout = prov === 'sarvam' ? 240_000 : 480_000;
+    const expectedMax = 16384;
+    const expectedRetry = 8192;
+    const expectedTimeout = prov === 'sarvam' ? 240_000 : 360_000;
     assert.equal(codeCfg.maxTokens, expectedMax, `${prov} large code maxTokens must be ${expectedMax}`);
     assert.equal(codeCfg.retryMaxTokens, expectedRetry, `${prov} large code retryMaxTokens must be ${expectedRetry}`);
     assert.equal(codeCfg.temperature, 0.25, `${prov} large code temperature must be 0.25`);
     assert.equal(codeCfg.timeoutMs, expectedTimeout, `${prov} large code timeoutMs must be ${expectedTimeout}`);
-    assert.equal(codeCfg.idleChunkTimeoutMs, 360_000, `${prov} idle chunk timeout must be 360000`);
+    assert.equal(codeCfg.idleChunkTimeoutMs, 180_000, `${prov} idle chunk timeout must be 180000`);
   }
 
   // 3. Groq (16384 standard, 8192 smaller 8B/instant models, 4096 vision Qwen)
@@ -2006,18 +2006,17 @@ test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 te
     });
     assert.equal(cfChatRes.status, 200, `Expected 200 from CF /api/chat, got ${cfChatRes.status}`);
     const cfJson: any = await cfChatRes.json();
-    assert.equal(cfRequests.length, 4, 'Expected step-down (32768->400, 16384->400), retry (8192), and auto-continuation request');
-    assert.equal(cfRequests[0].max_tokens, 32768);
+    assert.equal(cfRequests.length, 3, 'Expected initial (16384->400), retry (8192), and auto-continuation request');
+    assert.equal(cfRequests[0].max_tokens, 16384);
     assert.equal(cfRequests[0].temperature, 0.25);
-    assert.equal(cfRequests[1].max_tokens, 16384);
+    assert.equal(cfRequests[1].max_tokens, 8192);
     assert.equal(cfRequests[2].max_tokens, 8192);
-    assert.equal(cfRequests[3].max_tokens, 8192);
     assert.ok(cfRequests[0].sysPrompt.includes('widget:Portfolio'), 'Expected upgraded Portfolio directive in system prompt');
     assert.ok(cfRequests[0].sysPrompt.includes('Dark/Light') || cfRequests[0].sysPrompt.includes('CSS variables'), 'Expected upgraded Portfolio features in directive');
     assert.ok(cfJson.text.includes('</html>'), 'Non-stream auto-continuation must produce closing </html>');
     assert.ok(cfJson.text.includes('Contact Toast Ready'), 'Merged continuation content must be returned');
 
-    // 2. Streaming Portfolio prompt on OpenRouter: 32768 + 0.25 + SSE continuation with seam deduplication
+    // 2. Streaming Portfolio prompt on OpenRouter: 16384 + 0.25 + SSE continuation with seam deduplication
     const orSseRes = await originalFetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: {
@@ -2034,7 +2033,7 @@ test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 te
     assert.equal(orSseRes.status, 200);
     const sseRaw = await orSseRes.text();
     assert.ok(orRequests.length >= 2, 'Expected initial SSE stream plus auto-continuation stream');
-    assert.equal(orRequests[0].max_tokens, 32768);
+    assert.equal(orRequests[0].max_tokens, 16384);
     assert.equal(orRequests[0].temperature, 0.25);
     const doneMatch = sseRaw
       .split('\n\n')

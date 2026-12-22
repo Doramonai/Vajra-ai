@@ -146,14 +146,15 @@ describe('Chat Empty Response Fix — SSE & JSON Recovery', () => {
     assert.equal(
       resolveEmptyChatResponseMessage({
         sseStreamError: 'Provider rate limit exceeded',
-        accumulatedThought: 'some thought',
+        reasoningChars: 12,
       }),
       'Provider rate limit exceeded'
     );
     assert.match(
       resolveEmptyChatResponseMessage({
         sseStreamError: undefined,
-        accumulatedThought: 'Model thought internally without final text',
+        hasReasoningOnly: true,
+        reasoningChars: 42,
       }),
       /thinking tokens/
     );
@@ -171,7 +172,7 @@ describe('Chat Empty Response Fix — SSE & JSON Recovery', () => {
     const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
     const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
 
-    assert.match(serverSrc, /server\.requestTimeout\s*=\s*(?:300000|420000)/);
+    assert.match(serverSrc, /server\.requestTimeout\s*=\s*(?:300_?000|420_?000|540_?000)/);
     assert.match(serverSrc, /X-Accel-Buffering',\s*'no'/);
     assert.match(serverSrc, /no-cache,\s*no-transform/);
     assert.match(serverSrc, /inspectOpenAiCompatHttp200Body/);

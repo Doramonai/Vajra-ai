@@ -468,7 +468,6 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           {/* Real-time Backend Execution & Deep Search / Thinking Steps */}
           <ProcessStepsIndicator
             steps={msg.processSteps}
-            thoughtSummary={msg.thoughtSummary}
             isStreaming={msg.isStreaming}
             hasFinalText={Boolean(cleanedText || renderedImg)}
             thinkingLevel={msg.thinkingLevel}
@@ -1384,7 +1383,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [streamingMessage?.content, streamingMessage?.thoughtSummary, streamingMessage?.processSteps?.length]);
+  }, [streamingMessage?.content, streamingMessage?.processSteps?.length]);
 
   // Clean up voice synthesis, recognition, and timers on unmount
   useEffect(() => {
@@ -2705,7 +2704,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {isLoading &&
           (!streamingMessage ||
             (!streamingMessage.content &&
-              !streamingMessage.thoughtSummary &&
               (!streamingMessage.processSteps || streamingMessage.processSteps.length === 0))) && (
           <div className="flex items-start gap-2 max-w-md animate-msgEnter">
             <RobotAvatar size="xs" accent={themeAccent} pulse />

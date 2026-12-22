@@ -15,14 +15,14 @@ export const NVIDIA_BACKGROUND_DECISION_MODEL = 'nvidia/nemotron-3.5-decision-8b
 
 export const NVIDIA_CHAT_MODELS = [
   'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'minimaxai/minimax-m3.1-flash',
   'nvidia/nemotron-3.5-lightning-30b-a3b',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'poolside/laguna-xs-2.1',
   'qwen/qwen4-35b-a3b',
-  'moonshotai/kimi-k3.1-pro',
-  'minimaxai/minimax-m3.1-flash',
-  'nvidia/nemotron-3.5-bolt-e4b',
   'stepfun-ai/step-5-preview',
+  'moonshotai/kimi-k3.1-pro',
+  'nvidia/nemotron-3.5-bolt-e4b',
   'nvidia/nemotron-3-ultra-550b-a55b',
 ] as const;
 

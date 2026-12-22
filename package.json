@@ -1,7 +1,7 @@
 {
   "name": "tattva-mitra-vajra-ai",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0-rc.1",
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
+    "typecheck:strict-scripts": "tsc --noEmit --ignoreConfig --strict --noImplicitAny --target ES2022 --module ESNext --moduleResolution bundler --allowImportingTsExtensions --skipLibCheck --types node scripts/backup-restore-drill.ts scripts/validate-deploy-config.ts",
     "lint": "eslint .",
     "test": "tsx --test tests/*.test.ts",
     "test:evals": "tsx --test tests/evals/*.test.ts",
@@ -20,6 +21,7 @@
     "bench:pgvector": "tsx tests/benchmarks/pgvectorBenchmark.ts",
     "ops:rotate-secrets": "tsx scripts/rotate-secrets.ts",
     "ops:backup-drill": "tsx scripts/backup-restore-drill.ts",
+    "validate:deploy": "tsx scripts/validate-deploy-config.ts",
     "test:e2e": "tsx tests/browser/e2e.playwright.ts",
     "test:e2e:install": "playwright install chromium",
     "verify:live-pgvector": "tsx scripts/verify-live-pgvector.ts",

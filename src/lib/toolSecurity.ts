@@ -113,6 +113,7 @@ export function requiresUserConfirmation(tier: ToolRiskTier): boolean {
 export function classifyChatToolRisk(toolName: string, args?: Record<string, any>): ToolRiskTier {
   switch (toolName) {
     case 'get_global_datetime':
+    case 'get_datetime':
     case 'calculate_math':
     case 'get_device_status':
     case 'recall_session_memory':
@@ -163,8 +164,257 @@ export function classifyMcpToolRisk(toolName: string): ToolRiskTier {
   return 'state_mutating';
 }
 
+export type ToolSideEffect =
+  | 'none'
+  | 'read_local'
+  | 'network_read'
+  | 'external_write'
+  | 'device_state'
+  | 'privileged_action';
+
+export interface ToolPolicyDescriptor {
+  toolName: string;
+  riskTier: ToolRiskTier;
+  sideEffect: ToolSideEffect;
+  timeoutMs: number;
+  requiresConfirmation: boolean;
+  idempotent: boolean;
+  maxRetries: number;
+  permissionLevel: 'read_only' | 'data_modification' | 'sensitive' | 'admin';
+  hasSchema: boolean;
+}
+
+export const TOOL_POLICY_MANIFEST: Readonly<Record<string, Omit<ToolPolicyDescriptor, 'toolName' | 'hasSchema'>>> = {
+  get_global_datetime: {
+    riskTier: 'read_only',
+    sideEffect: 'none',
+    timeoutMs: 5000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  get_datetime: {
+    riskTier: 'read_only',
+    sideEffect: 'none',
+    timeoutMs: 5000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  calculate_math: {
+    riskTier: 'read_only',
+    sideEffect: 'none',
+    timeoutMs: 3000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 0,
+    permissionLevel: 'read_only',
+  },
+  get_device_status: {
+    riskTier: 'read_only',
+    sideEffect: 'read_local',
+    timeoutMs: 5000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 0,
+    permissionLevel: 'read_only',
+  },
+  recall_session_memory: {
+    riskTier: 'read_only',
+    sideEffect: 'read_local',
+    timeoutMs: 5000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'data_modification',
+  },
+  get_global_weather: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 10000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  get_currency: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 8000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  search_wikipedia: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 8000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  get_market_prices: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 10000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  web_search: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 12000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  fetch_webpage: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 8000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  summarize_youtube: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 10000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  search_youtube: {
+    riskTier: 'external_network',
+    sideEffect: 'network_read',
+    timeoutMs: 10000,
+    requiresConfirmation: false,
+    idempotent: true,
+    maxRetries: 1,
+    permissionLevel: 'read_only',
+  },
+  browse_device_files: {
+    riskTier: 'state_mutating',
+    sideEffect: 'read_local',
+    timeoutMs: 5000,
+    requiresConfirmation: true,
+    idempotent: true,
+    maxRetries: 0,
+    permissionLevel: 'sensitive',
+  },
+  set_device_alarm: {
+    riskTier: 'state_mutating',
+    sideEffect: 'device_state',
+    timeoutMs: 5000,
+    requiresConfirmation: true,
+    idempotent: false,
+    maxRetries: 0,
+    permissionLevel: 'sensitive',
+  },
+  control_device_flashlight: {
+    riskTier: 'state_mutating',
+    sideEffect: 'device_state',
+    timeoutMs: 5000,
+    requiresConfirmation: true,
+    idempotent: true,
+    maxRetries: 0,
+    permissionLevel: 'sensitive',
+  },
+  adjust_device_settings: {
+    riskTier: 'state_mutating',
+    sideEffect: 'device_state',
+    timeoutMs: 5000,
+    requiresConfirmation: true,
+    idempotent: true,
+    maxRetries: 0,
+    permissionLevel: 'sensitive',
+  },
+  phone_quick_action: {
+    riskTier: 'state_mutating',
+    sideEffect: 'external_write',
+    timeoutMs: 5000,
+    requiresConfirmation: true,
+    idempotent: false,
+    maxRetries: 0,
+    permissionLevel: 'sensitive',
+  },
+  sensitive_system_action: {
+    riskTier: 'high_risk',
+    sideEffect: 'privileged_action',
+    timeoutMs: 3000,
+    requiresConfirmation: true,
+    idempotent: false,
+    maxRetries: 0,
+    permissionLevel: 'sensitive',
+  },
+};
+
+export function getToolPolicy(toolName: string, args?: Record<string, any>): ToolPolicyDescriptor {
+  const name = String(toolName || '').trim();
+  const base = TOOL_POLICY_MANIFEST[name];
+  if (base) {
+    // Respect dynamic action risk tier for phone_quick_action
+    const dynamicRisk = name === 'phone_quick_action' ? classifyChatToolRisk(name, args) : base.riskTier;
+    const reqConfirm = requiresUserConfirmation(dynamicRisk) || base.requiresConfirmation;
+    return {
+      toolName: name,
+      ...base,
+      riskTier: dynamicRisk,
+      requiresConfirmation: name === 'phone_quick_action' ? requiresUserConfirmation(dynamicRisk) : reqConfirm,
+      sideEffect:
+        name === 'phone_quick_action' && dynamicRisk === 'read_only'
+          ? 'read_local'
+          : name === 'phone_quick_action' && dynamicRisk === 'external_network'
+          ? 'network_read'
+          : base.sideEffect,
+      hasSchema: Boolean(CHAT_TOOL_SCHEMAS[name]),
+    };
+  }
+  // Fail-safe least-privilege policy for unknown/MCP tools
+  const inferredRisk = classifyMcpToolRisk(name);
+  const reqConfirm = requiresUserConfirmation(inferredRisk);
+  return {
+    toolName: name,
+    riskTier: inferredRisk,
+    sideEffect:
+      inferredRisk === 'high_risk'
+        ? 'privileged_action'
+        : inferredRisk === 'state_mutating'
+        ? 'external_write'
+        : inferredRisk === 'external_network'
+        ? 'network_read'
+        : 'read_local',
+    timeoutMs: 12000,
+    requiresConfirmation: reqConfirm,
+    idempotent: inferredRisk === 'read_only' || inferredRisk === 'external_network',
+    maxRetries: inferredRisk === 'read_only' || inferredRisk === 'external_network' ? 1 : 0,
+    permissionLevel:
+      inferredRisk === 'high_risk'
+        ? 'admin'
+        : inferredRisk === 'state_mutating'
+        ? 'sensitive'
+        : 'read_only',
+    hasSchema: false,
+  };
+}
+
 const CHAT_TOOL_SCHEMAS: Record<string, z.ZodTypeAny> = {
   get_global_datetime: z
+    .object({
+      location: z.string().trim().max(160).optional(),
+      timezone: z.string().trim().max(100).optional(),
+    })
+    .strict(),
+  get_datetime: z
     .object({
       location: z.string().trim().max(160).optional(),
       timezone: z.string().trim().max(100).optional(),

@@ -188,6 +188,36 @@ export class SemanticCacheManager {
     return union > 0 ? intersection / union : 0.0;
   }
 
+  private extractPolaritySignature(text: string): string {
+    const clean = (text || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s']/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const polarityTokens = [
+      'not', 'no', 'never', 'without', 'neither', 'nor', 'dont', "don't", 'cant', "can't",
+      'wont', "won't", 'isnt', "isn't", 'arent', "aren't", 'shouldnt', "shouldn't",
+      'disable', 'enable', 'stop', 'avoid', 'exclude', 'except', 'delete', 'keep', 'preserve',
+      'नहीं', 'मत', 'बिना',
+    ];
+    const found = clean
+      .split(' ')
+      .filter((tok) => polarityTokens.includes(tok))
+      .sort();
+    return found.join('|');
+  }
+
+  private extractNumericSignature(text: string): string {
+    const matches = (text || '').match(/\b\d+(?:\.\d+)?\b/g) || [];
+    return [...matches].sort().join('|');
+  }
+
+  private isVolatileLiveQuery(text: string): boolean {
+    return /\b(?:today|right\s+now|current\s+(?:weather|price|rate|time|score)|live\s+(?:price|score|news|rate)|latest\s+news|weather\s+forecast)\b/i.test(
+      text || ''
+    );
+  }
+
   /**
    * Looks up a cached response with semantic similarity >= threshold (default 0.92),
    * strictly isolated by tenant scope (userId + workspaceId + searchEnabled + model).
@@ -236,16 +266,26 @@ export class SemanticCacheManager {
       return { hit: true, response: exactMatch.response, latencyMs: Date.now() - t0, similarity: 1.0 };
     }
 
-    // 2. Scan memory cache for semantic similarity STRICTLY within same tenant scopeKey & model
-    for (const entry of this.memoryCache.values()) {
-      if (entry.scopeKey !== resolved.scopeKey) continue;
-      if (entry.model !== model) continue;
-      if (Date.now() - entry.createdAt > entry.ttlMs) continue;
+    const queryPolarity = this.extractPolaritySignature(query);
+    const queryNumbers = this.extractNumericSignature(query);
+    const isVolatile = this.isVolatileLiveQuery(query);
 
-      const sim = this.computeJaccardSimilarity(tokens, entry.tokens);
-      if (sim >= similarityThreshold) {
-        this.stats.hits++;
-        return { hit: true, response: entry.response, latencyMs: Date.now() - t0, similarity: sim };
+    // 2. Scan memory cache for semantic similarity STRICTLY within same tenant scopeKey & model
+    if (!isVolatile) {
+      for (const entry of this.memoryCache.values()) {
+        if (entry.scopeKey !== resolved.scopeKey) continue;
+        if (entry.model !== model) continue;
+        if (Date.now() - entry.createdAt > entry.ttlMs) continue;
+
+        // Guard against opposite polarity ("do NOT delete" vs "do delete") or altered numeric constraints ("v14" vs "v16")
+        if (this.extractPolaritySignature(entry.query) !== queryPolarity) continue;
+        if (this.extractNumericSignature(entry.query) !== queryNumbers) continue;
+
+        const sim = this.computeJaccardSimilarity(tokens, entry.tokens);
+        if (sim >= similarityThreshold) {
+          this.stats.hits++;
+          return { hit: true, response: entry.response, latencyMs: Date.now() - t0, similarity: sim };
+        }
       }
     }
 

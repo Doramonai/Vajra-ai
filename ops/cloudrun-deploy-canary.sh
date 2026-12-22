@@ -10,7 +10,7 @@ CANARY_PERCENT="${CANARY_PERCENT:-10}"
 PROMOTE_TO_100="${PROMOTE_TO_100:-false}"
 PROBE_RETRIES="${PROBE_RETRIES:-6}"
 PROBE_INTERVAL_SEC="${PROBE_INTERVAL_SEC:-5}"
-CLOUD_RUN_TIMEOUT_SEC="${CLOUD_RUN_TIMEOUT_SEC:-420}"
+CLOUD_RUN_TIMEOUT_SEC="${CLOUD_RUN_TIMEOUT_SEC:-540}"
 CLOUD_RUN_RUNTIME_SA="${CLOUD_RUN_RUNTIME_SA:-}"
 
 if ! [[ "${CANARY_PERCENT}" =~ ^[0-9]+$ ]] || [[ "${CANARY_PERCENT}" -lt 1 ]] || [[ "${CANARY_PERCENT}" -gt 100 ]]; then
@@ -120,16 +120,41 @@ if [[ "${#MISSING_REQUIRED[@]}" -gt 0 ]]; then
   exit 1
 fi
 
+MIN_INSTANCES="${MIN_INSTANCES:-1}"
+MAX_INSTANCES="${MAX_INSTANCES:-20}"
+if ! [[ "${MIN_INSTANCES}" =~ ^[0-9]+$ ]] || ! [[ "${MAX_INSTANCES}" =~ ^[0-9]+$ ]] || [[ "${MAX_INSTANCES}" -lt 1 ]] || [[ "${MIN_INSTANCES}" -gt "${MAX_INSTANCES}" ]]; then
+  echo "[Error] Invalid instance bounds: MIN_INSTANCES=${MIN_INSTANCES}, MAX_INSTANCES=${MAX_INSTANCES}" >&2
+  exit 1
+fi
+if [[ "${MAX_INSTANCES}" -gt 1 ]]; then
+  DISTRIBUTED_DEPLOYMENT="${DISTRIBUTED_DEPLOYMENT:-true}"
+else
+  DISTRIBUTED_DEPLOYMENT="${DISTRIBUTED_DEPLOYMENT:-false}"
+fi
+
+HAS_REDIS_SECRET=false
+HAS_SUPABASE_URL_SECRET=false
+HAS_SUPABASE_KEY_SECRET=false
 for spec in "${OPTIONAL_SECRET_SPECS[@]}"; do
   env_key="${spec%%:*}"
   secret_id="${spec#*:}"
   if secret_exists "${secret_id}"; then
     SECRETS_BINDINGS+=("${env_key}=${secret_id}:latest")
     echo "[Secrets] Binding ${env_key} <- ${secret_id}:latest"
+    if [[ "${env_key}" == "REDIS_URL" ]]; then HAS_REDIS_SECRET=true; fi
+    if [[ "${env_key}" == "SUPABASE_URL" ]]; then HAS_SUPABASE_URL_SECRET=true; fi
+    if [[ "${env_key}" == "SUPABASE_SERVICE_ROLE_KEY" ]]; then HAS_SUPABASE_KEY_SECRET=true; fi
   else
     echo "[Secrets] WARNING: Optional secret ${secret_id} not found in Secret Manager; skipping ${env_key} (override via ${env_key}_SECRET_NAME if stored under a different name)"
   fi
 done
+
+if [[ "${DISTRIBUTED_DEPLOYMENT}" == "true" ]]; then
+  if [[ "${HAS_REDIS_SECRET}" != "true" ]] && [[ "${HAS_SUPABASE_URL_SECRET}" != "true" || "${HAS_SUPABASE_KEY_SECRET}" != "true" ]]; then
+    echo "[Error] Multi-instance deployment (MAX_INSTANCES=${MAX_INSTANCES}, DISTRIBUTED_DEPLOYMENT=true) requires REDIS_URL or both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Secret Manager." >&2
+    exit 1
+  fi
+fi
 
 echo "[Secrets] Total secret bindings prepared for ${SERVICE}: ${#SECRETS_BINDINGS[@]}"
 SECRETS_CSV="$(IFS=,; echo "${SECRETS_BINDINGS[*]}")"
@@ -141,12 +166,12 @@ DEPLOY_ARGS=(
   "--image=${IMAGE}"
   "--tag=canary"
   "--no-traffic"
-  "--min-instances=1"
-  "--max-instances=20"
+  "--min-instances=${MIN_INSTANCES}"
+  "--max-instances=${MAX_INSTANCES}"
   "--memory=2Gi"
   "--cpu=2"
   "--timeout=${CLOUD_RUN_TIMEOUT_SEC}"
-  "--update-env-vars=NODE_ENV=production,TRUST_PROXY=1"
+  "--update-env-vars=NODE_ENV=production,TRUST_PROXY=1,DISTRIBUTED_DEPLOYMENT=${DISTRIBUTED_DEPLOYMENT}"
   "--update-secrets=${SECRETS_CSV}"
 )
 

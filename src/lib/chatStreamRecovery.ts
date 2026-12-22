@@ -254,12 +254,13 @@ export function parseNonSseChatResponse(
 
 export function resolveEmptyChatResponseMessage(params: {
   sseStreamError?: string;
-  accumulatedThought?: string;
+  hasReasoningOnly?: boolean;
+  reasoningChars?: number;
 }): string {
   if (params.sseStreamError && params.sseStreamError.trim()) {
     return params.sseStreamError.trim();
   }
-  if (params.accumulatedThought && params.accumulatedThought.trim()) {
+  if (params.hasReasoningOnly || (typeof params.reasoningChars === 'number' && params.reasoningChars > 0)) {
     return 'AI मॉडल ने केवल आंतरिक सोच (thinking tokens) भेजी, लेकिन अंतिम उत्तर खाली रहा। कृपया पुनः प्रयास करें।';
   }
   return 'AI मॉडल से कोई प्रतिक्रिया प्राप्त नहीं हुई (Empty response)';

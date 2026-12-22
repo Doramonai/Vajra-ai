@@ -39,6 +39,9 @@ import {
   parseNonSseChatResponse,
   resolveEmptyChatResponseMessage,
 } from './lib/chatStreamRecovery';
+import {
+  stripReasoningTags,
+} from './lib/modelResponseValidator';
 
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const PrivacyPolicyView = lazy(() => import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView })));
@@ -1261,7 +1264,8 @@ function AppContent() {
 
       const contentType = res.headers.get('content-type') || '';
       let fullAccumulated = '';
-      let accumulatedThought = '';
+      let reasoningChars = 0;
+      let hasReasoningOnly = false;
       let detectedProcessSteps: ChatProcessStep[] = [];
       let detectedModel = settings.primaryModel || 'gemini-helium';
       let detectedProvider = '';
@@ -1290,7 +1294,6 @@ function AppContent() {
             latencyMs: detectedLatencyMs,
             generatedImageUrl: detectedImageUrl,
             processSteps: detectedProcessSteps.length > 0 ? [...detectedProcessSteps] : undefined,
-            thoughtSummary: accumulatedThought || undefined,
             thinkingLevel: detectedThinkingLevel,
             isStreaming: true,
           },
@@ -1379,8 +1382,12 @@ function AppContent() {
             detectedProcessSteps.push(incomingStep);
           }
           scheduleStreamUiFlush();
-        } else if (parsed.type === 'thought_delta' && parsed.thought) {
-          accumulatedThought += parsed.thought;
+        } else if (parsed.type === 'thought_delta') {
+          // Raw internal reasoning is never stored or rendered client-side.
+          if (typeof parsed.reasoningChars === 'number' && parsed.reasoningChars > 0) {
+            reasoningChars = Math.max(reasoningChars, parsed.reasoningChars);
+            hasReasoningOnly = true;
+          }
           if (parsed.model) detectedModel = parsed.model;
           if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
           scheduleStreamUiFlush();
@@ -1432,8 +1439,14 @@ function AppContent() {
           if (parsed.fallbackFrom) detectedFallbackFrom = parsed.fallbackFrom;
           if (parsed.fallbackReason) detectedFallbackReason = parsed.fallbackReason;
           if (Array.isArray(parsed.processSteps)) detectedProcessSteps = parsed.processSteps;
-          if (typeof parsed.thoughtSummary === 'string' && parsed.thoughtSummary) {
-            accumulatedThought = parsed.thoughtSummary;
+          if (typeof parsed.reasoningChars === 'number' && parsed.reasoningChars > 0) {
+            reasoningChars = Math.max(reasoningChars, parsed.reasoningChars);
+          }
+          if (parsed.hasReasoningOnly === true) {
+            hasReasoningOnly = true;
+          }
+          if (fullAccumulated) {
+            fullAccumulated = stripReasoningTags(fullAccumulated);
           }
         }
       };
@@ -1501,8 +1514,11 @@ function AppContent() {
           if (data?.fallbackFrom) detectedFallbackFrom = data.fallbackFrom;
           if (data?.fallbackReason) detectedFallbackReason = data.fallbackReason;
           if (Array.isArray(data?.processSteps)) detectedProcessSteps = data.processSteps;
-          if (typeof data?.thoughtSummary === 'string' && data.thoughtSummary) {
-            accumulatedThought = data.thoughtSummary;
+          if (typeof data?.reasoningChars === 'number' && data.reasoningChars > 0) {
+            reasoningChars = Math.max(reasoningChars, data.reasoningChars);
+          }
+          if (data?.hasReasoningOnly === true) {
+            hasReasoningOnly = true;
           }
           if (Array.isArray(data?.deviceBridgeCommands)) {
             applyDeviceBridgeCommands(data.deviceBridgeCommands);
@@ -1520,8 +1536,12 @@ function AppContent() {
         rafIdRef.current = null;
       }
 
+      if (fullAccumulated) {
+        fullAccumulated = stripReasoningTags(fullAccumulated);
+      }
+
       if (!fullAccumulated.trim() && !detectedImageUrl) {
-        throw new Error(resolveEmptyChatResponseMessage({ sseStreamError, accumulatedThought }));
+        throw new Error(resolveEmptyChatResponseMessage({ sseStreamError, hasReasoningOnly, reasoningChars }));
       }
 
       setStreamingReply(null);
@@ -1542,7 +1562,6 @@ function AppContent() {
             sources: detectedSources,
             thinkingLevel: detectedThinkingLevel,
             processSteps: detectedProcessSteps.length > 0 ? detectedProcessSteps : undefined,
-            thoughtSummary: accumulatedThought || undefined,
             generatedImageUrl: detectedImageUrl,
             isStreaming: false,
           },

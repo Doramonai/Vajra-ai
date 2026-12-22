@@ -16,11 +16,10 @@ const getNodeBuiltin = <T = any>(id: string): T | null => {
   return null;
 };
 
-const spawn: any = getNodeBuiltin('node:child_process')?.spawn ?? null;
 const net: any = getNodeBuiltin('node:net');
-const path: any = getNodeBuiltin('node:path') || { resolve: (...args: string[]) => args.join('/') };
 
 import { Type, type FunctionDeclaration } from '@google/genai';
+import { runPythonGroundingPayload } from './pythonBridge.ts';
 import {
   isPrivateOrDisallowedIp,
   isSafePublicHttpUrl,
@@ -950,55 +949,6 @@ export interface GlobalWeatherResult {
   error?: string;
 }
 
-function invokePythonGrounding(payload: Record<string, unknown>, timeoutMs = 4000): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const scriptPath = path.resolve(process.cwd(), 'python', 'grounding_validator.py');
-    const child = spawn('python3', [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        child.kill('SIGKILL');
-        reject(new Error('Python grounding timeout'));
-      }
-    }, timeoutMs);
-
-    child.stdout.on('data', (chunk: any) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on('data', (chunk: any) => {
-      stderr += chunk.toString();
-    });
-    child.on('error', (err: any) => {
-      clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
-    child.on('close', (code: number | null) => {
-      clearTimeout(timer);
-      if (settled) return;
-      settled = true;
-      if (code !== 0) {
-        reject(new Error(stderr.trim() || `Python exited with code ${code}`));
-        return;
-      }
-      try {
-        resolve(JSON.parse(stdout.trim()));
-      } catch (e: any) {
-        reject(new Error(`Invalid JSON from Python grounding: ${e?.message || e}`));
-      }
-    });
-
-    child.stdin.write(JSON.stringify(payload));
-    child.stdin.end();
-  });
-}
-
 export function parseCoordinateString(input: string): { latitude: number; longitude: number } | null {
   const m = input.trim().match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
   if (!m) return null;
@@ -1242,13 +1192,13 @@ export async function executePythonDateTimeTool(params: {
   }
 
   try {
-    const pyOut = await invokePythonGrounding({
+    const pyOut = await runPythonGroundingPayload({
       command: 'get_global_datetime',
       params: {
         location: rawLocation || 'India',
         timezone: resolvedTimezone,
       },
-    });
+    }, { timeoutMs: 4000 });
     if (pyOut && pyOut.status === 'success') {
       return {
         ...pyOut,

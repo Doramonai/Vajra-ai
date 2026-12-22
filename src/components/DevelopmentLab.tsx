@@ -313,7 +313,6 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const [buildEngine, setBuildEngine] = useState<'local' | null>(null);
   const [buildElapsedSec, setBuildElapsedSec] = useState<number>(0);
   const [agentSteps, setAgentSteps] = useState<Array<{ type: string; label: string }>>([]);
-  const [agentThoughts, setAgentThoughts] = useState<string>('');
   const [previewMode, setPreviewMode] = useState<'mobile' | 'tablet' | 'desktop'>(
     initialDraft?.target === 'slides' || initialDraft?.target === 'web_app' || initialDraft?.target === 'fullstack' || initialDraft?.target === 'game_3d'
       ? 'desktop'
@@ -706,7 +705,6 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
         : `बिल्ड हो रहा है (${primaryModel === 'auto' ? 'Smart Cascade' : primaryModel})...`
     );
     setAgentSteps([]);
-    setAgentThoughts('');
     setBuildError(null);
     const controller = new AbortController();
     buildAbortRef.current = controller;
@@ -1220,11 +1218,6 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                       </span>
                     ))}
                   </div>
-                )}
-                {agentThoughts && (
-                  <p className="text-[10px] text-slate-400 line-clamp-2 leading-relaxed border-l-2 border-violet-500/40 pl-2">
-                    {agentThoughts.slice(-220)}
-                  </p>
                 )}
               </div>
             )}

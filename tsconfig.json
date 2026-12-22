@@ -6,7 +6,7 @@
     "module": "ESNext",
     "types": ["node", "vite/client", "vite-plugin-pwa/client"],
     "strict": true,
-    "noImplicitAny": false,
+    "noImplicitAny": true,
     "strictNullChecks": true,
     "strictFunctionTypes": true,
     "strictBindCallApply": true,

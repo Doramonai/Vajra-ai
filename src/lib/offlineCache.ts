@@ -124,10 +124,21 @@ export function computeOfflineRetryDelayMs(attempts: number): number {
   return Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * Math.pow(2, safeAttempt - 1));
 }
 
+function stripLegacyThoughts(sessions: ChatSession[]): ChatSession[] {
+  return sessions.map((s) => ({
+    ...s,
+    messages: (s.messages || []).map((m: any) => {
+      if (!m || typeof m !== 'object' || !('thoughtSummary' in m)) return m;
+      const { thoughtSummary: _dropped, ...safeMsg } = m;
+      return safeMsg;
+    }),
+  }));
+}
+
 export async function cacheRecentConversations(scope: string, sessions: ChatSession[]): Promise<void> {
   try {
     const key = `cached_sessions_${sanitizeScope(scope)}`;
-    const trimmed = sessions.slice(0, MAX_CACHED_SESSIONS).map((s) => ({
+    const trimmed = stripLegacyThoughts(sessions.slice(0, MAX_CACHED_SESSIONS)).map((s) => ({
       ...s,
       messages: (s.messages || []).slice(-120),
     }));
@@ -145,7 +156,7 @@ export async function loadCachedConversations(scope: string): Promise<ChatSessio
     const key = `cached_sessions_${sanitizeScope(scope)}`;
     const rec = await queueAdapter.getItem<{ updatedAt: string; sessions: ChatSession[] }>(key);
     if (rec && Array.isArray(rec.sessions) && rec.sessions.length > 0) {
-      return rec.sessions;
+      return stripLegacyThoughts(rec.sessions);
     }
     return null;
   } catch {

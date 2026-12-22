@@ -121,7 +121,10 @@ export function createPublicToolsRouter(deps: PublicToolsRouterDeps): express.Ro
   });
 
   router.get('/api/tools/search', deps.burstRateLimitMiddleware, deps.requireAuthMiddleware, async (req, res) => {
-    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 300) : '';
+    if (!query) {
+      return res.status(400).json({ ok: false, status: 'error', error: 'Search query parameter "q" must be a non-empty string.' });
+    }
     const allowTavily = req.query.tavily === 'true';
     const data = await executeDuckDuckGoSearchTool({ query, allowTavily });
     return res.status(data.status === 'success' ? 200 : 400).json(data);

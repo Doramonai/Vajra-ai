@@ -20,6 +20,12 @@ export interface SelectableModelItem {
   category: 'chat' | 'reasoning' | 'coding';
   capabilities: string[];
   supportsVision?: boolean;
+  supportsTools?: boolean;
+  supportsStructuredOutput?: boolean;
+  supportsPdf?: boolean;
+  supportsAudio?: boolean;
+  supportsVideo?: boolean;
+  latencyTier?: 'ultra_fast' | 'fast' | 'standard' | 'deep';
   gated?: boolean;
   modelOrigin?: 'sarvam-native' | 'hosted-open-weight';
   backgroundOnly?: boolean;
@@ -240,15 +246,6 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     capabilities: ['chat', 'multimodal', 'preview'],
     supportsVision: true,
     desc: 'Google Gemini 3 Flash Preview — Preview Multimodal & Reasoning Engine',
-  },
-  {
-    id: 'gemini-4-helium',
-    name: 'Gemini 4 Helium',
-    tier: 'gemini',
-    category: 'reasoning',
-    capabilities: ['chat', 'reasoning', 'thinking', 'multimodal', 'coding'],
-    supportsVision: true,
-    desc: 'Google Gemini 4 Helium — Fast Adaptive Reasoning & Multimodal Backup Engine',
   },
   {
     id: 'gemini-flash-latest',
@@ -501,9 +498,114 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     capabilities: ['chat', 'reasoning', 'coding', 'vision', 'image', 'multilingual', 'indic'],
     supportsVision: true,
     modelOrigin: 'hosted-open-weight',
+    contextWindow: 262_144,
+    maxOutputTokens: 16_384,
     desc: 'Open-Weight Google Gemma 4 31B Hosted on Sarvam Infrastructure — 256K Context, Coding + Reasoning + Base64 Vision',
   },
 ];
+
+// Hydrate structured token & modality capability metadata for all registered selectable models
+// so capability-constrained routing has explicit budgets across all 6 providers.
+for (const m of AVAILABLE_MODELS) {
+  const caps = new Set(m.capabilities);
+  if (m.contextWindow === undefined) {
+    if (m.tier === 'gemini') m.contextWindow = 1_048_576;
+    else if (m.tier === 'cloudflare') m.contextWindow = 131_072;
+    else if (m.tier === 'groq') m.contextWindow = m.id === 'qwen/qwen3.8-27b' ? 131_072 : 128_000;
+    else if (m.tier === 'nvidia') {
+      m.contextWindow = m.id.includes('kimi-k3.1') || m.id.includes('ultra-550b') || m.id.includes('super-vl') ? 131_072 : 128_000;
+    } else if (m.tier === 'sarvam') m.contextWindow = m.id === 'gemma4' ? 262_144 : 128_000;
+    else if (m.tier === 'openrouter') m.contextWindow = 128_000;
+    else m.contextWindow = 1_048_576;
+  }
+  if (m.maxOutputTokens === undefined) {
+    if (m.tier === 'gemini') {
+      m.maxOutputTokens = m.id === 'gemini-helium' || m.id === 'gemini-4-hydrogen' ? 65_536 : 16_384;
+    } else if (m.tier === 'cloudflare') {
+      m.maxOutputTokens = 16_384;
+    } else if (m.tier === 'groq') {
+      m.maxOutputTokens = m.id === 'openai/gpt-oss-120b' ? 32_768 : 16_384;
+    } else if (m.tier === 'nvidia') {
+      m.maxOutputTokens = m.id.includes('kimi') || m.id.includes('laguna') || m.id.includes('ultra') ? 32_768 : 16_384;
+    } else {
+      m.maxOutputTokens = 16_384;
+    }
+  }
+  if (m.supportsVision === undefined) {
+    m.supportsVision = caps.has('vision') || caps.has('multimodal') || caps.has('image');
+  }
+  if (m.supportsTools === undefined) {
+    m.supportsTools = !m.backgroundOnly && !m.id.includes('moondream');
+  }
+  if (m.supportsStructuredOutput === undefined) {
+    m.supportsStructuredOutput = !m.id.includes('moondream');
+  }
+  if (m.supportsPdf === undefined) {
+    m.supportsPdf = m.tier === 'gemini' || m.tier === 'hybrid' || caps.has('pdf') || (m.contextWindow >= 128_000 && Boolean(m.supportsVision));
+  }
+  if (m.supportsAudio === undefined) {
+    m.supportsAudio = m.tier === 'gemini' || m.tier === 'hybrid';
+  }
+  if (m.supportsVideo === undefined) {
+    m.supportsVideo = m.tier === 'gemini' || m.tier === 'hybrid' || caps.has('video');
+  }
+  if (m.latencyTier === undefined) {
+    if (m.id.includes('bolt') || m.id.includes('lightning') || m.id.includes('fp8-fast') || m.id.includes('gpt-oss-20b') || caps.has('fast') || caps.has('low-latency') || caps.has('lite')) {
+      m.latencyTier = 'ultra_fast';
+    } else if (m.category === 'chat' || m.id.includes('flash')) {
+      m.latencyTier = 'fast';
+    } else if (m.id.includes('ultra-550b') || m.id === 'gemini-helium' || m.id === 'gemini-4-hydrogen') {
+      m.latencyTier = 'deep';
+    } else {
+      m.latencyTier = 'standard';
+    }
+  }
+}
+
+export function getModelCapabilities(modelId: string): {
+  found: boolean;
+  tier: SelectableModelItem['tier'];
+  contextWindow: number;
+  maxOutputTokens: number;
+  supportsVision: boolean;
+  supportsTools: boolean;
+  supportsStructuredOutput: boolean;
+  supportsPdf: boolean;
+  supportsAudio: boolean;
+  supportsVideo: boolean;
+  latencyTier: NonNullable<SelectableModelItem['latencyTier']>;
+} {
+  const compat = resolveModelProviderCompatibility(modelId);
+  const entry = AVAILABLE_MODELS.find((m) => m.id === compat.normalizedId);
+  if (entry) {
+    return {
+      found: true,
+      tier: entry.tier,
+      contextWindow: entry.contextWindow ?? 128_000,
+      maxOutputTokens: entry.maxOutputTokens ?? 16_384,
+      supportsVision: Boolean(entry.supportsVision),
+      supportsTools: entry.supportsTools ?? true,
+      supportsStructuredOutput: entry.supportsStructuredOutput ?? true,
+      supportsPdf: Boolean(entry.supportsPdf),
+      supportsAudio: Boolean(entry.supportsAudio),
+      supportsVideo: Boolean(entry.supportsVideo),
+      latencyTier: entry.latencyTier ?? 'standard',
+    };
+  }
+  return {
+    found: false,
+    tier: compat.provider ?? 'hybrid',
+    contextWindow: compat.provider === 'gemini' ? 1_048_576 : 128_000,
+    maxOutputTokens: compat.provider === 'cloudflare' ? 16_384 : 16_384,
+    supportsVision: Boolean(compat.supportsVision),
+    supportsTools: true,
+    supportsStructuredOutput: true,
+    supportsPdf: compat.provider === 'gemini',
+    supportsAudio: compat.provider === 'gemini',
+    supportsVideo: compat.provider === 'gemini',
+    latencyTier: 'standard',
+  };
+}
 
 export const SPECIALIZED_SYSTEM_MODELS: InternalSpecializedModelItem[] = [
   // Category 4: Background Image Generation & Img2Img Editing (Cloudflare Primary -> NVIDIA NIM -> Gemini)
@@ -1048,7 +1150,12 @@ export interface ModelProviderCompatibility {
 
 export function resolveModelProviderCompatibility(modelId?: string | null): ModelProviderCompatibility {
   const raw = typeof modelId === 'string' ? modelId.trim() : '';
-  const effectiveRaw = raw === 'gemini-3.6-flash' ? 'gemini-3.8-flash' : raw;
+  const effectiveRaw =
+    raw === 'gemini-3.6-flash'
+      ? 'gemini-3.8-flash'
+      : raw === 'gemini-4-helium'
+      ? 'gemini-helium'
+      : raw;
   if (!effectiveRaw || effectiveRaw === 'auto') {
     return {
       supported: true,

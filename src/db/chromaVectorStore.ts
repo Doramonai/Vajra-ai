@@ -703,7 +703,15 @@ function lexicalOverlapBoost(queryText: string, docText: string): number {
   return Math.min(1, baseRatio * (0.85 + 0.15 * docLenNorm));
 }
 
-export function computeSnapshotChecksum(payload: {
+function canonicalJsonValue(val: any): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(canonicalJsonValue).join(',')}]`;
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonValue(val[k])}`).join(',')}}`;
+}
+
+export function computeLegacySnapshotChecksum(payload: {
   schemaVersion: number;
   vectorDimensions: number;
   totalVectors: number;
@@ -734,6 +742,49 @@ export function computeSnapshotChecksum(payload: {
     }
   }
   return hash.digest('hex');
+}
+
+export function computeSnapshotChecksum(payload: {
+  schemaVersion: number;
+  vectorDimensions: number;
+  totalVectors: number;
+  collectionMeta?: ChromaBackupSnapshot['collectionMeta'];
+  collections: Record<string, ChromaVectorDocument<any>[]>;
+}): string {
+  const hash = crypto.createHash('sha256');
+  hash.update('v2|');
+  hash.update(String(payload.schemaVersion));
+  hash.update('|');
+  hash.update(String(payload.vectorDimensions));
+  hash.update('|');
+  hash.update(String(payload.totalVectors));
+  const sortedColNames = Object.keys(payload.collections || {}).sort();
+  for (const colName of sortedColNames) {
+    hash.update('|C:');
+    hash.update(colName);
+    const docs = payload.collections[colName] || [];
+    hash.update(`#${docs.length}`);
+    for (const d of docs) {
+      hash.update('|D:');
+      hash.update(String(d?.id || ''));
+      hash.update(':');
+      hash.update(String(d?.updatedAt || d?.createdAt || ''));
+      hash.update(':');
+      hash.update(String(d?.text || ''));
+      hash.update(':');
+      hash.update(canonicalJsonValue(d?.metadata || {}));
+      hash.update(':');
+      const emb = Array.isArray(d?.embedding) ? d.embedding : [];
+      hash.update(String(emb.length));
+      if (emb.length > 0) {
+        const first = emb[0];
+        const mid = emb[Math.floor(emb.length / 2)];
+        const last = emb[emb.length - 1];
+        hash.update(`:${first}:${mid}:${last}`);
+      }
+    }
+  }
+  return `v2:${hash.digest('hex')}`;
 }
 
 export function verifyBackupSnapshot(
@@ -776,14 +827,18 @@ export function verifyBackupSnapshot(
   }
 
   if (typeof snapshot.checksum === 'string' && snapshot.checksum.trim()) {
-    const expected = computeSnapshotChecksum({
+    const provided = snapshot.checksum.trim();
+    const checkInput = {
       schemaVersion: Number(snapshot.schemaVersion) || CHROMA_SCHEMA_VERSION,
       vectorDimensions: Number(snapshot.vectorDimensions) || CHROMA_VECTOR_DIMENSIONS,
       totalVectors: typeof snapshot.totalVectors === 'number' ? snapshot.totalVectors : docCount,
       collectionMeta: snapshot.collectionMeta,
       collections: normalizedCols,
-    });
-    if (expected !== snapshot.checksum.trim()) {
+    };
+    const expected = provided.startsWith('v2:')
+      ? computeSnapshotChecksum(checkInput)
+      : computeLegacySnapshotChecksum(checkInput);
+    if (expected !== provided) {
       return {
         valid: false,
         reason: 'Backup checksum verification failed (snapshot corrupted or tampered)',
@@ -1381,11 +1436,32 @@ export class ChromaCollection<M = Record<string, any>> {
       embeddingVersion?: string;
     }
   ): Promise<ChromaVectorDocument<M> | null> {
+    const prevDoc = this.documents.get(id);
+    const prevSnapshot = prevDoc
+      ? {
+          ...prevDoc,
+          embedding: Array.isArray(prevDoc.embedding) ? [...prevDoc.embedding] : prevDoc.embedding,
+          metadata: prevDoc.metadata ? ({ ...prevDoc.metadata } as M) : ({} as M),
+        }
+      : null;
     const updated = this._updateLocal(id, patch);
     if (updated) {
       const uid = extractDocumentUid(updated.metadata);
       if (uid && !isDisallowedUserKey(uid)) {
-        await persistDocToSupabase(this.name, updated, uid);
+        try {
+          await persistDocToSupabase(this.name, updated, uid);
+        } catch (err) {
+          // Roll back local mutation so L1 never diverges silently from failed Supabase persistence
+          this.deindexDocument(updated);
+          if (prevSnapshot) {
+            this.documents.set(id, prevSnapshot);
+            this.indexDocument(prevSnapshot);
+          } else {
+            this.documents.delete(id);
+          }
+          this.onMutate?.();
+          throw err;
+        }
       }
     }
     return updated;
@@ -1814,7 +1890,17 @@ export class ChromaCollection<M = Record<string, any>> {
     const explicitUid = userId && !isDisallowedUserKey(userId) ? userId.trim() : '';
     const uid = explicitUid || (removed ? extractDocumentUid(removed.metadata) : '');
     if (uid && !isDisallowedUserKey(uid)) {
-      await deleteDocFromSupabase(this.name, id, uid);
+      try {
+        await deleteDocFromSupabase(this.name, id, uid);
+      } catch (err) {
+        // Restore removed doc locally if remote delete failed to avoid zombie split-brain
+        if (removed) {
+          this.documents.set(id, removed);
+          this.indexDocument(removed);
+          this.onMutate?.();
+        }
+        throw err;
+      }
     }
     return Boolean(removed);
   }
@@ -2295,8 +2381,12 @@ export class ChromaClient {
     const collections: Record<string, ChromaVectorDocument<any>[]> = {};
     const collectionMeta: ChromaBackupSnapshot['collectionMeta'] = {};
     this.collections.forEach((col, name) => {
-      collections[name] = col.getAll();
-      collectionMeta[name] = col.getMeta();
+      collections[name] = col.getAll().map((d) => ({
+        ...d,
+        embedding: Array.isArray(d.embedding) ? [...d.embedding] : d.embedding,
+        metadata: d.metadata && typeof d.metadata === 'object' ? { ...d.metadata } : {},
+      }));
+      collectionMeta[name] = { ...col.getMeta() };
     });
     const totalVectors = this.countTotalVectors();
     const checksum = computeSnapshotChecksum({
@@ -2443,9 +2533,16 @@ export class ChromaClient {
         safetyBackupPath,
       };
     } catch (err) {
-      // Automatic rollback on restore failure
-      for (const [name, col] of this.collections.entries()) {
-        const origDocs = rollbackSnapshot.collections[name] || [];
+      // Automatic full rollback on restore failure (recreate deleted collections & drop spurious new ones)
+      const rollbackColNames = new Set(Object.keys(rollbackSnapshot.collections));
+      for (const curName of Array.from(this.collections.keys())) {
+        if (!rollbackColNames.has(curName)) {
+          this.collections.delete(curName);
+        }
+      }
+      for (const [name, origDocs] of Object.entries(rollbackSnapshot.collections)) {
+        const meta = rollbackSnapshot.collectionMeta?.[name];
+        const col = this.getOrCreateCollection(name, meta);
         col._hydrate(origDocs);
       }
       throw err;

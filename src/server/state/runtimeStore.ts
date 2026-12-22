@@ -97,6 +97,15 @@ const KEY_PREFIX = 'tattva:rt:';
 const REDIS_RECOVERY_BASE_MS = 5_000;
 const REDIS_RECOVERY_MAX_MS = 60_000;
 
+let lastMonotonicWriteMs = 0;
+function nextMonotonicIsoTimestamp(prevIso?: string | null): string {
+  const prevMs = prevIso ? Date.parse(String(prevIso)) : 0;
+  const floorMs = Number.isFinite(prevMs) && prevMs > 0 ? Math.max(lastMonotonicWriteMs, prevMs) : lastMonotonicWriteMs;
+  const nextMs = Math.max(Date.now(), floorMs + 1);
+  lastMonotonicWriteMs = nextMs;
+  return new Date(nextMs).toISOString();
+}
+
 function computeBackoffWithJitterMs(attempt: number, baseMs = REDIS_RECOVERY_BASE_MS, maxMs = REDIS_RECOVERY_MAX_MS): number {
   const exp = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt)));
   const jitterFactor = 0.7 + Math.random() * 0.6;
@@ -171,18 +180,28 @@ class BoundedMemoryL1 {
     }
   }
 
-  public set<T = unknown>(key: string, value: T, ttlSeconds: number): void {
+  public setUntil<T = unknown>(key: string, value: T, expiresAtMs: number): void {
     const now = Date.now();
     this.prune(now);
+    if (expiresAtMs <= now) {
+      this.map.delete(key);
+      return;
+    }
     if (this.map.size >= this.maxEntries && !this.map.has(key)) {
       const oldestKey = this.map.keys().next().value;
       if (oldestKey !== undefined) this.map.delete(oldestKey);
     }
-    const safeTtlMs = Math.max(1000, Math.min(ttlSeconds * 1000, 30 * 24 * 60 * 60 * 1000));
+    const clampedExp = Math.min(expiresAtMs, now + 30 * 24 * 60 * 60 * 1000);
     this.map.set(key, {
       raw: JSON.stringify(value),
-      expiresAt: now + safeTtlMs,
+      expiresAt: clampedExp,
     });
+  }
+
+  public set<T = unknown>(key: string, value: T, ttlSeconds: number): void {
+    const now = Date.now();
+    const safeTtlMs = Math.max(1000, Math.min(ttlSeconds * 1000, 30 * 24 * 60 * 60 * 1000));
+    this.setUntil(key, value, now + safeTtlMs);
   }
 
   public setIfNotExists<T = unknown>(key: string, value: T, ttlSeconds: number): { acquired: boolean; existing: T | null } {
@@ -271,8 +290,6 @@ export class HybridRuntimeStore implements RuntimeStore {
 
     if (!this.disableExternal) {
       this.syncEnvConfig();
-    } else if (this.supabaseTable && this.supabaseClientProvider()) {
-      this.supabaseHealthy = true;
     }
   }
 
@@ -338,9 +355,6 @@ export class HybridRuntimeStore implements RuntimeStore {
     // Always configure Supabase fallback even when REDIS_URL is set
     if (!this.supabaseTable) {
       this.supabaseTable = getSupabaseStoreTable();
-    }
-    if (this.supabaseTable && this.supabaseClientProvider() && !this.supabaseChecked) {
-      this.supabaseHealthy = true;
     }
   }
 
@@ -434,7 +448,10 @@ export class HybridRuntimeStore implements RuntimeStore {
     if (this.redisClient && this.redisReady) {
       try {
         const raw = await this.redisClient.get(namespaced);
-        if (raw === null) return null;
+        if (raw === null) {
+          this.l1.delete(namespaced);
+          return null;
+        }
         const parsed = JSON.parse(raw) as T;
         this.l1.set(namespaced, parsed, 60);
         return parsed;
@@ -456,13 +473,19 @@ export class HybridRuntimeStore implements RuntimeStore {
         this.supabaseChecked = true;
         if (!error) {
           this.supabaseHealthy = true;
-          if (!data) return null;
+          if (!data) {
+            this.l1.delete(namespaced);
+            return null;
+          }
           const expMs = data.expires_at ? Date.parse(String(data.expires_at)) : 0;
-          if (!expMs || Date.now() < expMs) {
+          const nowMs = Date.now();
+          if (!expMs || nowMs < expMs) {
             const val = data.value as T;
-            this.l1.set(namespaced, val, 60);
+            const cappedExpMs = expMs ? Math.min(expMs, nowMs + 60_000) : nowMs + 60_000;
+            this.l1.setUntil(namespaced, val, cappedExpMs);
             return val;
           }
+          this.l1.delete(namespaced);
           void Promise.resolve(sbRef.client.from(sbRef.table).delete().eq('key', namespaced)).catch(() => {});
           return null;
         }
@@ -524,7 +547,7 @@ export class HybridRuntimeStore implements RuntimeStore {
       try {
         const expiresAt = new Date(Date.now() + safeTtl * 1000).toISOString();
         const { error } = await sbRef.client.from(sbRef.table).upsert(
-          { key: namespaced, value, expires_at: expiresAt, updated_at: new Date().toISOString() },
+          { key: namespaced, value, expires_at: expiresAt, updated_at: nextMonotonicIsoTimestamp() },
           { onConflict: 'key' }
         );
         this.supabaseChecked = true;
@@ -757,7 +780,7 @@ export class HybridRuntimeStore implements RuntimeStore {
       }
     }
 
-    // 2. Supabase optimistic CAS via updated_at equality check
+    // 2. Supabase optimistic CAS via monotonic updated_at equality check & expired-row awareness
     const sbRef = this.getActiveSupabase();
     if (sbRef) {
       try {
@@ -769,12 +792,17 @@ export class HybridRuntimeStore implements RuntimeStore {
         this.supabaseChecked = true;
         if (!selErr) {
           this.supabaseHealthy = true;
-          const currentVal = rowData ? (rowData.value as T) : null;
+          const expMs = rowData?.expires_at ? Date.parse(String(rowData.expires_at)) : 0;
+          const isExpired = Boolean(rowData && expMs && Date.now() >= expMs);
+          if (isExpired) {
+            this.l1.delete(namespaced);
+          }
+          const currentVal = rowData && !isExpired ? (rowData.value as T) : null;
           if (!predicate(currentVal)) {
             return { swapped: false, durability: 'distributed_supabase', backend: 'supabase' };
           }
           const expiresAt = new Date(Date.now() + safeTtl * 1000).toISOString();
-          const newUpdatedAt = new Date().toISOString();
+          const newUpdatedAt = nextMonotonicIsoTimestamp(rowData?.updated_at ? String(rowData.updated_at) : null);
           if (!rowData) {
             const { error: insErr } = await sbRef.client.from(sbRef.table).insert({
               key: namespaced,
@@ -783,6 +811,8 @@ export class HybridRuntimeStore implements RuntimeStore {
               updated_at: newUpdatedAt,
             });
             if (!insErr) {
+              this.supabaseChecked = true;
+              this.supabaseHealthy = true;
               this.l1.set(namespaced, nextValue, safeTtl);
               this.lastWriteDurability = 'distributed_supabase';
               return { swapped: true, durability: 'distributed_supabase', backend: 'supabase' };
@@ -796,12 +826,15 @@ export class HybridRuntimeStore implements RuntimeStore {
             .eq('updated_at', rowData.updated_at)
             .select('key');
           if (!updErr && Array.isArray(updated) && updated.length > 0) {
+            this.supabaseChecked = true;
+            this.supabaseHealthy = true;
             this.l1.set(namespaced, nextValue, safeTtl);
             this.lastWriteDurability = 'distributed_supabase';
             return { swapped: true, durability: 'distributed_supabase', backend: 'supabase' };
           }
           return { swapped: false, durability: 'distributed_supabase', backend: 'supabase' };
         }
+        this.supabaseChecked = true;
         this.supabaseHealthy = false;
         this.lastError = selErr.message;
       } catch (err: any) {
@@ -887,25 +920,59 @@ export class HybridRuntimeStore implements RuntimeStore {
       try {
         const { data: rowData, error: selErr } = await sbRef.client
           .from(sbRef.table)
-          .select('value, updated_at')
+          .select('value, updated_at, expires_at')
           .eq('key', namespaced)
           .maybeSingle();
-        if (!selErr && rowData) {
-          if (!predicate(rowData.value as T)) return false;
-          const { data: deleted } = await sbRef.client
+        if (selErr) {
+          this.supabaseChecked = true;
+          this.supabaseHealthy = false;
+          this.lastError = selErr.message;
+          return false;
+        }
+        if (rowData) {
+          const expMs = rowData.expires_at ? Date.parse(String(rowData.expires_at)) : 0;
+          if (expMs && Date.now() >= expMs) {
+            this.supabaseChecked = true;
+            this.supabaseHealthy = true;
+            this.l1.delete(namespaced);
+            void Promise.resolve(sbRef.client.from(sbRef.table).delete().eq('key', namespaced).eq('updated_at', rowData.updated_at)).catch(() => {});
+            return false;
+          }
+          if (!predicate(rowData.value as T)) {
+            this.supabaseChecked = true;
+            this.supabaseHealthy = true;
+            return false;
+          }
+          const { data: deleted, error: delErr } = await sbRef.client
             .from(sbRef.table)
             .delete()
             .eq('key', namespaced)
             .eq('updated_at', rowData.updated_at)
             .select('key');
+          if (delErr) {
+            this.supabaseChecked = true;
+            this.supabaseHealthy = false;
+            this.lastError = delErr.message;
+            return false;
+          }
+          this.supabaseChecked = true;
+          this.supabaseHealthy = true;
           if (Array.isArray(deleted) && deleted.length > 0) {
             this.l1.delete(namespaced);
             return true;
           }
           return false;
         }
+        // Authoritative remote store confirmed the key does not exist; clear stale L1 copy only.
+        this.supabaseChecked = true;
+        this.supabaseHealthy = true;
+        this.l1.delete(namespaced);
+        return false;
       } catch (err: any) {
+        this.supabaseChecked = true;
+        this.supabaseHealthy = false;
         this.lastError = err?.message || 'Supabase compare-and-del failed';
+        return false;
       }
     }
 
@@ -1024,7 +1091,7 @@ export class HybridRuntimeStore implements RuntimeStore {
       redisConfigState: this.redisConfigState,
       redisConnected: Boolean(this.redisClient && this.redisReady),
       supabaseConfigured,
-      supabaseHealthy: Boolean(supabaseConfigured && (this.supabaseHealthy || !this.supabaseChecked)),
+      supabaseHealthy: Boolean(supabaseConfigured && this.supabaseHealthy),
       supabaseTable: this.supabaseTable || null,
       lastError: this.lastError,
       lastRecoveryAt: this.lastRecoveryAt,

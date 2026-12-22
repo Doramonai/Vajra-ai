@@ -121,6 +121,6 @@ test('Security Hardening: verifyUploadedBufferSafety accepts valid PNG magic byt
 test('Security Hardening: server configuration sets headersTimeout and requestTimeout correctly', () => {
   const serverCode = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
   assert.match(serverCode, /server\.headersTimeout\s*=\s*15000/);
-  assert.match(serverCode, /server\.requestTimeout\s*=\s*300000/);
+  assert.match(serverCode, /server\.requestTimeout\s*=\s*540_000/);
   assert.match(serverCode, /server\.keepAliveTimeout\s*=\s*65000/);
 });

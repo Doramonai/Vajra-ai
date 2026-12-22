@@ -457,9 +457,12 @@ export function extractOpenAiChoiceContent(
       }
     : undefined;
 
+  const finalVisibleText = extracted.text;
+  const combinedReasoning = reasoningParts.join('\n\n');
+
   return {
-    text: extracted.text,
-    reasoning: reasoningParts.join(''),
+    text: finalVisibleText,
+    reasoning: combinedReasoning,
     finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined,
     toolCalls,
     usage,
@@ -540,3 +543,182 @@ export function extractGeminiResponseContent(resp: any): {
   };
 }
 
+export const REASONING_TAG_NAMES = [
+  'think',
+  'thought',
+  'reasoning',
+  'analysis',
+  'internal_thought',
+  'chain_of_thought',
+] as const;
+
+const REASONING_TAG_PATTERN = REASONING_TAG_NAMES.join('|');
+const CLOSED_REASONING_BLOCK_RE = new RegExp(`<(${REASONING_TAG_PATTERN})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, 'gi');
+const UNCLOSED_REASONING_BLOCK_RE = new RegExp(`<(${REASONING_TAG_PATTERN})\\b[^>]*>[\\s\\S]*$`, 'gi');
+const ORPHAN_REASONING_CLOSE_RE = new RegExp(`<\\/(?:${REASONING_TAG_PATTERN})>`, 'gi');
+
+/**
+ * Strips all known reasoning wrapper tags (<think>, <thought>, <reasoning>,
+ * <analysis>, <internal_thought>, <chain_of_thought>), case-insensitively,
+ * including unclosed opening tags and orphan closing tags.
+ */
+export function stripReasoningTags(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+  let cleaned = text.replace(CLOSED_REASONING_BLOCK_RE, '');
+  cleaned = cleaned.replace(UNCLOSED_REASONING_BLOCK_RE, '');
+  cleaned = cleaned.replace(ORPHAN_REASONING_CLOSE_RE, '');
+  return cleaned;
+}
+
+/**
+ * Extracts normalized candidate prefixes from accumulated thought text:
+ * 1. Full trimmed accumulated thought
+ * 2. Final non-empty line (if substantive)
+ * 3. Final sentence (if substantive)
+ */
+export function getThoughtPrefixCandidates(accumulatedThought: string): string[] {
+  const full = String(accumulatedThought || '').trim();
+  if (!full) return [];
+
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  const pushCandidate = (raw: string, minLen: number) => {
+    const t = raw.trim();
+    if (t.length >= minLen && !seen.has(t)) {
+      seen.add(t);
+      candidates.push(t);
+    }
+  };
+
+  // Full thought first (highest priority, longest match)
+  pushCandidate(full, 1);
+
+  // Final non-empty line
+  const lines = full
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length > 1) {
+    pushCandidate(lines[lines.length - 1], 4);
+  }
+
+  // Final sentence (splitting on sentence-ending punctuation followed by whitespace)
+  const sentences = full
+    .split(/(?<=[.!?।])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length > 1) {
+    pushCandidate(sentences[sentences.length - 1], 8);
+  }
+
+  // Also check last line's final sentence if different
+  if (lines.length > 0) {
+    const lastLine = lines[lines.length - 1];
+    const lastLineSentences = lastLine
+      .split(/(?<=[.!?।])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lastLineSentences.length > 1) {
+      pushCandidate(lastLineSentences[lastLineSentences.length - 1], 8);
+    }
+  }
+
+  return candidates.sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Matches a candidate string against the start of `text`, ignoring runs of whitespace
+ * and optional leading/trailing whitespace differences. Returns the end index in `text`
+ * if matched, or -1 otherwise.
+ */
+function matchPrefixNormalized(text: string, candidate: string): number {
+  let ti = 0;
+  let ci = 0;
+  // Skip leading whitespace in text
+  while (ti < text.length && /\s/.test(text[ti])) ti++;
+  // Skip leading whitespace in candidate
+  while (ci < candidate.length && /\s/.test(candidate[ci])) ci++;
+
+  while (ci < candidate.length) {
+    if (ti >= text.length) return -1;
+    const tc = text[ti];
+    const cc = candidate[ci];
+    if (/\s/.test(tc) && /\s/.test(cc)) {
+      while (ti < text.length && /\s/.test(text[ti])) ti++;
+      while (ci < candidate.length && /\s/.test(candidate[ci])) ci++;
+      continue;
+    }
+    if (tc !== cc) {
+      return -1;
+    }
+    ti++;
+    ci++;
+  }
+  return ti;
+}
+
+/**
+ * Checks whether `text` (trimmedStart) is currently a strict prefix of any thought candidate
+ * (used by streaming routers to hold back only the ambiguous leading chunk).
+ */
+export function isPartialPrefixOfThought(text: string, accumulatedThought: string): boolean {
+  const trimmedVis = String(text || '').trimStart();
+  if (!trimmedVis) return false;
+  const candidates = getThoughtPrefixCandidates(accumulatedThought);
+  if (candidates.length === 0) return false;
+
+  for (const candidate of candidates) {
+    let ti = 0;
+    let ci = 0;
+    let matched = true;
+    while (ti < trimmedVis.length && ci < candidate.length) {
+      const tc = trimmedVis[ti];
+      const cc = candidate[ci];
+      if (/\s/.test(tc) && /\s/.test(cc)) {
+        while (ti < trimmedVis.length && /\s/.test(trimmedVis[ti])) ti++;
+        while (ci < candidate.length && /\s/.test(candidate[ci])) ci++;
+        continue;
+      }
+      if (tc !== cc) {
+        matched = false;
+        break;
+      }
+      ti++;
+      ci++;
+    }
+    if (matched && ti === trimmedVis.length && ci < candidate.length) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strips a duplicated leading internal thought prefix from visible assistant text.
+ * Checks against the full trimmed `accumulatedThought`, as well as its final
+ * non-empty line or final sentence, ignoring leading/trailing whitespace and
+ * separating newlines immediately after the leaked prefix.
+ */
+export function stripLeakedLeadingThought(visibleText: string, accumulatedThought: string): string {
+  if (!visibleText || typeof visibleText !== 'string') return visibleText || '';
+  const trimmedThought = String(accumulatedThought || '').trim();
+  if (!trimmedThought) return visibleText;
+
+  const trimmedVis = visibleText.trimStart();
+  if (!trimmedVis) return visibleText;
+
+  const candidates = getThoughtPrefixCandidates(trimmedThought);
+  for (const candidate of candidates) {
+    const endIdx = matchPrefixNormalized(visibleText, candidate);
+    if (endIdx !== -1) {
+      let rest = visibleText.slice(endIdx);
+      // Strip separating whitespace/newlines immediately following the leaked thought
+      rest = rest.replace(/^[\s\r\n]+/, '');
+      // Strip a lone separating punctuation mark ONLY if followed by whitespace/newline (avoid mangling markdown/code)
+      rest = rest.replace(/^[:\-—–]\s+/, '');
+      return rest;
+    }
+  }
+
+  return visibleText;
+}

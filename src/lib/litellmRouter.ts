@@ -19,16 +19,19 @@
 
 import path from 'path';
 import crypto from 'crypto';
+import { getModelCapabilities } from './models.ts';
 
 export type TaskType = 'general-chat' | 'coding' | 'image-analysis' | 'pdf-analysis' | 'video-analysis';
 
 export type CircuitBreakerState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
+export type RouterProvider = 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter' | 'sarvam';
+
 export interface LiteLLMModelConfig {
   model_name: string; // Routing group (e.g. 'general-chat')
   litellm_params: {
     model: string; // Exact provider model ID (e.g. 'openai/gpt-oss-120b')
-    provider: 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter';
+    provider: RouterProvider;
     friendly_name: string;
     rpm?: number;
     tpm?: number;
@@ -40,7 +43,7 @@ export interface LiteLLMModelConfig {
 
 export interface ModelTelemetry {
   modelId: string;
-  provider: 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter';
+  provider: RouterProvider;
   friendlyName: string;
   circuitState: CircuitBreakerState;
   consecutiveFailures: number;
@@ -231,16 +234,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'gemini-3-flash-preview',
       provider: 'gemini',
       friendly_name: 'Gemini 3 Flash Preview',
-      timeout: 120000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'gemini-4-helium',
-      provider: 'gemini',
-      friendly_name: 'Gemini 4 Helium',
       timeout: 120000,
       max_retries: 2,
     },
@@ -507,6 +500,37 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       max_retries: 2,
     },
   },
+  // Tier 6: Sarvam AI Fallback Tier (Strictly Last in Auto-Cascade)
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'sarvam-105b',
+      provider: 'sarvam',
+      friendly_name: 'Sarvam 105B (Sarvam Native)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'sarvam-105b-conversations',
+      provider: 'sarvam',
+      friendly_name: 'Sarvam 105B Conversations (Sarvam Native)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'gemma4',
+      provider: 'sarvam',
+      friendly_name: 'Gemma 4 31B (Hosted on Sarvam)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
 
   // Coding Routing Group
   {
@@ -627,16 +651,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'gemini-3-flash-preview',
       provider: 'gemini',
       friendly_name: 'Gemini 3 Flash Preview',
-      timeout: 120000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'coding',
-    litellm_params: {
-      model: 'gemini-4-helium',
-      provider: 'gemini',
-      friendly_name: 'Gemini 4 Helium',
       timeout: 120000,
       max_retries: 2,
     },
@@ -829,6 +843,27 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'openrouter/free',
       provider: 'openrouter',
       friendly_name: 'OpenRouter Free Auto',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  // Tier 6 Coding: Sarvam AI Fallback (Strictly Last)
+  {
+    model_name: 'coding',
+    litellm_params: {
+      model: 'sarvam-105b',
+      provider: 'sarvam',
+      friendly_name: 'Sarvam 105B (Sarvam Native)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'coding',
+    litellm_params: {
+      model: 'gemma4',
+      provider: 'sarvam',
+      friendly_name: 'Gemma 4 31B (Hosted on Sarvam)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -1082,6 +1117,17 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'google/gemma-4-26b-a4b-it:free',
       provider: 'openrouter',
       friendly_name: 'Gemma 4 26B A4B (OpenRouter Free)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  // Tier 6 Vision: Sarvam Gemma 4 (Strictly Last)
+  {
+    model_name: 'image-analysis',
+    litellm_params: {
+      model: 'gemma4',
+      provider: 'sarvam',
+      friendly_name: 'Gemma 4 31B Vision (Hosted on Sarvam)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -1343,7 +1389,7 @@ export class LiteLLMSmartRouter {
 
   private initializeTelemetry() {
     // Populate telemetry for every unique configured model ID
-    const uniqueModels = new Map<string, { provider: 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter'; friendlyName: string }>();
+    const uniqueModels = new Map<string, { provider: RouterProvider; friendlyName: string }>();
 
     for (const item of LITELLM_MODEL_LIST) {
       if (!uniqueModels.has(item.litellm_params.model)) {
@@ -1377,6 +1423,8 @@ export class LiteLLMSmartRouter {
             ? 1100
             : meta.provider === 'openrouter'
             ? 1350
+            : meta.provider === 'sarvam'
+            ? 1800
             : 2200,
       });
     }
@@ -1409,8 +1457,9 @@ export class LiteLLMSmartRouter {
   /**
    * Select candidate model sequence using LiteLLM Priority + Health-Aware Routing
    */
-  public getEligibleModels(task: TaskType, requestedPrimary?: string): string[] {
-    const rawGroupModels = LITELLM_MODEL_LIST.filter((m) => m.model_name === task).map(
+  public getEligibleModels(task: TaskType | 'chat', requestedPrimary?: string): string[] {
+    const normalizedTask: TaskType = task === 'chat' ? 'general-chat' : task;
+    const rawGroupModels = LITELLM_MODEL_LIST.filter((m) => m.model_name === normalizedTask).map(
       (m) => m.litellm_params.model
     );
 
@@ -1474,7 +1523,7 @@ export class LiteLLMSmartRouter {
     const isMediaTask =
       task === 'image-analysis' || task === 'pdf-analysis' || task === 'video-analysis';
 
-    const providerTierRank = (provider?: 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter') => {
+    const providerTierRank = (provider?: RouterProvider) => {
       if (task === 'image-analysis') {
         return provider === 'nvidia'
           ? 0
@@ -1484,7 +1533,9 @@ export class LiteLLMSmartRouter {
           ? 2
           : provider === 'gemini'
           ? 3
-          : 4;
+          : provider === 'openrouter'
+          ? 4
+          : 5;
       }
       if (isMediaTask) {
         return provider === 'nvidia'
@@ -1495,9 +1546,11 @@ export class LiteLLMSmartRouter {
           ? 2
           : provider === 'openrouter'
           ? 3
-          : 4;
+          : provider === 'groq'
+          ? 4
+          : 5;
       }
-      // Text & Coding: Tier 1 Groq -> Tier 2 NVIDIA -> Tier 3 Gemini -> Tier 4 Cloudflare -> Tier 5 OpenRouter
+      // Text & Coding: Tier 1 Groq -> Tier 2 NVIDIA -> Tier 3 Gemini -> Tier 4 Cloudflare -> Tier 5 OpenRouter -> Tier 6 Sarvam (Strictly Last)
       return provider === 'groq'
         ? 0
         : provider === 'nvidia'
@@ -1506,14 +1559,15 @@ export class LiteLLMSmartRouter {
         ? 2
         : provider === 'cloudflare'
         ? 3
-        : 4;
+        : provider === 'openrouter'
+        ? 4
+        : 5;
     };
 
     const geminiPriorityOrder = [
       'gemini-helium',
       'gemini-4-hydrogen',
       'gemini-3-flash-preview',
-      'gemini-4-helium',
       'gemini-flash-lite-latest',
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
@@ -1551,6 +1605,10 @@ export class LiteLLMSmartRouter {
         return groupModels.indexOf(a) - groupModels.indexOf(b);
       }
 
+      if (telA?.provider === 'sarvam' && telB?.provider === 'sarvam') {
+        return groupModels.indexOf(a) - groupModels.indexOf(b);
+      }
+
       const scoreA = (telA?.rollingLatencyMs || 2000) + (telA?.inFlightRequests || 0) * 500;
       const scoreB = (telB?.rollingLatencyMs || 2000) + (telB?.inFlightRequests || 0) * 500;
       return scoreA - scoreB;
@@ -1572,7 +1630,7 @@ export class LiteLLMSmartRouter {
       Boolean(requestedPrimary?.startsWith('gemini-')) ||
       requestedProvider === 'nvidia' ||
       requestedProvider === 'cloudflare' ||
-      (task === 'image-analysis' && isGroqVisionSelection) ||
+      (task === 'image-analysis' && (isGroqVisionSelection || requestedPrimary === 'gemma4')) ||
       (task === 'image-analysis' && Boolean(requestedPrimary && openrouterVisionSet.has(requestedPrimary)));
 
     if (
@@ -1608,6 +1666,104 @@ export class LiteLLMSmartRouter {
     }
 
     return sortedMediaAvailable.length > 0 ? sortedMediaAvailable : groupModels;
+  }
+
+  /**
+   * Capability-constrained candidate selection with explainable routing rationale.
+   * Preserves strict v25 cascade ordering while filtering out models unable to meet
+   * required context windows, tools, structured JSON outputs, PDF, audio, or video.
+   */
+  public getEligibleModelsForCapabilities(
+    task: TaskType,
+    requestedPrimary?: string,
+    requirements: {
+      requireVision?: boolean;
+      requireTools?: boolean;
+      requireStructuredOutput?: boolean;
+      requirePdf?: boolean;
+      requireAudio?: boolean;
+      requireVideo?: boolean;
+      minContextWindow?: number;
+      minOutputTokens?: number;
+      preferLowLatency?: boolean;
+    } = {}
+  ): {
+    candidates: string[];
+    primaryModel: string | null;
+    filteredOut: Array<{ modelId: string; reason: string }>;
+    decisionReason: string;
+  } {
+    const baseCandidates = this.getEligibleModels(task, requestedPrimary);
+    const filteredOut: Array<{ modelId: string; reason: string }> = [];
+    const passed: string[] = [];
+
+    for (const modelId of baseCandidates) {
+      const caps = getModelCapabilities(modelId);
+      if (requirements.requireVision && !caps.supportsVision) {
+        filteredOut.push({ modelId, reason: 'no_vision' });
+        continue;
+      }
+      if (requirements.requireTools && !caps.supportsTools) {
+        filteredOut.push({ modelId, reason: 'no_tool_calling' });
+        continue;
+      }
+      if (requirements.requireStructuredOutput && !caps.supportsStructuredOutput) {
+        filteredOut.push({ modelId, reason: 'no_structured_output' });
+        continue;
+      }
+      if (requirements.requirePdf && !caps.supportsPdf) {
+        filteredOut.push({ modelId, reason: 'no_pdf_support' });
+        continue;
+      }
+      if (requirements.requireAudio && !caps.supportsAudio) {
+        filteredOut.push({ modelId, reason: 'no_audio_support' });
+        continue;
+      }
+      if (requirements.requireVideo && !caps.supportsVideo) {
+        filteredOut.push({ modelId, reason: 'no_video_support' });
+        continue;
+      }
+      if (typeof requirements.minContextWindow === 'number' && caps.contextWindow < requirements.minContextWindow) {
+        filteredOut.push({ modelId, reason: `context_lt_${requirements.minContextWindow}` });
+        continue;
+      }
+      if (typeof requirements.minOutputTokens === 'number' && caps.maxOutputTokens < requirements.minOutputTokens) {
+        filteredOut.push({ modelId, reason: `output_lt_${requirements.minOutputTokens}` });
+        continue;
+      }
+      passed.push(modelId);
+    }
+
+    if (requirements.preferLowLatency && passed.length > 1) {
+      const latencyRank = (tier: string) =>
+        tier === 'ultra_fast' ? 0 : tier === 'fast' ? 1 : tier === 'standard' ? 2 : 3;
+      const tierRank = (id: string) => {
+        const p = this.telemetryMap.get(id)?.provider;
+        return p === 'groq' ? 0 : p === 'nvidia' ? 1 : p === 'gemini' ? 2 : p === 'cloudflare' ? 3 : p === 'openrouter' ? 4 : 5;
+      };
+      passed.sort((a, b) => {
+        const ta = tierRank(a);
+        const tb = tierRank(b);
+        if (ta !== tb) return ta - tb;
+        return latencyRank(getModelCapabilities(a).latencyTier) - latencyRank(getModelCapabilities(b).latencyTier);
+      });
+    }
+
+    const candidates = passed.length > 0 ? passed : baseCandidates;
+    const primaryModel = candidates[0] || null;
+    const activeConstraints = Object.entries(requirements)
+      .filter(([, v]) => Boolean(v))
+      .map(([k, v]) => (typeof v === 'number' ? `${k}=${v}` : k));
+
+    return {
+      candidates,
+      primaryModel,
+      filteredOut,
+      decisionReason:
+        activeConstraints.length > 0
+          ? `Task "${task}" routed with constraints [${activeConstraints.join(', ')}] -> selected "${primaryModel}" (${filteredOut.length} unsuitable filtered, ${candidates.length} fallback candidates).`
+          : `Task "${task}" routed via standard 6-provider cascade -> "${primaryModel}".`,
+    };
   }
 
   /**
@@ -1746,15 +1902,17 @@ export class LiteLLMSmartRouter {
     const geminiHealthy = models.filter((m) => m.provider === 'gemini' && m.circuitState !== 'OPEN').length > 0;
     const cloudflareHealthy = models.filter((m) => m.provider === 'cloudflare' && m.circuitState !== 'OPEN').length > 0;
     const openrouterHealthy = models.filter((m) => m.provider === 'openrouter' && m.circuitState !== 'OPEN').length > 0;
+    const sarvamHealthy = models.filter((m) => m.provider === 'sarvam' && m.circuitState !== 'OPEN').length > 0;
 
     return {
       status: 'operational',
       engine: 'LiteLLM Intelligent AI Routing Gateway',
-      version: '2.3.0-production',
+      version: '2.4.0-production',
       routing_strategies: [
-        'chat-cascade (Groq -> NVIDIA -> Gemini -> Cloudflare -> OpenRouter)',
-        'vision-cascade (Groq -> NVIDIA -> Gemini -> Cloudflare -> OpenRouter)',
-        'image-cascade (Cloudflare -> NVIDIA)',
+        'chat-cascade (Groq -> NVIDIA -> Gemini -> Cloudflare -> OpenRouter -> Sarvam)',
+        'vision-cascade (NVIDIA -> Groq -> Cloudflare -> Gemini -> OpenRouter -> Sarvam)',
+        'image-cascade (Cloudflare -> NVIDIA -> Gemini)',
+        'capability-constrained-routing',
         'latency-based-routing',
         'circuit-breaker-v2',
       ],
@@ -1764,6 +1922,7 @@ export class LiteLLMSmartRouter {
         gemini: geminiHealthy ? 'healthy' : 'degraded',
         cloudflare: cloudflareHealthy ? 'healthy' : 'degraded',
         openrouter: openrouterHealthy ? 'healthy' : 'degraded',
+        sarvam: sarvamHealthy ? 'healthy' : 'degraded',
       },
       fallbackActivationsTotal: this.fallbackCounter,
       models,
