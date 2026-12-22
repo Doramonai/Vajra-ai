@@ -127,36 +127,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'poolside/laguna-xs-2.1',
-      provider: 'nvidia',
-      friendly_name: 'Laguna XS 2.1 (NVIDIA)',
-      timeout: 45000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'nvidia/nemotron-3-ultra-550b-a55b',
-      provider: 'nvidia',
-      friendly_name: 'Nemotron 3 Ultra 550B (NVIDIA)',
-      timeout: 75000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'minimaxai/minimax-m3.1-flash',
-      provider: 'nvidia',
-      friendly_name: 'MiniMax M3.1 Flash (NVIDIA)',
-      timeout: 50000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
       model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
       provider: 'nvidia',
       friendly_name: 'Nemotron 3 Nano Omni 30B (NVIDIA)',
@@ -167,20 +137,10 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'nvidia/nemotron-3.5-bolt-e4b',
+      model: 'poolside/laguna-xs-2.1',
       provider: 'nvidia',
-      friendly_name: 'Nemotron 3.5 Bolt E4B (NVIDIA)',
-      timeout: 40000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'stepfun-ai/step-5-preview',
-      provider: 'nvidia',
-      friendly_name: 'Step 5 Preview (NVIDIA)',
-      timeout: 55000,
+      friendly_name: 'Laguna XS 2.1 (NVIDIA)',
+      timeout: 45000,
       max_retries: 2,
     },
   },
@@ -190,7 +150,7 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'qwen/qwen4-35b-a3b',
       provider: 'nvidia',
       friendly_name: 'Qwen 4 35B A3B (NVIDIA Vision)',
-      timeout: 75000,
+      timeout: 45000,
       max_retries: 2,
     },
   },
@@ -200,7 +160,47 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'moonshotai/kimi-k3.1-pro',
       provider: 'nvidia',
       friendly_name: 'Kimi K3.1 Pro (NVIDIA)',
-      timeout: 65000,
+      timeout: 45000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'minimaxai/minimax-m3.1-flash',
+      provider: 'nvidia',
+      friendly_name: 'MiniMax M3.1 Flash (NVIDIA)',
+      timeout: 35000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'nvidia/nemotron-3.5-bolt-e4b',
+      provider: 'nvidia',
+      friendly_name: 'Nemotron 3.5 Bolt E4B (NVIDIA)',
+      timeout: 35000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'stepfun-ai/step-5-preview',
+      provider: 'nvidia',
+      friendly_name: 'Step 5 Preview (NVIDIA)',
+      timeout: 40000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'nvidia/nemotron-3-ultra-550b-a55b',
+      provider: 'nvidia',
+      friendly_name: 'Nemotron 3 Ultra 550B (NVIDIA)',
+      timeout: 45000,
       max_retries: 2,
     },
   },
@@ -228,9 +228,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'gemini-3.8-flash',
+      model: 'gemini-3-flash-preview',
       provider: 'gemini',
-      friendly_name: 'Gemini 3.8 Flash',
+      friendly_name: 'Gemini 3 Flash Preview',
       timeout: 120000,
       max_retries: 2,
     },
@@ -238,9 +238,19 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'gemini-3.1-flash-lite',
+      model: 'gemini-4-helium',
       provider: 'gemini',
-      friendly_name: 'Gemini 3.1 Flash-Lite',
+      friendly_name: 'Gemini 4 Helium',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'gemini-flash-lite-latest',
+      provider: 'gemini',
+      friendly_name: 'Gemini Flash-Lite Latest',
       timeout: 120000,
       max_retries: 2,
     },
@@ -258,9 +268,19 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: 'gemini-3-flash-preview',
+      model: 'gemini-3.1-flash-lite',
       provider: 'gemini',
-      friendly_name: 'Gemini 3 Flash Preview',
+      friendly_name: 'Gemini 3.1 Flash-Lite',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'gemini-3.8-flash',
+      provider: 'gemini',
+      friendly_name: 'Gemini 3.8 Flash',
       timeout: 120000,
       max_retries: 2,
     },
@@ -275,16 +295,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       max_retries: 2,
     },
   },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'gemini-flash-lite-latest',
-      provider: 'gemini',
-      friendly_name: 'Gemini Flash-Lite Latest',
-      timeout: 120000,
-      max_retries: 2,
-    },
-  },
   // Tier 5: OpenRouter Free Tier Cascade (Reliable Active :free Models First)
   {
     model_name: 'general-chat',
@@ -292,36 +302,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'nvidia/nemotron-3.5-super-vl:free',
       provider: 'openrouter',
       friendly_name: 'Nemotron 3.5 Super VL (OpenRouter Free)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'z-ai/glm-5.3:free',
-      provider: 'openrouter',
-      friendly_name: 'Z.ai GLM 5.3 (OpenRouter Free)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-      provider: 'openrouter',
-      friendly_name: 'Nemotron 3 Ultra 550B (OpenRouter Free)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: 'recursive/flint-v1.1:free',
-      provider: 'openrouter',
-      friendly_name: 'Flint v1.1 (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -359,9 +339,49 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
+      model: 'z-ai/glm-5.3:free',
+      provider: 'openrouter',
+      friendly_name: 'Z.ai GLM 5.3 (OpenRouter Free)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'recursive/flint-v1.1:free',
+      provider: 'openrouter',
+      friendly_name: 'Flint v1.1 (OpenRouter Free)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+      provider: 'openrouter',
+      friendly_name: 'Nemotron 3 Nano Omni 30B (OpenRouter Free)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
       model: 'liquid/lfm-3-1.7b:free',
       provider: 'openrouter',
       friendly_name: 'Liquid LFM 3 1.7B (OpenRouter Free)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      provider: 'openrouter',
+      friendly_name: 'Nemotron 3 Ultra 550B (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -376,13 +396,23 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       max_retries: 2,
     },
   },
-  // Tier 4: Cloudflare Workers AI Chat & Reasoning Fallback
+  // Tier 4: Cloudflare Workers AI Chat & Reasoning Fallback (Fast Verified First)
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: '@cf/google/gemma-4-26b-a4b-it',
+      model: '@cf/zai-org/glm-4.7-flash',
       provider: 'cloudflare',
-      friendly_name: 'Gemma 4 26B A4B (Cloudflare)',
+      friendly_name: 'GLM 4.7 Flash (Cloudflare)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: '@cf/qwen/qwen2.5-coder-32b-instruct',
+      provider: 'cloudflare',
+      friendly_name: 'Qwen 2.5 Coder 32B (Cloudflare)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -393,6 +423,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: '@cf/qwen/qwen3.8-27b',
       provider: 'cloudflare',
       friendly_name: 'Qwen 3.8 27B (Cloudflare)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
+      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      provider: 'cloudflare',
+      friendly_name: 'Llama 3.3 70B Fast (Cloudflare)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -420,9 +460,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: '@cf/qwen/qwen2.5-coder-32b-instruct',
+      model: '@cf/google/gemma-4-26b-a4b-it',
       provider: 'cloudflare',
-      friendly_name: 'Qwen 2.5 Coder 32B (Cloudflare)',
+      friendly_name: 'Gemma 4 26B A4B (Cloudflare)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -430,19 +470,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
-      model: '@cf/zai-org/glm-4.7-flash',
+      model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
       provider: 'cloudflare',
-      friendly_name: 'GLM 4.7 Flash (Cloudflare)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'general-chat',
-    litellm_params: {
-      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-      provider: 'cloudflare',
-      friendly_name: 'Llama 3.3 70B Fast (Cloudflare)',
+      friendly_name: 'Llama 3.1 8B FP8 Fast (Cloudflare)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -513,9 +543,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'poolside/laguna-xs-2.1',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
       provider: 'nvidia',
-      friendly_name: 'Laguna XS 2.1 (NVIDIA)',
+      friendly_name: 'Nemotron 3.5 Super VL 120B (NVIDIA)',
       timeout: 25000,
       max_retries: 2,
     },
@@ -533,20 +563,20 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'nvidia/nemotron-3-ultra-550b-a55b',
+      model: 'poolside/laguna-xs-2.1',
       provider: 'nvidia',
-      friendly_name: 'Nemotron 3 Ultra 550B (NVIDIA)',
-      timeout: 30000,
+      friendly_name: 'Laguna XS 2.1 (NVIDIA)',
+      timeout: 25000,
       max_retries: 2,
     },
   },
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      model: 'qwen/qwen4-35b-a3b',
       provider: 'nvidia',
-      friendly_name: 'Nemotron 3.5 Super VL 120B (NVIDIA)',
-      timeout: 25000,
+      friendly_name: 'Qwen 4 35B A3B (NVIDIA Vision)',
+      timeout: 30000,
       max_retries: 2,
     },
   },
@@ -563,9 +593,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'qwen/qwen4-35b-a3b',
+      model: 'nvidia/nemotron-3-ultra-550b-a55b',
       provider: 'nvidia',
-      friendly_name: 'Qwen 4 35B A3B (NVIDIA Vision)',
+      friendly_name: 'Nemotron 3 Ultra 550B (NVIDIA)',
       timeout: 30000,
       max_retries: 2,
     },
@@ -594,9 +624,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'gemini-3.8-flash',
+      model: 'gemini-3-flash-preview',
       provider: 'gemini',
-      friendly_name: 'Gemini 3.8 Flash',
+      friendly_name: 'Gemini 3 Flash Preview',
       timeout: 120000,
       max_retries: 2,
     },
@@ -604,9 +634,19 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'gemini-3.1-flash-lite',
+      model: 'gemini-4-helium',
       provider: 'gemini',
-      friendly_name: 'Gemini 3.1 Flash-Lite',
+      friendly_name: 'Gemini 4 Helium',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'coding',
+    litellm_params: {
+      model: 'gemini-flash-lite-latest',
+      provider: 'gemini',
+      friendly_name: 'Gemini Flash-Lite Latest',
       timeout: 120000,
       max_retries: 2,
     },
@@ -624,9 +664,19 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'gemini-3-flash-preview',
+      model: 'gemini-3.1-flash-lite',
       provider: 'gemini',
-      friendly_name: 'Gemini 3 Flash Preview',
+      friendly_name: 'Gemini 3.1 Flash-Lite',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'coding',
+    litellm_params: {
+      model: 'gemini-3.8-flash',
+      provider: 'gemini',
+      friendly_name: 'Gemini 3.8 Flash',
       timeout: 120000,
       max_retries: 2,
     },
@@ -641,17 +691,27 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       max_retries: 2,
     },
   },
+  // Tier 4 Coding: Cloudflare Workers AI Fallback
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'gemini-flash-lite-latest',
-      provider: 'gemini',
-      friendly_name: 'Gemini Flash-Lite Latest',
-      timeout: 120000,
+      model: '@cf/qwen/qwen2.5-coder-32b-instruct',
+      provider: 'cloudflare',
+      friendly_name: 'Qwen 2.5 Coder 32B (Cloudflare)',
+      timeout: 60000,
       max_retries: 2,
     },
   },
-  // Tier 4 Coding: Cloudflare Workers AI Fallback
+  {
+    model_name: 'coding',
+    litellm_params: {
+      model: '@cf/zai-org/glm-4.7-flash',
+      provider: 'cloudflare',
+      friendly_name: 'GLM 4.7 Flash (Cloudflare)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
   {
     model_name: 'coding',
     litellm_params: {
@@ -665,9 +725,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: '@cf/qwen/qwen2.5-coder-32b-instruct',
+      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
       provider: 'cloudflare',
-      friendly_name: 'Qwen 2.5 Coder 32B (Cloudflare)',
+      friendly_name: 'Llama 3.3 70B Fast (Cloudflare)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -695,16 +755,6 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: '@cf/zai-org/glm-4.7-flash',
-      provider: 'cloudflare',
-      friendly_name: 'GLM 4.7 Flash (Cloudflare)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'coding',
-    litellm_params: {
       model: '@cf/mistralai/mistral-small-3.1-24b-instruct',
       provider: 'cloudflare',
       friendly_name: 'Mistral Small 3.1 24B (Cloudflare)',
@@ -716,19 +766,9 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
-      model: 'recursive/flint-v1.1:free',
+      model: 'nvidia/nemotron-3.5-super-vl:free',
       provider: 'openrouter',
-      friendly_name: 'Flint v1.1 (OpenRouter Free)',
-      timeout: 60000,
-      max_retries: 2,
-    },
-  },
-  {
-    model_name: 'coding',
-    litellm_params: {
-      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-      provider: 'openrouter',
-      friendly_name: 'Nemotron 3 Ultra 550B (OpenRouter Free)',
+      friendly_name: 'Nemotron 3.5 Super VL (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -739,6 +779,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'nvidia/nemotron-3.5-lightning:free',
       provider: 'openrouter',
       friendly_name: 'Nemotron 3.5 Lightning (OpenRouter Free)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'coding',
+    litellm_params: {
+      model: 'recursive/flint-v1.1:free',
+      provider: 'openrouter',
+      friendly_name: 'Flint v1.1 (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -759,6 +809,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'google/gemma-4-26b-a4b-it:free',
       provider: 'openrouter',
       friendly_name: 'Gemma 4 26B A4B (OpenRouter Free)',
+      timeout: 60000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'coding',
+    litellm_params: {
+      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      provider: 'openrouter',
+      friendly_name: 'Nemotron 3 Ultra 550B (OpenRouter Free)',
       timeout: 60000,
       max_retries: 2,
     },
@@ -1336,7 +1396,8 @@ export class LiteLLMSmartRouter {
     if (hasImage) return 'image-analysis';
 
     const lower = prompt.toLowerCase();
-    const codingKeywords = /\b(?:code|function|class|algorithm|typescript|javascript|python|sql|react|component|bug|error|syntax|compile|refactor|regex|css|html|query|loop|array|json|api|interface|async|await)\b/i;
+    const codingKeywords =
+      /\b(?:code|function|class|algorithm|typescript|javascript|python|sql|react|component|bug|error|syntax|compile|refactor|regex|css|html|query|loop|array|json|api|interface|async|await|website|webapp|web\s*app|dashboard|calculator|portfolio|widget|canvas|svg|script|program|build|create\s+(?:an?\s+)?app|debug|fix\s+(?:this|my|the)?\s*code)\b|(?:कोड|कोडिंग|वेबसाइट|ऐप|एप्प|गेम|प्रोग्राम|स्क्रिप्ट|डैशबोर्ड|कैलकुलेटर)/i;
 
     if (codingKeywords.test(lower)) {
       return 'coding';
@@ -1451,12 +1512,13 @@ export class LiteLLMSmartRouter {
     const geminiPriorityOrder = [
       'gemini-helium',
       'gemini-4-hydrogen',
-      'gemini-3.8-flash',
+      'gemini-3-flash-preview',
+      'gemini-4-helium',
+      'gemini-flash-lite-latest',
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
-      'gemini-3-flash-preview',
+      'gemini-3.8-flash',
       'gemini-flash-latest',
-      'gemini-flash-lite-latest',
     ];
 
     available.sort((a, b) => {

@@ -43,9 +43,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(nvStandard.maxTokens, 16384);
-  assert.equal(nvStandard.retryMaxTokens, 16384);
-  assert.equal(nvStandard.timeoutMs, 240_000);
+  assert.equal(nvStandard.maxTokens, 4096);
+  assert.equal(nvStandard.retryMaxTokens, 2048);
+  assert.equal(nvStandard.timeoutMs, 480_000);
 
   for (const heavyModel of [
     'nvidia/nemotron-3-ultra-550b-a55b',
@@ -58,9 +58,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
       isLargeCodeTask: false,
       isStream: true,
     });
-    assert.equal(nvHeavy.maxTokens, 16384);
-    assert.equal(nvHeavy.retryMaxTokens, 16384);
-    assert.equal(nvHeavy.timeoutMs, 240_000, `Expected 240_000ms timeout for ${heavyModel}`);
+    assert.equal(nvHeavy.maxTokens, 4096);
+    assert.equal(nvHeavy.retryMaxTokens, 2048);
+    assert.equal(nvHeavy.timeoutMs, 480_000, `Expected 480_000ms timeout for ${heavyModel}`);
   }
 
   // OpenRouter non-large
@@ -70,8 +70,8 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(orCasual.maxTokens, 16384);
-  assert.equal(orCasual.retryMaxTokens, 16384);
+  assert.equal(orCasual.maxTokens, 4096);
+  assert.equal(orCasual.retryMaxTokens, 2048);
 
   // Cloudflare non-large
   const cfCasual = resolveProviderCodingTuning({
@@ -80,8 +80,8 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: false,
   });
-  assert.equal(cfCasual.maxTokens, 16384);
-  assert.equal(cfCasual.retryMaxTokens, 16384);
+  assert.equal(cfCasual.maxTokens, 4096);
+  assert.equal(cfCasual.retryMaxTokens, 2048);
 
   // Gemini Helium + 4-Hydrogen & non-deep casual budget preserved
   const geminiTierModels = AVAILABLE_MODELS.filter((m) => m.tier === 'gemini' && !m.backgroundOnly).map((m) => m.id);
@@ -93,7 +93,7 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isDeepThinkingMode: false,
     isStream: false,
   });
-  assert.equal(gemCasual.maxTokens, 16384);
+  assert.equal(gemCasual.maxTokens, 32768);
   const gemDeep = resolveProviderCodingTuning({
     provider: 'gemini',
     modelId: 'gemini-helium',
@@ -123,7 +123,8 @@ test('2. Cloudflare Workers AI applies chat_template_kwargs to all reasoning mod
   };
 
   try {
-    // 2a. Every reasoning model family receives chat_template_kwargs: { enable_thinking: false }
+    // 2a. Non-Harmony reasoning model families receive chat_template_kwargs: { enable_thinking: false } & reasoning_effort: 'none';
+    //     Harmony models (gpt-oss-120b/20b) receive reasoning_effort: 'low' (since Harmony rejects 'none' with HTTP 400)
     for (const modelId of [
       '@cf/qwen/qwen3.8-27b',
       '@cf/zai-org/glm-4.7-flash',
@@ -146,12 +147,17 @@ test('2. Cloudflare Workers AI applies chat_template_kwargs to all reasoning mod
         maxTokens: 4096,
       });
       assert.equal(res.status, 200);
-      assert.equal(captured.reasoning_effort, 'none', `Expected reasoning_effort=none for ${modelId}`);
-      assert.deepEqual(
-        captured.chat_template_kwargs,
-        { enable_thinking: false },
-        `Expected chat_template_kwargs.enable_thinking=false for ${modelId}`
-      );
+      if (/gpt-oss/i.test(modelId)) {
+        assert.equal(captured.reasoning_effort, 'low', `Expected Harmony reasoning_effort=low for ${modelId}`);
+        assert.equal(captured.chat_template_kwargs, undefined);
+      } else {
+        assert.equal(captured.reasoning_effort, 'none', `Expected reasoning_effort=none for ${modelId}`);
+        assert.deepEqual(
+          captured.chat_template_kwargs,
+          { enable_thinking: false },
+          `Expected chat_template_kwargs.enable_thinking=false for ${modelId}`
+        );
+      }
     }
 
     // 2b. When HTTP 400 rejects ONLY tools, retry strips tools/tool_choice while preserving chat_template_kwargs and reasoning_effort
@@ -216,8 +222,8 @@ test('2. Cloudflare Workers AI applies chat_template_kwargs to all reasoning mod
     assert.equal(cfTempRes.status, 200);
     assert.equal(tempRetryBodies.length, 2);
     assert.equal(tempRetryBodies[1].temperature, undefined);
-    assert.deepEqual(tempRetryBodies[1].chat_template_kwargs, { enable_thinking: false });
-    assert.equal(tempRetryBodies[1].reasoning_effort, 'none');
+    assert.equal(tempRetryBodies[1].chat_template_kwargs, undefined);
+    assert.equal(tempRetryBodies[1].reasoning_effort, 'low');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -462,10 +468,10 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(orPayloads.length, 2);
     // Attempt 0 (!allowReasoning because short casual chat) MUST send reasoning: { effort: 'none', exclude: true }
     assert.deepEqual(orPayloads[0].reasoning, { effort: 'none', exclude: true });
-    assert.equal(orPayloads[0].max_tokens, 16384);
-    // Attempt 1 (cleanAttempt === 1 / useMinimal) MUST still send reasoning: { effort: 'none', exclude: true } AND max_tokens >= 16384
-    assert.deepEqual(orPayloads[1].reasoning, { effort: 'none', exclude: true });
-    assert.ok(orPayloads[1].max_tokens >= 16384, `Expected retry max_tokens >= 16384, got ${orPayloads[1].max_tokens}`);
+    assert.equal(orPayloads[0].max_tokens, 4096);
+    // Attempt 1 (cleanAttempt === 1 / useMinimal) strips non-standard reasoning and caps max_tokens <= 4096
+    assert.equal(orPayloads[1].reasoning, undefined);
+    assert.ok(orPayloads[1].max_tokens <= 4096, `Expected retry max_tokens <= 4096, got ${orPayloads[1].max_tokens}`);
 
     // Verify [EmptyOutputGuard] logged attempt 0's empty visible output with token/reasoning/finish_reason diagnostics
     assert.ok(emptyGuardLogs.length >= 1, 'Expected [EmptyOutputGuard] log when OpenRouter stream attempt 0 returned empty visible text');
@@ -555,8 +561,8 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.deepEqual(orNsPayloads[0].reasoning, { effort: 'none', exclude: true });
     assert.deepEqual(orNsPayloads[1].reasoning, { effort: 'none', exclude: true });
     assert.equal(orNsPayloads[1].tools, undefined);
-    assert.deepEqual(orNsPayloads[2].reasoning, { effort: 'none', exclude: true });
-    assert.ok(orNsPayloads[2].max_tokens >= 6144);
+    assert.equal(orNsPayloads[2].reasoning, undefined);
+    assert.ok(orNsPayloads[2].max_tokens <= 4096);
   } finally {
     (logger as any).warn = originalWarn;
     globalThis.fetch = originalFetch;

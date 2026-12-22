@@ -162,17 +162,17 @@ test('Cloudflare Workers AI model cascades enforce verified active free-tier all
   assert.equal(CLOUDFLARE_TEXT_TO_IMAGE_MODELS[4].buildPayload('A mountain sunset', '1:1').steps, 4);
 
   assert.deepEqual([...CLOUDFLARE_CHAT_MODELS], [
-    '@cf/google/gemma-4-26b-a4b-it',
     '@cf/zai-org/glm-4.7-flash',
+    '@cf/qwen/qwen2.5-coder-32b-instruct',
+    '@cf/qwen/qwen3.8-27b',
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    '@cf/openai/gpt-oss-120b',
+    '@cf/openai/gpt-oss-20b',
+    '@cf/google/gemma-4-26b-a4b-it',
     '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
     '@cf/ibm-granite/granite-4.0-h-micro',
-    '@cf/openai/gpt-oss-20b',
-    '@cf/openai/gpt-oss-120b',
-    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     '@cf/aisingapore/gemma-sea-lion-v4-27b-it',
     '@cf/mistralai/mistral-small-3.1-24b-instruct',
-    '@cf/qwen/qwen3.8-27b',
-    '@cf/qwen/qwen2.5-coder-32b-instruct',
   ]);
 
   assert.deepEqual([...CLOUDFLARE_VISION_MODELS], [
@@ -1708,8 +1708,8 @@ test('Security & /api/chat integration: secures all 12 Enterprise/MCP/Workspace/
 });
 
 test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact budgets across all 6 providers', () => {
-  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 180_000);
-  assert.equal(MAX_AUTO_CODE_CONTINUATION_LOOPS, 2);
+  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 360_000);
+  assert.equal(MAX_AUTO_CODE_CONTINUATION_LOOPS, 4);
 
   // 1. Gemini (large code vs casual chat)
   const gemLarge = resolveProviderCodingTuning({
@@ -1721,7 +1721,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
   });
   assert.equal(gemLarge.maxTokens, 65536);
   assert.equal(gemLarge.temperature, undefined);
-  assert.ok(gemLarge.timeoutMs >= 150_000 && gemLarge.timeoutMs <= 240_000);
+  assert.equal(gemLarge.timeoutMs, 480_000);
 
   const gemCasual = resolveProviderCodingTuning({
     provider: 'gemini',
@@ -1730,10 +1730,10 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
     isDeepThinkingMode: false,
     isStream: false,
   });
-  assert.equal(gemCasual.maxTokens, 16384);
+  assert.equal(gemCasual.maxTokens, 32768);
   assert.equal(gemCasual.temperature, undefined);
 
-  // 2. Cloudflare, OpenRouter, NVIDIA (32768/16384/240s) and Sarvam (16384/8192/120s)
+  // 2. Cloudflare, OpenRouter, NVIDIA (32768/16384/480s) and Sarvam (32768/16384/240s)
   for (const prov of ['cloudflare', 'sarvam', 'openrouter', 'nvidia'] as const) {
     const codeCfg = resolveProviderCodingTuning({
       provider: prov,
@@ -1741,14 +1741,14 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
       isLargeCodeTask: true,
       hasImage: false,
     });
-    const expectedMax = prov === 'sarvam' ? 16384 : 32768;
-    const expectedRetry = prov === 'sarvam' ? 8192 : 16384;
-    const expectedTimeout = prov === 'sarvam' ? 120_000 : 240_000;
+    const expectedMax = 32768;
+    const expectedRetry = 16384;
+    const expectedTimeout = prov === 'sarvam' ? 240_000 : 480_000;
     assert.equal(codeCfg.maxTokens, expectedMax, `${prov} large code maxTokens must be ${expectedMax}`);
     assert.equal(codeCfg.retryMaxTokens, expectedRetry, `${prov} large code retryMaxTokens must be ${expectedRetry}`);
     assert.equal(codeCfg.temperature, 0.25, `${prov} large code temperature must be 0.25`);
     assert.equal(codeCfg.timeoutMs, expectedTimeout, `${prov} large code timeoutMs must be ${expectedTimeout}`);
-    assert.equal(codeCfg.idleChunkTimeoutMs, 180_000, `${prov} idle chunk timeout must be 180000`);
+    assert.equal(codeCfg.idleChunkTimeoutMs, 360_000, `${prov} idle chunk timeout must be 360000`);
   }
 
   // 3. Groq (16384 standard, 8192 smaller 8B/instant models, 4096 vision Qwen)
@@ -1763,7 +1763,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
   });
   assert.equal(groqLarge.maxTokens, 16384);
   assert.equal(groqLarge.temperature, 0.25);
-  assert.equal(groqLarge.timeoutMs, 120_000);
+  assert.equal(groqLarge.timeoutMs, 240_000);
 });
 
 test('buildCompactPlaygroundSystemInstruction expands cap to 8000 for large code tasks and retains widget:Portfolio directive', () => {
@@ -2017,7 +2017,7 @@ test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 te
     assert.ok(cfJson.text.includes('</html>'), 'Non-stream auto-continuation must produce closing </html>');
     assert.ok(cfJson.text.includes('Contact Toast Ready'), 'Merged continuation content must be returned');
 
-    // 2. Streaming Portfolio prompt on OpenRouter: 16384 + 0.25 + SSE continuation with seam deduplication
+    // 2. Streaming Portfolio prompt on OpenRouter: 32768 + 0.25 + SSE continuation with seam deduplication
     const orSseRes = await originalFetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: {

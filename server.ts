@@ -246,6 +246,7 @@ import {
   extractCloudflareErrorMessage,
   stripThinkTags,
   isCloudflareQuotaError,
+  isCloudflareNonRecoverableError,
   isCloudflareDailyQuotaExhausted,
   markCloudflareDailyQuotaExhausted,
   buildStrictCloudflareEditPrompt,
@@ -1883,18 +1884,25 @@ export function formatProviderFailureReason(err: any, explicitStatus?: number | 
   if (code === 401 || code === 403 || lower.includes('unauthorized') || lower.includes('invalid api key') || lower.includes('permission_denied')) {
     return `HTTP ${code || 401} API Key अमान्य/अनधिकृत`;
   }
-  if (code === 404) return 'HTTP 404 मॉडल उपलब्ध नहीं';
+  if (
+    /degraded\s+function|cannot\s+be\s+invoked|function\s+id[^:]*:\s*degraded/i.test(msg)
+  ) {
+    return `HTTP ${code || 400} मॉडल अस्थायी रूप से अनुपलब्ध (Degraded)`;
+  }
+  if (code === 404 || /model[_\s-]*not[_\s-]*found|does\s+not\s+exist/i.test(msg)) {
+    return 'HTTP 404 मॉडल उपलब्ध नहीं';
+  }
   if (code === 410 || /\bretired\b|\bdeprecated\b|\bgone\b/i.test(msg)) return 'HTTP 410 मॉडल बंद/रिटायर्ड';
   if (code === 413 || lower.includes('too large') || lower.includes('tpm')) return 'HTTP 413 पेलोड/टोकन सीमा अधिक';
+  if (err?.name === 'AbortError' || err?.name === 'TimeoutError' || /timeout|timed\s*out|aborted|etimedout/i.test(msg)) {
+    return 'timeout (मॉडल समय पर जवाब नहीं दे पाया)';
+  }
   if (code === 422 || code === 400) return `HTTP ${code} अमान्य पैरामीटर/स्कीमा`;
   if (code === 429 || lower.includes('rate limit') || lower.includes('resource_exhausted') || lower.includes('quota')) {
     return 'HTTP 429 कोटा/रेट सीमा पार';
   }
-  if (code === 502 || code === 503 || lower.includes('overloaded') || lower.includes('unavailable')) {
+  if (code === 502 || code === 503 || code === 504 || lower.includes('overloaded') || lower.includes('unavailable')) {
     return `HTTP ${code || 503} सर्वर व्यस्त/गेटवे त्रुटि`;
-  }
-  if (err?.name === 'AbortError' || err?.name === 'TimeoutError' || /timeout|timed\s*out|aborted|etimedout/i.test(msg)) {
-    return 'timeout (मॉडल समय पर जवाब नहीं दे पाया)';
   }
   if (/enotfound|econnrefused|econnreset|socket|tls|ssl|certificate|fetch failed/i.test(msg)) {
     const netCode = (msg.match(/\b(ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ERR_[A-Z0-9_]+)\b/i)?.[1] || 'Network').toUpperCase();
@@ -2003,7 +2011,8 @@ function buildGeminiThinkingConfig(
   const explicitDeepChoice = rawUpper === 'HIGH' || rawUpper === 'XHIGH';
 
   if (isHelium) {
-    // Gemini Helium supports all 5 thinking levels: minimal | low | medium | high | xhigh (default high).
+    // Gemini Helium supports all 5 thinking levels: minimal | low | medium | high | xhigh.
+    // Default to LOW for short/normal chats and MEDIUM for general queries (HIGH/XHIGH only for explicit Deep Thinking or large code tasks).
     // Never pass legacy temperature/topP overrides alongside thinkingConfig for gemini-helium.
     const heliumLevel: ThinkingLevel =
       rawUpper === 'XHIGH'
@@ -2016,7 +2025,9 @@ function buildGeminiThinkingConfig(
         ? ThinkingLevel.MEDIUM
         : rawUpper === 'HIGH' || isDeepThinkingMode
         ? ThinkingLevel.HIGH
-        : ThinkingLevel.HIGH;
+        : includeThoughts
+        ? ThinkingLevel.MEDIUM
+        : ThinkingLevel.LOW;
     const heliumThoughts = Boolean(
       includeThoughts && (isDeepThinkingMode || heliumLevel === ThinkingLevel.HIGH || String(heliumLevel) === 'XHIGH')
     );
@@ -2135,29 +2146,30 @@ const GROQ_VISION_MODELS = [
   'qwen/qwen3.8-27b',
 ];
 
-// 2. Dedicated Multimodal & File Tier + Backup Waterfall (Live v1beta Free-Tier Models)
+// 2. Dedicated Multimodal & File Tier + Backup Waterfall (Live v1beta Free-Tier Models — Verified Fast/Healthy Precedence)
 const CASCADE_MODELS = [
   'gemini-helium',
   'gemini-4-hydrogen',
-  'gemini-3.8-flash',
+  'gemini-3-flash-preview',
+  'gemini-4-helium',
+  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
   'gemini-flash-latest',
-  'gemini-flash-lite-latest',
 ];
 
-// 3. OpenRouter 5th-Tier Free Cascade (Verified Live :free Models — openrouter/free Final Fallback Only)
+// 3. OpenRouter 5th-Tier Free Cascade (Verified Live :free Models — Healthy Endpoints First, 550B & openrouter/free Last)
 const OPENROUTER_CHAT_MODELS = [
   'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3.5-lightning:free',
-  'z-ai/glm-5.3:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
-  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'z-ai/glm-5.3:free',
   'recursive/flint-v1.1:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'liquid/lfm-3-1.7b:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
   'openrouter/free',
 ];
 
@@ -2555,6 +2567,15 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     name: 'Gemini 3 Flash Preview',
     tier: 'gemini',
     role: 'Preview Multimodal Engine',
+    roleCategory: 'chat',
+    modalities: ['text', 'image', 'pdf', 'video'],
+    status: 'active',
+  },
+  {
+    id: 'gemini-4-helium',
+    name: 'Gemini 4 Helium',
+    tier: 'gemini',
+    role: 'Fast Adaptive Reasoning & Multimodal Backup Engine',
     roleCategory: 'chat',
     modalities: ['text', 'image', 'pdf', 'video'],
     status: 'active',
@@ -3270,8 +3291,8 @@ function calculateCooldown(errMsg: string, status?: number, retryAfterMs?: numbe
     return 25_000;
   }
 
-  // 3-minute cooldown for transient HTTP 503 / UNAVAILABLE / high-demand spikes so overloaded models are skipped immediately
-  return 180_000;
+  // 20-second cooldown for transient HTTP 503 / UNAVAILABLE / high-demand spikes so models recover swiftly
+  return 20_000;
 }
 
 function markModelExhausted(
@@ -3280,7 +3301,7 @@ function markModelExhausted(
   scopeKey: string = 'env',
   reason?: string
 ) {
-  const clamped = Math.max(5_000, Math.min(180_000, Number(cooldownDurationMs) || 25_000));
+  const clamped = Math.max(5_000, Math.min(20_000, Number(cooldownDurationMs) || 20_000));
   const scopedKey = makeScopedExhaustionKey(modelName, scopeKey);
   const expiresAt = Date.now() + clamped;
   const ttlSec = Math.max(5, Math.ceil(clamped / 1000));
@@ -3380,6 +3401,7 @@ function clearAllModelExhaustion(): number {
 function isExhaustedOrUnavailable(errMsg: string, status?: number): boolean {
   const lower = (errMsg || '').toLowerCase();
   return (
+    status === 502 ||
     status === 503 ||
     status === 429 ||
     status === 504 ||
@@ -3387,6 +3409,15 @@ function isExhaustedOrUnavailable(errMsg: string, status?: number): boolean {
     errMsg.includes('UNAVAILABLE') ||
     errMsg.includes('429') ||
     errMsg.includes('RESOURCE_EXHAUSTED') ||
+    lower.includes('degraded function') ||
+    lower.includes('cannot be invoked') ||
+    lower.includes('no endpoints found') ||
+    lower.includes('provider returned error') ||
+    lower.includes('no such model') ||
+    lower.includes('model not found') ||
+    lower.includes('paid plan') ||
+    lower.includes('upgrade your plan') ||
+    /\b(?:5007|5035|4006|3007)\b/.test(lower) ||
     lower.includes('overloaded') ||
     lower.includes('high demand') ||
     lower.includes('quota') ||
@@ -3394,6 +3425,10 @@ function isExhaustedOrUnavailable(errMsg: string, status?: number): boolean {
     lower.includes('timeout connecting to') ||
     lower.includes('timeout waiting for first chunk') ||
     lower.includes('timeout on ') ||
+    lower.includes('connect timeout') ||
+    lower.includes('continuation timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('stream ttft') ||
     lower.includes('etimedout')
   );
 }
@@ -5365,14 +5400,16 @@ Routing rules:
 
 export type CodingProviderTier = 'gemini' | 'cloudflare' | 'sarvam' | 'openrouter' | 'nvidia' | 'groq';
 
-export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000;
-export const MAX_AUTO_CODE_CONTINUATION_LOOPS = 2;
+export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 360_000;
+export const MAX_AUTO_CODE_CONTINUATION_LOOPS = 4;
 
 export interface ProviderCodingTuning {
   maxTokens: number;
   retryMaxTokens: number;
   temperature: number | undefined;
   timeoutMs: number;
+  connectTimeoutMs: number;
+  firstChunkTimeoutMs: number;
   idleChunkTimeoutMs: number;
 }
 
@@ -5411,49 +5448,61 @@ export function resolveProviderCodingTuning(options: {
 
   switch (provider) {
     case 'gemini': {
-      const isGemini3Or4Model =
+      const isHeliumModel =
         modelId === 'gemini-helium' ||
-        modelId === 'gemini-4-hydrogen' ||
-        modelId === 'gemini-3.8-flash';
+        modelId.startsWith('gemini-4-') ||
+        modelId.startsWith('gemini-3') ||
+        modelId === 'gemini-flash-latest' ||
+        modelId === 'gemini-flash-lite-latest';
       return {
-        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 65536 : 16384,
-        retryMaxTokens: isLargeCodeTask ? 65536 : 16384,
+        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 65536 : 32768,
+        retryMaxTokens: isLargeCodeTask ? 65536 : 32768,
         // Never pass legacy temperature/topP overrides for Gemini 3/4 models
-        temperature: isGemini3Or4Model ? undefined : (isLargeCodeTask ? 0.25 : undefined),
-        timeoutMs: 240_000,
+        temperature: isHeliumModel ? undefined : (isLargeCodeTask ? 0.25 : undefined),
+        timeoutMs: 480_000,
+        connectTimeoutMs: 36_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 90_000 : 50_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
     case 'cloudflare':
       return {
-        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 32768 : 16384,
-        retryMaxTokens: 16384,
+        maxTokens: isLargeCodeTask ? 32768 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
         temperature: isLargeCodeTask ? 0.25 : 0.65,
-        timeoutMs: 240_000,
+        timeoutMs: 480_000,
+        connectTimeoutMs: 30_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 70_000 : 45_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'sarvam':
       return {
-        maxTokens: isLargeCodeTask ? 16384 : 4096,
-        retryMaxTokens: isLargeCodeTask ? 8192 : 2048,
+        maxTokens: isLargeCodeTask ? 32768 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
         temperature: isLargeCodeTask ? 0.25 : 0.65,
-        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        timeoutMs: isLargeCodeTask ? 240_000 : 120_000,
+        connectTimeoutMs: 30_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 70_000 : 45_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'openrouter':
       return {
-        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 32768 : 16384,
-        retryMaxTokens: 16384,
+        maxTokens: isLargeCodeTask ? 32768 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.65),
-        timeoutMs: 240_000,
+        timeoutMs: 480_000,
+        connectTimeoutMs: 30_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 70_000 : 45_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'nvidia': {
       return {
-        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 32768 : 16384,
-        retryMaxTokens: 16384,
+        maxTokens: isLargeCodeTask ? 32768 : 4096,
+        retryMaxTokens: isLargeCodeTask ? 16384 : 2048,
         temperature: isLargeCodeTask ? 0.25 : (hasImage ? 0.4 : 0.6),
-        timeoutMs: 240_000,
+        timeoutMs: 480_000,
+        connectTimeoutMs: 30_000,
+        firstChunkTimeoutMs: isLargeCodeTask || isDeepThinkingMode ? 70_000 : 45_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5461,9 +5510,11 @@ export function resolveProviderCodingTuning(options: {
       const cap = getGroqCodingMaxTokensCap(modelId, isLargeCodeTask, hasImage);
       return {
         maxTokens: cap,
-        retryMaxTokens: isLargeCodeTask ? Math.min(cap, 8192) : 2048,
+        retryMaxTokens: isLargeCodeTask ? Math.min(cap, 16384) : 2048,
         temperature: isLargeCodeTask ? 0.25 : 0.7,
-        timeoutMs: isLargeCodeTask ? 120_000 : 60_000,
+        timeoutMs: isLargeCodeTask ? 240_000 : 120_000,
+        connectTimeoutMs: 24_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 60_000 : 40_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5483,6 +5534,18 @@ export function needsAutoCodeContinuation(text: string, finishReason?: string | 
   const startsHtml = /<!doctype\s+html|<html[\s>]/i.test(trimmed);
   const closesHtml = /<\/html\s*>/i.test(trimmed);
   if (startsHtml && !closesHtml) return true;
+  const openScripts = (trimmed.match(/<script(?:\s[^>]*)?>/gi) || []).length;
+  const closeScripts = (trimmed.match(/<\/script\s*>/gi) || []).length;
+  if (openScripts > closeScripts) return true;
+  const openStyles = (trimmed.match(/<style(?:\s[^>]*)?>/gi) || []).length;
+  const closeStyles = (trimmed.match(/<\/style\s*>/gi) || []).length;
+  if (openStyles > closeStyles) return true;
+  if (/<body(?:\s[^>]*)?>/i.test(trimmed) && !/<\/body\s*>/i.test(trimmed)) return true;
+  // Detect mid-line / unbalanced-brace truncation inside code responses when stop fired early
+  if (trimmed.length >= 500 && /```(?:js|javascript|ts|typescript|tsx|jsx|html|css|python|widget|json|sql|bash|sh|c|cpp|go|rust|java|kotlin|php|swift)/i.test(trimmed)) {
+    const lastLine = trimmed.split(/\r?\n/).pop()?.trim() || '';
+    if (/(?:[=:,(\[.]|=>|\{|\+|\-|\*|\/|&&|\|\||\?)\s*$/.test(lastLine)) return true;
+  }
   return false;
 }
 
@@ -5516,6 +5579,43 @@ function getGeminiMinimalThinkingConfig(modelName: string) {
     modelName === 'gemini-helium' ? 'MINIMAL' : 'LOW',
     false,
     false
+  );
+}
+
+const OPENROUTER_EFFORT_FREE_MODELS = /(?:^|\/)(?:glm|nemotron-3-ultra|free$|openrouter\/free)/i;
+
+function isOpenRouterReasoningFreeModel(modelId: string): boolean {
+  return /nemotron|glm|gemma-4|flint|lfm|liquid|reasoning|openrouter\/free/i.test(modelId || '');
+}
+
+function buildOpenRouterReasoningPayload(
+  modelId: string,
+  withReasoning: boolean,
+  mandatoryOnlyExclude: boolean = false
+): Record<string, any> {
+  if (mandatoryOnlyExclude) {
+    return { exclude: true };
+  }
+  if (OPENROUTER_EFFORT_FREE_MODELS.test(modelId || '')) {
+    return withReasoning ? { effort: 'low' } : { effort: 'none', exclude: true };
+  }
+  return withReasoning ? { enabled: true } : { enabled: false, exclude: true };
+}
+
+function isOpenRouterNonRecoverableError(status: number, errText: string = ''): boolean {
+  if (status === 401 || status === 403 || status === 404 || status === 410 || status === 429 || status >= 500) {
+    return true;
+  }
+  const lower = String(errText || '').toLowerCase();
+  return (
+    lower.includes('no endpoints found') ||
+    lower.includes('not a valid model') ||
+    lower.includes('model_not_found') ||
+    lower.includes('degraded function') ||
+    lower.includes('cannot be invoked') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('insufficient credits')
   );
 }
 
@@ -11380,7 +11480,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     };
     const rawDeadlineMs = Number(process.env.MAX_CHAT_REQUEST_DEADLINE_MS);
-    const requestDeadlineMs = Number.isFinite(rawDeadlineMs) && rawDeadlineMs > 0 ? rawDeadlineMs : 360_000;
+    const requestDeadlineMs = Number.isFinite(rawDeadlineMs) && rawDeadlineMs > 0 ? rawDeadlineMs : 720_000;
     isDeadlineAborted = false;
     requestDeadlineTimer = setTimeout(() => {
       if (!isClientDisconnected) {
@@ -14098,7 +14198,10 @@ row1_val1,row1_val2,row1_val3
         }
         const assistantTailLimit = opts.providerLabel === 'Groq' ? 20000 : 28000;
 
-        for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
+        const maxContPasses = /<!doctype\s+html|<html[\s>]|<script[\s>]|```(?:js|javascript|ts|typescript|tsx|jsx|html|css|python|widget)/i.test(currentText)
+          ? Math.max(MAX_AUTO_CODE_CONTINUATION_LOOPS, 6)
+          : MAX_AUTO_CODE_CONTINUATION_LOOPS;
+        for (let contPass = 0; contPass < maxContPasses; contPass++) {
           if (isClientDisconnected || !needsAutoCodeContinuation(currentText, currentFinishReason)) {
             break;
           }
@@ -14283,7 +14386,7 @@ row1_val1,row1_val2,row1_val3
                 await reader.cancel().catch(() => {});
                 break;
               }
-              const chunkWaitMs = receivedContByte ? opts.tuning.idleChunkTimeoutMs : opts.tuning.timeoutMs;
+              const chunkWaitMs = receivedContByte ? opts.tuning.idleChunkTimeoutMs : opts.tuning.firstChunkTimeoutMs;
               const { done, value } = await readStreamChunkWithTimeout(
                 reader,
                 chunkWaitMs,
@@ -14414,7 +14517,7 @@ row1_val1,row1_val2,row1_val3
                   useStream: boolean = true
                 ) => {
                   const controller = new AbortController();
-                  const connectTimeoutMs = groqTuning.timeoutMs;
+                  const connectTimeoutMs = groqTuning.connectTimeoutMs;
                   const onClientAbort = () => controller.abort(new Error('Client disconnected'));
                   if (clientAbortController.signal.aborted) {
                     controller.abort(new Error('Client disconnected'));
@@ -14697,7 +14800,7 @@ row1_val1,row1_val2,row1_val3
 
                 while (true) {
                   if (isClientDisconnected) break;
-                  const chunkWaitMs = receivedFirstStreamByte ? groqTuning.idleChunkTimeoutMs : groqTuning.timeoutMs;
+                  const chunkWaitMs = receivedFirstStreamByte ? groqTuning.idleChunkTimeoutMs : groqTuning.firstChunkTimeoutMs;
                   const { done, value } = await readStreamChunkWithTimeout(
                     reader,
                     chunkWaitMs,
@@ -14885,8 +14988,8 @@ row1_val1,row1_val2,row1_val3
                       clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
                     }
                     const connectTimer = setTimeout(
-                      () => controller.abort(new Error(`Groq connect timeout (${groqTuning.timeoutMs}ms)`)),
-                      groqTuning.timeoutMs
+                      () => controller.abort(new Error(`Groq connect timeout (${groqTuning.connectTimeoutMs}ms)`)),
+                      groqTuning.connectTimeoutMs
                     );
                     const isGptOssModel = groqModel === 'openai/gpt-oss-120b' || groqModel === 'openai/gpt-oss-20b';
                     const isQwenThinkingModel = groqModel === 'qwen/qwen3.8-27b';
@@ -15054,6 +15157,9 @@ row1_val1,row1_val2,row1_val3
           } catch (groqErr: any) {
             const groqErrCode = extractProviderErrorCode(groqErr);
             const groqFailMsg = formatProviderFailureReason(groqErr, groqErrCode);
+            if (isExhaustedOrUnavailable(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : undefined)) {
+              markModelExhausted(groqModel, calculateCooldown(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : 504), 'env', groqFailMsg);
+            }
             liteLLMRouter.recordFailure(groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
             apiHealthManager.recordFailure('groq', groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
             lastFallbackFrom = groqModel;
@@ -15127,13 +15233,14 @@ row1_val1,row1_val2,row1_val3
             let lastNvCompletionTokens: number | null = null;
             let lastNvReasoningChars = 0;
             let triedNvLengthRecovery = false;
+            let nvAbortCleanAttempts = false;
             const modelDirectoryItem = MODEL_DIRECTORY.find((m) => m.id === nvModel);
             successfulModel = nvModel;
             successfulProvider = 'NVIDIA NIM';
             successfulFriendlyName = modelDirectoryItem?.name || `NVIDIA (${nvModel})`;
 
             for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
-              if (streamedAnyChunk || isClientDisconnected) break;
+              if (streamedAnyChunk || isClientDisconnected || nvAbortCleanAttempts) break;
               const nvSecretRedactor = createStreamingSecretRedactor();
               const isCleanRetry = cleanAttempt === 1;
               if (isCleanRetry) {
@@ -15144,7 +15251,7 @@ row1_val1,row1_val2,row1_val3
               for (let toolRound = 0; toolRound < 4; toolRound++) {
                 if (isClientDisconnected) break;
                 const controller = new AbortController();
-                const connectTimeoutMs = nvTuning.timeoutMs;
+                const connectTimeoutMs = nvTuning.connectTimeoutMs;
                 const onClientAbort = () => controller.abort(new Error('Client disconnected'));
                 if (clientAbortController.signal.aborted) {
                   controller.abort(new Error('Client disconnected'));
@@ -15160,19 +15267,27 @@ row1_val1,row1_val2,row1_val3
                   toolChoiceMode: 'auto' | 'none';
                   stream: boolean;
                   disableThinkingKwargs: boolean;
+                  pureMinimal?: boolean;
                   maxTokensOverride?: number;
                 }) => {
-                  const reqPayload: Record<string, any> = {
-                    model: nvModel,
-                    messages: opts.msgs,
-                    temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
-                    max_tokens: opts.maxTokensOverride ?? activeNvMaxTokens,
-                    stream: opts.stream,
-                  };
-                  if (opts.disableThinkingKwargs && isNvidiaThinkingModel) {
+                  const reqPayload: Record<string, any> = opts.pureMinimal
+                    ? {
+                        model: nvModel,
+                        messages: opts.msgs,
+                        max_tokens: Math.min(opts.maxTokensOverride ?? activeNvMaxTokens, 4096),
+                        stream: opts.stream,
+                      }
+                    : {
+                        model: nvModel,
+                        messages: opts.msgs,
+                        temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
+                        max_tokens: opts.maxTokensOverride ?? activeNvMaxTokens,
+                        stream: opts.stream,
+                      };
+                  if (!opts.pureMinimal && opts.disableThinkingKwargs && isNvidiaThinkingModel) {
                     reqPayload.chat_template_kwargs = { enable_thinking: false };
                   }
-                  if (opts.withTools) {
+                  if (!opts.pureMinimal && opts.withTools) {
                     reqPayload.tools = CHAT_TOOLS_OPENAI;
                     reqPayload.tool_choice = opts.toolChoiceMode;
                   }
@@ -15203,19 +15318,26 @@ row1_val1,row1_val2,row1_val3
                 clientAbortController.signal.removeEventListener('abort', onClientAbort);
 
                 const disableThinkingFirst =
-                  isNvidiaThinkingModel && (isCleanRetry || !isDeepThinkingMode || isShortCasualChat);
+                  !isCleanRetry && isNvidiaThinkingModel && (!isDeepThinkingMode || isShortCasualChat);
                 let nvRes = await sendNvidiaRequest({
                   msgs: activeMessages,
-                  withTools: allowTools && toolRound <= 3,
+                  withTools: !isCleanRetry && allowTools && toolRound <= 3,
                   toolChoiceMode: toolRound === 3 ? 'none' : 'auto',
                   stream: true,
                   disableThinkingKwargs: disableThinkingFirst,
+                  pureMinimal: isCleanRetry,
+                  maxTokensOverride: isCleanRetry ? Math.min(activeNvMaxTokens, 4096) : undefined,
                 });
 
                 let prefetchedErrBody: string | null = null;
                 if (!nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
                   const tokErrPeek = await nvRes.clone().text().catch(() => '');
-                  let stepped = getNextSteppedDownMaxTokens(activeNvMaxTokens, tokErrPeek);
+                  if (cleanAttempt === 0) {
+                    console.warn(
+                      `[HTTP400Debug] provider=nvidia model=${nvModel} status=${nvRes.status} body=${redactSecretPatterns(sanitizeErrorMessage(tokErrPeek)).slice(0, 300)}`
+                    );
+                  }
+                  let stepped = isCleanRetry ? null : getNextSteppedDownMaxTokens(activeNvMaxTokens, tokErrPeek);
                   while (stepped !== null && !nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
                     await nvRes.text().catch(() => '');
                     activeNvMaxTokens = stepped;
@@ -15235,42 +15357,54 @@ row1_val1,row1_val2,row1_val3
                     }
                   }
                 }
-                if (!nvRes.ok && (allowTools || disableThinkingFirst) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
+                if (!isCleanRetry && !nvRes.ok && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
                   const initialErrBody = await nvRes.text().catch(() => '');
-                  const rejectedThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
-                  const rejectedTools = /tool|function|schema/i.test(initialErrBody);
-                  if (allowTools && !rejectedThinkingKwargs && (rejectedTools || nvRes.status === 400 || nvRes.status === 422)) {
-                    allowTools = false;
-                    nvRes = await sendNvidiaRequest({
-                      msgs: activeMessages,
-                      withTools: false,
-                      toolChoiceMode: 'auto',
-                      stream: true,
-                      disableThinkingKwargs: disableThinkingFirst,
-                    });
-                    if (!nvRes.ok && disableThinkingFirst && (nvRes.status === 400 || nvRes.status === 422)) {
-                      const secondErrBody = await nvRes.text().catch(() => '');
-                      if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
-                        nvRes = await sendNvidiaRequest({
-                          msgs: activeMessages,
-                          withTools: false,
-                          toolChoiceMode: 'auto',
-                          stream: true,
-                          disableThinkingKwargs: false,
-                        });
-                      } else {
-                        prefetchedErrBody = secondErrBody;
+                  const nvIsFatalOn400 =
+                    nvRes.status === 404 ||
+                    isExhaustedOrUnavailable(initialErrBody, nvRes.status);
+                  if (nvIsFatalOn400) {
+                    prefetchedErrBody = initialErrBody;
+                    nvAbortCleanAttempts = true;
+                  } else if (allowTools || disableThinkingFirst) {
+                    const rejectedThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
+                    const rejectedTools =
+                      /tool|function_call|function\s+calling|schema/i.test(initialErrBody) ||
+                      (/\bfunction\b/i.test(initialErrBody) && !/degraded|unavailable/i.test(initialErrBody));
+                    if (allowTools && !rejectedThinkingKwargs && (rejectedTools || nvRes.status === 400 || nvRes.status === 422)) {
+                      allowTools = false;
+                      nvRes = await sendNvidiaRequest({
+                        msgs: activeMessages,
+                        withTools: false,
+                        toolChoiceMode: 'auto',
+                        stream: true,
+                        disableThinkingKwargs: disableThinkingFirst,
+                      });
+                      if (!nvRes.ok && disableThinkingFirst && (nvRes.status === 400 || nvRes.status === 422)) {
+                        const secondErrBody = await nvRes.text().catch(() => '');
+                        if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
+                          nvRes = await sendNvidiaRequest({
+                            msgs: activeMessages,
+                            withTools: false,
+                            toolChoiceMode: 'auto',
+                            stream: true,
+                            disableThinkingKwargs: false,
+                          });
+                        } else {
+                          prefetchedErrBody = secondErrBody;
+                        }
                       }
+                    } else if (rejectedThinkingKwargs || (disableThinkingFirst && !allowTools && (nvRes.status === 400 || nvRes.status === 422))) {
+                      allowTools = false;
+                      nvRes = await sendNvidiaRequest({
+                        msgs: activeMessages,
+                        withTools: false,
+                        toolChoiceMode: 'auto',
+                        stream: true,
+                        disableThinkingKwargs: false,
+                      });
+                    } else {
+                      prefetchedErrBody = initialErrBody;
                     }
-                  } else if (rejectedThinkingKwargs || (disableThinkingFirst && !allowTools && (nvRes.status === 400 || nvRes.status === 422))) {
-                    allowTools = false;
-                    nvRes = await sendNvidiaRequest({
-                      msgs: activeMessages,
-                      withTools: false,
-                      toolChoiceMode: 'auto',
-                      stream: true,
-                      disableThinkingKwargs: false,
-                    });
                   } else {
                     prefetchedErrBody = initialErrBody;
                   }
@@ -15281,11 +15415,22 @@ row1_val1,row1_val2,row1_val3
                   const retryAfterMs = parseRetryAfterHeaderMs(nvRes.headers);
                   lastNvidiaHttpStatus = nvRes.status;
                   lastNvidiaHttpErr = errBody;
-                  if (cleanAttempt === 0 && nvRes.status !== 401 && nvRes.status !== 403 && nvRes.status !== 410) {
+                  const nvIsNonRecoverable =
+                    nvAbortCleanAttempts ||
+                    nvRes.status === 401 ||
+                    nvRes.status === 403 ||
+                    nvRes.status === 404 ||
+                    nvRes.status === 410 ||
+                    nvRes.status === 429 ||
+                    nvRes.status >= 500 ||
+                    isExhaustedOrUnavailable(errBody, nvRes.status);
+                  if (nvIsNonRecoverable) {
+                    nvAbortCleanAttempts = true;
+                  } else if (cleanAttempt === 0) {
                     break;
                   }
                   const isAuthFail = nvRes.status === 401 || nvRes.status === 403;
-                  if (isExhaustedOrUnavailable(errBody, nvRes.status)) {
+                  if ((nvIsNonRecoverable || isExhaustedOrUnavailable(errBody, nvRes.status)) && !isAuthFail) {
                     markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey, `HTTP ${nvRes.status}`);
                   }
                   liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
@@ -15471,7 +15616,7 @@ row1_val1,row1_val2,row1_val3
 
                 while (true) {
                   if (isClientDisconnected) break;
-                  const chunkWaitMs = receivedFirstStreamByte ? nvTuning.idleChunkTimeoutMs : nvTuning.timeoutMs;
+                  const chunkWaitMs = receivedFirstStreamByte ? nvTuning.idleChunkTimeoutMs : nvTuning.firstChunkTimeoutMs;
                   const { done, value } = await readStreamChunkWithTimeout(
                     reader,
                     chunkWaitMs,
@@ -15674,8 +15819,9 @@ row1_val1,row1_val2,row1_val3
                     withTools: false,
                     toolChoiceMode: 'auto',
                     stream: false,
-                    disableThinkingKwargs: isNvidiaThinkingModel,
-                    maxTokensOverride: Math.max(nvTuning.retryMaxTokens, 16384),
+                    disableThinkingKwargs: false,
+                    pureMinimal: true,
+                    maxTokensOverride: Math.min(activeNvMaxTokens, 4096),
                   });
                   if (!nonStreamRes.ok && isNvidiaThinkingModel && (nonStreamRes.status === 400 || nonStreamRes.status === 422)) {
                     const nsErrBody = await nonStreamRes.text().catch(() => '');
@@ -15686,7 +15832,8 @@ row1_val1,row1_val2,row1_val3
                         toolChoiceMode: 'auto',
                         stream: false,
                         disableThinkingKwargs: false,
-                        maxTokensOverride: Math.max(nvTuning.retryMaxTokens, 16384),
+                        pureMinimal: true,
+                        maxTokensOverride: Math.min(activeNvMaxTokens, 4096),
                       });
                     }
                   }
@@ -15778,37 +15925,51 @@ row1_val1,row1_val2,row1_val3
                   initialFinishReason: lastNvFinishReason,
                   secretRedactor: createStreamingSecretRedactor(),
                   openFetch: async (contMsgs) => {
-                    const reqCtrl = new AbortController();
-                    const onReqAbort = () => reqCtrl.abort(new Error('Client disconnected'));
-                    if (clientAbortController.signal.aborted) {
-                      reqCtrl.abort(new Error('Client disconnected'));
-                    } else {
-                      clientAbortController.signal.addEventListener('abort', onReqAbort, { once: true });
-                    }
-                    const reqTimer = setTimeout(
-                      () => reqCtrl.abort(new Error(`NVIDIA connect timeout (${nvTuning.timeoutMs}ms)`)),
-                      nvTuning.timeoutMs
-                    );
-                    const payloadBody: Record<string, any> = {
-                      model: nvModel,
-                      messages: contMsgs,
-                      temperature: nvTuning.temperature ?? 0.25,
-                      max_tokens: nvTuning.maxTokens,
-                      stream: true,
+                    const sendNvCont = async (disableThinkingKwargs: boolean) => {
+                      const reqCtrl = new AbortController();
+                      const onReqAbort = () => reqCtrl.abort(new Error('Client disconnected'));
+                      if (clientAbortController.signal.aborted) {
+                        reqCtrl.abort(new Error('Client disconnected'));
+                      } else {
+                        clientAbortController.signal.addEventListener('abort', onReqAbort, { once: true });
+                      }
+                      const reqTimer = setTimeout(
+                        () => reqCtrl.abort(new Error(`NVIDIA connect timeout (${nvTuning.connectTimeoutMs}ms)`)),
+                        nvTuning.connectTimeoutMs
+                      );
+                      const payloadBody: Record<string, any> = {
+                        model: nvModel,
+                        messages: contMsgs,
+                        temperature: nvTuning.temperature ?? 0.25,
+                        max_tokens: nvTuning.maxTokens,
+                        stream: true,
+                      };
+                      if (disableThinkingKwargs && isNvidiaThinkingModel) {
+                        payloadBody.chat_template_kwargs = { enable_thinking: false };
+                      }
+                      return fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                        method: 'POST',
+                        headers: {
+                          Authorization: `Bearer ${resolvedNvidiaKey}`,
+                          'Content-Type': 'application/json',
+                          Accept: 'text/event-stream, application/json',
+                        },
+                        body: JSON.stringify(payloadBody),
+                        signal: reqCtrl.signal,
+                      }).finally(() => {
+                        clearTimeout(reqTimer);
+                        clientAbortController.signal.removeEventListener('abort', onReqAbort);
+                      });
                     };
-                    return fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-                      method: 'POST',
-                      headers: {
-                        Authorization: `Bearer ${resolvedNvidiaKey}`,
-                        'Content-Type': 'application/json',
-                        Accept: 'text/event-stream, application/json',
-                      },
-                      body: JSON.stringify(payloadBody),
-                      signal: reqCtrl.signal,
-                    }).finally(() => {
-                      clearTimeout(reqTimer);
-                      clientAbortController.signal.removeEventListener('abort', onReqAbort);
-                    });
+                    let contRes = await sendNvCont(isNvidiaThinkingModel);
+                    if (!contRes.ok && isNvidiaThinkingModel && (contRes.status === 400 || contRes.status === 422)) {
+                      const errBody = await contRes.clone().text().catch(() => '');
+                      if (/chat_template_kwargs|enable_thinking|extra_body/i.test(errBody)) {
+                        await contRes.text().catch(() => '');
+                        contRes = await sendNvCont(false);
+                      }
+                    }
+                    return contRes;
                   },
                 });
                 accumulatedText = contOut.text;
@@ -15950,6 +16111,9 @@ row1_val1,row1_val2,row1_val3
             const nvErrCode = extractProviderErrorCode(nvErr);
             const nvFailMsg = formatProviderFailureReason(nvErr, nvErrCode);
             const isNvAuthErr = nvErrCode === 401 || nvErrCode === 403;
+            if (isExhaustedOrUnavailable(nvErr?.message || '', typeof nvErrCode === 'number' ? nvErrCode : undefined)) {
+              markModelExhausted(nvModel, calculateCooldown(nvErr?.message || '', typeof nvErrCode === 'number' ? nvErrCode : 504), nvidiaScopeKey, nvFailMsg);
+            }
             liteLLMRouter.recordFailure(nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500);
             apiHealthManager.recordFailure('nvidia', nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500, { skipCircuitTrip: !isNvAuthErr });
             lastFallbackFrom = nvModel;
@@ -16079,16 +16243,16 @@ row1_val1,row1_val2,row1_val3
 
                   const responseStream = await raceWithTimeout(
                     streamPromise,
-                    timeoutMs,
-                    `Timeout connecting to ${modelName} after ${timeoutMs}ms`
+                    gemTuning.connectTimeoutMs,
+                    `Timeout connecting to ${modelName} after ${gemTuning.connectTimeoutMs}ms`
                   );
 
                   const iterator = responseStream[Symbol.asyncIterator]();
 
                   const firstResult = await raceWithTimeout(
                     iterator.next(),
-                    timeoutMs,
-                    `Timeout waiting for first chunk from ${modelName} after ${timeoutMs}ms`
+                    gemTuning.firstChunkTimeoutMs,
+                    `Timeout waiting for first chunk from ${modelName} after ${gemTuning.firstChunkTimeoutMs}ms`
                   );
 
                   if (firstResult.done) {
@@ -16287,29 +16451,30 @@ row1_val1,row1_val2,row1_val3
               } catch (attemptErr: any) {
                 const attemptMsg = attemptErr?.message || '';
                 const attemptCode = extractProviderErrorCode(attemptErr);
+                const isTimeoutOrAbort = /timeout|timed\s*out|abort|etimedout|econnreset/i.test(attemptMsg);
                 const isTransient503 = attemptCode === 503 || /503|UNAVAILABLE|OVERLOADED/i.test(attemptMsg);
+                const isRateLimitOrNotFound =
+                  attemptCode === 404 ||
+                  attemptCode === 429 ||
+                  /NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:404|429)/i.test(attemptMsg);
                 const isAuthAbort = attemptCode === 401 || attemptCode === 403 || isClientDisconnected;
+                const isRecoverableGeminiArgErr =
+                  attemptCode === 400 ||
+                  attemptCode === 422 ||
+                  /INVALID_ARGUMENT|HTTP\s*(?:400|422)/i.test(attemptMsg) ||
+                  /thinking(?:Config|_config|Level|_level|Budget|_budget)?\s*(?:is\s+not|unsupported|invalid|unknown|disabled|not\s+supported)|unknown\s+name\s+["']?thinking/i.test(attemptMsg) ||
+                  /\b(?:tool|tools|function_declaration|functionDeclaration|functionCalling|schema)\b/i.test(attemptMsg);
                 const shouldRetrySimplified =
                   !streamedAnyChunk &&
                   attemptIdx === 0 &&
                   !isAuthAbort &&
-                  (
-                    attemptCode === 400 ||
-                    attemptCode === 404 ||
-                    attemptCode === 422 ||
-                    isTransient503 ||
-                    Boolean(thinkingConfig) ||
-                    Boolean(config.tools) ||
-                    /INVALID_ARGUMENT|NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:400|404|422|503)/i.test(attemptMsg) ||
-                    /thinking(?:Config|_config|Level|_level|Budget|_budget)?\s*(?:is\s+not|unsupported|invalid|unknown|disabled|not\s+supported)|unknown\s+name\s+["']?thinking/i.test(attemptMsg) ||
-                    /\b(?:tool|tools|function_declaration|functionDeclaration|functionCalling|schema)\b/i.test(attemptMsg)
-                  );
+                  !isTransient503 &&
+                  !isRateLimitOrNotFound &&
+                  !isTimeoutOrAbort &&
+                  isRecoverableGeminiArgErr;
                 if (shouldRetrySimplified) {
                   disableThinkingOnRetry = true;
                   disableToolsOnRetry = true;
-                  if (isTransient503) {
-                    await new Promise((r) => setTimeout(r, 400));
-                  }
                   console.warn(`[Gemini Stream] ${modelName} attempt 0 failed (${formatProviderFailureReason(attemptErr, attemptCode)}); retrying clean Playground-parity call...`);
                   retryWithoutThinkingNeeded = true;
                   continue;
@@ -16413,7 +16578,10 @@ row1_val1,row1_val2,row1_val3
 
               if (!isClientDisconnected && needsAutoCodeContinuation(accumulatedText, lastGemFinishReason)) {
                 const gemContRedactor = createStreamingSecretRedactor();
-                for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
+                const maxGemContPasses = /<!doctype\s+html|<html[\s>]|<script[\s>]|```(?:js|javascript|ts|typescript|tsx|jsx|html|css|python|widget)/i.test(accumulatedText)
+                  ? Math.max(MAX_AUTO_CODE_CONTINUATION_LOOPS, 6)
+                  : MAX_AUTO_CODE_CONTINUATION_LOOPS;
+                for (let contPass = 0; contPass < maxGemContPasses; contPass++) {
                   if (isClientDisconnected || !needsAutoCodeContinuation(accumulatedText, lastGemFinishReason)) break;
                   try {
                     const assistantAnchor = accumulatedText.length > 32000 ? accumulatedText.slice(-32000) : accumulatedText;
@@ -16422,10 +16590,12 @@ row1_val1,row1_val2,row1_val3
                       { role: 'model', parts: [{ text: assistantAnchor }] },
                       { role: 'user', parts: [{ text: buildCodeContinuationPrompt(accumulatedText) }] },
                     ];
+                    const contThinkingConfig = getGeminiMinimalThinkingConfig(modelName);
                     const contCfg: any = {
                       systemInstruction: compactPlaygroundSystemInstruction,
                       safetySettings: RELAXED_SAFETY_SETTINGS,
                       maxOutputTokens: gemTuning.maxTokens,
+                      ...(contThinkingConfig ? { thinkingConfig: contThinkingConfig } : {}),
                       ...(typeof gemTuning.temperature === 'number' ? { temperature: gemTuning.temperature } : {}),
                     };
                     const contStream = await raceWithTimeout(
@@ -16434,8 +16604,8 @@ row1_val1,row1_val2,row1_val3
                         contents: contContents,
                         config: contCfg,
                       }),
-                      timeoutMs,
-                      `Timeout connecting to ${modelName} continuation after ${timeoutMs}ms`
+                      gemTuning.connectTimeoutMs,
+                      `Timeout connecting to ${modelName} continuation after ${gemTuning.connectTimeoutMs}ms`
                     );
                     const contIter = contStream[Symbol.asyncIterator]();
                     const gemContThinkFilter = createThinkTagFilter();
@@ -16463,7 +16633,7 @@ row1_val1,row1_val2,row1_val3
                       if (isClientDisconnected) break;
                       const step = await raceWithTimeout(
                         contIter.next(),
-                        contFirst ? timeoutMs : gemTuning.idleChunkTimeoutMs,
+                        contFirst ? gemTuning.firstChunkTimeoutMs : gemTuning.idleChunkTimeoutMs,
                         `Timeout reading ${modelName} continuation chunk`
                       );
                       contFirst = false;
@@ -16784,16 +16954,22 @@ row1_val1,row1_val2,row1_val3
                 isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
                 clientCfCreds,
                 {
-                  maxTokens: activeCfMaxTokens,
-                  temperature: cfTuning.temperature ?? 0.65,
-                  timeoutMs: cfTuning.timeoutMs,
-                  stream: !isCleanRetry,
-                  disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                  maxTokens: isCleanRetry ? Math.min(activeCfMaxTokens, 4096) : activeCfMaxTokens,
+                  temperature: isCleanRetry ? undefined : (cfTuning.temperature ?? 0.65),
+                  timeoutMs: cfTuning.connectTimeoutMs,
+                  stream: true,
+                  disableThinking: isCleanRetry ? false : (isShortCasualChat || !isDeepThinkingMode),
+                  pureMinimal: isCleanRetry,
                 }
               );
               if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422)) {
                 const err400Text = await cfRes.clone().text().catch(() => '');
                 const err400Detail = extractCloudflareErrorMessage(err400Text);
+                if (cleanAttempt === 0) {
+                  console.warn(
+                    `[HTTP400Debug] provider=cloudflare model=${cfModel} status=${cfRes.status} body=${redactSecretPatterns(sanitizeErrorMessage(err400Detail || err400Text)).slice(0, 300)}`
+                  );
+                }
                 if (isCloudflareQuotaError(cfRes.status, err400Detail || err400Text)) {
                   await cfRes.text().catch(() => '');
                   hitDailyQuota = true;
@@ -16804,7 +16980,7 @@ row1_val1,row1_val2,row1_val3
                   cfHandledErrorLogged = true;
                   break;
                 }
-                const steppedCf = getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail || err400Text);
+                const steppedCf = isCleanRetry ? null : getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail || err400Text);
                 if (steppedCf !== null) {
                   await cfRes.text().catch(() => '');
                   activeCfMaxTokens = steppedCf;
@@ -16816,8 +16992,8 @@ row1_val1,row1_val2,row1_val3
                       maxTokens: activeCfMaxTokens,
                       temperature: cfTuning.temperature ?? 0.65,
                       timeoutMs: cfTuning.timeoutMs,
-                      stream: !isCleanRetry,
-                      disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                      stream: true,
+                      disableThinking: isShortCasualChat || !isDeepThinkingMode,
                     }
                   );
                   if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422) && activeCfMaxTokens > 8192) {
@@ -16835,8 +17011,8 @@ row1_val1,row1_val2,row1_val3
                           maxTokens: activeCfMaxTokens,
                           temperature: cfTuning.temperature ?? 0.65,
                           timeoutMs: cfTuning.timeoutMs,
-                          stream: !isCleanRetry,
-                          disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                          stream: true,
+                          disableThinking: isShortCasualChat || !isDeepThinkingMode,
                         }
                       );
                     }
@@ -16848,10 +17024,11 @@ row1_val1,row1_val2,row1_val3
                 const retryAfterMs = parseRetryAfterHeaderMs(cfRes.headers);
                 const cfErrDetail = extractCloudflareErrorMessage(errTxt);
                 hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
-                if (cleanAttempt === 0 && !hitDailyQuota && (cfRes.status === 400 || cfRes.status === 422)) {
+                const cfNonRecoverable = isCloudflareNonRecoverableError(cfRes.status, cfErrDetail || errTxt);
+                if (cleanAttempt === 0 && !hitDailyQuota && !cfNonRecoverable && (cfRes.status === 400 || cfRes.status === 422)) {
                   continue;
                 }
-                if (isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) {
+                if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
                   markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), 'env', `HTTP ${cfRes.status}`);
                 }
                 apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
@@ -17073,7 +17250,7 @@ row1_val1,row1_val2,row1_val3
                   }
                   const { done, value } = await readStreamChunkWithTimeout(
                     reader,
-                    !receivedCfFirstByte ? cfTuning.timeoutMs : cfTuning.idleChunkTimeoutMs,
+                    !receivedCfFirstByte ? cfTuning.firstChunkTimeoutMs : cfTuning.idleChunkTimeoutMs,
                     cfModel
                   );
                   if (done) {
@@ -17169,9 +17346,9 @@ row1_val1,row1_val2,row1_val3
                   callCloudflareChatModel(cfModel, contMsgs, clientCfCreds, {
                     maxTokens: activeCfMaxTokens,
                     temperature: cfTuning.temperature ?? 0.65,
-                    timeoutMs: cfTuning.timeoutMs,
+                    timeoutMs: cfTuning.connectTimeoutMs,
                     stream: true,
-                    disableThinking: isShortCasualChat || !isDeepThinkingMode,
+                    disableThinking: true,
                   }),
               });
               accumulatedText = contOut.text;
@@ -17280,6 +17457,9 @@ row1_val1,row1_val2,row1_val3
           } catch (cfErr: any) {
             const cfErrCode = extractProviderErrorCode(cfErr);
             const cfFailReason = formatProviderFailureReason(cfErr, cfErrCode);
+            if (isExhaustedOrUnavailable(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : undefined)) {
+              markModelExhausted(cfModel, calculateCooldown(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : 504), 'env', cfFailReason);
+            }
             apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, typeof cfErrCode === 'number' ? cfErrCode : 500);
             lastFallbackFrom = cfModel;
             lastFallbackReason = cfErr?.message || cfFailReason;
@@ -17334,7 +17514,7 @@ row1_val1,row1_val2,row1_val3
             isStream: true,
           });
           const modelTimeoutMs = orTuning.timeoutMs;
-          const isReasoningFreeModel = /nemotron|glm|gemma-4|flint|reasoning/i.test(orModel);
+          const isReasoningFreeModel = isOpenRouterReasoningFreeModel(orModel);
 
           emitProcessStep({
             id: `model-${orModel}`,
@@ -17350,6 +17530,8 @@ row1_val1,row1_val2,row1_val3
             let allowTools = shouldAttachOpenRouterTools;
             let allowReasoning = isReasoningFreeModel && isDeepThinkingMode && !isShortCasualChat;
             let reasoningRejectedByUpstream = false;
+            let reasoningMandatoryOnlyExclude = false;
+            let orAbortCleanAttempts = false;
             let forceMinimalNextRound = false;
             let triedMinimalMidRetry = false;
             let roundThought = '';
@@ -17365,7 +17547,7 @@ row1_val1,row1_val2,row1_val3
             successfulFriendlyName = modelDirectoryItem?.name || `OpenRouter (${orModel})`;
 
             for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
-              if (streamedAnyChunk || isClientDisconnected || orFatalStatus === 401 || orFatalStatus === 403) break;
+              if (streamedAnyChunk || isClientDisconnected || orAbortCleanAttempts || orFatalStatus === 401 || orFatalStatus === 403) break;
               const isCleanRetry = cleanAttempt === 1;
               if (isCleanRetry) {
                 activeMessages = buildCompactPlaygroundMessages(baseOpenRouterMessages, 6);
@@ -17395,17 +17577,16 @@ row1_val1,row1_val2,row1_val3
                     clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
                   }
                   const connectTimer = setTimeout(
-                    () => controller.abort(new Error(`OpenRouter connect timeout (${modelTimeoutMs}ms)`)),
-                    modelTimeoutMs
+                    () => controller.abort(new Error(`OpenRouter connect timeout (${orTuning.connectTimeoutMs}ms)`)),
+                    orTuning.connectTimeoutMs
                   );
                   const useMinimal = forceMinimalPayload;
-                  const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 16384);
+                  const effectiveRetryMaxTokens = Math.min(activeOrMaxTokens, orTuning.retryMaxTokens, 4096);
                   const reqPayload: Record<string, any> = useMinimal
                     ? {
                         model: actualOrModel,
                         messages: msgs,
-                        ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
-                        max_tokens: maxTokensOverride ?? effectiveRetryMaxTokens,
+                        max_tokens: Math.min(maxTokensOverride ?? effectiveRetryMaxTokens, 4096),
                         stream: useStream,
                       }
                     : {
@@ -17415,12 +17596,12 @@ row1_val1,row1_val2,row1_val3
                         max_tokens: maxTokensOverride ?? activeOrMaxTokens,
                         stream: useStream,
                       };
-                  if (!reasoningRejectedByUpstream && isReasoningFreeModel) {
-                    if (!useMinimal && withReasoning) {
-                      reqPayload.reasoning = { effort: 'low' };
-                    } else {
-                      reqPayload.reasoning = { effort: 'none', exclude: true };
-                    }
+                  if (!useMinimal && !reasoningRejectedByUpstream && isReasoningFreeModel) {
+                    reqPayload.reasoning = buildOpenRouterReasoningPayload(
+                      actualOrModel,
+                      withReasoning,
+                      reasoningMandatoryOnlyExclude
+                    );
                   }
                   if (!useMinimal && withTools) {
                     reqPayload.tools = CHAT_TOOLS_OPENAI;
@@ -17449,10 +17630,15 @@ row1_val1,row1_val2,row1_val3
                 forceMinimalNextRound = false;
                 let orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, useMinimalThisTurn, true);
 
-                // Step down max_tokens once to 16384 (then 8192) on HTTP 400/422 mentioning max_tokens / context length
+                // Step down max_tokens on HTTP 400/422 mentioning max_tokens / context length
                 if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
                   const orTokPeek = await orRes.clone().text().catch(() => '');
-                  let steppedOr = getNextSteppedDownMaxTokens(activeOrMaxTokens, orTokPeek);
+                  if (cleanAttempt === 0) {
+                    console.warn(
+                      `[HTTP400Debug] provider=openrouter model=${orModel} status=${orRes.status} body=${redactSecretPatterns(sanitizeErrorMessage(orTokPeek)).slice(0, 300)}`
+                    );
+                  }
+                  let steppedOr = useMinimalThisTurn ? null : getNextSteppedDownMaxTokens(activeOrMaxTokens, orTokPeek);
                   while (steppedOr !== null && !orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
                     await orRes.text().catch(() => '');
                     activeOrMaxTokens = steppedOr;
@@ -17466,46 +17652,86 @@ row1_val1,row1_val2,row1_val3
                   }
                 }
 
-                // On HTTP 400/404/422 when tools, reasoning, or optional params are rejected by :free endpoints, inspect error and strip only rejected field(s)
-                if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
+                let prefetchedOrErrBody: string | null = null;
+                // On HTTP 400/404/422, skip retries immediately if endpoint/model is non-recoverable; otherwise strip only rejected field(s)
+                if (!useMinimalThisTurn && !orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
                   const errPeek1 = await orRes.text().catch(() => '');
-                  if (/\breasoning\b|effort|exclude/i.test(errPeek1)) {
-                    reasoningRejectedByUpstream = true;
-                  }
-                  if (useToolsThisTurn) {
-                    allowTools = false;
-                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', allowReasoning, useMinimalThisTurn, true);
-                  }
-                  if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
-                    const errPeek2 = useToolsThisTurn ? await orRes.text().catch(() => '') : errPeek1;
-                    if (/\breasoning\b|effort|exclude/i.test(errPeek2) || !reasoningRejectedByUpstream) {
-                      reasoningRejectedByUpstream = /\breasoning\b|effort|exclude/i.test(errPeek2) || reasoningRejectedByUpstream;
-                      allowReasoning = false;
-                      orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, useMinimalThisTurn, true);
-                    }
-                  }
-                  if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
-                    const errPeek3 = await orRes.text().catch(() => '');
-                    if (/\breasoning\b|effort|exclude/i.test(errPeek3)) {
+                  prefetchedOrErrBody = errPeek1;
+                  const isNonRecOr =
+                    isOpenRouterNonRecoverableError(orRes.status, errPeek1) ||
+                    (orRes.status !== 400 && orRes.status !== 422 && isExhaustedOrUnavailable(errPeek1, orRes.status));
+                  if (isNonRecOr) {
+                    orAbortCleanAttempts = true;
+                  } else {
+                    const isMandatoryReasoningErr =
+                      /reasoning.*(?:mandatory|required|cannot\s+be\s+disabled)|cannot\s+disable\s+reasoning|reasoning\s+is\s+required/i.test(errPeek1);
+                    const isReasoningParamErr = /\breasoning\b|effort|exclude/i.test(errPeek1);
+                    const isToolsParamErr = useToolsThisTurn && (/tool|function|schema|tool_choice/i.test(errPeek1) || !isReasoningParamErr);
+
+                    if (isMandatoryReasoningErr && !reasoningMandatoryOnlyExclude && !reasoningRejectedByUpstream) {
+                      reasoningMandatoryOnlyExclude = true;
+                      prefetchedOrErrBody = null;
+                      orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, useMinimalThisTurn, true);
+                      if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                        const afterMandatoryErr = await orRes.text().catch(() => '');
+                        prefetchedOrErrBody = afterMandatoryErr;
+                        if (/\breasoning\b|effort|exclude/i.test(afterMandatoryErr)) {
+                          reasoningRejectedByUpstream = true;
+                          reasoningMandatoryOnlyExclude = false;
+                          prefetchedOrErrBody = null;
+                          orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, false, useMinimalThisTurn, true);
+                        }
+                      }
+                    } else if (isToolsParamErr && useToolsThisTurn) {
+                      allowTools = false;
+                      prefetchedOrErrBody = null;
+                      orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', allowReasoning, useMinimalThisTurn, true);
+                      if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                        const errPeek2 = await orRes.text().catch(() => '');
+                        prefetchedOrErrBody = errPeek2;
+                        if (isOpenRouterNonRecoverableError(orRes.status, errPeek2)) {
+                          orAbortCleanAttempts = true;
+                        } else if (/\breasoning\b|effort|exclude/i.test(errPeek2)) {
+                          if (/mandatory|required|cannot\s+be\s+disabled/i.test(errPeek2) && !reasoningMandatoryOnlyExclude) {
+                            reasoningMandatoryOnlyExclude = true;
+                          } else {
+                            reasoningRejectedByUpstream = true;
+                          }
+                          allowReasoning = false;
+                          prefetchedOrErrBody = null;
+                          orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, useMinimalThisTurn, true);
+                        }
+                      }
+                    } else if (isReasoningParamErr && !reasoningRejectedByUpstream) {
                       reasoningRejectedByUpstream = true;
+                      allowReasoning = false;
+                      prefetchedOrErrBody = null;
+                      orRes = await sendOpenRouterStreamReq(activeMessages, useToolsThisTurn, toolChoiceThisTurn, false, useMinimalThisTurn, true);
                     }
-                    allowTools = false;
-                    allowReasoning = false;
-                    reasoningRejectedByUpstream = true;
-                    orRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, true);
                   }
                 }
 
                 if (!orRes.ok) {
-                  const errBody = await orRes.text().catch(() => '');
+                  const errBody = prefetchedOrErrBody !== null ? prefetchedOrErrBody : await orRes.text().catch(() => '');
                   const retryAfterMs = parseRetryAfterHeaderMs(orRes.headers);
                   orFatalStatus = orRes.status;
-                  if (cleanAttempt === 0 && orRes.status !== 401 && orRes.status !== 403 && orRes.status !== 410) {
+                  const isNonRecoverableFinal =
+                    orAbortCleanAttempts ||
+                    isOpenRouterNonRecoverableError(orRes.status, errBody) ||
+                    orRes.status === 401 ||
+                    orRes.status === 403 ||
+                    orRes.status === 404 ||
+                    orRes.status === 410 ||
+                    orRes.status === 429 ||
+                    orRes.status >= 500;
+                  if (isNonRecoverableFinal) {
+                    orAbortCleanAttempts = true;
+                  } else if (cleanAttempt === 0) {
                     roundEmptyReason = `OpenRouter HTTP ${orRes.status}${errBody ? `: ${sanitizeErrorMessage(errBody).slice(0, 80)}` : ''}`;
                     break;
                   }
                   const isOrAuthErr = orRes.status === 401 || orRes.status === 403;
-                  if (isExhaustedOrUnavailable(errBody, orRes.status)) {
+                  if ((isNonRecoverableFinal || isExhaustedOrUnavailable(errBody, orRes.status)) && !isOrAuthErr) {
                     markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey, `HTTP ${orRes.status}`);
                   }
                   liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
@@ -17718,7 +17944,7 @@ row1_val1,row1_val2,row1_val3
 
                 while (true) {
                   if (isClientDisconnected) break;
-                  const chunkWaitMs = receivedFirstStreamByte ? orTuning.idleChunkTimeoutMs : modelTimeoutMs;
+                  const chunkWaitMs = receivedFirstStreamByte ? orTuning.idleChunkTimeoutMs : orTuning.firstChunkTimeoutMs;
                   const { done, value } = await readStreamChunkWithTimeout(
                     reader,
                     chunkWaitMs,
@@ -17867,12 +18093,12 @@ row1_val1,row1_val2,row1_val3
 
                 // Non-stream clean fallback on the SAME OpenRouter model if SSE yielded 0 visible chunks on final retry
                 if (!streamedAnyChunk && !isClientDisconnected && isCleanRetry) {
-                  let nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false, Math.max(orTuning.retryMaxTokens, 16384));
+                  let nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false, Math.min(orTuning.retryMaxTokens, 4096));
                   if (!nonStreamOrRes.ok && !reasoningRejectedByUpstream && (nonStreamOrRes.status === 400 || nonStreamOrRes.status === 422)) {
                     const nsOrErr = await nonStreamOrRes.text().catch(() => '');
                     if (/\breasoning\b|effort|exclude/i.test(nsOrErr)) {
                       reasoningRejectedByUpstream = true;
-                      nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false, Math.max(orTuning.retryMaxTokens, 16384));
+                      nonStreamOrRes = await sendOpenRouterStreamReq(activeMessages, false, 'auto', false, true, false, Math.min(orTuning.retryMaxTokens, 4096));
                     }
                   }
                   if (nonStreamOrRes.ok) {
@@ -17967,10 +18193,20 @@ row1_val1,row1_val2,row1_val3
                     clientAbortController.signal.addEventListener('abort', onClientAbort, { once: true });
                   }
                   const connectTimer = setTimeout(
-                    () => controller.abort(new Error(`OpenRouter continuation timeout (${modelTimeoutMs}ms)`)),
-                    modelTimeoutMs
+                    () => controller.abort(new Error(`OpenRouter continuation timeout (${orTuning.connectTimeoutMs}ms)`)),
+                    orTuning.connectTimeoutMs
                   );
                   const contMaxTok = !allowReasoning && forceMinimalNextRound ? orTuning.retryMaxTokens : orTuning.maxTokens;
+                  const contPayload: Record<string, any> = {
+                    model: actualOrModel,
+                    messages: contMsgs,
+                    temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65),
+                    max_tokens: contMaxTok,
+                    stream: true,
+                  };
+                  if (!reasoningRejectedByUpstream && isReasoningFreeModel) {
+                    contPayload.reasoning = buildOpenRouterReasoningPayload(actualOrModel, false, reasoningMandatoryOnlyExclude);
+                  }
                   return fetch('https://openrouter.ai/api/v1/chat/completions', {
                     method: 'POST',
                     headers: {
@@ -17980,13 +18216,7 @@ row1_val1,row1_val2,row1_val3
                       'HTTP-Referer': 'https://tattva-ai.local',
                       'X-Title': 'Tattva AI',
                     },
-                    body: JSON.stringify({
-                      model: actualOrModel,
-                      messages: contMsgs,
-                      temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65),
-                      max_tokens: contMaxTok,
-                      stream: true,
-                    }),
+                    body: JSON.stringify(contPayload),
                     signal: controller.signal,
                   }).finally(() => {
                     clearTimeout(connectTimer);
@@ -18121,6 +18351,9 @@ row1_val1,row1_val2,row1_val3
             const orErrCode = extractProviderErrorCode(orErr);
             const orFailMsg = formatProviderFailureReason(orErr, orErrCode);
             const isOrAuthErr = orErrCode === 401 || orErrCode === 403;
+            if (isExhaustedOrUnavailable(orErr?.message || '', typeof orErrCode === 'number' ? orErrCode : undefined)) {
+              markModelExhausted(orModel, calculateCooldown(orErr?.message || '', typeof orErrCode === 'number' ? orErrCode : 504), openrouterScopeKey, orFailMsg);
+            }
             liteLLMRouter.recordFailure(orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500);
             apiHealthManager.recordFailure('openrouter', orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500, { skipCircuitTrip: !isOrAuthErr });
             lastFallbackFrom = orModel;
@@ -18416,7 +18649,7 @@ row1_val1,row1_val2,row1_val3
                 }
                 const { done, value } = await readStreamChunkWithTimeout(
                   reader,
-                  !receivedSarvamFirstByte ? sarvamTuning.timeoutMs : sarvamTuning.idleChunkTimeoutMs,
+                  !receivedSarvamFirstByte ? sarvamTuning.firstChunkTimeoutMs : sarvamTuning.idleChunkTimeoutMs,
                   sarvamModel
                 );
                 if (done) {
@@ -19127,8 +19360,9 @@ row1_val1,row1_val2,row1_val3
           let allowTools = shouldAttachTools && !NVIDIA_NO_TOOLS_MODELS.has(nvModel);
           let nvFatalStatus = 0;
           let triedNvNsLengthRecovery = false;
+          let nvAbortCleanAttempts = false;
           for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
-            if (nonStreamResponseText || nvFatalStatus === 401 || nvFatalStatus === 403 || nvFatalStatus === 410) break;
+            if (nonStreamResponseText || nvAbortCleanAttempts || nvFatalStatus === 401 || nvFatalStatus === 403 || nvFatalStatus === 410) break;
             const isCleanRetry = cleanAttempt === 1;
             if (isCleanRetry) {
               allowTools = false;
@@ -19139,17 +19373,24 @@ row1_val1,row1_val2,row1_val3
               const sendNvNonStream = async (withTools: boolean, disableThinkingKwargs: boolean, maxTokensOverride?: number) => {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), nvTimeoutMs);
-                const payloadBody: Record<string, any> = {
-                  model: nvModel,
-                  messages: activeMsgs,
-                  temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
-                  max_tokens: maxTokensOverride ?? activeNvNsMaxTokens,
-                  stream: false,
-                };
-                if (disableThinkingKwargs && isNvidiaThinkingModel) {
+                const payloadBody: Record<string, any> = isCleanRetry
+                  ? {
+                      model: nvModel,
+                      messages: activeMsgs,
+                      max_tokens: Math.min(maxTokensOverride ?? activeNvNsMaxTokens, 4096),
+                      stream: false,
+                    }
+                  : {
+                      model: nvModel,
+                      messages: activeMsgs,
+                      temperature: nvTuning.temperature ?? (hasImage ? 0.4 : 0.6),
+                      max_tokens: maxTokensOverride ?? activeNvNsMaxTokens,
+                      stream: false,
+                    };
+                if (!isCleanRetry && disableThinkingKwargs && isNvidiaThinkingModel) {
                   payloadBody.chat_template_kwargs = { enable_thinking: false };
                 }
-                if (withTools) {
+                if (!isCleanRetry && withTools) {
                   payloadBody.tools = CHAT_TOOLS_OPENAI;
                   payloadBody.tool_choice = toolRound === 3 ? 'none' : 'auto';
                 }
@@ -19165,15 +19406,20 @@ row1_val1,row1_val2,row1_val3
                 }).finally(() => clearTimeout(timer));
               };
 
-              const useToolsThisTurn = allowTools && toolRound <= 3;
-              const disableThinkingFirst = isNvidiaThinkingModel && (isCleanRetry || !isDeepThinkingMode || isShortCasualChat);
+              const useToolsThisTurn = !isCleanRetry && allowTools && toolRound <= 3;
+              const disableThinkingFirst = !isCleanRetry && isNvidiaThinkingModel && (!isDeepThinkingMode || isShortCasualChat);
               let disableThinkingOnTurn = disableThinkingFirst;
-              let nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingOnTurn);
+              let nvRes = await sendNvNonStream(useToolsThisTurn, disableThinkingOnTurn, isCleanRetry ? Math.min(activeNvNsMaxTokens, 4096) : undefined);
 
               let prefetchedErrBody: string | null = null;
               if (!nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
                 const nvTokPeek = await nvRes.clone().text().catch(() => '');
-                let steppedNv = getNextSteppedDownMaxTokens(activeNvNsMaxTokens, nvTokPeek);
+                if (cleanAttempt === 0) {
+                  console.warn(
+                    `[HTTP400Debug] provider=nvidia model=${nvModel} status=${nvRes.status} body=${redactSecretPatterns(sanitizeErrorMessage(nvTokPeek)).slice(0, 300)}`
+                  );
+                }
+                let steppedNv = isCleanRetry ? null : getNextSteppedDownMaxTokens(activeNvNsMaxTokens, nvTokPeek);
                 while (steppedNv !== null && !nvRes.ok && (nvRes.status === 400 || nvRes.status === 422)) {
                   await nvRes.text().catch(() => '');
                   activeNvNsMaxTokens = steppedNv;
@@ -19186,24 +19432,36 @@ row1_val1,row1_val2,row1_val3
                   }
                 }
               }
-              if (!nvRes.ok && (useToolsThisTurn || disableThinkingOnTurn) && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
+              if (!isCleanRetry && !nvRes.ok && (nvRes.status === 400 || nvRes.status === 404 || nvRes.status === 422)) {
                 const initialErrBody = await nvRes.text().catch(() => '');
-                const rejectsThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
-                const rejectsTools = /\b(?:tool|tools|function|schema|tool_choice)\b/i.test(initialErrBody);
-                const shouldStripTools = useToolsThisTurn && (rejectsTools || !rejectsThinkingKwargs);
-                const shouldStripThinking = disableThinkingOnTurn && (rejectsThinkingKwargs || (!useToolsThisTurn && (nvRes.status === 400 || nvRes.status === 422)));
-                if (shouldStripTools || shouldStripThinking) {
-                  if (shouldStripTools) allowTools = false;
-                  if (shouldStripThinking) disableThinkingOnTurn = false;
-                  nvRes = await sendNvNonStream(shouldStripTools ? false : useToolsThisTurn, disableThinkingOnTurn);
-                  if (!nvRes.ok && disableThinkingOnTurn && (nvRes.status === 400 || nvRes.status === 422)) {
-                    const secondErrBody = await nvRes.text().catch(() => '');
-                    if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
-                      disableThinkingOnTurn = false;
-                      nvRes = await sendNvNonStream(false, false);
-                    } else {
-                      prefetchedErrBody = secondErrBody;
+                const nvIsFatalOn400 =
+                  nvRes.status === 404 ||
+                  isExhaustedOrUnavailable(initialErrBody, nvRes.status);
+                if (nvIsFatalOn400) {
+                  prefetchedErrBody = initialErrBody;
+                  nvAbortCleanAttempts = true;
+                } else if (useToolsThisTurn || disableThinkingOnTurn) {
+                  const rejectsThinkingKwargs = /chat_template_kwargs|enable_thinking|extra_body/i.test(initialErrBody);
+                  const rejectsTools =
+                    /\b(?:tool|tools|function_call|schema|tool_choice)\b/i.test(initialErrBody) ||
+                    (/\bfunction\b/i.test(initialErrBody) && !/degraded|unavailable/i.test(initialErrBody));
+                  const shouldStripTools = useToolsThisTurn && (rejectsTools || !rejectsThinkingKwargs);
+                  const shouldStripThinking = disableThinkingOnTurn && (rejectsThinkingKwargs || (!useToolsThisTurn && (nvRes.status === 400 || nvRes.status === 422)));
+                  if (shouldStripTools || shouldStripThinking) {
+                    if (shouldStripTools) allowTools = false;
+                    if (shouldStripThinking) disableThinkingOnTurn = false;
+                    nvRes = await sendNvNonStream(shouldStripTools ? false : useToolsThisTurn, disableThinkingOnTurn);
+                    if (!nvRes.ok && disableThinkingOnTurn && (nvRes.status === 400 || nvRes.status === 422)) {
+                      const secondErrBody = await nvRes.text().catch(() => '');
+                      if (/chat_template_kwargs|enable_thinking|extra_body/i.test(secondErrBody)) {
+                        disableThinkingOnTurn = false;
+                        nvRes = await sendNvNonStream(false, false);
+                      } else {
+                        prefetchedErrBody = secondErrBody;
+                      }
                     }
+                  } else {
+                    prefetchedErrBody = initialErrBody;
                   }
                 } else {
                   prefetchedErrBody = initialErrBody;
@@ -19346,11 +19604,22 @@ row1_val1,row1_val2,row1_val3
                 const errBody = prefetchedErrBody !== null ? prefetchedErrBody : await nvRes.text().catch(() => '');
                 const retryAfterMs = parseRetryAfterHeaderMs(nvRes.headers);
                 nvFatalStatus = nvRes.status;
-                if (cleanAttempt === 0 && nvRes.status !== 401 && nvRes.status !== 403 && nvRes.status !== 410) {
+                const nvIsNonRecoverable =
+                  nvAbortCleanAttempts ||
+                  nvRes.status === 401 ||
+                  nvRes.status === 403 ||
+                  nvRes.status === 404 ||
+                  nvRes.status === 410 ||
+                  nvRes.status === 429 ||
+                  nvRes.status >= 500 ||
+                  isExhaustedOrUnavailable(errBody, nvRes.status);
+                if (nvIsNonRecoverable) {
+                  nvAbortCleanAttempts = true;
+                } else if (cleanAttempt === 0) {
                   break;
                 }
                 const isNvAuthErr = nvRes.status === 401 || nvRes.status === 403;
-                if (isExhaustedOrUnavailable(errBody, nvRes.status)) {
+                if ((nvIsNonRecoverable || isExhaustedOrUnavailable(errBody, nvRes.status)) && !isNvAuthErr) {
                   markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey);
                 }
                 liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
@@ -19424,7 +19693,10 @@ row1_val1,row1_val2,row1_val3
             upperThinkingLevel,
             isStream: false,
           });
-          const nonStreamTimeoutMs = gemTuning.timeoutMs;
+          const nonStreamTimeoutMs =
+            isLargeCodeTask || isDeepThinkingMode
+              ? Math.min(gemTuning.timeoutMs, 240_000)
+              : Math.min(gemTuning.timeoutMs, 90_000);
 
           let genaiResponse: any = null;
           let disableThinkingOnRetry = false;
@@ -19499,28 +19771,29 @@ row1_val1,row1_val2,row1_val3
             } catch (attemptErr: any) {
               const attemptMsg = attemptErr?.message || '';
               const attemptCode = extractProviderErrorCode(attemptErr);
+              const isTimeoutOrAbort = /timeout|timed\s*out|abort|etimedout|econnreset/i.test(attemptMsg);
               const isTransient503 = attemptCode === 503 || /503|UNAVAILABLE|OVERLOADED/i.test(attemptMsg);
+              const isRateLimitOrNotFound =
+                attemptCode === 404 ||
+                attemptCode === 429 ||
+                /NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:404|429)/i.test(attemptMsg);
               const isAuthErr = attemptCode === 401 || attemptCode === 403;
+              const isRecoverableGeminiArgErr =
+                attemptCode === 400 ||
+                attemptCode === 422 ||
+                /INVALID_ARGUMENT|HTTP\s*(?:400|422)/i.test(attemptMsg) ||
+                /thinking(?:Config|_config|Level|_level|Budget|_budget)?\s*(?:is\s+not|unsupported|invalid|unknown|disabled|not\s+supported)|unknown\s+name\s+["']?thinking/i.test(attemptMsg) ||
+                /\b(?:tool|tools|function_declaration|functionDeclaration|functionCalling|schema)\b/i.test(attemptMsg);
               const shouldRetrySimplified =
                 attemptIdx === 0 &&
                 !isAuthErr &&
-                (
-                  attemptCode === 400 ||
-                  attemptCode === 404 ||
-                  attemptCode === 422 ||
-                  isTransient503 ||
-                  Boolean(thinkingConfig) ||
-                  Boolean(config.tools) ||
-                  /INVALID_ARGUMENT|NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:400|404|422|503)/i.test(attemptMsg) ||
-                  /thinking(?:Config|_config|Level|_level|Budget|_budget)?\s*(?:is\s+not|unsupported|invalid|unknown|disabled|not\s+supported)|unknown\s+name\s+["']?thinking/i.test(attemptMsg) ||
-                  /\b(?:tool|tools|function_declaration|functionDeclaration|functionCalling|schema)\b/i.test(attemptMsg)
-                );
+                !isTransient503 &&
+                !isRateLimitOrNotFound &&
+                !isTimeoutOrAbort &&
+                isRecoverableGeminiArgErr;
               if (shouldRetrySimplified) {
                 disableThinkingOnRetry = true;
                 disableToolsOnRetry = true;
-                if (isTransient503) {
-                  await new Promise((r) => setTimeout(r, 400));
-                }
                 console.warn(`[Gemini NonStream] ${modelName} attempt 0 failed (${formatProviderFailureReason(attemptErr, attemptCode)}); retrying clean Playground-parity call...`);
                 continue;
               }
@@ -19676,16 +19949,22 @@ row1_val1,row1_val2,row1_val3
               isCleanRetry ? buildCompactPlaygroundMessages(baseCloudflareMessages, 6) : baseCloudflareMessages,
               clientCfCreds,
               {
-                maxTokens: activeCfMaxTokens,
-                temperature: cfTuning.temperature ?? 0.65,
+                maxTokens: isCleanRetry ? Math.min(activeCfMaxTokens, 4096) : activeCfMaxTokens,
+                temperature: isCleanRetry ? undefined : (cfTuning.temperature ?? 0.65),
                 timeoutMs: cfTuning.timeoutMs,
                 stream: false,
-                disableThinking: isCleanRetry ? true : (isShortCasualChat || !isDeepThinkingMode),
+                disableThinking: isCleanRetry ? false : (isShortCasualChat || !isDeepThinkingMode),
+                pureMinimal: isCleanRetry,
               }
             );
             if (!cfRes.ok && (cfRes.status === 400 || cfRes.status === 422)) {
               const err400Text = await cfRes.clone().text().catch(() => '');
               const err400Detail = extractCloudflareErrorMessage(err400Text);
+              if (cleanAttempt === 0) {
+                console.warn(
+                  `[HTTP400Debug] provider=cloudflare model=${cfModel} status=${cfRes.status} body=${redactSecretPatterns(sanitizeErrorMessage(err400Detail || err400Text)).slice(0, 300)}`
+                );
+              }
               if (isCloudflareQuotaError(cfRes.status, err400Detail || err400Text)) {
                 await cfRes.text().catch(() => '');
                 hitDailyQuota = true;
@@ -19695,7 +19974,7 @@ row1_val1,row1_val2,row1_val3
                 nonStreamFallbackReason = 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)';
                 break;
               }
-              const steppedCf = getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail || err400Text);
+              const steppedCf = isCleanRetry ? null : getNextSteppedDownMaxTokens(activeCfMaxTokens, err400Detail || err400Text);
               if (steppedCf !== null) {
                 await cfRes.text().catch(() => '');
                 activeCfMaxTokens = steppedCf;
@@ -19825,10 +20104,11 @@ row1_val1,row1_val2,row1_val3
               const retryAfterMs = parseRetryAfterHeaderMs(cfRes.headers);
               const cfErrDetail = extractCloudflareErrorMessage(errTxt);
               hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
-              if (cleanAttempt === 0 && !hitDailyQuota && (cfRes.status === 400 || cfRes.status === 422)) {
+              const cfNonRecoverable = isCloudflareNonRecoverableError(cfRes.status, cfErrDetail || errTxt);
+              if (cleanAttempt === 0 && !hitDailyQuota && !cfNonRecoverable && (cfRes.status === 400 || cfRes.status === 422)) {
                 continue;
               }
-              if (isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) {
+              if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
                 markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), 'env');
               }
               apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
@@ -19906,16 +20186,18 @@ row1_val1,row1_val2,row1_val3
           isStream: false,
         });
         const orTimeoutMs = orTuning.timeoutMs;
-        const isReasoningFreeModel = /nemotron|glm|gemma-4|flint|reasoning/i.test(orModel);
+        const isReasoningFreeModel = isOpenRouterReasoningFreeModel(orModel);
         try {
           const actualOrModel = orModel;
           let activeMsgs = [...baseMessages];
           let allowTools = shouldAttachTools;
           let allowReasoning = isReasoningFreeModel && isDeepThinkingMode && !isShortCasualChat;
           let reasoningRejectedByUpstream = false;
+          let reasoningMandatoryOnlyExclude = false;
+          let orAbortCleanAttempts = false;
           let orFatalStatus = 0;
           for (let cleanAttempt = 0; cleanAttempt < 2; cleanAttempt++) {
-            if (nonStreamResponseText || orFatalStatus === 401 || orFatalStatus === 403 || orFatalStatus === 410) break;
+            if (nonStreamResponseText || orAbortCleanAttempts || orFatalStatus === 401 || orFatalStatus === 403 || orFatalStatus === 410) break;
             const isCleanRetry = cleanAttempt === 1;
             if (isCleanRetry) {
               activeMsgs = buildCompactPlaygroundMessages(baseMessages, 6);
@@ -19935,13 +20217,12 @@ row1_val1,row1_val2,row1_val3
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), orTimeoutMs);
                 const useMinimal = forceMinimalPayload;
-                const effectiveRetryMaxTokens = Math.max(orTuning.retryMaxTokens, 16384);
+                const effectiveRetryMaxTokens = Math.min(activeOrNsMaxTokens, orTuning.retryMaxTokens, 4096);
                 const payloadBody: Record<string, any> = useMinimal
                   ? {
                       model: actualOrModel,
                       messages: msgs,
-                      ...(isLargeCodeTask && typeof orTuning.temperature === 'number' ? { temperature: orTuning.temperature } : {}),
-                      max_tokens: maxTokensOverride ?? effectiveRetryMaxTokens,
+                      max_tokens: Math.min(maxTokensOverride ?? effectiveRetryMaxTokens, 4096),
                       stream: false,
                     }
                   : {
@@ -19951,12 +20232,12 @@ row1_val1,row1_val2,row1_val3
                       max_tokens: maxTokensOverride ?? activeOrNsMaxTokens,
                       stream: false,
                     };
-                if (!reasoningRejectedByUpstream && isReasoningFreeModel) {
-                  if (!useMinimal && withReasoning) {
-                    payloadBody.reasoning = { effort: 'low' };
-                  } else {
-                    payloadBody.reasoning = { effort: 'none', exclude: true };
-                  }
+                if (!useMinimal && !reasoningRejectedByUpstream && isReasoningFreeModel) {
+                  payloadBody.reasoning = buildOpenRouterReasoningPayload(
+                    actualOrModel,
+                    withReasoning,
+                    reasoningMandatoryOnlyExclude
+                  );
                 }
                 if (!useMinimal && withTools) {
                   payloadBody.tools = CHAT_TOOLS_OPENAI;
@@ -19982,7 +20263,12 @@ row1_val1,row1_val2,row1_val3
 
               if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
                 const orNsTokPeek = await orRes.clone().text().catch(() => '');
-                let steppedOrNs = getNextSteppedDownMaxTokens(activeOrNsMaxTokens, orNsTokPeek);
+                if (cleanAttempt === 0) {
+                  console.warn(
+                    `[HTTP400Debug] provider=openrouter model=${orModel} status=${orRes.status} body=${redactSecretPatterns(sanitizeErrorMessage(orNsTokPeek)).slice(0, 300)}`
+                  );
+                }
+                let steppedOrNs = isCleanRetry ? null : getNextSteppedDownMaxTokens(activeOrNsMaxTokens, orNsTokPeek);
                 while (steppedOrNs !== null && !orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
                   await orRes.text().catch(() => '');
                   activeOrNsMaxTokens = steppedOrNs;
@@ -19996,29 +20282,61 @@ row1_val1,row1_val2,row1_val3
                 }
               }
 
-              if (!orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
+              let prefetchedOrErrBody: string | null = null;
+              if (!isCleanRetry && !orRes.ok && (orRes.status === 400 || orRes.status === 404 || orRes.status === 422)) {
                 const errPeek1 = await orRes.text().catch(() => '');
-                if (/\breasoning\b|effort|exclude/i.test(errPeek1)) {
-                  reasoningRejectedByUpstream = true;
-                }
-                if (useToolsThisTurn) {
-                  allowTools = false;
-                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', allowReasoning, isCleanRetry);
-                }
-                if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
-                  const errPeek2 = useToolsThisTurn ? await orRes.text().catch(() => '') : errPeek1;
-                  if (/\breasoning\b|effort|exclude/i.test(errPeek2) || !reasoningRejectedByUpstream) {
-                    reasoningRejectedByUpstream = /\breasoning\b|effort|exclude/i.test(errPeek2) || reasoningRejectedByUpstream;
+                prefetchedOrErrBody = errPeek1;
+                const isNonRecOr =
+                  isOpenRouterNonRecoverableError(orRes.status, errPeek1) ||
+                  (orRes.status !== 400 && orRes.status !== 422 && isExhaustedOrUnavailable(errPeek1, orRes.status));
+                if (isNonRecOr) {
+                  orAbortCleanAttempts = true;
+                } else {
+                  const isMandatoryReasoningErr =
+                    /reasoning.*(?:mandatory|required|cannot\s+be\s+disabled)|cannot\s+disable\s+reasoning|reasoning\s+is\s+required/i.test(errPeek1);
+                  const isReasoningParamErr = /\breasoning\b|effort|exclude/i.test(errPeek1);
+                  const isToolsParamErr = useToolsThisTurn && (/tool|function|schema|tool_choice/i.test(errPeek1) || !isReasoningParamErr);
+
+                  if (isMandatoryReasoningErr && !reasoningMandatoryOnlyExclude && !reasoningRejectedByUpstream) {
+                    reasoningMandatoryOnlyExclude = true;
+                    prefetchedOrErrBody = null;
+                    orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, allowReasoning, isCleanRetry);
+                    if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                      const afterMandatoryErr = await orRes.text().catch(() => '');
+                      prefetchedOrErrBody = afterMandatoryErr;
+                      if (/\breasoning\b|effort|exclude/i.test(afterMandatoryErr)) {
+                        reasoningRejectedByUpstream = true;
+                        reasoningMandatoryOnlyExclude = false;
+                        prefetchedOrErrBody = null;
+                        orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, false, isCleanRetry);
+                      }
+                    }
+                  } else if (isToolsParamErr && useToolsThisTurn) {
+                    allowTools = false;
+                    prefetchedOrErrBody = null;
+                    orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', allowReasoning, isCleanRetry);
+                    if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
+                      const errPeek2 = await orRes.text().catch(() => '');
+                      prefetchedOrErrBody = errPeek2;
+                      if (isOpenRouterNonRecoverableError(orRes.status, errPeek2)) {
+                        orAbortCleanAttempts = true;
+                      } else if (/\breasoning\b|effort|exclude/i.test(errPeek2)) {
+                        if (/mandatory|required|cannot\s+be\s+disabled/i.test(errPeek2) && !reasoningMandatoryOnlyExclude) {
+                          reasoningMandatoryOnlyExclude = true;
+                        } else {
+                          reasoningRejectedByUpstream = true;
+                        }
+                        allowReasoning = false;
+                        prefetchedOrErrBody = null;
+                        orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, isCleanRetry);
+                      }
+                    }
+                  } else if (isReasoningParamErr && !reasoningRejectedByUpstream) {
+                    reasoningRejectedByUpstream = true;
                     allowReasoning = false;
-                    orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, isCleanRetry);
+                    prefetchedOrErrBody = null;
+                    orRes = await sendOpenRouterNonStreamReq(activeMsgs, useToolsThisTurn, toolChoiceThisTurn, false, isCleanRetry);
                   }
-                }
-                if (!orRes.ok && (orRes.status === 400 || orRes.status === 422)) {
-                  await orRes.text().catch(() => '');
-                  allowTools = false;
-                  allowReasoning = false;
-                  reasoningRejectedByUpstream = true;
-                  orRes = await sendOpenRouterNonStreamReq(activeMsgs, false, 'auto', false, true);
                 }
               }
 
@@ -20105,7 +20423,7 @@ row1_val1,row1_val2,row1_val3
                   nonStreamProvider = 'OpenRouter';
                   nonStreamFriendlyName = MODEL_DIRECTORY.find((m) => m.id === orModel)?.name || `OpenRouter (${orModel})`;
                   nonStreamFinishReason = extracted.finishReason;
-                  nonStreamMaxTokensUsed = isCleanRetry ? Math.max(orTuning.retryMaxTokens, 16384) : orTuning.maxTokens;
+                  nonStreamMaxTokensUsed = isCleanRetry ? Math.min(orTuning.retryMaxTokens, 4096) : orTuning.maxTokens;
                   recordAttemptDiagnostic({
                     provider: 'openrouter',
                     model: orModel,
@@ -20159,14 +20477,25 @@ row1_val1,row1_val2,row1_val3
                   nonStreamFallbackReason = emptyErr;
                 }
               } else {
-                const errBody = await orRes.text().catch(() => '');
+                const errBody = prefetchedOrErrBody !== null ? prefetchedOrErrBody : await orRes.text().catch(() => '');
                 const retryAfterMs = parseRetryAfterHeaderMs(orRes.headers);
                 orFatalStatus = orRes.status;
-                if (cleanAttempt === 0 && orRes.status !== 401 && orRes.status !== 403 && orRes.status !== 410) {
+                const isNonRecoverableFinal =
+                  orAbortCleanAttempts ||
+                  isOpenRouterNonRecoverableError(orRes.status, errBody) ||
+                  orRes.status === 401 ||
+                  orRes.status === 403 ||
+                  orRes.status === 404 ||
+                  orRes.status === 410 ||
+                  orRes.status === 429 ||
+                  orRes.status >= 500;
+                if (isNonRecoverableFinal) {
+                  orAbortCleanAttempts = true;
+                } else if (cleanAttempt === 0) {
                   break;
                 }
                 const isOrAuthErr = orRes.status === 401 || orRes.status === 403;
-                if (isExhaustedOrUnavailable(errBody, orRes.status)) {
+                if ((isNonRecoverableFinal || isExhaustedOrUnavailable(errBody, orRes.status)) && !isOrAuthErr) {
                   markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey);
                 }
                 liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
@@ -20535,7 +20864,10 @@ row1_val1,row1_val2,row1_val3
         });
         const contMaxTok = nonStreamMaxTokensUsed || contTuning.maxTokens;
         const assistantTailCap = contTier === 'groq' ? 20000 : 28000;
-        for (let contPass = 0; contPass < MAX_AUTO_CODE_CONTINUATION_LOOPS; contPass++) {
+        const maxNonStreamContPasses = /<(?:!doctype|html|script|style|body)\b|```(?:js|javascript|ts|typescript|tsx|jsx|html|css|python|widget)/i.test(nonStreamResponseText)
+          ? Math.max(MAX_AUTO_CODE_CONTINUATION_LOOPS, 6)
+          : MAX_AUTO_CODE_CONTINUATION_LOOPS;
+        for (let contPass = 0; contPass < maxNonStreamContPasses; contPass++) {
           if (!needsAutoCodeContinuation(nonStreamResponseText, nonStreamFinishReason)) break;
           try {
             const assistantAnchor =
@@ -20552,6 +20884,7 @@ row1_val1,row1_val2,row1_val3
             let nextFinishReason: string | undefined;
 
             if (contTier === 'gemini' && resolvedGeminiKey) {
+              const contGemThinkingConfig = getGeminiMinimalThinkingConfig(nonStreamModel);
               const contGemResp = await raceWithTimeout(
                 ai.models.generateContent({
                   model: nonStreamModel,
@@ -20564,6 +20897,7 @@ row1_val1,row1_val2,row1_val3
                     systemInstruction: compactPlaygroundSystemInstruction,
                     safetySettings: RELAXED_SAFETY_SETTINGS,
                     maxOutputTokens: contTuning.maxTokens,
+                    ...(contGemThinkingConfig ? { thinkingConfig: contGemThinkingConfig } : {}),
                     ...(typeof contTuning.temperature === 'number' ? { temperature: contTuning.temperature } : {}),
                   },
                 }),
@@ -20637,18 +20971,59 @@ row1_val1,row1_val2,row1_val3
                 headers['HTTP-Referer'] = 'https://tattva-ai.local';
                 headers['X-Title'] = 'Tattva AI';
               }
-              const contRes = await fetch(endpointUrl, {
+              const contPayload: Record<string, any> = {
+                model: nonStreamModel,
+                messages: contMessages,
+                temperature: contTuning.temperature ?? 0.25,
+                max_tokens: contMaxTok,
+                stream: false,
+              };
+              if (contTier === 'nvidia' && /nemotron|deepseek|qwen/i.test(nonStreamModel)) {
+                contPayload.chat_template_kwargs = { enable_thinking: false };
+              } else if (contTier === 'openrouter' && isOpenRouterReasoningFreeModel(nonStreamModel)) {
+                contPayload.reasoning = buildOpenRouterReasoningPayload(nonStreamModel, false);
+              } else if (contTier === 'groq') {
+                if (nonStreamModel === 'qwen/qwen3.8-27b') {
+                  contPayload.reasoning_effort = 'none';
+                  contPayload.reasoning_format = 'hidden';
+                } else if (nonStreamModel === 'openai/gpt-oss-120b' || nonStreamModel === 'openai/gpt-oss-20b') {
+                  contPayload.reasoning_effort = 'low';
+                }
+              }
+              let contRes = await fetch(endpointUrl, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({
-                  model: nonStreamModel,
-                  messages: contMessages,
-                  temperature: contTuning.temperature ?? 0.25,
-                  max_tokens: contMaxTok,
-                  stream: false,
-                }),
+                body: JSON.stringify(contPayload),
                 signal: controller.signal,
               }).finally(() => clearTimeout(timer));
+              if (!contRes.ok && (contRes.status === 400 || contRes.status === 422)) {
+                const contErrPeek = await contRes.text().catch(() => '');
+                if (contTier === 'nvidia' && contPayload.chat_template_kwargs) {
+                  delete contPayload.chat_template_kwargs;
+                  const retryCtrl = new AbortController();
+                  const retryTimer = setTimeout(() => retryCtrl.abort(), contTuning.timeoutMs);
+                  contRes = await fetch(endpointUrl, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(contPayload),
+                    signal: retryCtrl.signal,
+                  }).finally(() => clearTimeout(retryTimer));
+                } else if (contTier === 'openrouter' && contPayload.reasoning && /\breasoning\b|effort|exclude|mandatory/i.test(contErrPeek)) {
+                  if (/mandatory|required|cannot\s+be\s+disabled/i.test(contErrPeek)) {
+                    contPayload.reasoning = { exclude: true };
+                  } else {
+                    delete contPayload.reasoning;
+                  }
+                  const retryCtrl = new AbortController();
+                  const retryTimer = setTimeout(() => retryCtrl.abort(), contTuning.timeoutMs);
+                  contRes = await fetch(endpointUrl, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(contPayload),
+                    signal: retryCtrl.signal,
+                  }).finally(() => clearTimeout(retryTimer));
+                }
+              }
               if (contRes.ok) {
                 const jsonCont: any = safeJsonParse<any>(await contRes.text().catch(() => ''), null);
                 if (jsonCont) {

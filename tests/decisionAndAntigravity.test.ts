@@ -94,7 +94,9 @@ describe('Decision Engine and DevLab Tests (Paid Antigravity Removed)', () => {
       assert.equal(helium.contextWindow, 1_048_576);
 
       const defaultCfg = buildGeminiThinkingConfig('gemini-helium', undefined, false, false);
-      assert.equal(String(defaultCfg.thinkingLevel).toUpperCase(), 'HIGH');
+      assert.equal(String(defaultCfg.thinkingLevel).toUpperCase(), 'LOW');
+      const defaultWithThoughtsCfg = buildGeminiThinkingConfig('gemini-helium', undefined, true, false);
+      assert.equal(String(defaultWithThoughtsCfg.thinkingLevel).toUpperCase(), 'MEDIUM');
 
       const minimalCfg = buildGeminiThinkingConfig('gemini-helium', 'MINIMAL', false, false);
       assert.equal(String(minimalCfg.thinkingLevel).toUpperCase(), 'MINIMAL');

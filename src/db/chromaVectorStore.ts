@@ -2827,10 +2827,22 @@ export class ChromaClient {
         query = query.range(from, from + BATCH_SIZE - 1);
       }
 
-      const { data, error } = await query;
+      let data: any = null;
+      let error: any = null;
+      try {
+        const res = await Promise.race([
+          query,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('Supabase hydration statement timeout (8000ms)')), 8000))
+        ]);
+        data = (res as any)?.data;
+        error = (res as any)?.error;
+      } catch (err: any) {
+        error = { message: err?.message || 'Query timed out or failed' };
+      }
+
       if (error) {
         recordSupabaseFailure('hydrate', error.message);
-        console.error('[ChromaDB Supabase] Startup hydration query failed:', error.message);
+        console.warn('[ChromaDB Supabase] Startup hydration query skipped/timed out gracefully:', error.message);
         break;
       }
       recordSupabaseSuccess('hydrate');

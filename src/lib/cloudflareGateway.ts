@@ -104,6 +104,14 @@ export function isCloudflareQuotaError(status: number, errText: string = ''): bo
   return /10,000 neurons|daily free allocation|used up your daily|neurons.*quota|upgrade to cloudflare/i.test(errText);
 }
 
+export function isCloudflareNonRecoverableError(status: number, errText: string = ''): boolean {
+  if (status === 401 || status === 403 || status === 404 || status === 429 || status >= 500) {
+    return true;
+  }
+  const msg = String(errText || '');
+  return /\b(?:5007|5035|4006)\b|no such model|paid plan|upgrade your plan|worker exceeded|not enabled for|model not found|degraded function|cannot be invoked/i.test(msg);
+}
+
 const cloudflareQuotaExhaustedUntil = new Map<string, number>();
 
 function getNextUtcMidnightTimestamp(): number {
@@ -216,17 +224,17 @@ export const CLOUDFLARE_TEXT_TO_IMAGE_MODELS = [
 ] as const;
 
 export const CLOUDFLARE_CHAT_MODELS = [
-  '@cf/google/gemma-4-26b-a4b-it',
   '@cf/zai-org/glm-4.7-flash',
+  '@cf/qwen/qwen2.5-coder-32b-instruct',
+  '@cf/qwen/qwen3.8-27b',
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/openai/gpt-oss-120b',
+  '@cf/openai/gpt-oss-20b',
+  '@cf/google/gemma-4-26b-a4b-it',
   '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
   '@cf/ibm-granite/granite-4.0-h-micro',
-  '@cf/openai/gpt-oss-20b',
-  '@cf/openai/gpt-oss-120b',
-  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
   '@cf/aisingapore/gemma-sea-lion-v4-27b-it',
   '@cf/mistralai/mistral-small-3.1-24b-instruct',
-  '@cf/qwen/qwen3.8-27b',
-  '@cf/qwen/qwen2.5-coder-32b-instruct',
 ] as const;
 
 export const CLOUDFLARE_VISION_MODELS = [
@@ -646,10 +654,34 @@ function buildCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): A
 export const CLOUDFLARE_CONTEXT_CAP = 131_072;
 export const CLOUDFLARE_CONTEXT_MARGIN = 1024;
 
+export function getCloudflareModelContextCap(modelId?: string): number {
+  const m = String(modelId || '').toLowerCase();
+  if (!m) return CLOUDFLARE_CONTEXT_CAP;
+  if (m.includes('qwen2.5-coder-32b-instruct')) return 32_768;
+  if (m.includes('llama-3.1-8b-instruct-fp8-fast') || m.includes('moondream3.1')) return 32_000;
+  if (m.includes('gemma-sea-lion-v4-27b-it') || m.includes('mistral-small-3.1-24b-instruct') || m.includes('llama-3.2-11b-vision')) {
+    return 128_000;
+  }
+  return CLOUDFLARE_CONTEXT_CAP;
+}
+
+export function getCloudflareModelMaxOutputCap(modelId?: string): number {
+  const m = String(modelId || '').toLowerCase();
+  if (!m) return 32_768;
+  if (m.includes('qwen2.5-coder-32b-instruct') || m.includes('llama-3.1-8b-instruct-fp8-fast') || m.includes('moondream3.1')) {
+    return 16_384;
+  }
+  if (m.includes('mistral-small-3.1-24b-instruct') || m.includes('gemma-sea-lion-v4-27b-it') || m.includes('llama-3.2-11b-vision') || m.includes('llama-4-scout')) {
+    return 16_384;
+  }
+  return 32_768;
+}
+
 export function clampCloudflareMaxTokens(
   requestedMaxTokens: number | undefined,
   messages: Array<{ role: string; content: any }>,
-  tools?: any[]
+  tools?: any[],
+  modelId?: string
 ): number {
   const safeRequested =
     typeof requestedMaxTokens === 'number' && Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0
@@ -664,9 +696,11 @@ export function clampCloudflareMaxTokens(
   } catch {
     promptChars = 8192;
   }
+  const modelContextCap = getCloudflareModelContextCap(modelId);
+  const modelOutputCap = getCloudflareModelMaxOutputCap(modelId);
   const estimatedPromptTokens = Math.ceil(promptChars / 3);
-  const available = CLOUDFLARE_CONTEXT_CAP - estimatedPromptTokens - CLOUDFLARE_CONTEXT_MARGIN;
-  return Math.max(256, Math.min(safeRequested, available));
+  const available = modelContextCap - estimatedPromptTokens - CLOUDFLARE_CONTEXT_MARGIN;
+  return Math.max(256, Math.min(safeRequested, modelOutputCap, available));
 }
 
 export async function callCloudflareChatModel(
@@ -682,10 +716,11 @@ export async function callCloudflareChatModel(
     toolChoice?: any;
     extraParams?: Record<string, any>;
     disableThinking?: boolean;
+    pureMinimal?: boolean;
     signal?: AbortSignal;
   } = {}
 ): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? 240_000;
+  const timeoutMs = options.timeoutMs ?? 480_000;
 
   // Dedicated Moondream 3.1 native Workers AI schema adapter ({ task: 'query', image, question })
   if (modelId === '@cf/moondream/moondream3.1-9B-A2B') {
@@ -725,7 +760,13 @@ export async function callCloudflareChatModel(
   }
 
   const url = buildCloudflareOpenAiChatUrl(creds.accountId);
-  const maxTokens = clampCloudflareMaxTokens(options.maxTokens ?? 16384, messages, options.tools);
+  const rawMaxTokens = clampCloudflareMaxTokens(
+    options.maxTokens ?? 4096,
+    messages,
+    options.pureMinimal ? undefined : options.tools,
+    modelId
+  );
+  const maxTokens = options.pureMinimal ? Math.min(rawMaxTokens, 4096) : rawMaxTokens;
   const stream = Boolean(options.stream);
   const acceptHeader = stream ? 'text/event-stream, application/json' : 'application/json';
 
@@ -780,32 +821,40 @@ export async function callCloudflareChatModel(
     max_tokens: maxTokens,
     stream,
   };
-  if (typeof options.temperature === 'number') {
-    fullPayload.temperature = options.temperature;
-  }
-  if (Array.isArray(options.tools) && options.tools.length > 0) {
-    fullPayload.tools = options.tools;
-    fullPayload.tool_choice = options.toolChoice ?? 'auto';
-  }
-  const isCloudflareReasoningModel = /qwen|glm|gpt-oss|gemma-4|deepseek|nemotron/i.test(modelId);
-  if (options.disableThinking) {
-    fullPayload.reasoning_effort = 'none';
-    if (isCloudflareReasoningModel) {
-      fullPayload.chat_template_kwargs = { enable_thinking: false };
+  if (!options.pureMinimal) {
+    if (typeof options.temperature === 'number') {
+      fullPayload.temperature = options.temperature;
     }
+    if (Array.isArray(options.tools) && options.tools.length > 0) {
+      fullPayload.tools = options.tools;
+      fullPayload.tool_choice = options.toolChoice ?? 'auto';
+    }
+    const isCloudflareHarmonyModel = /gpt-oss/i.test(modelId);
+    const isCloudflareReasoningModel = /qwen|glm|gemma-4|deepseek|nemotron/i.test(modelId);
+    if (options.disableThinking) {
+      if (isCloudflareHarmonyModel) {
+        // Harmony models (gpt-oss-20b / gpt-oss-120b) reject reasoning_effort='none' with HTTP 400
+        fullPayload.reasoning_effort = 'low';
+      } else {
+        fullPayload.reasoning_effort = 'none';
+        if (isCloudflareReasoningModel) {
+          fullPayload.chat_template_kwargs = { enable_thinking: false };
+        }
+      }
+    }
+    if (options.extraParams && typeof options.extraParams === 'object') {
+      const { reasoning_effort: _re, thinkingConfig: _tc, thinking: _th, max_tokens: _mt, ...safeExtra } = options.extraParams;
+      Object.assign(fullPayload, safeExtra);
+    }
+    fullPayload.max_tokens = maxTokens;
   }
-  if (options.extraParams && typeof options.extraParams === 'object') {
-    const { reasoning_effort: _re, thinkingConfig: _tc, thinking: _th, max_tokens: _mt, ...safeExtra } = options.extraParams;
-    Object.assign(fullPayload, safeExtra);
-  }
-  fullPayload.max_tokens = maxTokens;
 
   let res = await fetchWithPhaseTimeout(url, fullPayload, timeoutMs);
 
   // Auto-accept Cloudflare Model Agreement once on HTTP 403/400 (e.g., Llama 3.2 11B Vision / code 5016)
   if ((res.status === 403 || res.status === 400) && !options.signal?.aborted) {
     const errClone = await res.clone().text().catch(() => '');
-    if (/5016|model agreement|prompt\s*['"]?agree['"]?|license|agree/i.test(errClone)) {
+    if (/5016|model agreement|prompt\s*['"]?agree['"]?|agree\s+to\s+(?:the\s+)?(?:terms|license)|license\s+agreement/i.test(errClone)) {
       const directAgreeUrl = buildCloudflareAiUrl(creds.accountId, modelId);
       await fetch(directAgreeUrl, {
         method: 'POST',
@@ -852,7 +901,7 @@ export async function callCloudflareChatModel(
   if ((res.status === 400 || res.status === 422) && hasOptionalPayloadFields(fullPayload) && !options.signal?.aborted) {
     const peekErr = await res.clone().text().catch(() => '');
     const isTokenLimitError = /max_tokens|max.?completion|token.?limit|exceeds?\s+(?:model|context)?\s*limit/i.test(peekErr);
-    if (!isTokenLimitError) {
+    if (!isTokenLimitError && !isCloudflareNonRecoverableError(res.status, peekErr)) {
       await res.text().catch(() => '');
       const retryPayload: Record<string, any> = { ...fullPayload };
       const mentionsTools = /\b(?:tools?|tool_choice|function_?call|functions?|schema)\b/i.test(peekErr);

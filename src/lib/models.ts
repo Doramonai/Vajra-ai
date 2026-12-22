@@ -242,6 +242,15 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     desc: 'Google Gemini 3 Flash Preview — Preview Multimodal & Reasoning Engine',
   },
   {
+    id: 'gemini-4-helium',
+    name: 'Gemini 4 Helium',
+    tier: 'gemini',
+    category: 'reasoning',
+    capabilities: ['chat', 'reasoning', 'thinking', 'multimodal', 'coding'],
+    supportsVision: true,
+    desc: 'Google Gemini 4 Helium — Fast Adaptive Reasoning & Multimodal Backup Engine',
+  },
+  {
     id: 'gemini-flash-latest',
     name: 'Gemini Flash Latest',
     tier: 'gemini',
