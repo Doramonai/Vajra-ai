@@ -890,11 +890,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
               <div className="flex items-center gap-2.5">
                 <Mail className={`w-5 h-5 shrink-0 ${accent.text}`} />
                 <h3 className="font-display text-base sm:text-lg font-semibold text-white">
-                  07. संपर्क / शिकायत निवारण (Contact & Grievance)
+                  संपर्क और शिकायत निवारण (Contact & Grievance)
                 </h3>
               </div>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
-                डिजिटल व्यक्तिगत डेटा संरक्षण (DPDP) अधिनियम 2023 के तहत किसी भी डेटा प्रश्न, सुधार या शिकायत निवारण के लिए आप हमारे शिकायत अधिकारी (Grievance Officer) से संपर्क कर सकते हैं, या सीधे सेटिंग्स से 1-क्लिक डेटा निष्कासन का उपयोग कर सकते हैं।
+                डेटा, गोपनीयता, या 1-क्लिक डिलीशन से जुड़े किसी भी सवाल या शिकायत के लिए ऐप के आधिकारिक सपोर्ट माध्यम से संपर्क करें।
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <a
