@@ -7540,6 +7540,7 @@ async function inspectPromptWithLlamaGuard(
     }
   }
 
+
   // 2. Active Groq Cloud Security Guardrail API Call (Prompt Guard 2 86M)
   const groqKey = clientGroqKey || process.env.GROQ_API_KEY;
   if (groqKey) {
@@ -9628,6 +9629,18 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
 
       activeSessionFiles = await getSessionFiles(effectiveSessionId, effectiveUserId);
+      if (activeSessionFiles.length === 0 && !explicitFileOrRecallIntent) {
+        emitProcessStep({
+          id: 'chroma-memory',
+          phase: 'memory',
+          label: 'तेज़ मोड — बिना अतिरिक्त मेमोरी खोज के सीधा मॉडल कॉल',
+          detail: 'No attached files or recall intent',
+          status: 'done',
+          latencyMs: 0,
+        });
+        return;
+      }
+
       if (isShortCasualChat) {
         emitProcessStep({
           id: 'chroma-memory',
