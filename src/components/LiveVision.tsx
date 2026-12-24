@@ -66,6 +66,9 @@ export interface LiveVisionHandle {
   analyzeCurrentFrame: (mode?: VisionMode, customPrompt?: string) => Promise<void>;
   applyServerDetection: (result: VisionAnalysisResult) => void;
   captureSnapshotBase64: () => string | null;
+  captureProactiveSnapshot: (
+    prevSignature?: Uint8ClampedArray | null
+  ) => { base64Jpeg: string; lumaSignature: Uint8ClampedArray; diffScore: number; width: number; height: number } | null;
   getActiveSource: () => VisionSourceType;
   getCapabilities: () => VisionCapabilities;
 }
@@ -820,6 +823,40 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
       return processed ? `data:image/jpeg;base64,${processed.base64Jpeg}` : null;
     }, []);
 
+    const captureProactiveSnapshot = useCallback(
+      (prevSignature?: Uint8ClampedArray | null) => {
+        if (
+          activeSourceRef.current !== 'camera' ||
+          isPausedRef.current ||
+          !videoRef.current
+        ) {
+          return null;
+        }
+        if (!captureCanvasRef.current) {
+          captureCanvasRef.current = document.createElement('canvas');
+        }
+        const processed = captureAndProcessVideoFrame(
+          videoRef.current,
+          captureCanvasRef.current,
+          {
+            maxDimension: 640,
+            quality: 0.65,
+            mirrorHorizontal: cameraFacingRef.current === 'user',
+            prevSignature: prevSignature ?? undefined,
+          }
+        );
+        if (!processed || !processed.lumaSignature) return null;
+        return {
+          base64Jpeg: processed.base64Jpeg,
+          lumaSignature: processed.lumaSignature,
+          diffScore: processed.diffScore,
+          width: processed.width,
+          height: processed.height,
+        };
+      },
+      []
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -830,6 +867,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
           analyzeCurrentFrame(mode, prompt),
         applyServerDetection,
         captureSnapshotBase64,
+        captureProactiveSnapshot,
         getActiveSource: () => activeSourceRef.current,
         getCapabilities: () => capabilities,
       }),
@@ -837,6 +875,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
         analyzeCurrentFrame,
         applyServerDetection,
         capabilities,
+        captureProactiveSnapshot,
         captureSnapshotBase64,
         startCamera,
         startScreenShare,
@@ -1057,6 +1096,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 <button
                   type="button"
                   onClick={() => setShowOverlays((v) => !v)}
+                  aria-label={showOverlays ? 'ओवरले छुपाएं' : 'ओवरले दिखाएं'}
                   className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                     showOverlays
                       ? 'bg-cyan-950/60 border-cyan-400/40 text-cyan-300'
@@ -1064,17 +1104,18 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   }`}
                   title={showOverlays ? 'ओवरले छुपाएं' : 'ओवरले दिखाएं'}
                 >
-                  {showOverlays ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  {showOverlays ? <Eye className="w-3.5 h-3.5" aria-hidden="true" /> : <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />}
                 </button>
 
                 {onToggleExpand && (
                   <button
                     type="button"
                     onClick={onToggleExpand}
+                    aria-label={isExpanded ? 'विज़न छोटा करें' : 'विज़न बड़ा करें'}
                     className="p-1.5 rounded-lg bg-[#151924] border border-[#262C3E] text-slate-300 hover:text-white transition-colors cursor-pointer"
                     title={isExpanded ? 'छोटा करें' : 'बड़ा करें'}
                   >
-                    {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    {isExpanded ? <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" /> : <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />}
                   </button>
                 )}
 

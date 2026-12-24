@@ -550,11 +550,13 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
       <header className="px-4 sm:px-6 py-3.5 border-b border-[#202330] bg-[#0c0e14]/95 backdrop-blur-md sticky top-0 z-20 flex items-center justify-between safe-top">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={onBack}
+            aria-label="वापस जाएं"
             className="p-2 rounded-xl bg-[#14161f] border border-[#262935] hover:bg-slate-800 text-slate-300 hover:text-white transition-all cursor-pointer active:scale-95"
             title="वापस जाएं"
           >
-            <ChevronRight className="w-4 h-4 rotate-180" />
+            <ChevronRight className="w-4 h-4 rotate-180" aria-hidden="true" />
           </button>
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-500/20 ring-1 ring-white/15">
@@ -593,12 +595,14 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 <span>+ नया इवेंट</span>
               </button>
               <button
+                type="button"
                 onClick={loadEvents}
                 disabled={isLoading}
+                aria-label="कैलेंडर इवेंट्स रिफ्रेश करें"
                 className="p-2 rounded-xl bg-[#111318] border border-[#262935] hover:bg-slate-800 text-slate-300 cursor-pointer active:scale-95 transition-all"
                 title="रिफ्रेश करें"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-blue-400' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-blue-400' : ''}`} aria-hidden="true" />
               </button>
             </>
           )}

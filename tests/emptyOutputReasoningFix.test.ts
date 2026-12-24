@@ -45,7 +45,7 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
   });
   assert.equal(nvStandard.maxTokens, 12288);
   assert.equal(nvStandard.retryMaxTokens, 8192);
-  assert.equal(nvStandard.timeoutMs, 120_000);
+  assert.equal(nvStandard.timeoutMs, 360_000);
 
   for (const heavyModel of [
     'nvidia/nemotron-3-ultra-550b-a55b',
@@ -60,7 +60,7 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     });
     assert.equal(nvHeavy.maxTokens, 12288);
     assert.equal(nvHeavy.retryMaxTokens, 8192);
-    assert.equal(nvHeavy.timeoutMs, 120_000, `Expected 120_000ms per-model hard cap for ${heavyModel}`);
+    assert.equal(nvHeavy.timeoutMs, 360_000, `Expected 360_000ms per-model cap for ${heavyModel}`);
   }
 
   // OpenRouter non-large

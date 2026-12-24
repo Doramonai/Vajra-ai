@@ -80,7 +80,12 @@ async function verifyGoogleWorkspaceOAuthTokenBinding(
           error: 'Google OAuth access token failed verification or expired.',
         };
       }
-      const tiData: any = await tiRes.json().catch(() => null);
+      const tiData = (await tiRes.json().catch(() => null)) as {
+        expires_in?: unknown;
+        exp?: unknown;
+        scope?: unknown;
+        email?: unknown;
+      } | null;
       if (!tiData || typeof tiData !== 'object') {
         return {
           ok: false,
@@ -126,10 +131,15 @@ async function verifyGoogleWorkspaceOAuthTokenBinding(
     }
   }
 
+  const authReq = req as express.Request & {
+    authenticatedUser?: { email?: unknown };
+    firebaseUser?: { email?: unknown };
+    user?: { email?: unknown };
+  };
   const rawFbEmail =
-    (req as any).authenticatedUser?.email ??
-    (req as any).firebaseUser?.email ??
-    (req as any).user?.email;
+    authReq.authenticatedUser?.email ??
+    authReq.firebaseUser?.email ??
+    authReq.user?.email;
   const fbEmail = typeof rawFbEmail === 'string' ? rawFbEmail.trim().toLowerCase() : '';
   if (fbEmail && info.email && fbEmail !== info.email) {
     return {
@@ -151,9 +161,11 @@ async function verifyGoogleWorkspaceOAuthTokenBinding(
 }
 
 async function handleClassroomProxyError(response: Response, res: express.Response) {
-  const data = await response.json().catch(() => ({} as any));
+  const data = (await response.json().catch(() => ({}))) as {
+    error?: { message?: unknown } | string;
+  };
   const rawMessage =
-    typeof data?.error?.message === 'string'
+    typeof data?.error === 'object' && data.error && typeof data.error.message === 'string'
       ? data.error.message
       : typeof data?.error === 'string'
       ? data.error

@@ -1574,7 +1574,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 inputId="gemini-key-input"
                 inputLabel="कस्टम Gemini API Key (वैकल्पिक):"
                 inputValue={apiKeyInput}
-                inputPlaceholder="Enter API key... (AIza... / AQ...)"
+                inputPlaceholder="Enter Gemini API key..."
                 showKey={showKey}
                 onInputChange={setApiKeyInput}
                 onToggleShowKey={handleToggleShowKey}
@@ -1850,7 +1850,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <span className="text-[11px] font-mono text-slate-300 tabular-nums" data-testid="settings-model-summary">
               {selectorSummary.listed} Listed · {selectorSummary.verified} Verified · {selectorSummary.configured} Active · {selectorSummary.unavailable} Unavailable
-              {isFirebaseSignedIn || showAdvancedDev ? ` · ${SPECIALIZED_SYSTEM_MODELS.length} Background` : ''}
+              {isFirebaseSignedIn ? ` · ${SPECIALIZED_SYSTEM_MODELS.length} Background` : ''}
             </span>
           </div>
 
@@ -2094,7 +2094,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Isolated Internal & Specialized Pipelines (Categories 4-8) — gated for Guest Mode */}
-          {(isFirebaseSignedIn || showAdvancedDev) && (
+          {isFirebaseSignedIn && (
           <>
           <div className="pt-3 border-t border-[#1e2230] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2214,7 +2214,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
                 <span>Central API Health & ChromaDB Status</span>
               </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex items-center gap-1.5 gap-y-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => void refreshHealthManager(true)}
@@ -2238,34 +2238,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                   <span>Backup JSON</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleChromaDownload('primary')}
-                  disabled={chromaDownloadStatus.kind !== null}
-                  className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#08090C] border border-[#262935] text-[11px] text-slate-200 hover:border-cyan-500/40 flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                  title="Download primary .chroma-vector-store.json"
-                >
-                  {chromaDownloadStatus.kind === 'primary' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Download className="w-3 h-3 text-emerald-400" />
-                  )}
-                  <span>Primary .json</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleChromaDownload('backup')}
-                  disabled={chromaDownloadStatus.kind !== null}
-                  className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#08090C] border border-[#262935] text-[11px] text-slate-200 hover:border-violet-500/40 flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                  title="Download rollback .chroma-vector-store.json.bak"
-                >
-                  {chromaDownloadStatus.kind === 'backup' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Download className="w-3 h-3 text-violet-400" />
-                  )}
-                  <span>Store .bak</span>
-                </button>
+                {user && user.provider !== 'guest' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleChromaDownload('primary')}
+                      disabled={chromaDownloadStatus.kind !== null}
+                      className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#08090C] border border-[#262935] text-[11px] text-slate-200 hover:border-cyan-500/40 flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      title="Download primary .chroma-vector-store.json"
+                    >
+                      {chromaDownloadStatus.kind === 'primary' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3 text-emerald-400" />
+                      )}
+                      <span>Primary .json</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChromaDownload('backup')}
+                      disabled={chromaDownloadStatus.kind !== null}
+                      className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#08090C] border border-[#262935] text-[11px] text-slate-200 hover:border-violet-500/40 flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      title="Download rollback .chroma-vector-store.json.bak"
+                    >
+                      {chromaDownloadStatus.kind === 'backup' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3 text-violet-400" />
+                      )}
+                      <span>Store .bak</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -2398,36 +2402,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* ============================================================== */}
-        {/* Section 4: Theme Converter (Preserving all 4 themes)            */}
+        {/* Section 4: Appearance & Theme Converter                        */}
         {/* ============================================================== */}
-        <div className="p-4 rounded-2xl bg-[#111318] border border-[#262935] space-y-3 shadow-lg">
-          <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
-            <Palette className="w-4 h-4 text-cyan-400" />
-            <span>Theme Converter (थीम परिवर्तक)</span>
+        <div className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-3 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">
+              <Palette className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              <span>Appearance & Theme (थीम व लाइट/डार्क मोड)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  colorMode: settings.colorMode === 'light' ? 'dark' : 'light',
+                })
+              }
+              aria-label={
+                settings.colorMode === 'light'
+                  ? 'Switch to dark theme'
+                  : 'Switch to light theme'
+              }
+              className="min-h-[38px] px-3 py-1.5 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] hover:border-teal-500 transition-colors cursor-pointer"
+            >
+              {settings.colorMode === 'light' ? 'Light Mode (Switch to Dark)' : 'Dark Mode (Switch to Light)'}
+            </button>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {[
-              { id: 'violet' as ThemeAccent, name: 'Electric Violet', hex: '#8B5CF6', tag: 'Neon Luxury', activeBorder: 'border-violet-400 ring-1 ring-violet-500/40' },
-              { id: 'amber' as ThemeAccent, name: 'Solar Amber', hex: '#F97316', tag: 'Mitra Style', activeBorder: 'border-orange-400 ring-1 ring-orange-500/40' },
-              { id: 'cyan' as ThemeAccent, name: 'Cyber Cyan', hex: '#06B6D4', tag: 'Futuristic', activeBorder: 'border-cyan-400 ring-1 ring-cyan-500/40' },
-              { id: 'emerald' as ThemeAccent, name: 'Emerald Matrix', hex: '#10B981', tag: 'Neon Green', activeBorder: 'border-emerald-400 ring-1 ring-emerald-500/40' },
+              { id: 'violet' as ThemeAccent, name: 'Indigo -> Teal', hex: '#4F46E5', tag: 'Default Accent', activeBorder: 'border-indigo-500 ring-1 ring-indigo-500/40' },
+              { id: 'amber' as ThemeAccent, name: 'Solar Amber', hex: '#F97316', tag: 'Warm Accent', activeBorder: 'border-orange-500 ring-1 ring-orange-500/40' },
+              { id: 'cyan' as ThemeAccent, name: 'Cyber Teal', hex: '#0D9488', tag: 'Calm Teal', activeBorder: 'border-teal-500 ring-1 ring-teal-500/40' },
+              { id: 'emerald' as ThemeAccent, name: 'Emerald Matrix', hex: '#10B981', tag: 'Green Accent', activeBorder: 'border-emerald-500 ring-1 ring-emerald-500/40' },
             ].map((theme) => (
               <button
                 key={theme.id}
+                type="button"
+                aria-label={`Select ${theme.name} theme`}
                 onClick={() => onUpdateSettings({ themeAccent: theme.id })}
                 className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer ${
                   settings.themeAccent === theme.id
-                    ? `bg-[#151821] ${theme.activeBorder} shadow-md`
-                    : 'bg-[#08090C] border-[#262935] hover:border-slate-700'
+                    ? `bg-[var(--bg-elevated)] ${theme.activeBorder} shadow-sm`
+                    : 'bg-[var(--bg-canvas)] border-[var(--border-subtle)] hover:border-slate-500'
                 }`}
               >
                 <div
                   className="w-5 h-5 rounded-full mx-auto mb-1.5 shadow-sm"
                   style={{ backgroundColor: theme.hex }}
                 />
-                <div className="text-xs font-bold text-slate-200">{theme.name}</div>
-                <div className="text-[9px] text-slate-500">{theme.tag}</div>
+                <div className="text-xs font-bold text-[var(--text-primary)]">{theme.name}</div>
+                <div className="text-caption">{theme.tag}</div>
               </button>
             ))}
           </div>

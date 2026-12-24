@@ -22,12 +22,23 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
 
-    <!-- Google Fonts: Inter, Noto Sans Devanagari & Outfit -->
+    <!-- Google Fonts: Inter, Noto Sans Devanagari, Outfit & JetBrains Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('tatva_ai_settings');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var mode = parsed && parsed.colorMode === 'light' ? 'light' : 'dark';
+          document.documentElement.classList.toggle('dark', mode === 'dark');
+          document.documentElement.classList.toggle('light', mode === 'light');
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#08090C] text-slate-100 antialiased selection:bg-violet-600/30 selection:text-violet-200 min-h-screen overflow-x-clip">
+  <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased selection:bg-indigo-500/25 selection:text-indigo-900 dark:selection:text-teal-200 min-h-screen overflow-x-clip">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

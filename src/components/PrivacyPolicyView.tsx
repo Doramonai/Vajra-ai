@@ -20,10 +20,16 @@ import {
   UserCheck,
   KeyRound,
   ArrowRight,
+  Mail,
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { auth } from '../lib/firebase';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+
+export const CONFIGURED_SUPPORT_EMAIL =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPPORT_EMAIL) ||
+  'privacy@omniagent.local';
 
 interface PrivacyPolicyViewProps {
   appName: string;
@@ -226,11 +232,15 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         `- कस्टम API कुंजियाँ केवल क्लाइंट मेमोरी में सुरक्षित रहती हैं और सर्वर लॉग्स में कभी नहीं आतीं।`,
         ``,
         `2. पारदर्शी AI रूटर और 6-इंजन आर्किटेक्चर (6-Tier Smart AI Routing):`,
-        `- Gemini, Groq, NVIDIA NIM, Cloudflare, OpenRouter और Sarvam AI (हिंदी/Indic) के साथ स्मार्ट रूटिंग।`,
+        `- Gemini, Groq, NVIDIA NIM, Cloudflare Workers AI, OpenRouter और Sarvam AI (हिंदी/Indic) के साथ स्मार्ट रूटिंग।`,
+        `- Cloudflare Turnstile: विज्ञापन ट्रैकिंग के बिना केवल दुर्भावनापूर्ण बॉट सत्यापन हेतु अनुरोध जांचे जाते हैं।`,
+        `- तत्व Live और Proactive Vision: ऑटो-विज़न डिफ़ॉल्ट रूप से बंद (OFF) रहता है; चालू करने पर केवल लो-फ़्रीक्वेंसी संपीड़ित फ़्रेम प्रोसेस होते हैं और कभी स्टोर नहीं होते। म्यूट/एंड कॉल पर तुरंत बंद।`,
+        `- BYOK और रेट-लिमिट: उपयोगकर्ता की कुंजियाँ कभी लॉग या साझा नहीं होतीं; आईपी पते केवल क्षणिक इन-मेमोरी रेट-लिमिटिंग के लिए प्रयुक्त होते हैं।`,
         `- उपयोगकर्ता का वास्तविक प्रॉम्प्ट किसी भी बाहरी विज्ञापन ब्रोकर या थर्ड-पार्टी को नहीं बेचा जाता।`,
         ``,
         `3. यूज़र का पूर्ण नियंत्रण और DPDP अनुपालन (1-Click Deletion & DPDP Compliance):`,
         `- आप जब चाहें एक क्लिक से अपनी संपूर्ण चैट और स्थानीय मेमोरी मिटा सकते हैं (DPDP compliant 1-click erasure).`,
+        `- संपर्क / शिकायत निवारण (Contact & Grievance): ${CONFIGURED_SUPPORT_EMAIL}`,
         `- सभी डेटा आपके निजी खाते और डिवाइस तक सीमित रहता है।`,
       ].join('\n'),
     [brand.fullName, brand.englishName]
@@ -629,10 +639,44 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                     </h3>
                   </div>
                   <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    आपके अनुरोध की प्रकृति (सामान्य चैट, कोडिंग, या फोटो विश्लेषण) के अनुसार केवल आवश्यक प्रॉम्प्ट को Gemini, Groq, NVIDIA, Cloudflare या OpenRouter मॉडल तक भेजा जाता है। किस चरण पर कौन-सा मॉडल चला, यह चैट के प्रोसेस स्टेप्स में साफ दिखता है।
+                    आपके अनुरोध की प्रकृति (सामान्य चैट, कोडिंग, या फोटो विश्लेषण) के अनुसार केवल आवश्यक प्रॉम्प्ट को Gemini, Groq, NVIDIA NIM, Cloudflare Workers AI, OpenRouter या Sarvam AI (Indic भाषा मॉडल) तक भेजा जाता है। किस चरण पर कौन-सा मॉडल चला, यह चैट के प्रोसेस स्टेप्स में साफ दिखता है।
                   </p>
                   <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    छुपा डेटा संग्रहण: नहीं · विज्ञापन प्रोफाइलिंग: शून्य
+                    छुपा डेटा संग्रहण: नहीं · विज्ञापन प्रोफाइलिंग: शून्य · 6-प्राइवेट प्रोवाइडर कैस्केड
+                  </div>
+                </article>
+              )}
+
+              {showCategory('security') && (
+                <article className="p-5 rounded-xl bg-[#111318] border border-[#262935] space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldCheck className={`w-4 h-4 shrink-0 ${accent.text}`} />
+                    <h3 className="font-display text-base font-semibold text-white">
+                      Cloudflare Turnstile (बॉट सुरक्षा)
+                    </h3>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                    गेस्ट उपयोगकर्ताओं के लिए स्वचालित स्पैम और डीडीओएस (DDoS) से बचाव हेतु Cloudflare Turnstile बॉट सुरक्षा का उपयोग किया जाता है। यह चैट सबमिट करने से पहले सुरक्षित सत्यापन करता है — बिना किसी विज्ञापन ट्रैकिंग, कुकीज़ या व्यक्तिगत डेटा संग्रहण के।
+                  </p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
+                    विज्ञापन ट्रैकिंग: शून्य · कुकी-रहित प्राइवेसी-फर्स्ट बॉट सत्यापन
+                  </div>
+                </article>
+              )}
+
+              {showCategory('ai_clarity') && (
+                <article className="p-5 rounded-xl bg-[#111318] border border-[#262935] space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <Lock className={`w-4 h-4 shrink-0 ${accent.text}`} />
+                    <h3 className="font-display text-base font-semibold text-white">
+                      BYOK (अपनी API कुंजी), Rate-Limit और थर्ड-पार्टी AI
+                    </h3>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                    उपयोगकर्ता द्वारा जोड़ी गई कस्टम API कुंजियाँ (BYOK) सुरक्षित रूप से रखी जाती हैं, वे कभी सर्वर लॉग में नहीं लिखी जातीं और न ही अन्य उपयोगकर्ताओं के साथ साझा की जाती हैं। स्पैम से बचाव के लिए आईपी पते केवल क्षणिक रूप से इन-मेमोरी रेट-लिमिटिंग के लिए प्रयुक्त होते हैं। फ़्री-टियर थर्ड-पार्टी AI प्रोवाइडर्स अपने संबंधित प्राइवेसी नियमों के तहत प्रॉम्प्ट प्रोसेस करते हैं।
+                  </p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
+                    BYOK की-शेयरिंग: शून्य · आईपी संग्रहण: केवल इन-मेमोरी रेट-लिमिट · स्वतंत्र प्राइवेसी नीतियाँ
                   </div>
                 </article>
               )}
@@ -667,6 +711,23 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   </p>
                   <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
                     बैकग्राउंड निगरानी: असंभव · स्वैच्छिक OAuth जुड़ाव
+                  </div>
+                </article>
+              )}
+
+              {showCategory('user_control') && (
+                <article className="p-5 rounded-xl bg-[#111318] border border-[#262935] space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <Camera className={`w-4 h-4 shrink-0 ${accent.text}`} />
+                    <h3 className="font-display text-base font-semibold text-white">
+                      {brand.liveName} और Proactive Vision
+                    </h3>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                    ऑटो-विज़न (Auto-Vision) सुविधा डिफ़ॉल्ट रूप से बंद (OFF) रहती है। केवल जब आप इसे स्वयं चालू (ON) करते हैं, तभी लो-फ़्रीक्वेंसी संपीड़ित (compressed) कैमरा फ़्रेम मॉडल को लाइव संदर्भ के लिए भेजे जाते हैं। म्यूट करने या कॉल समाप्त (End Call) करते ही कैमरा तुरंत बंद हो जाता है और ऐप द्वारा किसी भी फ़्रेम को स्थायी रूप से स्टोर नहीं किया जाता।
+                  </p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
+                    डिफ़ॉल्ट स्थिति: बंद (OFF) · कैमरा फ़्रेम संग्रहण: शून्य · म्यूट/कॉल कटने पर तुरंत बंद
                   </div>
                 </article>
               )}
@@ -823,12 +884,37 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Section 07: Contact & Grievance Redressal (DPDP 2023) */}
+            <div className="p-5 sm:p-6 rounded-xl bg-[#111318] border border-[#262935] space-y-3">
+              <div className="flex items-center gap-2.5">
+                <Mail className={`w-5 h-5 shrink-0 ${accent.text}`} />
+                <h3 className="font-display text-base sm:text-lg font-semibold text-white">
+                  07. संपर्क / शिकायत निवारण (Contact & Grievance)
+                </h3>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
+                डिजिटल व्यक्तिगत डेटा संरक्षण (DPDP) अधिनियम 2023 के तहत किसी भी डेटा प्रश्न, सुधार या शिकायत निवारण के लिए आप हमारे शिकायत अधिकारी (Grievance Officer) से संपर्क कर सकते हैं, या सीधे सेटिंग्स से 1-क्लिक डेटा निष्कासन का उपयोग कर सकते हैं।
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <a
+                  href={`mailto:${CONFIGURED_SUPPORT_EMAIL}`}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#151821] hover:bg-[#1c202c] border border-[#262935] text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+                >
+                  <Mail className="w-4 h-4 text-teal-400" />
+                  <span>{CONFIGURED_SUPPORT_EMAIL}</span>
+                </a>
+                <span className="text-xs text-slate-400">
+                  प्रतिक्रिया समय: 48 घंटे के भीतर · DPDP 2023 अनुपालन
+                </span>
+              </div>
+            </div>
           </section>
 
           {/* Clean Institutional Footer */}
           <footer className="pt-6 border-t border-[#262935] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
             <span>© 2026 {brand.fullName} ({brand.englishName}) · Personal AI Companion</span>
-            <span>किसी भी गोपनीयता प्रश्न या डेटा नियंत्रण के लिए Settings देखें।</span>
+            <span>किसी भी गोपनीयता प्रश्न या डेटा नियंत्रण के लिए Settings देखें या संपर्क करें।</span>
           </footer>
         </div>
       </main>

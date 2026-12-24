@@ -303,15 +303,15 @@ test('P3: Restored v22 token budgets, retryMaxTokens >= 4096, coding temperature
   assert.deepEqual(JSON.parse(fencedMatch[1]), { status: 'ok', count: 42 });
 });
 
-test('P4: Timeout hierarchy constants match spec', () => {
-  assert.equal(PROVIDER_CONNECT_TIMEOUT_MS, 20_000);
-  assert.equal(PROVIDER_FIRST_CHUNK_TIMEOUT_MS, 45_000);
-  assert.equal(PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS, 90_000);
-  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 30_000);
-  assert.equal(STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS, 60_000);
-  assert.equal(PER_MODEL_HARD_CAP_MS, 120_000);
-  assert.equal(PER_TIER_BUDGET_MS, 150_000);
-  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 170_000);
+test('P4: Timeout hierarchy constants match restored v25 spec', () => {
+  assert.equal(PROVIDER_CONNECT_TIMEOUT_MS, 90_000);
+  assert.equal(PROVIDER_FIRST_CHUNK_TIMEOUT_MS, 90_000);
+  assert.equal(PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS, 150_000);
+  assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 180_000);
+  assert.equal(STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS, 180_000);
+  assert.equal(PER_MODEL_HARD_CAP_MS, 360_000);
+  assert.equal(PER_TIER_BUDGET_MS, 480_000);
+  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 480_000);
 });
 
 test('P5: Empty output classifier variants, 6h capability cache persistence, and 50-call >40% demotion/recovery', async () => {

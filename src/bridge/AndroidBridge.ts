@@ -39,6 +39,8 @@ export interface AndroidBridgeCommandPayload {
   bufferQueueSize?: number;
   sampleRate?: number;
   timestamp?: number;
+  level?: number;
+  volume?: number;
 }
 
 export interface AndroidBridgeCommand {
@@ -61,7 +63,7 @@ export interface AndroidBridgeCommand {
     | 'TOGGLE_WIFI'
     | 'TOGGLE_BLUETOOTH'
     | 'TOGGLE_POWER_SAVER';
-  payload?: unknown;
+  payload?: AndroidBridgeCommandPayload;
 }
 
 export interface AndroidBridgeResponse {
@@ -420,7 +422,7 @@ class AndroidBridgeManager {
       }
 
       case 'GET_ALARMS': {
-        let alarms = [];
+        let alarms: unknown[] = [];
         try {
           const raw = localStorage.getItem('tattva_device_alarms');
           alarms = raw ? JSON.parse(raw) : [];

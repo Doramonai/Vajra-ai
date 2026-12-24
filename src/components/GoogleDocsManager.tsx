@@ -671,11 +671,13 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
       <header className="h-14 px-4 bg-[#111318] border-b border-[#262935] flex items-center justify-between flex-shrink-0 z-20">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={onBack}
+            aria-label="वापस जाएं"
             className="p-2 rounded-xl bg-[#151821] border border-[#262935] text-slate-400 hover:text-white hover:border-slate-500 transition-colors cursor-pointer"
             title="वापस जाएं (Back)"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
           </button>
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 rounded-lg bg-blue-950/80 border border-blue-500/40 text-blue-400">

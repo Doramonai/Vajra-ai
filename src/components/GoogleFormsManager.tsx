@@ -541,10 +541,12 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       <header className="px-4 sm:px-6 py-3.5 border-b border-[#202330] bg-[#0c0e14]/95 backdrop-blur-md sticky top-0 z-20 flex items-center justify-between safe-top">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={onBack}
+            aria-label="वापस जाएं"
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-5 h-5" aria-hidden="true" />
           </button>
           <div className="flex items-center gap-2">
             <div className="p-2 rounded-xl bg-purple-950/80 border border-purple-500/40 text-purple-400">

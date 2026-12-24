@@ -20,6 +20,7 @@ import {
   summarizeSelectorStatuses,
   type ModelSelectorStatusContext,
 } from '../src/lib/modelSelectorStatus.ts';
+import { resetGovernorForTests } from '../src/lib/upstreamGovernor.ts';
 
 type RecordedCall = {
   provider: 'gemini' | 'groq' | 'nvidia' | 'cloudflare' | 'openrouter' | 'sarvam';
@@ -279,6 +280,7 @@ describe('OmniAgent Model Routing Priority, Compatibility & Selector Status Regr
     failingProviders = new Set();
     sarvamModelsMockPayload = null;
     resetRateLimitsForTests();
+    resetGovernorForTests();
   });
 
   it('1. Hindi prompt + explicit Gemini selection -> Gemini is called FIRST and metadata reflects Gemini', async () => {

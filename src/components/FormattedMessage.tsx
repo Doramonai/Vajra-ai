@@ -277,7 +277,7 @@ function renderTextStyles(text: string, keyPrefix: string): React.ReactNode {
   return boldParts.map((bPart, bIndex) => {
     if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length >= 4) {
       return (
-        <strong key={`${keyPrefix}-b-${bIndex}`} className="font-semibold text-white">
+        <strong key={`${keyPrefix}-b-${bIndex}`} className="font-semibold text-slate-950 dark:text-white">
           {bPart.slice(2, -2)}
         </strong>
       );
@@ -286,7 +286,7 @@ function renderTextStyles(text: string, keyPrefix: string): React.ReactNode {
     return italicParts.map((iPart, iIndex) => {
       if (iPart.startsWith('*') && iPart.endsWith('*') && iPart.length >= 3) {
         return (
-          <em key={`${keyPrefix}-i-${bIndex}-${iIndex}`} className="italic text-slate-300">
+          <em key={`${keyPrefix}-i-${bIndex}-${iIndex}`} className="italic text-slate-700 dark:text-slate-300">
             {iPart.slice(1, -1)}
           </em>
         );
@@ -306,7 +306,7 @@ function renderInlineFormatting(text: string): React.ReactNode {
       return (
         <code
           key={index}
-          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-[#161922] border border-[#2a2d3d] text-amber-300 font-mono text-[11px] sm:text-xs break-all"
+          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-slate-100 dark:bg-[#161922] border border-slate-300 dark:border-[#2a2d3d] text-indigo-700 dark:text-teal-300 font-mono text-xs break-all"
         >
           {code}
         </code>
@@ -326,7 +326,7 @@ function renderInlineFormatting(text: string): React.ReactNode {
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-cyan-400 hover:text-cyan-300 underline decoration-cyan-500/45 underline-offset-2 font-medium prose-wrap transition-colors"
+            className="text-indigo-600 dark:text-teal-400 hover:text-indigo-700 dark:hover:text-teal-300 underline decoration-indigo-500/45 dark:decoration-teal-500/45 underline-offset-2 font-medium prose-wrap transition-colors"
             title={href}
           >
             {label}
@@ -415,7 +415,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     // 2. Headings
     if (trimmed.startsWith('#### ')) {
       elements.push(
-        <h4 key={`h4-${i}`} className="text-xs sm:text-sm font-bold text-slate-200 pt-1.5 pb-0.5">
+        <h4 key={`h4-${i}`} className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 pt-1.5 pb-0.5">
           {renderInlineFormatting(trimmed.slice(5))}
         </h4>
       );
@@ -424,7 +424,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     }
     if (trimmed.startsWith('### ')) {
       elements.push(
-        <h3 key={`h3-${i}`} className="text-sm sm:text-base font-bold text-cyan-300 pt-2 pb-0.5">
+        <h3 key={`h3-${i}`} className="text-sm sm:text-base font-bold text-indigo-700 dark:text-teal-300 pt-2 pb-0.5">
           {renderInlineFormatting(trimmed.slice(4))}
         </h3>
       );
@@ -433,7 +433,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     }
     if (trimmed.startsWith('## ')) {
       elements.push(
-        <h2 key={`h2-${i}`} className="text-base sm:text-lg font-bold text-white pt-2.5 pb-1 border-b border-slate-800/60">
+        <h2 key={`h2-${i}`} className="text-base sm:text-lg font-bold text-slate-950 dark:text-white pt-2.5 pb-1 border-b border-slate-200 dark:border-slate-800/60">
           {renderInlineFormatting(trimmed.slice(3))}
         </h2>
       );
@@ -442,7 +442,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     }
     if (trimmed.startsWith('# ')) {
       elements.push(
-        <h1 key={`h1-${i}`} className="text-lg sm:text-xl font-black text-white pt-3 pb-1">
+        <h1 key={`h1-${i}`} className="text-lg sm:text-xl font-black text-slate-950 dark:text-white pt-3 pb-1">
           {renderInlineFormatting(trimmed.slice(2))}
         </h1>
       );
@@ -452,7 +452,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
 
     // 3. Dividers
     if (trimmed === '---' || trimmed === '***' || trimmed === '___') {
-      elements.push(<hr key={`hr-${i}`} className="border-t border-[#262935] my-2.5" />);
+      elements.push(<hr key={`hr-${i}`} className="border-t border-slate-200 dark:border-[#262935] my-2.5" />);
       i++;
       continue;
     }
@@ -461,7 +461,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('• ')) {
       elements.push(
         <div key={`li-${i}`} className="flex items-start gap-2 pl-1.5 my-0.5">
-          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 mt-2 flex-shrink-0" />
+          <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-teal-400 mt-2 flex-shrink-0" aria-hidden="true" />
           <span className="flex-1 leading-relaxed">{renderInlineFormatting(trimmed.slice(2))}</span>
         </div>
       );
@@ -505,7 +505,7 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({ c
   });
 
   return (
-    <div className="text-[13.5px] sm:text-[15px] text-slate-100 leading-[1.68] space-y-2 prose-wrap min-w-0 max-w-full w-full overflow-hidden">
+    <div className="text-[15px] text-slate-900 dark:text-slate-100 leading-[1.6] space-y-2 prose-wrap min-w-0 max-w-full w-full overflow-hidden">
       {chunks.map((chunk, index) => {
         if (chunk.type === 'code') {
           return (

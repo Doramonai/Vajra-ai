@@ -12,6 +12,7 @@ import {
   isModelCapabilityUnsupportedSync,
   markModelCapabilityUnsupported,
 } from './providerCapabilities.ts';
+import { stripReasoningTags } from './modelResponseValidator.ts';
 
 export interface CloudflareCredentials {
   accountId: string;
@@ -583,10 +584,7 @@ export async function editCloudflareImage(
 }
 
 export function stripThinkTags(text: string): string {
-  return String(text || '')
-    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
-    .replace(/<\/think>/gi, '')
-    .trim();
+  return stripReasoningTags(String(text || '')).trim();
 }
 
 interface CfResponseShape {
@@ -657,7 +655,23 @@ export function inspectCloudflareJsonOutput(data: unknown): {
       : typeof result?.response === 'string' && !text
       ? result.response
       : '';
-  const reasoning = String(rawReasoning || '').trim();
+  const rawContentForTags =
+    typeof msg?.content === 'string'
+      ? msg.content
+      : typeof result?.response === 'string'
+      ? result.response
+      : '';
+  const tagMatches = !rawReasoning && rawContentForTags
+    ? Array.from(
+        rawContentForTags.matchAll(
+          /<(think|thought|reasoning|analysis|internal_thought|chain_of_thought|scratchpad)\b[^>]*>([\s\S]*?)(?:<\/\1>|$)/gi
+        )
+      )
+        .map((m) => String(m[2] || '').trim())
+        .filter(Boolean)
+        .join('\n\n')
+    : '';
+  const reasoning = String(rawReasoning || tagMatches || '').trim();
   return {
     text,
     reasoning,

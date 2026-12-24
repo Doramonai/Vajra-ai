@@ -26,14 +26,16 @@ export function sanitizeConfiguredOrigin(raw: string): string {
 }
 
 export function getBuiltInApiBaseUrl(): string {
-  return typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_BASE_URL
-    ? sanitizeConfiguredOrigin(String((import.meta as any).env.VITE_API_BASE_URL))
-    : '';
+  const metaEnv =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
+      : undefined;
+  return metaEnv?.VITE_API_BASE_URL ? sanitizeConfiguredOrigin(String(metaEnv.VITE_API_BASE_URL)) : '';
 }
 
 export function getRuntimeOverrideApiBaseUrl(): string {
   if (typeof window === 'undefined') return '';
-  const winOverride = (window as any).__OMNIAGENT_API_BASE_URL__;
+  const winOverride = (window as Window & { __OMNIAGENT_API_BASE_URL__?: unknown }).__OMNIAGENT_API_BASE_URL__;
   if (typeof winOverride === 'string' && winOverride.trim()) {
     const clean = sanitizeConfiguredOrigin(winOverride);
     if (clean) return clean;
@@ -86,7 +88,8 @@ export function clearRuntimeApiBaseUrl(): void {
 export const API_BASE_URL = getApiBaseUrl();
 
 export function apiUrl(path: string): string {
-  const normalized = path.startsWith('/') ? path : `/${path}`;
+  const cleanPath = String(path || '').trim().replace(/^\/+/, '');
+  const normalized = `/${cleanPath}`;
   const base = getApiBaseUrl();
   return base ? `${base}${normalized}` : normalized;
 }
@@ -123,7 +126,9 @@ export function isAiStudioDevProxyOrigin(urlStr: string): boolean {
  */
 export function isCapacitorOrAndroidWebView(): boolean {
   if (typeof window === 'undefined') return false;
-  const win = window as any;
+  const win = window as Window & {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
   if (win.Capacitor?.isNativePlatform?.() === true) return true;
   if (win.location?.protocol === 'capacitor:' || win.location?.protocol === 'ionic:') return true;
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
@@ -132,7 +137,16 @@ export function isCapacitorOrAndroidWebView(): boolean {
 
 export function hasNativeCapacitorGooglePlugin(): boolean {
   if (typeof window === 'undefined') return false;
-  const fn = (window as any).Capacitor?.Plugins?.FirebaseAuthentication?.signInWithGoogle;
+  const win = window as Window & {
+    Capacitor?: {
+      Plugins?: {
+        FirebaseAuthentication?: {
+          signInWithGoogle?: unknown;
+        };
+      };
+    };
+  };
+  const fn = win.Capacitor?.Plugins?.FirebaseAuthentication?.signInWithGoogle;
   return typeof fn === 'function';
 }
 
@@ -240,14 +254,16 @@ export async function testBackendApiConnection(
       status: res.status,
       error: parsed?.error || `सर्वर ने त्रुटि दी (HTTP ${res.status})।`,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const errName = err instanceof Error ? err.name : '';
+    const errMsg = err instanceof Error ? err.message : '';
     return {
       ok: false,
       url: probeUrl,
       error:
-        err?.name === 'TimeoutError'
+        errName === 'TimeoutError'
           ? 'सर्वर कनेक्शन टाइमआउट हो गया।'
-          : `कनेक्शन या CORS त्रुटि: ${err?.message || 'सर्वर तक पहुँच नहीं हो सकी।'}`,
+          : `कनेक्शन या CORS त्रुटि: ${errMsg || 'सर्वर तक पहुँच नहीं हो सकी।'}`,
     };
   }
 }
@@ -278,4 +294,16 @@ export function formatSafeApiErrorDiagnostic(params: {
     }
   }
   return parts.length > 0 ? ` [${parts.join(' | ')}]` : '';
+}
+
+/**
+ * Safe client fetch wrapper with default timeout and abort propagation.
+ */
+export async function safeFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs: number = 15000
+): Promise<Response> {
+  const signal = init?.signal ?? AbortSignal.timeout(timeoutMs);
+  return fetch(input, { ...init, signal });
 }

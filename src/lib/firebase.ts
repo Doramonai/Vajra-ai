@@ -182,8 +182,9 @@ export interface MappedFirebaseAuthError {
 }
 
 export function mapFirebaseAuthError(err: unknown): MappedFirebaseAuthError {
-  const code = String((err as any)?.code || '').trim();
-  const rawMsg = String((err as any)?.message || err || '').trim();
+  const errObj = err && typeof err === 'object' ? (err as { code?: unknown; message?: unknown }) : null;
+  const code = String(errObj?.code || '').trim();
+  const rawMsg = String(errObj?.message || (err instanceof Error ? err.message : err) || '').trim();
   const lower = `${code} ${rawMsg}`.toLowerCase();
   const currentHost =
     typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
@@ -433,8 +434,11 @@ export async function getFirebaseAuthHeaders(
       headers['Authorization'] = `Bearer ${safeToken}`;
       emitFirebaseAuthIssue(null);
     }
-  } catch (err: any) {
-    const code = String(err?.code || 'FIREBASE_TOKEN_REFRESH_FAILED');
+  } catch (err: unknown) {
+    const code = String(
+      (err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined) ||
+        'FIREBASE_TOKEN_REFRESH_FAILED'
+    );
     const fatalReauth =
       code.includes('user-token-expired') ||
       code.includes('id-token-revoked') ||
@@ -489,9 +493,16 @@ export async function authenticatedFetch(
     return res;
   }
 
-  let errPayload: any = null;
+  interface FirebaseAuthErrorPayload {
+    errorCategory?: string;
+    tokenRefreshable?: boolean;
+    errorCode?: string;
+    error?: string;
+    requiresReauth?: boolean;
+  }
+  let errPayload: FirebaseAuthErrorPayload | null = null;
   try {
-    errPayload = await res.clone().json();
+    errPayload = (await res.clone().json()) as FirebaseAuthErrorPayload | null;
   } catch {
     errPayload = null;
   }
@@ -540,13 +551,17 @@ export async function authenticatedFetch(
 
 export function classifyClientApiFailure(
   status: number | undefined,
-  payload: any,
+  payload: unknown,
   rawError?: unknown
 ): { category: ClientErrorCategory; message: string; isFirebaseAuthError: boolean } {
-  const backendCat = payload?.errorCategory as ClientErrorCategory | undefined;
+  const p =
+    payload && typeof payload === 'object'
+      ? (payload as { errorCategory?: string; errorCode?: string; error?: unknown; message?: unknown })
+      : null;
+  const backendCat = p?.errorCategory as ClientErrorCategory | undefined;
   const msg = String(
-    payload?.error ||
-      payload?.message ||
+    p?.error ||
+      p?.message ||
       (rawError instanceof Error ? rawError.message : rawError || '')
   ).trim();
 
@@ -558,7 +573,7 @@ export function classifyClientApiFailure(
     };
   }
 
-  if (backendCat === 'ADMIN_ACCESS_REQUIRED' || (status === 403 && payload?.errorCode === 'ADMIN_FORBIDDEN')) {
+  if (backendCat === 'ADMIN_ACCESS_REQUIRED' || (status === 403 && p?.errorCode === 'ADMIN_FORBIDDEN')) {
     return {
       category: 'ADMIN_ACCESS_REQUIRED',
       message: msg || 'Administrator access is required for system-wide diagnostics.',

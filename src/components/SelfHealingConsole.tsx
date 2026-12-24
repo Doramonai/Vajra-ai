@@ -45,7 +45,15 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
   const [latencyData, setLatencyData] = useState<{ time: Date; value: number }[]>([]);
   const [isRecovering, setIsRecovering] = useState(false);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
-  const [recoveryActions, setRecoveryActions] = useState<Array<{ name: string; action: string; status: string }>>([]);
+  const [recoveryActions, setRecoveryActions] = useState<
+    Array<{
+      name: string;
+      action: string;
+      status: 'acted' | 'no_effect' | 'escalated' | string;
+      rolledBack?: boolean;
+      recoveryTimeMs?: number;
+    }>
+  >([]);
   const [isLiveMonitoring, setIsLiveMonitoring] = useState(true);
   const [dbDownloadKind, setDbDownloadKind] = useState<string | null>(null);
   const [dbDownloadNotice, setDbDownloadNotice] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -240,10 +248,10 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     }
   };
 
-  // Safe, Non-Destructive Recovery Protocol: resets circuit breakers, cooldowns, and flushes ChromaDB WITHOUT deleting user sessions
+  // Closed-Loop Recovery Protocol: Detect -> Classify -> Act (allow-listed + cooldown) -> Verify (re-probe / rollback) -> Record
   const handleRunRecovery = async () => {
     setIsRecovering(true);
-    setRecoveryMessage('गैर-विनाशकारी रिकवरी प्रोटोकॉल प्रारंभ (Resetting circuits & flushing ChromaDB)...');
+    setRecoveryMessage('बंद-लूप रिकवरी प्रोटोकॉल सक्रिय (Detect -> Classify -> Act -> Verify -> Record)...');
     setRecoveryActions([]);
 
     try {
@@ -257,7 +265,19 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         },
         signal: AbortSignal.timeout(25_000),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        executionTimeMs?: number;
+        measuredRecoveryTimeMs?: number | null;
+        overallOutcome?: 'acted' | 'no_effect' | 'escalated';
+        serverActions?: Array<{
+          name: string;
+          action: string;
+          status: string;
+          rolledBack?: boolean;
+          recoveryTimeMs?: number;
+        }>;
+      };
       if (!res.ok) {
         setRecoveryMessage(
           res.status === 401 || res.status === 403
@@ -271,12 +291,22 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         setRecoveryActions(data.serverActions);
       }
       await fetchStatus(false);
-      setRecoveryMessage(
-        `✅ रिकवरी पूर्ण (${data.executionTimeMs || 0}ms)! सभी सर्किट ब्रेकर व कूलडाउन रीसेट किए गए — आपकी चैट और ChromaDB मेमोरी पूरी तरह सुरक्षित है।`
-      );
+      const outcome = data.overallOutcome || 'no_effect';
+      const timingSuffix =
+        typeof data.measuredRecoveryTimeMs === 'number'
+          ? ` • verified recovery ${data.measuredRecoveryTimeMs}ms`
+          : ` • ${data.executionTimeMs || 0}ms`;
+      if (outcome === 'escalated') {
+        setRecoveryMessage(`⚠️ प्रोटोकॉल परिणाम: escalated (${timingSuffix}) — कुछ चरण रोलबैक या एस्केलेट हुए।`);
+      } else if (outcome === 'acted') {
+        setRecoveryMessage(`✅ प्रोटोकॉल परिणाम: acted (${timingSuffix}) — सक्रिय समस्या सुधारी व री-प्रोब सत्यापित।`);
+      } else {
+        setRecoveryMessage(`ℹ️ प्रोटोकॉल परिणाम: no_effect (${timingSuffix}) — कोई नया हस्तक्षेप आवश्यक नहीं।`);
+      }
       setTimeout(() => setRecoveryMessage(null), 8000);
-    } catch (err: any) {
-      setRecoveryMessage(`त्रुटि: ${err.message || 'Recovery protocol failed'}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Recovery protocol failed';
+      setRecoveryMessage(`त्रुटि: ${msg}`);
       setTimeout(() => setRecoveryMessage(null), 6000);
     } finally {
       setIsRecovering(false);
@@ -303,11 +333,13 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       <header className="flex items-center justify-between gap-2 pb-4 border-b border-[#202330] mb-6">
         <div className="flex items-center gap-3 min-w-0">
           <button
+            type="button"
             onClick={onBack}
+            aria-label="वापस जाएं"
             className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition-colors flex-shrink-0"
             title="Go Back"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-5 h-5" aria-hidden="true" />
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -518,13 +550,27 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               </div>
             )}
             {recoveryActions.length > 0 && (
-              <div className="pt-2 border-t border-slate-800 space-y-1">
-                {recoveryActions.map((act, idx) => (
-                  <div key={idx} className="text-[10px] text-emerald-300 font-mono flex items-start gap-1.5">
-                    <Database className="w-3 h-3 mt-0.5 flex-shrink-0" />
-                    <span>{act.action}</span>
-                  </div>
-                ))}
+              <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                {recoveryActions.map((act, idx) => {
+                  const badgeCls =
+                    act.status === 'acted'
+                      ? 'bg-emerald-950 text-emerald-300 border-emerald-500/40'
+                      : act.status === 'escalated'
+                      ? 'bg-rose-950 text-rose-300 border-rose-500/40'
+                      : 'bg-slate-900 text-slate-300 border-slate-700';
+                  return (
+                    <div key={idx} className="text-[10px] font-mono flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-1.5 text-slate-300 min-w-0">
+                        <Database className="w-3 h-3 mt-0.5 flex-shrink-0 text-cyan-400" />
+                        <span>{act.action}</span>
+                      </div>
+                      <span className={`px-1.5 py-0.5 rounded border shrink-0 uppercase ${badgeCls}`}>
+                        {act.status}
+                        {act.rolledBack ? ' (rolled_back)' : ''}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
             <div className="flex items-center justify-between text-[10px] text-slate-500">

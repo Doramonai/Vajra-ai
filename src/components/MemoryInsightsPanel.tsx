@@ -186,10 +186,12 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
                 </div>
               </div>
               <button
+                type="button"
                 onClick={onClose}
+                aria-label="मेमोरी इनसाइट्स बंद करें"
                 className="p-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </header>
 

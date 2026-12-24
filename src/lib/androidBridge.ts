@@ -279,9 +279,26 @@ export const saveNotifications = (notifs: DeviceNotification[]) => {
 };
 
 // Event Dispatcher for Real-Time UI Updates across all screens
+interface BatteryManagerLike {
+  level: number;
+  charging: boolean;
+  chargingTime?: number;
+  dischargingTime?: number;
+  addEventListener: (event: 'levelchange' | 'chargingchange', listener: () => void) => void;
+}
+
+type NavigatorWithBattery = Navigator & {
+  getBattery?: () => Promise<BatteryManagerLike>;
+};
+
+type TorchMediaTrack = Omit<MediaStreamTrack, 'getCapabilities' | 'applyConstraints'> & {
+  getCapabilities?: () => MediaTrackCapabilities & { torch?: boolean };
+  applyConstraints: (constraints: MediaTrackConstraints & { advanced?: Array<{ torch?: boolean }> }) => Promise<void>;
+};
+
 type DeviceEventCallback = (
   type: 'hardware' | 'battery' | 'alarms' | 'notifications' | 'low_battery_alert' | 'alarm_triggered',
-  data: any
+  data: unknown
 ) => void;
 const deviceBridgeListeners = new Set<DeviceEventCallback>();
 
@@ -306,7 +323,9 @@ let lowBatteryNotified = false;
 export const getDeviceBatteryStatus = async (): Promise<BatteryState> => {
   if (typeof navigator !== 'undefined' && 'getBattery' in navigator) {
     try {
-      const battery: any = await (navigator as any).getBattery();
+      const nav = navigator as NavigatorWithBattery;
+      if (!nav.getBattery) throw new Error('Battery API unavailable');
+      const battery = await nav.getBattery();
       const level = Math.round(battery.level * 100);
       const isLow = level <= 15;
       const state: BatteryState = {
@@ -367,7 +386,11 @@ function checkAndDispatchLowBatteryAlert(state: BatteryState) {
 export const playGentleAlarmChime = (): boolean => {
   if (typeof window === 'undefined') return false;
   try {
-    const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    const win = window as Window & {
+      AudioContext?: typeof AudioContext;
+      webkitAudioContext?: typeof AudioContext;
+    };
+    const AudioCtx = win.AudioContext || win.webkitAudioContext;
     if (!AudioCtx) return false;
     const ctx = new AudioCtx();
     const notes = [523.25, 659.25, 783.99]; // C5, E5, G5 warm chime
@@ -397,8 +420,8 @@ export const playGentleAlarmChime = (): boolean => {
 };
 
 // Background Listener Loop for Battery & Alarm Schedule
-let batteryListenerInterval: any = null;
-let alarmWatcherInterval: any = null;
+let batteryListenerInterval: ReturnType<typeof setInterval> | null = null;
+let alarmWatcherInterval: ReturnType<typeof setInterval> | null = null;
 const firedAlarmMinuteKeys = new Map<string, string>();
 
 export const checkScheduledAlarmsNow = (now: Date = new Date()): DeviceAlarm[] => {
@@ -484,7 +507,8 @@ export const startBatteryBackgroundListener = () => {
 
   // Native Battery Event Listeners if supported
   if (typeof navigator !== 'undefined' && 'getBattery' in navigator) {
-    (navigator as any).getBattery().then((battery: any) => {
+    const nav = navigator as NavigatorWithBattery;
+    nav.getBattery?.().then((battery) => {
       const handleBatteryUpdate = () => {
         const level = Math.round(battery.level * 100);
         const state: BatteryState = {
@@ -541,7 +565,7 @@ export interface AndroidIntent {
   type: AndroidIntentType;
   action: string;
   target?: string;
-  value?: any;
+  value?: unknown;
   timestamp: string;
   status: 'pending' | 'executing' | 'completed' | 'failed' | 'denied';
 }
@@ -551,11 +575,11 @@ let activeTorchStream: MediaStream | null = null;
 export const stopActiveTorchStream = async () => {
   if (!activeTorchStream) return;
   try {
-    const track = activeTorchStream.getVideoTracks()[0];
+    const track = activeTorchStream.getVideoTracks()[0] as TorchMediaTrack | undefined;
     if (track) {
-      const capabilities = (track as any).getCapabilities?.();
+      const capabilities = track.getCapabilities?.();
       if (capabilities && capabilities.torch) {
-        await (track as any).applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+        await track.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
       }
     }
     activeTorchStream.getTracks().forEach((t) => {
@@ -651,10 +675,10 @@ export const executeAndroidBridgeIntent = async (
                   .catch(() => null);
               }
               if (activeTorchStream) {
-                const track = activeTorchStream.getVideoTracks()[0];
-                const capabilities = (track as any)?.getCapabilities?.();
+                const track = activeTorchStream.getVideoTracks()[0] as TorchMediaTrack | undefined;
+                const capabilities = track?.getCapabilities?.();
                 if (track && capabilities && capabilities.torch) {
-                  await (track as any).applyConstraints({
+                  await track.applyConstraints({
                     advanced: [{ torch: true }],
                   });
                 } else {
@@ -689,8 +713,12 @@ export const executeAndroidBridgeIntent = async (
         break;
       }
       case 'SET_ALARM': {
-        const rawTime = typeof intent.value === 'object' && intent.value !== null ? intent.value.time : intent.value;
-        const labelVal = typeof intent.value === 'object' && intent.value !== null ? intent.value.label : 'नया अलार्म';
+        const alarmObj =
+          typeof intent.value === 'object' && intent.value !== null
+            ? (intent.value as { time?: unknown; label?: unknown })
+            : null;
+        const rawTime = alarmObj ? alarmObj.time : intent.value;
+        const labelVal = alarmObj && typeof alarmObj.label === 'string' ? alarmObj.label : 'नया अलार्म';
         const { alarm } = upsertDeviceAlarm({ time: rawTime, label: labelVal, enabled: true });
         fullIntent.value = alarm;
         break;
@@ -732,7 +760,7 @@ export const executeAndroidBridgeIntent = async (
           const text = await navigator.clipboard.readText();
           fullIntent.value = text;
         } else if (intent.action === 'WRITE') {
-          await navigator.clipboard.writeText(intent.value);
+          await navigator.clipboard.writeText(String(intent.value ?? ''));
         }
         break;
       }

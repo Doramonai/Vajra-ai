@@ -691,18 +691,22 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
 
           <div className="flex items-center gap-1.5">
             <button
+              type="button"
               onClick={() => handleCopyText(JSON.stringify(slides, null, 2))}
+              aria-label="स्लाइड JSON कॉपी करें"
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               title="Copy Slides JSON/Text"
             >
-              {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              {copied ? <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" /> : <Copy className="w-4 h-4" aria-hidden="true" />}
             </button>
             <button
+              type="button"
               onClick={handleExportSlidesHtml}
+              aria-label="HTML स्लाइड डेक डाउनलोड करें"
               className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition-colors cursor-pointer"
               title="Download HTML Slide Deck"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-4 h-4" aria-hidden="true" />
             </button>
             <button
               onClick={() => setIsFullscreen(!isFullscreen)}

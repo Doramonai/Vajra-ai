@@ -437,13 +437,13 @@ test('liteLLMRouter enforces exact tier priorities for general-chat and image-an
     .getEligibleModels('general-chat', 'auto')
     .map((id) => providerByModel.get(id));
   const firstChatTierSequence = chatOrder.filter((p, idx) => idx === 0 || p !== chatOrder[idx - 1]);
-  assert.deepEqual(firstChatTierSequence, ['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter']);
+  assert.deepEqual(firstChatTierSequence, ['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter', 'sarvam']);
 
   const visionOrder = liteLLMRouter
     .getEligibleModels('image-analysis', 'auto')
     .map((id) => providerByModel.get(id));
   const firstVisionTierSequence = visionOrder.filter((p, idx) => idx === 0 || p !== visionOrder[idx - 1]);
-  assert.deepEqual(firstVisionTierSequence, ['nvidia', 'groq', 'cloudflare', 'gemini', 'openrouter']);
+  assert.deepEqual(firstVisionTierSequence, ['nvidia', 'groq', 'cloudflare', 'gemini', 'openrouter', 'sarvam']);
 });
 
 import { executeCalculateMathTool, executeChatToolCall } from '../src/lib/liveTools.ts';

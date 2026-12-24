@@ -116,6 +116,34 @@ export interface SelfHealingStatus {
 }
 
 export interface DecompositionResult {
+  planId?: string;
+  trace?: {
+    id: string;
+    verificationVerdict?: string;
+    waves?: Array<{ waveIndex: number; subtaskIds: string[] }>;
+    subtasks?: Array<{
+      id: string;
+      title: string;
+      assignedRole: string;
+      requiredTool?: string;
+      dependencies: string[];
+      status: string;
+      error?: string;
+    }>;
+    steps?: Array<{
+      stepNumber: number;
+      subtaskId: string;
+      title: string;
+      agentRole: string;
+      status: string;
+      evaluation: string;
+      toolName?: string;
+      observation: string;
+      durationMs: number;
+      timestamp: string;
+      waveIndex?: number;
+    }>;
+  };
   summary: string;
   mode?: AgentMode;
   sources?: GroundingSource[];
@@ -311,6 +339,7 @@ export interface AppSettings {
   cloudflareAccountId?: string;
   cloudflareApiToken?: string;
   themeAccent: ThemeAccent;
+  colorMode?: 'dark' | 'light';
   primaryModel: string;
   autoSpeak: boolean;
   speechRate: number;

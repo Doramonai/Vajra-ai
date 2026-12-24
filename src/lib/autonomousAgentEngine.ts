@@ -32,6 +32,7 @@ import { frameUntrustedDataForAgent, packContextBudget, type ContextBudgetItem }
 import { liteLLMRouter } from './litellmRouter.ts';
 import { apiHealthManager } from './apiHealthManager.ts';
 import { providerCircuitBreaker } from './circuitBreaker.ts';
+import { saveAgentPlanTrace, type PersistedAgentPlanTrace } from './agentPlanTraceStore.ts';
 
 export type AgentRole = 'planner' | 'researcher' | 'executor' | 'verifier' | 'synthesizer';
 
@@ -212,6 +213,7 @@ export interface AutonomousAgentRunResult {
   mode: string;
   prompt: string;
   plan: AgentTaskPlan;
+  waves?: AgentSubtask[][];
   steps: AgentExecutionStep[];
   finalAnswer: string;
   codeArtifact?: string | null;
@@ -263,6 +265,12 @@ export interface AutonomousAgentRunResult {
     checkpointId?: string;
     resumedFromCheckpoint?: boolean;
     verificationVerdict: string;
+    citedObservations?: Array<{
+      subtaskId: string;
+      stepNumber: number;
+      toolName?: string;
+      observation: string;
+    }>;
     outputQualityCheck?: AgentOutputQualityResult;
     evidenceSummary?: {
       counts: Record<EvidenceCategory, number>;
@@ -734,7 +742,7 @@ export function verifyAgentOutputQuality(params: {
   if (!text) {
     issues.push('Final output is empty.');
   }
-  if (/<\/?(?:think|thought|reasoning|analysis|internal_thought|chain_of_thought)\b/i.test(text)) {
+  if (/<\/?(?:think|thought|reasoning|analysis|internal_thought|chain_of_thought|scratchpad)\b/i.test(text)) {
     issues.push('Raw internal reasoning tag detected in final output.');
   }
   if (redactSecretPatterns(text) !== text) {
@@ -1349,29 +1357,92 @@ export function detectPromptAmbiguity(cleanPrompt: string): {
   };
 }
 
-export function validateAgentPlanDag(plan: Pick<AgentTaskPlan, 'subtasks'>): {
+export interface ValidatePlanResult {
   valid: boolean;
+  emptyPlan: boolean;
   hasCycle: boolean;
+  hasDuplicateIds: boolean;
+  duplicateIds: string[];
+  selfLoops: string[];
+  missingDependencies: Array<{ subtaskId: string; missingDep: string }>;
   maxDepth: number;
   invalidTools: string[];
-} {
-  const subtasks = plan.subtasks || [];
+  errors: string[];
+}
+
+export function validatePlan(
+  plan: Pick<AgentTaskPlan, 'subtasks'>,
+  options: { maxDepthLimit?: number } = {}
+): ValidatePlanResult {
+  const subtasks = Array.isArray(plan?.subtasks) ? plan.subtasks : [];
+  const maxDepthLimit = options.maxDepthLimit ?? 64;
+  const errors: string[] = [];
+  const emptyPlan = subtasks.length === 0;
+  if (emptyPlan) {
+    errors.push('Plan contains no subtasks.');
+  }
+
+  const idCounts = new Map<string, number>();
+  for (const s of subtasks) {
+    idCounts.set(s.id, (idCounts.get(s.id) || 0) + 1);
+  }
+  const duplicateIds = Array.from(idCounts.entries())
+    .filter(([, count]) => count > 1)
+    .map(([id]) => id);
+  const hasDuplicateIds = duplicateIds.length > 0;
+  if (hasDuplicateIds) {
+    errors.push(`Duplicate subtask id(s): ${duplicateIds.join(', ')}`);
+  }
+
+  const byId = new Map<string, AgentSubtask>();
+  for (const s of subtasks) {
+    if (!byId.has(s.id)) byId.set(s.id, s);
+  }
+
+  const selfLoops: string[] = [];
+  const missingDependencies: Array<{ subtaskId: string; missingDep: string }> = [];
+  for (const s of subtasks) {
+    const deps = Array.isArray(s.dependencies) ? s.dependencies : [];
+    for (const dep of deps) {
+      if (dep === s.id && !selfLoops.includes(s.id)) {
+        selfLoops.push(s.id);
+      } else if (!byId.has(dep)) {
+        missingDependencies.push({ subtaskId: s.id, missingDep: dep });
+      }
+    }
+  }
+  if (selfLoops.length > 0) {
+    errors.push(`Self-dependency detected on: ${selfLoops.join(', ')}`);
+  }
+  if (missingDependencies.length > 0) {
+    errors.push(
+      `Missing dependencies: ${missingDependencies.map((m) => `${m.subtaskId}->${m.missingDep}`).join(', ')}`
+    );
+  }
+
   const hasCycle = hasCyclicDependencies(subtasks);
+  if (hasCycle && selfLoops.length === 0 && missingDependencies.length === 0) {
+    errors.push('Cyclic dependency graph detected.');
+  }
+
   const invalidTools = subtasks
     .filter((s) => s.requiredTool && s.requiredTool !== 'sensitive_system_action' && !AGENT_TOOLS[s.requiredTool])
     .map((s) => String(s.requiredTool));
+  if (invalidTools.length > 0) {
+    errors.push(`Unknown requiredTool(s): ${invalidTools.join(', ')}`);
+  }
 
   const depthMap = new Map<string, number>();
   const visiting = new Set<string>();
-  const byId = new Map(subtasks.map((s) => [s.id, s]));
 
   const computeDepth = (id: string): number => {
     if (depthMap.has(id)) return depthMap.get(id)!;
     if (visiting.has(id)) return 1;
     visiting.add(id);
     const st = byId.get(id);
-    const deps = st?.dependencies || [];
-    const d = deps.length === 0 ? 1 : 1 + Math.max(...deps.map((dep) => computeDepth(dep)));
+    const deps = Array.isArray(st?.dependencies) ? st!.dependencies : [];
+    const validDeps = deps.filter((dep) => dep !== id && byId.has(dep));
+    const d = validDeps.length === 0 ? 1 : 1 + Math.max(...validDeps.map((dep) => computeDepth(dep)));
     visiting.delete(id);
     depthMap.set(id, d);
     return d;
@@ -1381,13 +1452,101 @@ export function validateAgentPlanDag(plan: Pick<AgentTaskPlan, 'subtasks'>): {
   for (const s of subtasks) {
     maxDepth = Math.max(maxDepth, computeDepth(s.id));
   }
+  if (maxDepth > maxDepthLimit) {
+    errors.push(`DAG depth ${maxDepth} exceeds limit ${maxDepthLimit}`);
+  }
 
   return {
-    valid: !hasCycle && invalidTools.length === 0 && maxDepth <= 6,
+    valid:
+      !emptyPlan &&
+      !hasDuplicateIds &&
+      selfLoops.length === 0 &&
+      missingDependencies.length === 0 &&
+      !hasCycle &&
+      invalidTools.length === 0 &&
+      maxDepth <= maxDepthLimit,
+    emptyPlan,
     hasCycle,
+    hasDuplicateIds,
+    duplicateIds,
+    selfLoops,
+    missingDependencies,
     maxDepth,
     invalidTools,
+    errors,
   };
+}
+
+export function validateAgentPlanDag(plan: Pick<AgentTaskPlan, 'subtasks'>): {
+  valid: boolean;
+  hasCycle: boolean;
+  maxDepth: number;
+  invalidTools: string[];
+} {
+  const res = validatePlan(plan, { maxDepthLimit: 6 });
+  return {
+    valid: res.valid,
+    hasCycle: res.hasCycle,
+    maxDepth: res.maxDepth,
+    invalidTools: res.invalidTools,
+  };
+}
+
+/**
+ * Deterministic topological wave computation for an acyclic agent DAG.
+ * Every subtask in wave W has all of its dependencies scheduled strictly in waves < W.
+ */
+export function computeExecutionWavesSafe(
+  planOrSubtasks: Pick<AgentTaskPlan, 'subtasks'> | AgentSubtask[],
+  options: { maxDepthLimit?: number } = {}
+): { valid: boolean; waves: AgentSubtask[][]; errors: string[] } {
+  const subtasks = Array.isArray(planOrSubtasks)
+    ? planOrSubtasks
+    : Array.isArray(planOrSubtasks?.subtasks)
+    ? planOrSubtasks.subtasks
+    : [];
+  const validation = validatePlan({ subtasks }, options);
+  if (!validation.valid) {
+    return { valid: false, waves: [], errors: validation.errors };
+  }
+
+  const remaining = subtasks.slice();
+  const completed = new Set<string>();
+  const waves: AgentSubtask[][] = [];
+
+  while (remaining.length > 0) {
+    const ready: AgentSubtask[] = [];
+    const stillWaiting: AgentSubtask[] = [];
+    for (const st of remaining) {
+      const deps = Array.isArray(st.dependencies) ? st.dependencies : [];
+      if (deps.every((d) => completed.has(d))) {
+        ready.push(st);
+      } else {
+        stillWaiting.push(st);
+      }
+    }
+    if (ready.length === 0) {
+      return { valid: false, waves: [], errors: ['Unable to resolve topological wave progress (cycle detected).'] };
+    }
+    waves.push(ready);
+    for (const r of ready) {
+      completed.add(r.id);
+    }
+    remaining.splice(0, remaining.length, ...stillWaiting);
+  }
+
+  return { valid: true, waves, errors: [] };
+}
+
+export function computeExecutionWaves(
+  planOrSubtasks: Pick<AgentTaskPlan, 'subtasks'> | AgentSubtask[],
+  options: { maxDepthLimit?: number } = {}
+): AgentSubtask[][] {
+  const res = computeExecutionWavesSafe(planOrSubtasks, options);
+  if (!res.valid) {
+    throw new Error(`Invalid DAG plan: ${res.errors.join('; ')}`);
+  }
+  return res.waves;
 }
 
 function extractDependentMathDirective(cleanPrompt: string): {
@@ -1840,11 +1999,17 @@ export async function executeAgentSubtask(
   }
 
   if (!toolName || !AGENT_TOOLS[toolName]) {
+    const isVerifier = subtask.assignedRole === 'verifier';
+    const recordedCitations = Array.from(context.priorObservations.entries()).map(
+      ([depId, obs]) => `[${depId}: ${summarizeAuditPayload(obs, 110)}]`
+    );
     const budgetItems: ContextBudgetItem[] = [
       {
         id: 'sys-subtask',
         category: 'system',
-        text: 'You are the Research & Execution Agent. Provide a concise, factual analysis for the subtask.',
+        text: isVerifier
+          ? 'You are the Verifier Agent. Cite the exact recorded tool observations provided below — never assume unrecorded results.'
+          : 'You are the Research & Execution Agent. Provide a concise, factual analysis for the subtask.',
         required: true,
       },
       {
@@ -1884,10 +2049,18 @@ export async function executeAgentSubtask(
         durationMs: Date.now() - t0,
       };
     }
+    const citationSuffix =
+      isVerifier && recordedCitations.length > 0
+        ? ` | Cited tool observations: ${recordedCitations.slice(0, 4).join('; ')}`
+        : '';
+    const finalObs = `${reasoning.text.slice(0, 220)}${citationSuffix}`.slice(0, 500);
     return {
-      output: { reasoning: reasoning.text },
-      evaluation: subtask.assignedRole === 'verifier' ? 'verified' : 'success',
-      observation: reasoning.text.slice(0, 300),
+      output: {
+        reasoning: reasoning.text,
+        ...(isVerifier ? { citedObservations: recordedCitations } : {}),
+      },
+      evaluation: isVerifier ? 'verified' : 'success',
+      observation: finalObs,
       durationMs: Date.now() - t0,
     };
   }
@@ -2626,9 +2799,37 @@ function buildEvidenceClassificationAndContradictions(params: {
   return { counts, entries, contradictionsDetected };
 }
 
+function extractCitedToolObservations(steps: AgentExecutionStep[]): Array<{
+  subtaskId: string;
+  stepNumber: number;
+  toolName?: string;
+  observation: string;
+}> {
+  const citations: Array<{
+    subtaskId: string;
+    stepNumber: number;
+    toolName?: string;
+    observation: string;
+  }> = [];
+  for (const s of steps) {
+    if (!s.toolName && s.agentRole === 'verifier') continue;
+    if (!s.toolName && s.toolOutput === undefined) continue;
+    const summary = summarizeAuditPayload(s.observation || s.toolOutput || s.action, 140);
+    if (!summary) continue;
+    citations.push({
+      subtaskId: s.subtaskId,
+      stepNumber: s.stepNumber,
+      ...(s.toolName ? { toolName: s.toolName } : {}),
+      observation: summary,
+    });
+  }
+  return citations;
+}
+
 function verifyAgentExecution(params: {
   prompt: string;
   plan: AgentTaskPlan;
+  steps?: AgentExecutionStep[];
   completedCount: number;
   failedCount: number;
   unrecoveredFailedCount: number;
@@ -2642,14 +2843,28 @@ function verifyAgentExecution(params: {
   recovered: boolean;
   contradictionsDetected?: string[];
   unverifiedCount?: number;
-}): { verified: boolean; partialSuccess: boolean; verdict: string } {
+}): {
+  verified: boolean;
+  partialSuccess: boolean;
+  verdict: string;
+  citedObservations: Array<{ subtaskId: string; stepNumber: number; toolName?: string; observation: string }>;
+} {
   const coreTasks = Math.max(0, params.plan.subtasks.filter((s) => s.assignedRole !== 'verifier').length);
+  const citedObservations = extractCitedToolObservations(params.steps || []);
+  const citationSummary =
+    citedObservations.length > 0
+      ? ` Citations: ${citedObservations
+          .slice(0, 4)
+          .map((c) => `[${c.subtaskId}/${c.toolName || 'reasoning'}#${c.stepNumber}: ${c.observation}]`)
+          .join('; ')}.`
+      : ' Citations: none (no recorded tool observations).';
 
   if (params.aborted || params.cancelledCount > 0) {
     return {
       verified: false,
       partialSuccess: params.completedCount > 0,
-      verdict: `Cancelled: Execution cancelled before completion (Completed: ${params.completedCount}, Cancelled: ${params.cancelledCount}, Pending: ${params.pendingCount}).`,
+      verdict: `Cancelled: Execution cancelled before completion (Completed: ${params.completedCount}, Cancelled: ${params.cancelledCount}, Pending: ${params.pendingCount}).${citationSummary}`,
+      citedObservations,
     };
   }
 
@@ -2657,7 +2872,8 @@ function verifyAgentExecution(params: {
     return {
       verified: false,
       partialSuccess: params.completedCount > 0,
-      verdict: `Incomplete / Approval Required: ${params.skippedCount} subtask(s) skipped awaiting authorization; ${params.blockedCount} blocked.`,
+      verdict: `Incomplete / Approval Required: ${params.skippedCount} subtask(s) skipped awaiting authorization; ${params.blockedCount} blocked.${citationSummary}`,
+      citedObservations,
     };
   }
 
@@ -2665,7 +2881,8 @@ function verifyAgentExecution(params: {
     return {
       verified: false,
       partialSuccess: params.completedCount > 0,
-      verdict: `Contradiction Detected: ${params.contradictionsDetected[0]} (Completed: ${params.completedCount}, Contradictions: ${params.contradictionsDetected.length}).`,
+      verdict: `Contradiction Detected: ${params.contradictionsDetected[0]} (Completed: ${params.completedCount}, Contradictions: ${params.contradictionsDetected.length}).${citationSummary}`,
+      citedObservations,
     };
   }
 
@@ -2679,7 +2896,8 @@ function verifyAgentExecution(params: {
     return {
       verified: true,
       partialSuccess: false,
-      verdict: `Verification Passed: All active subtasks verified against objective "${params.prompt.slice(0, 80)}" (Completed: ${params.completedCount}, Recovered: ${params.recovered}).`,
+      verdict: `Verification Passed: All active subtasks verified against objective "${params.prompt.slice(0, 80)}" (Completed: ${params.completedCount}, Recovered: ${params.recovered}).${citationSummary}`,
+      citedObservations,
     };
   }
 
@@ -2687,14 +2905,16 @@ function verifyAgentExecution(params: {
     return {
       verified: false,
       partialSuccess: true,
-      verdict: `Partial Success: Completed ${params.completedCount} subtask(s) out of ${coreTasks} core task(s). Unrecovered Failures: ${params.unrecoveredFailedCount}, Blocked: ${params.blockedCount}, Pending: ${params.pendingCount}.`,
+      verdict: `Partial Success: Completed ${params.completedCount} subtask(s) out of ${coreTasks} core task(s). Unrecovered Failures: ${params.unrecoveredFailedCount}, Blocked: ${params.blockedCount}, Pending: ${params.pendingCount}.${citationSummary}`,
+      citedObservations,
     };
   }
 
   return {
     verified: false,
     partialSuccess: false,
-    verdict: `Verification Failed: No subtasks completed successfully. Failures: ${params.failedCount}, Blocked: ${params.blockedCount}.`,
+    verdict: `Verification Failed: No subtasks completed successfully. Failures: ${params.failedCount}, Blocked: ${params.blockedCount}.${citationSummary}`,
+    citedObservations,
   };
 }
 
@@ -3146,6 +3366,7 @@ export async function runAutonomousAgent(
   const verificationResult = verifyAgentExecution({
     prompt,
     plan,
+    steps,
     completedCount,
     failedCount,
     unrecoveredFailedCount,
@@ -3273,12 +3494,66 @@ Synthesize a comprehensive, authoritative answer strictly based on real executio
       : 'incomplete',
   });
 
+  const computedWaves = computeExecutionWavesSafe(plan, { maxDepthLimit: 32 }).waves;
+  const subtaskToWaveIndex = new Map<string, number>();
+  computedWaves.forEach((waveArr, wIdx) => {
+    waveArr.forEach((st) => subtaskToWaveIndex.set(st.id, wIdx));
+  });
+
+  const endTimeIso = new Date().toISOString();
+  const persistedTrace: PersistedAgentPlanTrace = {
+    id: plan.id,
+    ...(options.userId ? { userId: options.userId } : {}),
+    prompt,
+    mode: options.mode || 'autonomous',
+    goalSummary: plan.goalSummary,
+    complexity: plan.complexity,
+    planningStrategy: plan.planningStrategy,
+    ok: verificationResult.verified,
+    partialSuccess: verificationResult.partialSuccess,
+    verificationVerdict: verificationResult.verdict,
+    citedObservations: verificationResult.citedObservations,
+    waves: computedWaves.map((w, idx) => ({
+      waveIndex: idx,
+      subtaskIds: w.map((st) => st.id),
+    })),
+    subtasks: plan.subtasks.map((st) => ({
+      id: st.id,
+      title: st.title,
+      assignedRole: st.assignedRole,
+      ...(st.requiredTool ? { requiredTool: st.requiredTool } : {}),
+      dependencies: st.dependencies,
+      status: st.status,
+      ...(st.error ? { error: st.error } : {}),
+    })),
+    steps: steps.map((s) => ({
+      stepNumber: s.stepNumber,
+      subtaskId: s.subtaskId,
+      title: s.action,
+      agentRole: s.agentRole,
+      status:
+        plan.subtasks.find((st) => st.id === s.subtaskId)?.status ||
+        (s.evaluation === 'success' || s.evaluation === 'verified' ? 'completed' : s.evaluation),
+      evaluation: s.evaluation,
+      ...(s.toolName ? { toolName: s.toolName } : {}),
+      observation: s.observation,
+      durationMs: s.durationMs,
+      timestamp: s.timestamp,
+      waveIndex: subtaskToWaveIndex.get(s.subtaskId),
+    })),
+    executionTimeMs: totalExecutionMs,
+    createdAt: startTime.toISOString(),
+    updatedAt: endTimeIso,
+  };
+  await saveAgentPlanTrace(persistedTrace);
+
   return {
     ok: verificationResult.verified,
     partialSuccess: verificationResult.partialSuccess,
     mode: options.mode || 'autonomous',
     prompt,
     plan,
+    waves: computedWaves,
     steps,
     finalAnswer: finalResponse.text,
     codeArtifact,
@@ -3288,7 +3563,7 @@ Synthesize a comprehensive, authoritative answer strictly based on real executio
     executionTimeMs: totalExecutionMs,
     auditLog: {
       startTime: startTime.toISOString(),
-      endTime: new Date().toISOString(),
+      endTime: endTimeIso,
       stepCount: steps.length,
       toolsInvoked,
       replanCount,
@@ -3304,6 +3579,7 @@ Synthesize a comprehensive, authoritative answer strictly based on real executio
       checkpointId,
       resumedFromCheckpoint,
       verificationVerdict: verificationResult.verdict,
+      citedObservations: verificationResult.citedObservations,
       outputQualityCheck,
       evidenceSummary,
     },

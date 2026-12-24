@@ -309,10 +309,10 @@ export function resolveSelectableModelStatus(
     };
   }
 
-  // 4. Credentials configured, distinguish Server Key Active vs Custom Key Set
+  // 4. Credentials configured, distinguish Credentials Configured vs Custom Key Set
   return {
     kind: 'configured',
-    badgeLabel: credentialSource === 'custom' ? 'Custom Key Set' : 'Server Key Active',
+    badgeLabel: credentialSource === 'custom' ? 'Custom Key Set' : 'Credentials Configured',
     subLabel:
       credentialSource === 'custom'
         ? 'Listed · Custom key saved (run health check to verify live)'

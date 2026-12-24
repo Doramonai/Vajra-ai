@@ -632,6 +632,7 @@ export const REASONING_TAG_NAMES = [
   'analysis',
   'internal_thought',
   'chain_of_thought',
+  'scratchpad',
 ] as const;
 
 const REASONING_TAG_PATTERN = REASONING_TAG_NAMES.join('|');
@@ -641,7 +642,7 @@ const ORPHAN_REASONING_CLOSE_RE = new RegExp(`<\\/(?:${REASONING_TAG_PATTERN})>`
 
 /**
  * Strips all known reasoning wrapper tags (<think>, <thought>, <reasoning>,
- * <analysis>, <internal_thought>, <chain_of_thought>), case-insensitively,
+ * <analysis>, <internal_thought>, <chain_of_thought>, <scratchpad>), case-insensitively,
  * including unclosed opening tags and orphan closing tags.
  */
 export function stripReasoningTags(text: string): string {

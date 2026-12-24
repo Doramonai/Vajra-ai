@@ -11,9 +11,13 @@ import {
 import {
   validateFirebaseConfig,
   mapFirebaseAuthError,
+  createSafeAuthInstance,
   FIREBASE_UNCONFIGURED_MESSAGE,
 } from '../src/lib/firebase.ts';
-import { stripLeakedLeadingThought } from '../src/lib/modelResponseValidator.ts';
+import { stripLeakedLeadingThought, stripReasoningTags } from '../src/lib/modelResponseValidator.ts';
+import { isAllowedCorsOrigin } from '../src/lib/securityShield.ts';
+import { apiUrl, setRuntimeApiBaseUrl, clearRuntimeApiBaseUrl } from '../src/lib/apiBase.ts';
+import { buildGeminiThinkingConfig } from '../server.ts';
 
 const repoRoot = process.cwd();
 
@@ -72,30 +76,71 @@ describe('Master Production Readiness Fixes', () => {
 
   it('does not unconditionally force thought-suppression flags on user-facing chat payloads across all 6 providers', () => {
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
-    // Extract the main /api/chat handler body (starting around line 12500 up to line 21200)
+    // Cover ALL 6 providers' user-facing streaming, non-streaming, fallback, and continuation paths
     const lines = serverSrc.split('\n');
-    const chatHandlerSlice = lines.slice(14500, 21200).join('\n');
+    const chatHandlerSlice = lines.slice(11300, 18350).join('\n');
 
     assert.equal(
-      chatHandlerSlice.includes('include_reasoning = false'),
+      /include_reasoning\s*[:=]\s*false/i.test(chatHandlerSlice),
       false,
       'User-facing chat handler must not force include_reasoning = false'
     );
     assert.equal(
-      chatHandlerSlice.includes("reasoning_format = 'hidden'"),
+      /reasoning_format\s*[:=]\s*['"]hidden['"]/i.test(chatHandlerSlice),
       false,
       'User-facing chat handler must not force reasoning_format = hidden'
     );
     assert.equal(
-      chatHandlerSlice.includes('enable_thinking: false'),
+      /enable_thinking\s*:\s*false/i.test(chatHandlerSlice),
       false,
       'User-facing chat handler must not force enable_thinking: false'
     );
+    assert.equal(
+      /exclude\s*:\s*true/i.test(chatHandlerSlice),
+      false,
+      'User-facing chat handler must not exclude reasoning from responses'
+    );
+    assert.equal(
+      /reasoningEffort\s*[:=]\s*['"]none['"]|reasoning_effort\s*[:=]\s*['"]none['"]|:\s*['"]none['"]\s*\)\s*;/i.test(chatHandlerSlice),
+      false,
+      'User-facing chat handler (incl. Sarvam streaming/non-streaming/continuation) must not force reasoningEffort none'
+    );
 
-    // OpenRouter helper must not return effort:'none', exclude:true
+    // OpenRouter helper must not return effort:'none' or exclude:true
     const orFnMatch = serverSrc.match(/function buildOpenRouterReasoningPayload\([\s\S]*?\n\}/);
     assert.ok(orFnMatch, 'buildOpenRouterReasoningPayload must exist');
     assert.equal(orFnMatch[0].includes("effort: 'none'"), false);
+    assert.equal(orFnMatch[0].includes('exclude: true'), false);
+
+    // All 6 streaming done SSE events must include thought: accumulatedThought.trim() || undefined
+    const thoughtInDoneMatches = chatHandlerSlice.match(/thought:\s*accumulatedThought\.trim\(\)\s*\|\|\s*undefined/g) || [];
+    assert.equal(
+      thoughtInDoneMatches.length,
+      6,
+      `Expected thought field on all 6 provider streaming done SSE events, found ${thoughtInDoneMatches.length}`
+    );
+
+    // User-facing Cloudflare chat & continuation calls must not suppress thinking
+    const cfChatSlice = lines.slice(14120, 14530).join('\n');
+    assert.equal(cfChatSlice.includes('disableThinking: true'), false);
+    assert.equal(cfChatSlice.includes('isShortCasualChat || !isDeepThinkingMode'), false);
+    const cfNsSlice = lines.slice(17100, 17215).join('\n');
+    assert.equal(cfNsSlice.includes('disableThinking: true'), false);
+    assert.equal(cfNsSlice.includes('isShortCasualChat || !isDeepThinkingMode'), false);
+
+    // Non-streaming NVIDIA must not leak reasoning into visible content
+    assert.equal(
+      serverSrc.includes('const reasoningFallback = stripThinkTags(extracted.reasoning)'),
+      false,
+      'NVIDIA non-stream must never dump raw reasoning prose into visible chat content'
+    );
+
+    // Non-streaming chat must pass thoughtSummary to finalizeChatOutput and return thought field
+    assert.match(serverSrc, /thoughtSummary:\s*nonStreamThought/);
+    assert.match(serverSrc, /thought:\s*nonStreamThought\.trim\(\)/);
+
+    // Non-streaming continuation must extract reasoning into nonStreamThought
+    assert.match(chatHandlerSlice, /extractInlineThoughtAndCleanText\(ext\.text \|\| '', ext\.reasoning \|\| ''\)/);
   });
 
   it('strips leaked leading thought prose from visible text while preserving the Thoughts channel', () => {
@@ -111,7 +156,7 @@ describe('Master Production Readiness Fixes', () => {
     assert.equal(cleanedRepeat, 'नमस्ते!');
   });
 
-  it('returns includeThoughts: true for gemini-helium at both MEDIUM and LOW levels when includeThoughts=true', () => {
+  it('returns includeThoughts: true for gemini-helium at both MEDIUM and LOW levels and flash-lite when explicitly requested', () => {
     const cfgMedium = buildGeminiThinkingConfig('gemini-helium', 'MEDIUM', true, false);
     assert.equal((cfgMedium as any).includeThoughts, true);
     assert.ok(cfgMedium.thinkingLevel);
@@ -119,5 +164,66 @@ describe('Master Production Readiness Fixes', () => {
     const cfgLow = buildGeminiThinkingConfig('gemini-helium', 'LOW', true, false);
     assert.equal((cfgLow as any).includeThoughts, true);
     assert.ok(cfgLow.thinkingLevel);
+
+    const cfgLite = buildGeminiThinkingConfig('gemini-flash-lite-latest', 'LOW', true, false);
+    assert.equal((cfgLite as any).includeThoughts, true);
+    assert.ok(cfgLite.thinkingLevel === 'MINIMAL' || cfgLite.thinkingLevel === 'LOW');
+
+    const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
+    assert.match(serverSrc, /const includeGemThoughts = !isVoiceCall && useThinking;/);
+    assert.match(serverSrc, /const includeGemThoughtsNonStream = !isVoiceCall && useThinking;/);
+    assert.match(serverSrc, /buildGeminiThinkingConfig\(mName, 'LOW', false, false\)/);
+  });
+
+  it('strips scratchpad and all reasoning tags from visible text cleanly', () => {
+    const cleaned = stripReasoningTags('<scratchpad>internal plan</scratchpad>\nVisible reply');
+    assert.equal(cleaned.trim(), 'Visible reply');
+  });
+
+  it('allows Capacitor https://localhost origin with credentials and Turnstile/Guest headers', () => {
+    const prevFlag = process.env.ALLOW_CAPACITOR_ORIGINS;
+    try {
+      delete process.env.ALLOW_CAPACITOR_ORIGINS;
+      assert.equal(isAllowedCorsOrigin('https://localhost', 'https://tattva.example.com'), true);
+      assert.equal(isAllowedCorsOrigin('capacitor://localhost', 'https://tattva.example.com'), true);
+
+      process.env.ALLOW_CAPACITOR_ORIGINS = 'false';
+      assert.equal(isAllowedCorsOrigin('https://localhost', 'https://tattva.example.com'), false);
+    } finally {
+      if (prevFlag === undefined) delete process.env.ALLOW_CAPACITOR_ORIGINS;
+      else process.env.ALLOW_CAPACITOR_ORIGINS = prevFlag;
+    }
+
+    const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
+    assert.match(serverSrc, /Access-Control-Allow-Credentials',\s*'true'/);
+    assert.match(serverSrc, /X-Turnstile-Token/);
+    assert.match(serverSrc, /X-Guest-Session/);
+  });
+
+  it('prepends configured API base URL cleanly without duplicate slashes', () => {
+    const prevWindow = (globalThis as any).window;
+    const store = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    };
+    try {
+      setRuntimeApiBaseUrl('https://api.example.com///');
+      assert.equal(apiUrl('/api/chat'), 'https://api.example.com/api/chat');
+      assert.equal(apiUrl('//api/chat'), 'https://api.example.com/api/chat');
+      assert.equal(apiUrl('api/chat'), 'https://api.example.com/api/chat');
+      clearRuntimeApiBaseUrl();
+      assert.equal(apiUrl('/api/chat'), '/api/chat');
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as any).window;
+      else (globalThis as any).window = prevWindow;
+    }
+  });
+
+  it('safely returns null from createSafeAuthInstance when Firebase app is missing', () => {
+    assert.equal(createSafeAuthInstance(null), null);
   });
 });

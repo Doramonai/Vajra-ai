@@ -69,12 +69,12 @@ const LibraryView = lazy(() => import('./components/LibraryView').then((m) => ({
 const ModelBenchmarkDashboard = lazy(() => import('./components/ModelBenchmarkDashboard').then((m) => ({ default: m.ModelBenchmarkDashboard })));
 
 const LazyScreenFallback: React.FC = () => (
-  <div className="min-h-screen bg-[#08090C] flex flex-col p-4 sm:p-6 gap-4 animate-fadeIn">
-    <div className="h-12 w-full max-w-4xl mx-auto rounded-2xl bg-[#111318] border border-[#222634] skeleton-shimmer" />
-    <div className="flex-1 w-full max-w-4xl mx-auto rounded-3xl bg-[#111318] border border-[#222634] p-5 space-y-4">
-      <div className="h-5 w-48 rounded-lg bg-[#191d28] skeleton-shimmer" />
-      <div className="h-28 w-full rounded-2xl bg-[#151821] skeleton-shimmer" />
-      <div className="h-28 w-full rounded-2xl bg-[#151821] skeleton-shimmer" />
+  <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col p-4 sm:p-6 gap-4 animate-fadeIn">
+    <div className="h-12 w-full max-w-4xl mx-auto rounded-[16px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] skeleton-shimmer" />
+    <div className="flex-1 w-full max-w-4xl mx-auto rounded-[16px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
+      <div className="h-5 w-48 rounded-[12px] bg-[var(--bg-elevated)] skeleton-shimmer" />
+      <div className="h-28 w-full rounded-[12px] bg-[var(--bg-elevated)] skeleton-shimmer" />
+      <div className="h-28 w-full rounded-[12px] bg-[var(--bg-elevated)] skeleton-shimmer" />
     </div>
   </div>
 );
@@ -103,7 +103,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '', // Server-side environment securely holds the primary key; client remains clean
   cloudflareAccountId: '',
   cloudflareApiToken: '',
-  themeAccent: 'violet', // Ultra-premium Electric Violet as requested
+  themeAccent: 'violet',
+  colorMode: 'dark',
   primaryModel: 'auto', // Hybrid Auto-Cascade (Groq for Chat/Code, Gemini Helium / Hydrogen for Multimodal)
   autoSpeak: false,
   speechRate: 1.0,
@@ -322,10 +323,19 @@ function AppContent() {
     ]
   );
 
-  // Sync active theme accent to root CSS variables
+  // Sync active theme accent & light/dark mode to root document & meta theme-color
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', settings.themeAccent);
-  }, [settings.themeAccent]);
+    const mode = settings.colorMode === 'light' ? 'light' : 'dark';
+    const rootEl = document.documentElement;
+    rootEl.setAttribute('data-theme', settings.themeAccent);
+    rootEl.classList.toggle('dark', mode === 'dark');
+    rootEl.classList.toggle('light', mode === 'light');
+    rootEl.style.colorScheme = mode;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', mode === 'light' ? '#f8fafc' : '#08090C');
+    }
+  }, [settings.themeAccent, settings.colorMode]);
 
   // Keep AppSettings preferredVoice synchronized when changed inside Mitra Live or Chat
   useEffect(() => {
@@ -662,6 +672,11 @@ function AppContent() {
 
   const setTheme = (theme: ThemeAccent) => {
     handleUpdateSettings({ themeAccent: theme });
+  };
+
+  const toggleColorMode = () => {
+    const nextMode = settings.colorMode === 'light' ? 'dark' : 'light';
+    handleUpdateSettings({ colorMode: nextMode });
   };
 
   // Send message with Optimistic UI + Isolated Active Bubble Streaming + Payload Trimming
@@ -1730,17 +1745,37 @@ function AppContent() {
       const errCode = (err as any)?.code;
       const errKind = (err as any)?.errorKind;
       const httpStatus = (err as any)?.httpStatus;
+      const rawErrText = String(err?.message || '').trim();
+      const lowerErr = rawErrText.toLowerCase();
+      const isTurnstileErr = lowerErr.includes('turnstile');
+      const isTimeoutErr = err?.name === 'TimeoutError' || lowerErr.includes('timeout') || httpStatus === 504 || httpStatus === 408;
+      const isCorsOrUnreachable =
+        err?.name === 'TypeError' &&
+        (lowerErr.includes('failed to fetch') || lowerErr.includes('networkerror') || lowerErr.includes('load failed'));
       const failureLabel =
         errCode === 'INVALID_HTML_RESPONSE' || errKind === 'api_config_html_response'
           ? 'API Config Error'
+          : isTurnstileErr
+          ? 'Turnstile Error'
           : errKind === 'auth_error' || httpStatus === 401 || httpStatus === 403
           ? 'Auth Error'
-          : err?.name === 'TypeError'
-          ? 'Network Error'
+          : isTimeoutErr
+          ? 'Timeout Error'
+          : isCorsOrUnreachable || err?.name === 'TypeError'
+          ? 'Network / CORS Error'
           : detectedIsFallback
           ? 'Cascade Fallback'
           : 'Chat Error';
-      const errorMessage = `क्षमा करें, प्रतिक्रिया उत्पन्न करने में समस्या आई: ${err.message}। कृपया पुनः प्रयास करें।`;
+      const detailMessage = isCorsOrUnreachable
+        ? `बैकएंड सर्वर (${apiUrl('/api/chat')}) तक पहुँच नहीं हो सकी या CORS ब्लॉक हुआ (${rawErrText})। कृपया इंटरनेट व Server URL जांचें।`
+        : isTurnstileErr
+        ? `Turnstile सुरक्षा सत्यापन विफल हुआ: ${rawErrText}`
+        : httpStatus === 401
+        ? `लॉगिन सत्र समाप्त हो गया (HTTP 401)। कृपया पुनः साइन इन करें। (${rawErrText})`
+        : isTimeoutErr
+        ? `सर्वर प्रतिक्रिया टाइमआउट हो गई (${rawErrText})।`
+        : rawErrText;
+      const errorMessage = `क्षमा करें, प्रतिक्रिया उत्पन्न करने में समस्या आई: ${detailMessage} कृपया पुनः प्रयास करें।`;
       setStreamingReply(null);
       setMessages(
         (prev) => [
@@ -2211,7 +2246,7 @@ function AppContent() {
   };
 
   return (
-    <div className="min-h-app overflow-x-clip bg-[#08090C] text-slate-100 flex flex-col font-sans selection:bg-violet-600/30 selection:text-violet-200">
+    <div className="min-h-app overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col font-sans selection:bg-indigo-500/25 selection:text-indigo-900 dark:selection:text-teal-200">
       {/* Offline Toast */}
       <OfflineIndicator queuedCount={offlineQueue.length} isFlushing={isFlushingOfflineQueue} />
 
@@ -2229,6 +2264,8 @@ function AppContent() {
         <LandingView
           appName={settings.appName}
           themeAccent={settings.themeAccent}
+          colorMode={settings.colorMode === 'light' ? 'light' : 'dark'}
+          onToggleColorMode={toggleColorMode}
           onStartChat={handleStartChatFromLanding}
           onOpenPrivacy={() => setCurrentScreen('privacy')}
           onOpenSettings={() => setCurrentScreen('settings')}
@@ -2256,6 +2293,8 @@ function AppContent() {
         <ChatView
           appName={settings.appName}
           themeAccent={settings.themeAccent}
+          colorMode={settings.colorMode === 'light' ? 'light' : 'dark'}
+          onToggleColorMode={toggleColorMode}
           messages={messages}
           streamingMessage={
             streamingReply && streamingReply.sessionId === currentSessionId
@@ -2521,6 +2560,8 @@ function AppContent() {
         onClose={() => setIsSidebarOpen(false)}
         appName={settings.appName}
         themeAccent={settings.themeAccent}
+        colorMode={settings.colorMode === 'light' ? 'light' : 'dark'}
+        onToggleColorMode={toggleColorMode}
         currentScreen={currentScreen}
         onNavigate={(screen) => setCurrentScreen(screen)}
         onNewChat={handleNewChat}

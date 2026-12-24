@@ -1,59 +1,164 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --breakpoint-xs: 420px;
 }
 
 @layer base {
+  /* ========================================================================
+   * GROUP E1 DESIGN TOKENS
+   * - 4pt spacing scale (--space-1 .. --space-16)
+   * - 12px-16px radii (--radius-md: 12px, --radius-lg: 16px)
+   * - WCAG AA semantic colors in both Light (:root / .light) and Dark (.dark)
+   * - Single unified Indigo -> Teal accent
+   * - Glassmorphism restricted exclusively to sheets & popovers (.glass-sheet / .glass-popover)
+   * ====================================================================== */
   :root,
-  [data-theme="violet"] {
+  .light {
+    color-scheme: light;
+    /* 4pt spacing scale */
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-8: 32px;
+    --space-10: 40px;
+    --space-12: 48px;
+    --space-16: 64px;
+
+    /* 12-16px Calm Radius Scale */
+    --radius-md: 12px;
+    --radius-lg: 16px;
+    --radius-sheet: 20px;
+
+    /* Light Semantic Surfaces & Text (AA contrast >= 4.5:1) */
+    --bg-canvas: #f8fafc;
+    --bg-obsidian: #f8fafc;
+    --bg-surface: #ffffff;
+    --surface-card: #ffffff;
+    --bg-elevated: #f1f5f9;
+    --surface-elevated: #f1f5f9;
+    --border-subtle: #cbd5e1;
+    --border-card: #cbd5e1;
+    --text-primary: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #475569;
+
+    /* Semantic Status Colors (AA accessible on light canvas) */
+    --status-success: #047857;
+    --status-warning: #b45309;
+    --status-danger: #be123c;
+    --status-info: #0f766e;
+
+    /* Single Indigo-to-Teal Brand Accent */
+    --accent-indigo: #4f46e5;
+    --accent-teal: #0d9488;
+    --accent-gradient: linear-gradient(135deg, #4f46e5 0%, #0d9488 100%);
+    --focus-ring: #0d9488;
+
+    --accent-violet: #4f46e5;
+    --accent-cyan: #0d9488;
+    --accent-orange: #b45309;
+    --accent-emerald: #047857;
+    --theme-accent: #4f46e5;
+    --theme-accent-strong: #0d9488;
+    --theme-accent-rgb: 79, 70, 229;
+
+    /* Sheet & Popover Glass Tokens (ONLY place backdrop-filter is used) */
+    --glass-sheet-bg: rgba(255, 255, 255, 0.9);
+    --glass-popover-bg: rgba(255, 255, 255, 0.94);
+    --glass-border: rgba(148, 163, 184, 0.45);
+  }
+
+  .dark,
+  :root.dark {
     color-scheme: dark;
-    --bg-obsidian: #08090C;
+    --bg-canvas: #08090c;
+    --bg-obsidian: #08090c;
+    --bg-surface: #111318;
     --surface-card: #111318;
-    --surface-elevated: #151821;
+    --bg-elevated: #161a24;
+    --surface-elevated: #161a24;
+    --border-subtle: #262935;
     --border-card: #262935;
-    --accent-violet: #8B5CF6;
-    --accent-indigo: #6366F1;
-    --accent-cyan: #06B6D4;
-    --accent-orange: #F97316;
-    --accent-emerald: #10B981;
-    --theme-accent: #8B5CF6;
-    --theme-accent-strong: #7C3AED;
-    --theme-accent-rgb: 139, 92, 246;
+    --text-primary: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+
+    --status-success: #34d399;
+    --status-warning: #fbbf24;
+    --status-danger: #fb7185;
+    --status-info: #2dd4bf;
+
+    --accent-indigo: #6366f1;
+    --accent-teal: #14b8a6;
+    --accent-gradient: linear-gradient(135deg, #4f46e5 0%, #0d9488 100%);
+    --focus-ring: #2dd4bf;
+
+    --accent-violet: #6366f1;
+    --accent-cyan: #14b8a6;
+    --accent-orange: #f59e0b;
+    --accent-emerald: #10b981;
+    --theme-accent: #6366f1;
+    --theme-accent-strong: #14b8a6;
+    --theme-accent-rgb: 99, 102, 241;
+
+    --glass-sheet-bg: rgba(17, 19, 24, 0.9);
+    --glass-popover-bg: rgba(17, 19, 24, 0.94);
+    --glass-border: rgba(45, 51, 71, 0.85);
   }
 
-  [data-theme="amber"] {
-    color-scheme: dark;
-    --theme-accent: #F97316;
-    --theme-accent-strong: #EA580C;
-    --theme-accent-rgb: 249, 115, 22;
-  }
-
-  [data-theme="cyan"] {
-    color-scheme: dark;
-    --theme-accent: #06B6D4;
-    --theme-accent-strong: #0891B2;
-    --theme-accent-rgb: 6, 182, 212;
-  }
-
+  /* Keep theme attribute variants harmonized without clobbering dark/light canvas contrast */
+  [data-theme="violet"],
+  [data-theme="amber"],
+  [data-theme="cyan"],
   [data-theme="emerald"] {
-    color-scheme: dark;
-    --theme-accent: #10B981;
-    --theme-accent-strong: #059669;
-    --theme-accent-rgb: 16, 185, 129;
+    --theme-accent: var(--accent-indigo);
+    --theme-accent-strong: var(--accent-teal);
+    --theme-accent-rgb: 79, 70, 229;
   }
 
   html,
   body {
-    background-color: var(--bg-obsidian, #08090C);
-    color: #F1F5F9;
-    color-scheme: dark;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    line-height: 1.55;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: contain;
     touch-action: manipulation;
     overflow-x: clip;
     max-width: 100%;
+  }
+
+  /* Hindi & Devanagari readability lock: minimum 1.6 line-height */
+  :lang(hi),
+  .hindi-prose,
+  .prose-wrap {
+    line-height: 1.6;
+  }
+
+  /* Minimum readable caption size >= 12px */
+  .text-caption {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+
+  .accent-gradient-bg {
+    background-image: var(--accent-gradient);
+    color: #ffffff;
+  }
+
+  .accent-gradient-text {
+    background-image: var(--accent-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
   }
 
   #root {
@@ -63,12 +168,15 @@
     max-width: 100%;
   }
 
-  input, textarea, button, select {
+  input,
+  textarea,
+  button,
+  select {
     touch-action: manipulation;
   }
 
-  :where(button, a, input, textarea, select, [tabindex]:not([tabindex="-1"])):focus-visible {
-    outline: 2px solid rgba(34, 211, 238, 0.78);
+  :where(button, a, input, textarea, select, [role="button"], [role="switch"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
 
@@ -77,45 +185,71 @@
   input:-webkit-autofill:focus,
   textarea:-webkit-autofill,
   select:-webkit-autofill {
-    -webkit-text-fill-color: #F1F5F9;
-    -webkit-box-shadow: 0 0 0px 1000px #08090C inset;
+    -webkit-text-fill-color: var(--text-primary);
+    -webkit-box-shadow: 0 0 0px 1000px var(--bg-surface) inset;
     transition: background-color 5000s ease-in-out 0s;
-    caret-color: #F1F5F9;
+    caret-color: var(--text-primary);
   }
 
-  h1, h2, h3, h4, .font-display {
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
     font-family: 'Outfit', 'Inter', 'Noto Sans Devanagari', system-ui, sans-serif;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 }
 
-/* Glass Card & Surfaces */
+/* Clean Flat Calm Surfaces (No unnecessary blur on static cards) */
 .glass-surface {
-  background: rgba(17, 19, 24, 0.85);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(38, 41, 53, 0.85);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
 }
 
 .glass-surface-subtle {
-  background: rgba(17, 19, 24, 0.55);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(38, 41, 53, 0.5);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
 }
 
 .glass-card-interactive {
-  background: rgba(17, 19, 24, 0.7);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(38, 41, 53, 0.9);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.glass-card-interactive:hover {
+  border-color: var(--accent-teal);
 }
 
 .glass-card-interactive:active {
   transform: scale(0.985);
 }
 
-/* Custom discreet dark scrollbar */
+/* Glassmorphism ONLY on sheets and popovers */
+.glass-sheet {
+  background: var(--glass-sheet-bg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--glass-border);
+}
+
+.glass-popover {
+  background: var(--glass-popover-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-border);
+}
+
+/* Discreet scrollbar aligned to theme */
 ::-webkit-scrollbar {
   width: 4px;
   height: 4px;
@@ -126,12 +260,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #262935;
+  background: var(--border-subtle);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3B4252;
+  background: var(--text-muted);
 }
 
 /* Safe area padding for Android gesture bar, notches, and cutouts */
@@ -189,7 +323,7 @@
 /* Thin cross-browser scrollbar for chat & drawers */
 .custom-scrollbar {
   scrollbar-width: thin;
-  scrollbar-color: #262935 transparent;
+  scrollbar-color: var(--border-subtle) transparent;
 }
 
 /* Subtle right-edge fade hint on horizontal chip strips */
@@ -323,6 +457,15 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
   .animate-msg-in,
   .animate-msgEnter,
   .animate-fadeIn,
@@ -334,7 +477,5 @@
   .animate-spin,
   .animate-bounce {
     animation: none !important;
-    transition-duration: 0.01ms !important;
   }
 }
-

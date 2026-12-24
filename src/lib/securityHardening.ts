@@ -100,7 +100,7 @@ export function sanitizeObjectDeep<T>(obj: T): T {
   if (Array.isArray(obj)) {
     return obj.map((item) => sanitizeObjectDeep(item)) as unknown as T;
   }
-  const result: Record<string, any> = Object.create(null);
+  const result: Record<string, unknown> = Object.create(null);
   for (const [key, val] of Object.entries(obj)) {
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       continue;
@@ -121,17 +121,19 @@ export function validateBody<T extends z.ZodTypeAny>(schema: T) {
       return next();
     } catch (err: unknown) {
       const zodErr = err instanceof z.ZodError ? err : null;
+      const authReq = req as Request & { user?: { uid?: string } };
+      const errMsg = err instanceof Error ? err.message : String(err);
       logSecurityEvent('REQUEST_VALIDATION_FAILED', {
         ip: req.ip,
-        uid: (req as any).user?.uid,
+        uid: authReq.user?.uid,
         severity: 'medium',
-        reason: zodErr ? zodErr.issues.map((e) => `${e.path.join('.')}: ${e.message}`).join(', ') : (err as any)?.message || String(err),
+        reason: zodErr ? zodErr.issues.map((e) => `${e.path.join('.')}: ${e.message}`).join(', ') : errMsg,
         path: req.path,
       });
       return res.status(400).json({
         ok: false,
         error: 'INVALID_REQUEST_BODY',
-        details: zodErr ? zodErr.issues : (err as any)?.message || String(err),
+        details: zodErr ? zodErr.issues : errMsg,
       });
     }
   };
@@ -222,8 +224,8 @@ export async function verifyUploadedBufferSafety(
     }
 
     return { safe: true, detectedMime: ft.mime };
-  } catch (err: any) {
-    return { safe: false, reason: `Magic byte inspection failed: ${err?.message || err}` };
+  } catch (err: unknown) {
+    return { safe: false, reason: `Magic byte inspection failed: ${err instanceof Error ? err.message : String(err)}` };
   }
 }
 
@@ -233,7 +235,11 @@ export async function verifyTurnstileIfConfigured(
   next: NextFunction
 ): Promise<void> {
   // Verified authenticated users skip guest Turnstile challenge
-  const authedUser = (req as any).authenticatedUser || (req as any).user;
+  const authReq = req as Request & {
+    authenticatedUser?: { uid?: string };
+    user?: { uid?: string };
+  };
+  const authedUser = authReq.authenticatedUser || authReq.user;
   if (authedUser && typeof authedUser.uid === 'string' && authedUser.uid.trim().length > 0) {
     return next();
   }
@@ -280,7 +286,7 @@ export async function verifyTurnstileIfConfigured(
       body: formData,
       signal: AbortSignal.timeout(8000),
     });
-    const outcome: any = await verifyRes.json();
+    const outcome = (await verifyRes.json()) as { success?: boolean } | null;
 
     if (!outcome || !outcome.success) {
       logSecurityEvent('TURNSTILE_REJECTED', {
@@ -299,11 +305,11 @@ export async function verifyTurnstileIfConfigured(
     }
 
     return next();
-  } catch (err: any) {
+  } catch (err: unknown) {
     logSecurityEvent('TURNSTILE_ERROR', {
       ip: req.ip,
       severity: 'high',
-      reason: `Turnstile upstream error: ${err?.message || err}`,
+      reason: `Turnstile upstream error: ${err instanceof Error ? err.message : String(err)}`,
       path: req.path,
     });
     // Fail closed in production so bots cannot bypass Turnstile by forcing upstream timeouts

@@ -70,22 +70,28 @@ export function extractDevLabProjectFromOutput(
     .replace(/\s*```$/i, '')
     .trim();
 
-  const tryParseJson = (candidate: string): any | null => {
+  const tryParseJson = (candidate: string): Record<string, unknown> | null => {
     try {
-      return JSON.parse(candidate);
+      const value: unknown = JSON.parse(candidate);
+      return value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
     } catch {
       try {
         const repaired = candidate
           .replace(/,\s*([}\]])/g, '$1')
           .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
-        return JSON.parse(repaired);
+        const value: unknown = JSON.parse(repaired);
+        return value && typeof value === 'object' && !Array.isArray(value)
+          ? (value as Record<string, unknown>)
+          : null;
       } catch {
         return null;
       }
     }
   };
 
-  let parsed: any = tryParseJson(fenceStripped);
+  let parsed: Record<string, unknown> | null = tryParseJson(fenceStripped);
   if (!parsed) {
     const jsonBlockMatch = cleaned.match(/```json\s*([\s\S]*?)```/i);
     if (jsonBlockMatch?.[1]) {
@@ -105,15 +111,17 @@ export function extractDevLabProjectFromOutput(
   const target = String(parsed?.target || fallbackTarget).trim() || fallbackTarget;
   let files: DevLabParsedFile[] = Array.isArray(parsed?.files)
     ? parsed.files
-        .filter((f: any) => f && f.path && typeof f.content === 'string')
-        .map((f: any) => ({
+        .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object' && 'path' in f && (f as Record<string, unknown>).path && typeof (f as Record<string, unknown>).content === 'string'))
+        .map((f) => ({
           path: String(f.path).trim().replace(/^\/+/, ''),
           language: String(f.language || inferLanguageFromPath(String(f.path))),
           content: String(f.content),
         }))
     : [];
   let previewHtml = typeof parsed?.previewHtml === 'string' ? parsed.previewHtml : '';
-  const slides = Array.isArray(parsed?.slides) ? parsed.slides : undefined;
+  const slides: Array<{ title: string; bullets: string[]; speakerNotes?: string }> | undefined = Array.isArray(parsed?.slides)
+    ? (parsed.slides as Array<{ title: string; bullets: string[]; speakerNotes?: string }>)
+    : undefined;
 
   // Partial JSON recovery when model truncates
   if (!parsed) {
@@ -264,7 +272,7 @@ export function extractDevLabProjectFromOutput(
   if (!previewHtml && Array.isArray(slides) && slides.length > 0) {
     previewHtml = `<!DOCTYPE html><html><body style="background:#08090C;color:#f8fafc;font-family:system-ui;padding:24px;"><h2>${escapeHtmlLite(projectTitle)}</h2>${slides
       .map(
-        (s: any, idx: number) =>
+        (s, idx: number) =>
           `<div style="margin:14px 0;padding:16px;background:#111318;border:1px solid #262935;border-radius:12px;"><h3>${idx + 1}. ${escapeHtmlLite(s.title || '')}</h3><ul>${(s.bullets || [])
             .map((b: string) => `<li>${escapeHtmlLite(b)}</li>`)
             .join('')}</ul></div>`

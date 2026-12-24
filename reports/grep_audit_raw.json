@@ -1,0 +1,2045 @@
+{
+  "summary": {
+    "totalFilesAudited": 186,
+    "mathRandomCount": 38,
+    "simulatedCount": 10,
+    "placeholderCount": 101,
+    "todoFixmeCount": 14,
+    "consoleLogCount": 14,
+    "emptyCatchCount": 57,
+    "pipeTrueCount": 0,
+    "uncappedModelLoopsCount": 5,
+    "fetchWithoutTimeoutCount": 163,
+    "hardcodedHealthScoresCount": 0
+  },
+  "audit": {
+    "mathRandom": [
+      {
+        "file": "src/App.tsx",
+        "line": 1029,
+        "text": "return Math.floor(250 + Math.random() * (expDelay - 250));"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 1890,
+        "text": ": `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 2025,
+        "text": "const chipId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 2048,
+        "text": "id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 2072,
+        "text": "id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 2083,
+        "text": "id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,"
+      },
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 446,
+        "text": "id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,"
+      },
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 461,
+        "text": "id: `err-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,"
+      },
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 602,
+        "text": "id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,"
+      },
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 1549,
+        "text": "{ id: `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, level, text, time: nowStr },"
+      },
+      {
+        "file": "src/components/HardwareGestureDiagnostic.tsx",
+        "line": 44,
+        "text": "id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,"
+      },
+      {
+        "file": "src/components/MitraLiveModal.tsx",
+        "line": 610,
+        "text": "id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,"
+      },
+      {
+        "file": "src/components/ProgressBar.tsx",
+        "line": 23,
+        "text": "const diff = Math.random() * 15;"
+      },
+      {
+        "file": "src/context/AuthContext.tsx",
+        "line": 515,
+        "text": "id: `guest-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,"
+      },
+      {
+        "file": "src/db/documentStore.ts",
+        "line": 257,
+        "text": "const baseId = `art-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;"
+      },
+      {
+        "file": "src/db/documentStore.ts",
+        "line": 450,
+        "text": "const recId = existing?.id || `sfile-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;"
+      },
+      {
+        "file": "src/db/memoryStore.ts",
+        "line": 882,
+        "text": "const id = `live-mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;"
+      },
+      {
+        "file": "src/db/memoryStore.ts",
+        "line": 930,
+        "text": "const userMsgId = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;"
+      },
+      {
+        "file": "src/db/memoryStore.ts",
+        "line": 931,
+        "text": "const aiMsgId = `ai-${Date.now() + 1}-${Math.random().toString(36).slice(2, 7)}`;"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 236,
+        "text": "id: input.id || `alarm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,"
+      },
+      {
+        "file": "src/lib/autonomousAgentEngine.ts",
+        "line": 1294,
+        "text": "id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,"
+      },
+      {
+        "file": "src/lib/autonomousAgentEngine.ts",
+        "line": 1882,
+        "text": "id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,"
+      },
+      {
+        "file": "src/lib/circuitBreaker.ts",
+        "line": 154,
+        "text": "const jittered = rawBase + (Math.random() * 2 - 1) * delta;"
+      },
+      {
+        "file": "src/lib/diagnosticsEngine.ts",
+        "line": 409,
+        "text": "id: `runtime-log-${errLog.id || errLog.timestamp || Math.random()}`,"
+      },
+      {
+        "file": "src/lib/googleCalendar.ts",
+        "line": 124,
+        "text": "id: `local-evt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,"
+      },
+      {
+        "file": "src/lib/googleContacts.ts",
+        "line": 97,
+        "text": "resourceName: person.resourceName || `people/${Date.now()}-${Math.random().toString(36).substr(2, 5)"
+      },
+      {
+        "file": "src/lib/libraryStore.ts",
+        "line": 77,
+        "text": "id: input.id || (matchIdx >= 0 ? existing[matchIdx].id : `lib-${Date.now()}-${Math.random().toString"
+      },
+      {
+        "file": "src/lib/litellmRouter.ts",
+        "line": 1783,
+        "text": "const jitter = Math.round(Math.random() * Math.min(exp * 0.4, 600));"
+      },
+      {
+        "file": "src/lib/offlineCache.ts",
+        "line": 87,
+        "text": "return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;"
+      },
+      {
+        "file": "src/lib/toolSecurity.ts",
+        "line": 61,
+        "text": "ephemeralFallbackSecret = nc ? nc.randomBytes(32).toString('hex') : `${Date.now()}-${Math.random()}`"
+      },
+      {
+        "file": "src/lib/toolSecurity.ts",
+        "line": 623,
+        "text": "const nonce = nc ? nc.randomBytes(12).toString('hex') : `${Date.now().toString(36)}-${Math.random()."
+      },
+      {
+        "file": "src/lib/userProviderSettingsStore.ts",
+        "line": 543,
+        "text": "const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, "
+      },
+      {
+        "file": "src/server/state/runtimeStore.ts",
+        "line": 111,
+        "text": "const jitterFactor = 0.7 + Math.random() * 0.6;"
+      },
+      {
+        "file": "src/server/state/runtimeStore.ts",
+        "line": 1029,
+        "text": "const delayMs = Math.min(40, 2 * (attempt + 1)) + Math.floor(Math.random() * 5);"
+      },
+      {
+        "file": "server.ts",
+        "line": 1950,
+        "text": "id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,"
+      },
+      {
+        "file": "server.ts",
+        "line": 6921,
+        "text": "const tempPath = path.join(os.tmpdir(), `tattva_img_${Date.now()}_${Math.random().toString(36).slice"
+      },
+      {
+        "file": "server.ts",
+        "line": 7039,
+        "text": "const tempPath = path.join(os.tmpdir(), `tattva_vid_${Date.now()}_${Math.random().toString(36).slice"
+      },
+      {
+        "file": "server.ts",
+        "line": 7146,
+        "text": "const tempPath = path.join(os.tmpdir(), `tattva_aud_${Date.now()}_${Math.random().toString(36).slice"
+      }
+    ],
+    "simulated": [
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 2239,
+        "text": "// OS Intent Parsing (Simulated Bridge Execution with Robust Hindi & English Triggers)"
+      },
+      {
+        "file": "src/components/FoundationalModelStudio.tsx",
+        "line": 555,
+        "text": "{/* Honest Live Loading State (No simulated step timers — states render from persisted trace only) *"
+      },
+      {
+        "file": "src/components/PhoneNotificationDeviceControl.tsx",
+        "line": 234,
+        "text": "const simulated = simulateBatteryLevel(12, false);"
+      },
+      {
+        "file": "src/components/PhoneNotificationDeviceControl.tsx",
+        "line": 235,
+        "text": "setBattery(simulated);"
+      },
+      {
+        "file": "src/components/PhoneNotificationDeviceControl.tsx",
+        "line": 239,
+        "text": "const simulated = simulateBatteryLevel(85, true);"
+      },
+      {
+        "file": "src/components/PhoneNotificationDeviceControl.tsx",
+        "line": 240,
+        "text": "setBattery(simulated);"
+      },
+      {
+        "file": "src/components/SelfHealingConsole.tsx",
+        "line": 183,
+        "text": "// Run a live file & env scan first so we never trigger simulated alerts"
+      },
+      {
+        "file": "src/lib/diagnosticsEngine.ts",
+        "line": 7,
+        "text": "* and live API/Database health telemetry — with zero simulated or hardcoded errors."
+      },
+      {
+        "file": "src/lib/upstreamGovernor.ts",
+        "line": 11,
+        "text": "* - Records real per-provider/model diagnostics counters (never fake/simulated values)."
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 910,
+        "text": "\"output\": \"Simulated output logs or return value\","
+      }
+    ],
+    "placeholder": [
+      {
+        "file": "src/components/AuthModal.tsx",
+        "line": 399,
+        "text": "className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 p"
+      },
+      {
+        "file": "src/components/AuthModal.tsx",
+        "line": 415,
+        "text": "className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 p"
+      },
+      {
+        "file": "src/components/AuthModal.tsx",
+        "line": 445,
+        "text": "className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 p"
+      },
+      {
+        "file": "src/components/AuthModal.tsx",
+        "line": 778,
+        "text": "className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 p"
+      },
+      {
+        "file": "src/components/ChatModelPickerSheet.tsx",
+        "line": 125,
+        "text": "className=\"w-full min-h-[40px] rounded-[12px] bg-slate-50 dark:bg-[#111318] border border-slate-300 "
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 3569,
+        "text": "className=\"flex-1 min-w-0 bg-transparent text-[16px] sm:text-[15px] text-slate-900 dark:text-slate-1"
+      },
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 1072,
+        "text": "className=\"w-full px-3 py-2.5 rounded-xl bg-[#08090C] border border-[#262935] focus:border-emerald-5"
+      },
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 1583,
+        "text": "className=\"flex-1 bg-transparent text-[11px] text-slate-200 placeholder-slate-600 focus:outline-none"
+      },
+      {
+        "file": "src/components/EmojiPickerPopover.tsx",
+        "line": 114,
+        "text": "className=\"w-full min-w-0 bg-transparent text-[16px] sm:text-xs text-slate-100 placeholder-slate-500"
+      },
+      {
+        "file": "src/components/FoundationalModelStudio.tsx",
+        "line": 496,
+        "text": "className=\"w-full bg-transparent text-slate-100 placeholder-slate-500 text-xs sm:text-sm resize-none"
+      },
+      {
+        "file": "src/components/GeoWeatherMapModal.tsx",
+        "line": 412,
+        "text": "className=\"w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 outline-none mi"
+      },
+      {
+        "file": "src/components/GoogleCalendarManager.tsx",
+        "line": 766,
+        "text": "className=\"w-full bg-[#151722] border border-[#272a38] rounded-xl pl-8 pr-3 py-1.5 text-xs text-slat"
+      },
+      {
+        "file": "src/components/GoogleCalendarManager.tsx",
+        "line": 1280,
+        "text": "className=\"w-full bg-[#151722] border border-[#272a38] rounded-xl px-3.5 py-2 text-xs text-white pla"
+      },
+      {
+        "file": "src/components/GoogleCalendarManager.tsx",
+        "line": 1320,
+        "text": "className=\"w-full bg-[#151722] border border-[#272a38] rounded-xl px-3.5 py-2 text-xs text-white pla"
+      },
+      {
+        "file": "src/components/GoogleCalendarManager.tsx",
+        "line": 1333,
+        "text": "className=\"w-full bg-[#151722] border border-[#272a38] rounded-xl px-3.5 py-2 text-xs text-white pla"
+      },
+      {
+        "file": "src/components/GoogleContactsManager.tsx",
+        "line": 292,
+        "text": "className=\"w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 outline-none\""
+      },
+      {
+        "file": "src/components/GoogleDocsManager.tsx",
+        "line": 998,
+        "text": "className=\"w-full bg-[#08090C] border border-[#262935] focus:border-blue-500 rounded-xl px-3.5 py-2."
+      },
+      {
+        "file": "src/components/GoogleDocsManager.tsx",
+        "line": 1022,
+        "text": "className=\"w-full bg-[#08090C] border border-[#262935] focus:border-blue-500 rounded-xl p-3.5 text-x"
+      },
+      {
+        "file": "src/components/GoogleFormsManager.tsx",
+        "line": 798,
+        "text": "className=\"w-full bg-[#08090C] border border-[#262935] focus:border-purple-500 rounded-xl px-3 py-2 "
+      },
+      {
+        "file": "src/components/GoogleFormsManager.tsx",
+        "line": 809,
+        "text": "className=\"w-full bg-[#08090C] border border-[#262935] focus:border-purple-500 rounded-xl px-3 py-2 "
+      },
+      {
+        "file": "src/components/GoogleFormsManager.tsx",
+        "line": 848,
+        "text": "className=\"flex-1 bg-[#08090C] border border-[#202330] focus:border-purple-500 rounded-xl px-3 py-1."
+      },
+      {
+        "file": "src/components/GoogleFormsManager.tsx",
+        "line": 967,
+        "text": "className=\"w-full bg-[#08090C] border border-[#202330] rounded-xl px-3 py-2 text-xs text-white place"
+      },
+      {
+        "file": "src/components/GoogleGmailManager.tsx",
+        "line": 491,
+        "text": "className=\"w-full pl-8 pr-7 py-2 rounded-xl bg-[#11131a] border border-[#262935] text-xs text-white "
+      },
+      {
+        "file": "src/components/GoogleGmailManager.tsx",
+        "line": 782,
+        "text": "className=\"w-full bg-[#090b10] border border-[#262935] focus:border-rose-500 rounded-xl px-3 py-2 te"
+      },
+      {
+        "file": "src/components/GoogleGmailManager.tsx",
+        "line": 795,
+        "text": "className=\"w-full bg-[#090b10] border border-[#262935] focus:border-rose-500 rounded-xl px-3 py-2 te"
+      },
+      {
+        "file": "src/components/GoogleGmailManager.tsx",
+        "line": 808,
+        "text": "className=\"w-full bg-[#090b10] border border-[#262935] focus:border-rose-500 rounded-xl px-3 py-2 te"
+      },
+      {
+        "file": "src/components/GoogleGmailManager.tsx",
+        "line": 831,
+        "text": "className=\"w-full bg-[#090b10] border border-[#262935] focus:border-rose-500 rounded-xl p-3 text-xs "
+      },
+      {
+        "file": "src/components/GoogleSlidesManager.tsx",
+        "line": 617,
+        "text": "className=\"w-full bg-[#08090C] border border-[#262935] focus:border-amber-500 rounded-xl px-3 py-2 t"
+      },
+      {
+        "file": "src/components/GoogleSlidesManager.tsx",
+        "line": 713,
+        "text": "className=\"w-full bg-[#08090C] border border-[#202330] rounded-xl px-3 py-2 text-xs text-white place"
+      },
+      {
+        "file": "src/components/GoogleTasksManager.tsx",
+        "line": 971,
+        "text": "className=\"flex-1 bg-[#090b10] border border-[#262935] focus:border-emerald-500 rounded-xl px-3 py-2"
+      },
+      {
+        "file": "src/components/GoogleTasksManager.tsx",
+        "line": 999,
+        "text": "className=\"flex-1 min-w-[160px] bg-[#090b10] border border-[#262935] rounded-lg px-2.5 py-1 text-[11"
+      },
+      {
+        "file": "src/components/GoogleTasksManager.tsx",
+        "line": 1251,
+        "text": "className=\"w-full bg-[#090b10] border border-[#262935] focus:border-emerald-500 rounded-xl px-3 py-2"
+      },
+      {
+        "file": "src/components/InChatArtifactWidget.tsx",
+        "line": 914,
+        "text": "className=\"w-full bg-transparent text-slate-100 placeholder-slate-600 focus:outline-none\""
+      },
+      {
+        "file": "src/components/InChatArtifactWidget.tsx",
+        "line": 925,
+        "text": "className=\"w-full bg-transparent text-slate-100 font-semibold placeholder-slate-600 focus:outline-no"
+      },
+      {
+        "file": "src/components/InChatArtifactWidget.tsx",
+        "line": 934,
+        "text": "className=\"w-full bg-transparent text-slate-200 placeholder-slate-600 resize-y focus:outline-none le"
+      },
+      {
+        "file": "src/components/LanguageSettingsPage.tsx",
+        "line": 299,
+        "text": "className=\"w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none\""
+      },
+      {
+        "file": "src/components/LanguageSettingsPage.tsx",
+        "line": 397,
+        "text": "className=\"flex-1 min-h-[44px] bg-[#08090C] border border-[#262935] focus:border-slate-500 rounded-x"
+      },
+      {
+        "file": "src/components/LibraryView.tsx",
+        "line": 287,
+        "text": "className=\"w-full min-h-[42px] pl-9 pr-8 py-2 rounded-xl bg-[#111318] border border-[#262935] focus:"
+      },
+      {
+        "file": "src/components/LoginView.tsx",
+        "line": 340,
+        "text": "className={`w-full pl-10 pr-3 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.in"
+      },
+      {
+        "file": "src/components/LoginView.tsx",
+        "line": 357,
+        "text": "className={`w-full pl-10 pr-3 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.in"
+      },
+      {
+        "file": "src/components/LoginView.tsx",
+        "line": 389,
+        "text": "className={`w-full pl-10 pr-10 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.i"
+      },
+      {
+        "file": "src/components/MemoryInsightModal.tsx",
+        "line": 353,
+        "text": "className={`w-full pl-10 pr-24 py-2.5 rounded-2xl bg-[#111318] border border-[#262935] text-xs text-"
+      },
+      {
+        "file": "src/components/ModelArenaModal.tsx",
+        "line": 337,
+        "text": "className=\"flex-1 min-w-0 rounded-xl bg-[#151822] border border-[#2b3040] px-3.5 py-2.5 text-[16px] "
+      },
+      {
+        "file": "src/components/ProviderApiKeyCard.tsx",
+        "line": 17,
+        "text": "inputPlaceholder: string;"
+      },
+      {
+        "file": "src/components/ProviderApiKeyCard.tsx",
+        "line": 49,
+        "text": "inputPlaceholder,"
+      },
+      {
+        "file": "src/components/ProviderApiKeyCard.tsx",
+        "line": 138,
+        "text": "className=\"w-full bg-transparent px-3 py-2 pr-9 text-xs text-slate-100 placeholder-slate-400 focus:o"
+      },
+      {
+        "file": "src/components/QuickSwitcherModal.tsx",
+        "line": 362,
+        "text": "className=\"flex-1 min-w-0 bg-transparent text-[16px] sm:text-sm text-white placeholder-slate-500 out"
+      },
+      {
+        "file": "src/components/SelfHealingConsole.tsx",
+        "line": 665,
+        "text": "className=\"w-full bg-slate-950 border border-slate-800 rounded-xl p-2 text-xs text-slate-200 focus:o"
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 1577,
+        "text": "inputPlaceholder=\"Enter Gemini API key...\""
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 1621,
+        "text": "inputPlaceholder=\"Enter API key... (gsk_...)\""
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 1665,
+        "text": "inputPlaceholder=\"Enter API key... (nvapi-...)\""
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 1719,
+        "text": "className=\"w-full bg-[#08090C] border border-[#262935] focus:border-amber-500 rounded-xl px-3 py-2 t"
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 1726,
+        "text": "inputPlaceholder=\"Enter API key... (cfut_...)\""
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 1770,
+        "text": "inputPlaceholder=\"Enter API key... (sk-or-v1-...)\""
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 1819,
+        "text": "inputPlaceholder=\"Enter API key... (sk_...)\""
+      },
+      {
+        "file": "src/components/SidebarDrawer.tsx",
+        "line": 432,
+        "text": "className=\"w-full bg-transparent text-[16px] sm:text-xs text-slate-900 dark:text-white placeholder-s"
+      },
+      {
+        "file": "src/components/SidebarDrawer.tsx",
+        "line": 733,
+        "text": "className=\"w-full bg-transparent text-[16px] sm:text-[11px] text-white placeholder-slate-500 outline"
+      },
+      {
+        "file": "src/components/YouTubeLabModal.tsx",
+        "line": 478,
+        "text": "className=\"w-full pl-9 pr-3 py-2 rounded-xl bg-[#141824] border border-[#262c3d] focus:border-rose-5"
+      },
+      {
+        "file": "src/components/YouTubeLabModal.tsx",
+        "line": 744,
+        "text": "className=\"w-full px-3 py-1.5 rounded-lg bg-[#090b10] border border-[#242a3a] text-xs text-slate-200"
+      },
+      {
+        "file": "src/components/YouTubeLabModal.tsx",
+        "line": 848,
+        "text": "className=\"flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090b10] border border-[#262c3d] focus:border-vio"
+      },
+      {
+        "file": "src/data/translations.ts",
+        "line": 11,
+        "text": "inputPlaceholder: 'कोई भी जटिल समस्या, अनुसंधान, कोड या सवाल पूछें...',"
+      },
+      {
+        "file": "src/data/translations.ts",
+        "line": 82,
+        "text": "inputPlaceholder: 'Ask any complex challenge, research, code architecture, or strategic query...',"
+      },
+      {
+        "file": "src/lib/apiBase.ts",
+        "line": 288,
+        "text": "const parsed = new URL(params.endpoint, 'https://placeholder.local');"
+      },
+      {
+        "file": "src/lib/chatStreamRecovery.ts",
+        "line": 175,
+        "text": "const parsed = new URL(meta.endpoint, 'https://placeholder.local');"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 37,
+        "text": "lower.includes('placeholder') ||"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 80,
+        "text": "'placeholder',"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 206,
+        "text": "// Reject known API keys, tokens, whitespace, or placeholder patterns"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 219,
+        "text": "reason: 'Invalid API key or placeholder passed as REDIS_URL',"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 321,
+        "text": "reason: 'Placeholder value detected in SUPABASE_URL',"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 353,
+        "text": "function hasLiteralBracketPlaceholder(val: string): boolean {"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 430,
+        "text": "if (hasLiteralBracketPlaceholder(trimmed)) {"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 438,
+        "text": "reason: `Literal bracket placeholder ([...]) detected in ${varName} — remove the square brackets or "
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 449,
+        "text": "reason: `Invalid whitespace or placeholder detected in ${varName}`,"
+      },
+      {
+        "file": "src/lib/datastoreConfig.ts",
+        "line": 575,
+        "text": "reason: 'Placeholder value detected in SUPABASE_SERVICE_ROLE_KEY',"
+      },
+      {
+        "file": "src/lib/firebase.ts",
+        "line": 39,
+        "text": "lower.includes('placeholder') ||"
+      },
+      {
+        "file": "src/lib/firebase.ts",
+        "line": 380,
+        "text": "lower.includes('placeholder') ||"
+      },
+      {
+        "file": "src/lib/gameQualityValidator.ts",
+        "line": 12,
+        "text": "* - Zero truncated output / TODO / placeholder stubs"
+      },
+      {
+        "file": "src/lib/gameQualityValidator.ts",
+        "line": 205,
+        "text": "/\\/\\/\\s*(?:TODO|FIXME|PLACEHOLDER|\\.\\.\\.\\s*rest\\s+of(?:\\s+the)?\\s+code|implement\\s+here|add\\s+remain"
+      },
+      {
+        "file": "src/lib/gameQualityValidator.ts",
+        "line": 377,
+        "text": "message: `Truncated/placeholder stub detected: \"${stubMatch[0].trim()}\".`,"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 222,
+        "text": "lower.includes('placeholder') ||"
+      },
+      {
+        "file": "src/lib/sarvamGateway.ts",
+        "line": 370,
+        "text": "lower.includes('placeholder') ||"
+      },
+      {
+        "file": "src/lib/supabaseAdmin.ts",
+        "line": 30,
+        "text": "if (trimmed.includes('placeholder') || trimmed.includes('example.com')) return true;"
+      },
+      {
+        "file": "src/lib/userProviderSettingsStore.ts",
+        "line": 108,
+        "text": "'placeholder',"
+      },
+      {
+        "file": "src/lib/userProviderSettingsStore.ts",
+        "line": 170,
+        "text": "lower.includes('placeholder') ||"
+      },
+      {
+        "file": "src/lib/userProviderSettingsStore.ts",
+        "line": 237,
+        "text": "'SETTINGS_ENCRYPTION_SECRET must be a non-placeholder secret of at least 16 characters in production"
+      },
+      {
+        "file": "src/lib/userProviderSettingsStore.ts",
+        "line": 1243,
+        "text": "'Secret must be a non-placeholder secret of at least 16 characters.'"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 381,
+        "text": "5. Zero \\`alert()\\`/\\`confirm()\\`/\\`prompt()\\`, zero placeholder comments like \"// TODO\" or \"...\", z"
+      },
+      {
+        "file": "src/utils/artifactDetector.ts",
+        "line": 251,
+        "text": "// Replace raw tag with a minimal clean placeholder in text"
+      },
+      {
+        "file": "src/utils/projectValidator.ts",
+        "line": 260,
+        "text": "// 4. Placeholder / TODO stub warnings"
+      },
+      {
+        "file": "src/utils/projectValidator.ts",
+        "line": 261,
+        "text": "const todoMatch = content.match(/\\/\\/\\s*(?:TODO|FIXME|PLACEHOLDER)\\b/i);"
+      },
+      {
+        "file": "src/utils/projectValidator.ts",
+        "line": 267,
+        "text": "message: `Leftover placeholder comment \"${todoMatch[0].trim()}\".`,"
+      },
+      {
+        "file": "server.ts",
+        "line": 2069,
+        "text": "lower.includes('placeholder') ||"
+      },
+      {
+        "file": "server.ts",
+        "line": 2077,
+        "text": "// Normalize and resolve Gemini API key cleanly (never let placeholder/empty values shadow server en"
+      },
+      {
+        "file": "server.ts",
+        "line": 5704,
+        "text": "`- STRICTLY FORBIDDEN: placeholder stubs (\"// TODO\", \"/* rest of code */\", \"...\", or truncated funct"
+      },
+      {
+        "file": "server.ts",
+        "line": 9862,
+        "text": "* Always output 100% complete, immediately runnable code with ZERO placeholder stubs (never write \"."
+      },
+      {
+        "file": "server.ts",
+        "line": 10032,
+        "text": "- Build ONE crisp, responsive, dark-theme (#0c0e14, width: 100%) interactive calculator/converter in"
+      },
+      {
+        "file": "server.ts",
+        "line": 22236,
+        "text": "'Production startup blocked: SETTINGS_ENCRYPTION_SECRET is missing or using an insecure placeholder."
+      },
+      {
+        "file": "server.ts",
+        "line": 22244,
+        "text": "'Production startup blocked: ADMIN_API_SECRET is missing, shorter than 16 characters, or using an in"
+      },
+      {
+        "file": "server.ts",
+        "line": 22383,
+        "text": ".filter((k) => !k.value || isWeakOrPlaceholderSecret(k.value) || /^(?:your[_-]|replace[_-]|placehold"
+      },
+      {
+        "file": "server.ts",
+        "line": 22388,
+        "text": "`[ProviderKeys] Missing or placeholder provider keys at boot: ${missingOrPlaceholderKeys.join(', ')}"
+      },
+      {
+        "file": "server.ts",
+        "line": 22391,
+        "text": "logger.info('[ProviderKeys] All server provider environment keys are present (non-placeholder).');"
+      }
+    ],
+    "todoFixme": [
+      {
+        "file": "src/components/GoogleTasksManager.tsx",
+        "line": 597,
+        "text": "const taskRegex = /^[•\\-*]\\s*(?:\\[\\s*\\]\\s*)?(?:TODO|Task|कार्य|करना है|बनाना है|याद रखें)?\\s*[:\\-]?\\"
+      },
+      {
+        "file": "src/lib/gameQualityValidator.ts",
+        "line": 12,
+        "text": "* - Zero truncated output / TODO / placeholder stubs"
+      },
+      {
+        "file": "src/lib/gameQualityValidator.ts",
+        "line": 205,
+        "text": "/\\/\\/\\s*(?:TODO|FIXME|PLACEHOLDER|\\.\\.\\.\\s*rest\\s+of(?:\\s+the)?\\s+code|implement\\s+here|add\\s+remain"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 381,
+        "text": "5. Zero \\`alert()\\`/\\`confirm()\\`/\\`prompt()\\`, zero placeholder comments like \"// TODO\" or \"...\", z"
+      },
+      {
+        "file": "src/utils/artifactDetector.ts",
+        "line": 287,
+        "text": "// Skip stubs, ellipsis placeholders, or non-runnable fragments (e.g. \"...\", \"…\", \"// TODO\", \"<p>..."
+      },
+      {
+        "file": "src/utils/projectValidator.ts",
+        "line": 7,
+        "text": "* missing local relative imports, and leftover TODO/stub placeholders with line numbers."
+      },
+      {
+        "file": "src/utils/projectValidator.ts",
+        "line": 260,
+        "text": "// 4. Placeholder / TODO stub warnings"
+      },
+      {
+        "file": "src/utils/projectValidator.ts",
+        "line": 261,
+        "text": "const todoMatch = content.match(/\\/\\/\\s*(?:TODO|FIXME|PLACEHOLDER)\\b/i);"
+      },
+      {
+        "file": "server.ts",
+        "line": 4091,
+        "text": "- NEVER output blank screens, truncated stubs, \"...\", \"// TODO\", or \"// rest of code goes here\"."
+      },
+      {
+        "file": "server.ts",
+        "line": 5704,
+        "text": "`- STRICTLY FORBIDDEN: placeholder stubs (\"// TODO\", \"/* rest of code */\", \"...\", or truncated funct"
+      },
+      {
+        "file": "server.ts",
+        "line": 9862,
+        "text": "* Always output 100% complete, immediately runnable code with ZERO placeholder stubs (never write \"."
+      },
+      {
+        "file": "server.ts",
+        "line": 9974,
+        "text": "- CRITICAL: NEVER output \"...\", \"// TODO\", \"/* rest of code */\", or abbreviated/truncated stubs! Del"
+      },
+      {
+        "file": "server.ts",
+        "line": 9992,
+        "text": "- CRITICAL: NEVER output \"...\", \"// rest of code\", \"// TODO\", or truncated functions! Output ONE 100"
+      },
+      {
+        "file": "server.ts",
+        "line": 10045,
+        "text": "- CRITICAL: NEVER output \"...\", \"// TODO\", \"/* rest of code */\", or abbreviated/truncated functions!"
+      }
+    ],
+    "consoleLog": [
+      {
+        "file": "src/lib/serviceRegistry.ts",
+        "line": 42,
+        "text": "console.log(`[ServiceRegistry] Initializing service: ${name}...`);"
+      },
+      {
+        "file": "src/lib/serviceRegistry.ts",
+        "line": 48,
+        "text": "console.log(`[ServiceRegistry] ✓ Service '${name}' initialized successfully.`);"
+      },
+      {
+        "file": "src/lib/serviceRegistry.ts",
+        "line": 71,
+        "text": "console.log('[ServiceRegistry] Starting non-blocking sequential startup orchestrator...');"
+      },
+      {
+        "file": "src/lib/serviceRegistry.ts",
+        "line": 81,
+        "text": "console.log('[ServiceRegistry] All services sequence completed.', results);"
+      },
+      {
+        "file": "server.ts",
+        "line": 19021,
+        "text": "console.log('\\n--- [/api/generate-image REQUEST RECEIVED] ---');"
+      },
+      {
+        "file": "server.ts",
+        "line": 19022,
+        "text": "console.log(`Timestamp: ${new Date().toISOString()}`);"
+      },
+      {
+        "file": "server.ts",
+        "line": 19023,
+        "text": "console.log(`Origin: ${req.headers.origin || 'same-origin/direct'}`);"
+      },
+      {
+        "file": "server.ts",
+        "line": 19024,
+        "text": "console.log(`Content-Type: ${req.headers['content-type']}`);"
+      },
+      {
+        "file": "server.ts",
+        "line": 19026,
+        "text": "console.log(`Sanitized Headers: ${JSON.stringify(sanitizedHeaders, null, 2)}`);"
+      },
+      {
+        "file": "server.ts",
+        "line": 19115,
+        "text": "console.log(`[/api/generate-image EDIT SUCCESS]: Mode='${edited.editMode}', Engine='${edited.engine}"
+      },
+      {
+        "file": "server.ts",
+        "line": 19143,
+        "text": "console.log(`[/api/generate-image SUCCESS]: Generated image using engine '${engine}'`);"
+      },
+      {
+        "file": "server.ts",
+        "line": 20726,
+        "text": "console.log('[Mitra Live Socket.IO] Authenticated client connected:', socket.id, `uid=${sioUid}`);"
+      },
+      {
+        "file": "server.ts",
+        "line": 20750,
+        "text": "console.log(`[Mitra Live Socket.IO] Starting session for ${socket.id} using ${model}`);"
+      },
+      {
+        "file": "server.ts",
+        "line": 20869,
+        "text": "console.log('[Mitra Live Socket.IO] Client disconnected:', socket.id);"
+      }
+    ],
+    "emptyCatch": [
+      {
+        "file": "src/App.tsx",
+        "line": 1496,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/bridge/AndroidBridge.ts",
+        "line": 353,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/bridge/AndroidBridge.ts",
+        "line": 429,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/bridge/AndroidBridge.ts",
+        "line": 443,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/AndroidAutomationBridge.tsx",
+        "line": 57,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/AndroidAutomationBridge.tsx",
+        "line": 97,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 1207,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 2405,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/FloatingVoiceWidget.tsx",
+        "line": 81,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/GoogleTasksManager.tsx",
+        "line": 278,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/GoogleTasksManager.tsx",
+        "line": 362,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/GoogleTasksManager.tsx",
+        "line": 373,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/MitraLiveModal.tsx",
+        "line": 988,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ModelArenaModal.tsx",
+        "line": 74,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ModelArenaModal.tsx",
+        "line": 121,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ModelBenchmarkDashboard.tsx",
+        "line": 215,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ModelBenchmarkDashboard.tsx",
+        "line": 251,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ModelBenchmarkDashboard.tsx",
+        "line": 322,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ModelBenchmarkDashboard.tsx",
+        "line": 435,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/ModelBenchmarkDashboard.tsx",
+        "line": 648,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/SidebarDrawer.tsx",
+        "line": 212,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/TurnstileWidget.tsx",
+        "line": 101,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/TurnstileWidget.tsx",
+        "line": 131,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/components/TurnstileWidget.tsx",
+        "line": 142,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 172,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 185,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 198,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 214,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 268,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 278,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 379,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 414,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 476,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/androidBridge.ts",
+        "line": 588,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/lib/pythonBridge.ts",
+        "line": 89,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 272,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/utils/ragMemoryWorkerClient.ts",
+        "line": 54,
+        "text": "} catch {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 736,
+        "text": "try { ev.preventDefault(); } catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 808,
+        "text": "try { domEl.setPointerCapture(e.pointerId); } catch(err) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 864,
+        "text": "try { trackedObservers[i].disconnect(); } catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 875,
+        "text": "} catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 900,
+        "text": "} catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 910,
+        "text": "try { ev.preventDefault(); } catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 912,
+        "text": "try { domEl.__autoResizeObserver.disconnect(); } catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 942,
+        "text": "} catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 956,
+        "text": "} catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 965,
+        "text": "try { domEl.__authorOrbitInstance.update(); } catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 967,
+        "text": "try { domEl.__autoOrbitInstance.update(); } catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1026,
+        "text": "} catch (defErr) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1043,
+        "text": "} catch (e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1055,
+        "text": "} catch (defCookieErr) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1155,
+        "text": "if (fnName === 'print') { try { window.print(); } catch (e) {} continue; }"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1278,
+        "text": "} catch(e) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1309,
+        "text": "try { window.parent.postMessage({ type: 'WIDGET_RUNTIME_ERROR', error: txt }, '*'); } catch(err) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1315,
+        "text": "try { window.parent.postMessage({ type: 'WIDGET_RUNTIME_ERROR', error: reason }, '*'); } catch(err) "
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1342,
+        "text": "try { origCancelRaf(id); } catch(err) {}"
+      },
+      {
+        "file": "src/utils/widgetRuntime.ts",
+        "line": 1370,
+        "text": "} catch(e) {}"
+      }
+    ],
+    "pipeTrue": [],
+    "uncappedModelLoops": [
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 984,
+        "text": "{SUPPORTED_CODING_MODELS.map((m) => ("
+      },
+      {
+        "file": "src/lib/models.ts",
+        "line": 509,
+        "text": "for (const m of AVAILABLE_MODELS) {"
+      },
+      {
+        "file": "src/lib/models.ts",
+        "line": 1295,
+        "text": "for (const m of AVAILABLE_MODELS) {"
+      },
+      {
+        "file": "src/server/routes/voiceAndVision.ts",
+        "line": 1270,
+        "text": "nvidiaRivaAsr: NVIDIA_ASR_MODELS.map((m) => m.id),"
+      },
+      {
+        "file": "src/server/routes/voiceAndVision.ts",
+        "line": 1282,
+        "text": "nvidiaRivaTts: NVIDIA_TTS_MODELS.map((m) => m.id),"
+      }
+    ],
+    "fetchWithoutTimeout": [
+      {
+        "file": "src/App.tsx",
+        "line": 283,
+        "text": "fetch(apiUrl('/api/health'))"
+      },
+      {
+        "file": "src/App.tsx",
+        "line": 939,
+        "text": "const res = await fetch(apiUrl('/api/generate-image'), {"
+      },
+      {
+        "file": "src/App.tsx",
+        "line": 1188,
+        "text": "? fetch(apiUrl('/api/chat/cross-verify'), {"
+      },
+      {
+        "file": "src/App.tsx",
+        "line": 1208,
+        "text": "res = await fetch(apiUrl('/api/chat'), {"
+      },
+      {
+        "file": "src/App.tsx",
+        "line": 1918,
+        "text": "const res = await fetch(apiUrl('/api/generate-image'), {"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 445,
+        "text": "const res = await fetch(renderedImg);"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 1217,
+        "text": "await fetch(apiUrl('/api/memory/reaction'), {"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 1915,
+        "text": "const chunkRes = await fetch(apiUrl('/api/media/upload-chunk'), {"
+      },
+      {
+        "file": "src/components/ChatView.tsx",
+        "line": 1946,
+        "text": "const completeRes = await fetch(apiUrl('/api/media/upload-complete'), {"
+      },
+      {
+        "file": "src/components/CodeSandbox.tsx",
+        "line": 171,
+        "text": "const response = await fetch(apiUrl('/api/agent/simulate-code'), {"
+      },
+      {
+        "file": "src/components/CodeSandbox.tsx",
+        "line": 221,
+        "text": "const response = await fetch(apiUrl('/api/devlab/build'), {"
+      },
+      {
+        "file": "src/components/DevelopmentLab.tsx",
+        "line": 726,
+        "text": "const res = await fetch(apiUrl('/api/devlab/build'), {"
+      },
+      {
+        "file": "src/components/FoundationalModelStudio.tsx",
+        "line": 163,
+        "text": "const response = await fetch(apiUrl('/api/foundational-model/decompose'), {"
+      },
+      {
+        "file": "src/components/FoundationalModelStudio.tsx",
+        "line": 186,
+        "text": "const traceRes = await fetch(apiUrl(`/api/admin/agent/plans/${encodeURIComponent(data.planId)}`), {"
+      },
+      {
+        "file": "src/components/FoundationalModelStudio.tsx",
+        "line": 299,
+        "text": "const scanRes = await fetch(apiUrl('/api/diagnostics/scan'), { headers: fbHeaders });"
+      },
+      {
+        "file": "src/components/FoundationalModelStudio.tsx",
+        "line": 319,
+        "text": "const res = await fetch(apiUrl('/api/self-healing/auto-fix'), {"
+      },
+      {
+        "file": "src/components/GeoWeatherMapModal.tsx",
+        "line": 173,
+        "text": "const res = await fetch(apiUrl(`/api/weather?${params.toString()}`), { cache: 'no-store' });"
+      },
+      {
+        "file": "src/components/GeoWeatherMapModal.tsx",
+        "line": 204,
+        "text": "const res = await fetch(apiUrl(`/api/weather?location=${encodeURIComponent(cleaned)}`), {"
+      },
+      {
+        "file": "src/components/GeoWeatherMapModal.tsx",
+        "line": 312,
+        "text": "const res = await fetch(apiUrl(`/api/weather/geocode?q=${encodeURIComponent(trimmed)}`), {"
+      },
+      {
+        "file": "src/components/GoogleContactsManager.tsx",
+        "line": 174,
+        "text": "const res = await fetch(apiUrl('/api/chat'), {"
+      },
+      {
+        "file": "src/components/InChatArtifactWidget.tsx",
+        "line": 591,
+        "text": "const res = await fetch(apiUrl('/api/devlab/build'), {"
+      },
+      {
+        "file": "src/components/InChatArtifactWidget.tsx",
+        "line": 1806,
+        "text": "await fetch(apiUrl('/api/memory/weak-topic'), {"
+      },
+      {
+        "file": "src/components/LibraryView.tsx",
+        "line": 135,
+        "text": "const res = await fetch(item.imageUrl);"
+      },
+      {
+        "file": "src/components/LibraryView.tsx",
+        "line": 139,
+        "text": "const res = await fetch(item.imageUrl);"
+      },
+      {
+        "file": "src/components/MemoryInsightModal.tsx",
+        "line": 146,
+        "text": "const res = await fetch(apiUrl('/api/memory/search'), {"
+      },
+      {
+        "file": "src/components/MemoryInsightModal.tsx",
+        "line": 182,
+        "text": "const res = await fetch(apiUrl(`/api/memory/${encodeURIComponent(item.id)}`), {"
+      },
+      {
+        "file": "src/components/MemoryInsightModal.tsx",
+        "line": 211,
+        "text": "const res = await fetch(apiUrl(`/api/memory/${encodeURIComponent(itemId)}`), {"
+      },
+      {
+        "file": "src/components/MemoryInsightModal.tsx",
+        "line": 236,
+        "text": "const res = await fetch(apiUrl(`/api/memory/${encodeURIComponent(itemId)}`), {"
+      },
+      {
+        "file": "src/components/MemoryInsightsPanel.tsx",
+        "line": 92,
+        "text": "const res = await fetch(apiUrl('/api/memory/search'), {"
+      },
+      {
+        "file": "src/components/MitraLiveModal.tsx",
+        "line": 636,
+        "text": "await fetch(apiUrl('/api/live/save-memory'), {"
+      },
+      {
+        "file": "src/components/MitraLiveModal.tsx",
+        "line": 1581,
+        "text": "const res = await fetch(apiUrl('/api/chat'), {"
+      },
+      {
+        "file": "src/components/SelfHealingConsole.tsx",
+        "line": 211,
+        "text": "const res = await fetch(apiUrl('/api/self-healing/auto-fix'), {"
+      },
+      {
+        "file": "src/components/SelfHealingConsole.tsx",
+        "line": 259,
+        "text": "const res = await fetch(apiUrl('/api/self-healing/execute-app-heal'), {"
+      },
+      {
+        "file": "src/components/SettingsView.tsx",
+        "line": 658,
+        "text": "const healthRes = await fetch(apiUrl('/api/health'));"
+      },
+      {
+        "file": "src/components/YouTubeLabModal.tsx",
+        "line": 300,
+        "text": "const res = await fetch(apiUrl('/api/chat'), {"
+      },
+      {
+        "file": "src/components/YouTubeLabModal.tsx",
+        "line": 373,
+        "text": "const res = await fetch(apiUrl('/api/chat'), {"
+      },
+      {
+        "file": "src/context/AuthContext.tsx",
+        "line": 319,
+        "text": "await fetch(apiUrl('/api/users/sync'), {"
+      },
+      {
+        "file": "src/db/chromaVectorStore.ts",
+        "line": 2289,
+        "text": "const res = await fetch(`${rawUrl}${ep}`, {"
+      },
+      {
+        "file": "src/lib/apiBase.ts",
+        "line": 230,
+        "text": "const res = await fetch(probeUrl, {"
+      },
+      {
+        "file": "src/lib/autonomousAgentEngine.ts",
+        "line": 905,
+        "text": "const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/autonomousAgentEngine.ts",
+        "line": 998,
+        "text": "const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/autonomousAgentEngine.ts",
+        "line": 2549,
+        "text": "const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/autonomousAgentEngine.ts",
+        "line": 2615,
+        "text": "const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 385,
+        "text": "let res = await fetch(url, fetchInit);"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 393,
+        "text": "res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 400,
+        "text": "res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 519,
+        "text": "let res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 532,
+        "text": "res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 944,
+        "text": "await fetch(directAgreeUrl, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 953,
+        "text": "await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 1077,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 1125,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 1195,
+        "text": "res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 1208,
+        "text": "res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 1267,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/cloudflareGateway.ts",
+        "line": 1329,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/decisionEngine.ts",
+        "line": 238,
+        "text": "const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/decisions', {"
+      },
+      {
+        "file": "src/lib/decisionEngine.ts",
+        "line": 262,
+        "text": "const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/decisionEngine.ts",
+        "line": 282,
+        "text": "const retryResp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/decisionEngine.ts",
+        "line": 320,
+        "text": "const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/decisionEngine.ts",
+        "line": 350,
+        "text": "const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-l"
+      },
+      {
+        "file": "src/lib/googleCalendar.ts",
+        "line": 224,
+        "text": "const res = await fetch(`${CALENDAR_BASE_URL}/events?${params.toString()}`, {"
+      },
+      {
+        "file": "src/lib/googleCalendar.ts",
+        "line": 274,
+        "text": "const res = await fetch(`${CALENDAR_BASE_URL}/events`, {"
+      },
+      {
+        "file": "src/lib/googleCalendar.ts",
+        "line": 301,
+        "text": "const res = await fetch(`${CALENDAR_BASE_URL}/events/${encodeURIComponent(eventId)}`, {"
+      },
+      {
+        "file": "src/lib/googleCalendar.ts",
+        "line": 333,
+        "text": "const res = await fetch(`${CALENDAR_BASE_URL}/events/${encodeURIComponent(eventId)}`, {"
+      },
+      {
+        "file": "src/lib/googleClassroom.ts",
+        "line": 70,
+        "text": "return fetch(apiUrl(path), {"
+      },
+      {
+        "file": "src/lib/googleContacts.ts",
+        "line": 66,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleContacts.ts",
+        "line": 134,
+        "text": "const res = await fetch('https://people.googleapis.com/v1/people:createContact', {"
+      },
+      {
+        "file": "src/lib/googleContacts.ts",
+        "line": 172,
+        "text": "const delRes = await fetch(`https://people.googleapis.com/v1/${resourceName}:deleteContact`, {"
+      },
+      {
+        "file": "src/lib/googleDocs.ts",
+        "line": 362,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleDocs.ts",
+        "line": 392,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleDocs.ts",
+        "line": 440,
+        "text": "const createRes = await fetch('https://docs.googleapis.com/v1/documents', {"
+      },
+      {
+        "file": "src/lib/googleDocs.ts",
+        "line": 465,
+        "text": "const insertRes = await fetch(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, "
+      },
+      {
+        "file": "src/lib/googleDocs.ts",
+        "line": 503,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleForms.ts",
+        "line": 86,
+        "text": "const response = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleForms.ts",
+        "line": 114,
+        "text": "const response = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleForms.ts",
+        "line": 144,
+        "text": "const response = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleForms.ts",
+        "line": 175,
+        "text": "const createRes = await fetch('https://forms.googleapis.com/v1/forms', {"
+      },
+      {
+        "file": "src/lib/googleForms.ts",
+        "line": 259,
+        "text": "const batchRes = await fetch(`https://forms.googleapis.com/v1/forms/${encodeURIComponent(formId)}:ba"
+      },
+      {
+        "file": "src/lib/googleForms.ts",
+        "line": 289,
+        "text": "const res = await fetch(`https://www.googleapis.com/drive/v3/files/${safeId}`, {"
+      },
+      {
+        "file": "src/lib/googleGmail.ts",
+        "line": 101,
+        "text": "const res = await fetch(`${GMAIL_BASE_URL}/profile`, {"
+      },
+      {
+        "file": "src/lib/googleGmail.ts",
+        "line": 147,
+        "text": "const listRes = await fetch(`${GMAIL_BASE_URL}/messages?${params.toString()}`, {"
+      },
+      {
+        "file": "src/lib/googleGmail.ts",
+        "line": 174,
+        "text": "const msgRes = await fetch("
+      },
+      {
+        "file": "src/lib/googleGmail.ts",
+        "line": 225,
+        "text": "const res = await fetch(`${GMAIL_BASE_URL}/messages/${messageId}?format=full`, {"
+      },
+      {
+        "file": "src/lib/googleGmail.ts",
+        "line": 307,
+        "text": "const res = await fetch(`${GMAIL_BASE_URL}/messages/send`, {"
+      },
+      {
+        "file": "src/lib/googleGmail.ts",
+        "line": 336,
+        "text": "const res = await fetch(`${GMAIL_BASE_URL}/messages/${messageId}/trash`, {"
+      },
+      {
+        "file": "src/lib/googleGmail.ts",
+        "line": 360,
+        "text": "const res = await fetch(`${GMAIL_BASE_URL}/messages/${messageId}/modify`, {"
+      },
+      {
+        "file": "src/lib/googleSlides.ts",
+        "line": 42,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleSlides.ts",
+        "line": 73,
+        "text": "const res = await fetch(url, {"
+      },
+      {
+        "file": "src/lib/googleSlides.ts",
+        "line": 102,
+        "text": "const createRes = await fetch('https://slides.googleapis.com/v1/presentations', {"
+      },
+      {
+        "file": "src/lib/googleSlides.ts",
+        "line": 209,
+        "text": "const batchRes = await fetch("
+      },
+      {
+        "file": "src/lib/googleSlides.ts",
+        "line": 242,
+        "text": "const res = await fetch(`https://www.googleapis.com/drive/v3/files/${safeId}`, {"
+      },
+      {
+        "file": "src/lib/googleTasks.ts",
+        "line": 43,
+        "text": "const response = await fetch(url, { ...options, headers });"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 629,
+        "text": "const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 686,
+        "text": "const res = await fetch(flux.url, {"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 735,
+        "text": "const res = await fetch(cv.url, {"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 828,
+        "text": "const res = await fetch(editModel.url, {"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 939,
+        "text": "const res = await fetch(embModel.url, {"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 1007,
+        "text": "const res = await fetch(rerankModel.url, {"
+      },
+      {
+        "file": "src/lib/nvidiaGateway.ts",
+        "line": 1072,
+        "text": "const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/lib/observability.ts",
+        "line": 190,
+        "text": "fetch(url, {"
+      },
+      {
+        "file": "src/lib/observability.ts",
+        "line": 248,
+        "text": "fetch(envelopeUrl, {"
+      },
+      {
+        "file": "src/lib/sarvamGateway.ts",
+        "line": 126,
+        "text": "const res = await fetch(SARVAM_MODELS_ENDPOINT, {"
+      },
+      {
+        "file": "src/lib/sarvamGateway.ts",
+        "line": 559,
+        "text": "return await fetch(SARVAM_CHAT_ENDPOINT, {"
+      },
+      {
+        "file": "src/lib/sarvamGateway.ts",
+        "line": 608,
+        "text": "const res = await fetch(SARVAM_STT_ENDPOINT, {"
+      },
+      {
+        "file": "src/lib/sarvamGateway.ts",
+        "line": 687,
+        "text": "const res = await fetch(SARVAM_TTS_ENDPOINT, {"
+      },
+      {
+        "file": "src/lib/securityHardening.ts",
+        "line": 87,
+        "text": "fetch(siemUrl, {"
+      },
+      {
+        "file": "src/lib/securityHardening.ts",
+        "line": 284,
+        "text": "const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {"
+      },
+      {
+        "file": "src/lib/upstreamGovernor.ts",
+        "line": 449,
+        "text": "const res = await fetch(url, init);"
+      },
+      {
+        "file": "src/lib/upstreamGovernor.ts",
+        "line": 477,
+        "text": "const res = await fetch(url, init);"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 314,
+        "text": "const response = await fetch(url, {"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 376,
+        "text": "const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 410,
+        "text": "const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 497,
+        "text": "const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 952,
+        "text": "const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 986,
+        "text": "const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 1011,
+        "text": "const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generat"
+      },
+      {
+        "file": "src/server/routes/adminModels.ts",
+        "line": 1061,
+        "text": "const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/classroom.ts",
+        "line": 69,
+        "text": "const tiRes = await fetch('https://oauth2.googleapis.com/tokeninfo', {"
+      },
+      {
+        "file": "src/server/routes/classroom.ts",
+        "line": 238,
+        "text": "const response = await fetch('https://classroom.googleapis.com/v1/courses?courseStates=ACTIVE', {"
+      },
+      {
+        "file": "src/server/routes/classroom.ts",
+        "line": 276,
+        "text": "const response = await fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(cours"
+      },
+      {
+        "file": "src/server/routes/classroom.ts",
+        "line": 314,
+        "text": "const response = await fetch(`https://classroom.googleapis.com/v1/courses/${encodeURIComponent(cours"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 491,
+        "text": "return await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 547,
+        "text": "return await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 764,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 792,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 949,
+        "text": "const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/devlab.ts",
+        "line": 972,
+        "text": "const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/productivityAndPdf.ts",
+        "line": 222,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/productivityAndPdf.ts",
+        "line": 251,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/productivityAndPdf.ts",
+        "line": 334,
+        "text": "const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/providerPing.ts",
+        "line": 205,
+        "text": "const orRes = await fetch(orUrl, {"
+      },
+      {
+        "file": "src/server/routes/providerPing.ts",
+        "line": 500,
+        "text": "const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/providerPing.ts",
+        "line": 635,
+        "text": "fetch(nvUrl, {"
+      },
+      {
+        "file": "src/server/routes/voiceAndVision.ts",
+        "line": 405,
+        "text": "const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/voiceAndVision.ts",
+        "line": 915,
+        "text": "const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {"
+      },
+      {
+        "file": "src/server/routes/voiceAndVision.ts",
+        "line": 1145,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "src/server/routes/voiceAndVision.ts",
+        "line": 1174,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "src/utils/appHealingService.ts",
+        "line": 115,
+        "text": "const res = await fetch(apiUrl('/api/self-healing/execute-app-heal'), {"
+      },
+      {
+        "file": "src/utils/appHealingService.ts",
+        "line": 170,
+        "text": "const scanRes = await fetch(apiUrl('/api/diagnostics/scan'), {"
+      },
+      {
+        "file": "src/utils/fileDownload.ts",
+        "line": 50,
+        "text": "const res = await fetch(targetUrl, {"
+      },
+      {
+        "file": "src/utils/ragMemoryWorkerClient.ts",
+        "line": 42,
+        "text": "const res = await fetch(apiUrl('/api/rag/memory'), {"
+      },
+      {
+        "file": "src/workers/ragMemory.worker.ts",
+        "line": 26,
+        "text": "const response = await fetch(apiUrl('/api/rag/memory'), {"
+      },
+      {
+        "file": "server.ts",
+        "line": 3918,
+        "text": "const res = await fetch('https://api.tavily.com/search', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 5216,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 5245,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 5473,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 5496,
+        "text": "const r = await fetch("
+      },
+      {
+        "file": "server.ts",
+        "line": 5529,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 5964,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 5992,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 7553,
+        "text": "const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 11770,
+        "text": "return fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 12218,
+        "text": "return fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 16329,
+        "text": "return fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 18530,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 18562,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 18636,
+        "text": "const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 18897,
+        "text": "const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 18924,
+        "text": "const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 19593,
+        "text": "const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 19632,
+        "text": "const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {"
+      },
+      {
+        "file": "server.ts",
+        "line": 20526,
+        "text": "const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {"
+      }
+    ],
+    "hardcodedHealthScores": []
+  }
+}

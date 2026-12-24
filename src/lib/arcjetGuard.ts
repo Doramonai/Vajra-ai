@@ -10,7 +10,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { logger } from './logger.ts';
 
 type ArcjetClient = {
-  protect: (req: any, props?: { requested?: number }) => Promise<{
+  protect: (req: Request, props?: { requested?: number }) => Promise<{
     isDenied: () => boolean;
     reason?: {
       isRateLimit?: () => boolean;
@@ -71,8 +71,11 @@ async function getOrInitArcjet(): Promise<ArcjetClient | null> {
         cachedArcjetClient = client as ArcjetClient;
         logger.info('Arcjet WAF & Shield middleware initialized');
         return cachedArcjetClient;
-      } catch (err: any) {
-        logger.warn({ err: err?.message || String(err) }, 'Arcjet initialization skipped; falling back to local shield');
+      } catch (err: unknown) {
+        logger.warn(
+          { err: err instanceof Error ? err.message : String(err) },
+          'Arcjet initialization skipped; falling back to local shield'
+        );
         cachedArcjetClient = null;
         return null;
       }
@@ -112,7 +115,7 @@ export async function arcjetSecurityMiddleware(
       return next();
     }
 
-    const decision = await client.protect(req as any, { requested: 1 });
+    const decision = await client.protect(req, { requested: 1 });
     if (decision && typeof decision.isDenied === 'function' && decision.isDenied()) {
       if (decision.reason?.isRateLimit?.()) {
         res.status(429).json({
@@ -127,9 +130,9 @@ export async function arcjetSecurityMiddleware(
       });
       return;
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     // Fail-open when Arcjet remote service cannot be reached so app availability stays 100%
-    logger.warn({ err: err?.message || String(err) }, 'Arcjet protect failed-open');
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Arcjet protect failed-open');
   }
 
   next();

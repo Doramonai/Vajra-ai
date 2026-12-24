@@ -69,7 +69,14 @@ export interface DiagnosticsScanResult {
     providersStatus: 'healthy' | 'degraded';
     openCircuits: number;
     fallbacksTotal: number;
-    providers: any[];
+    providers: Array<{
+      provider: string;
+      displayName?: string;
+      connectivity?: string;
+      authStatus?: string;
+      lastErrorClass?: string;
+      lastErrorMessage?: string | null;
+    }>;
   };
   issues: DiagnosticIssue[];
   scannerEngine: string;
@@ -91,7 +98,14 @@ export interface RunDiagnosticsOptions {
   };
   apiHealthSnapshot?: {
     status: string;
-    providers: any[];
+    providers: Array<{
+      provider: string;
+      displayName?: string;
+      connectivity?: string;
+      authStatus?: string;
+      lastErrorClass?: string;
+      lastErrorMessage?: string | null;
+    }>;
   };
   routerReport?: {
     fallbackActivationsTotal: number;
@@ -221,10 +235,11 @@ export async function runPythonProjectScanner(
       try {
         const parsed = JSON.parse(stdout);
         resolve(parsed);
-      } catch (e: any) {
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'parse error';
         resolve({
           ok: false,
-          error: `Invalid JSON from Python scanner: ${e?.message || 'parse error'}`,
+          error: `Invalid JSON from Python scanner: ${msg}`,
           scannedFilesCount: 0,
           scannedFiles: [],
           issues: [
@@ -234,7 +249,7 @@ export async function runPythonProjectScanner(
               category: 'scanner_runtime',
               file: 'python/diagnostics_scanner.py',
               line: 1,
-              message: `Invalid JSON output from Python scanner: ${e?.message || 'parse error'}`,
+              message: `Invalid JSON output from Python scanner: ${msg}`,
             },
           ],
         });
@@ -278,12 +293,20 @@ export async function runTypeScriptSyntaxScan(
             target: 'es2022',
           });
           checkedCount += 1;
-        } catch (err: any) {
+        } catch (err: unknown) {
           checkedCount += 1;
-          const firstErr = Array.isArray(err?.errors) && err.errors.length > 0 ? err.errors[0] : null;
+          const esbuildErr = err as {
+            message?: string;
+            errors?: Array<{
+              text?: string;
+              location?: { line?: number; column?: number; lineText?: string };
+            }>;
+          };
+          const firstErr =
+            Array.isArray(esbuildErr?.errors) && esbuildErr.errors.length > 0 ? esbuildErr.errors[0] : null;
           const line = firstErr?.location?.line || 1;
           const column = firstErr?.location?.column || 1;
-          const msg = firstErr?.text || err?.message || 'TypeScript syntax error';
+          const msg = firstErr?.text || esbuildErr?.message || 'TypeScript syntax error';
           issues.push({
             id: `ts-syntax-${relPath}:${line}`,
             severity: 'critical',

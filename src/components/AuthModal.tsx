@@ -670,7 +670,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 className="w-full py-2 px-4 rounded-xl bg-rose-950/40 hover:bg-rose-950/70 border border-rose-500/30 text-rose-300 font-semibold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>सुरक्षित लॉग आउट (Sign Out)</span>
+                <span>
+                  {user.provider === 'guest'
+                    ? 'अतिथि सत्र बंद करें (Exit Guest Mode)'
+                    : 'सुरक्षित लॉग आउट (Sign Out)'}
+                </span>
               </button>
             </div>
           </div>

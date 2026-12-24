@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import {
+import type {
   AgentMode,
   DecompositionResult,
   Language,
 } from '../types';
+import type { PersistedAgentPlanTrace } from '../lib/agentPlanTraceStore';
 import { UI_STRINGS } from '../data/translations';
 import { VoiceReader } from './VoiceReader';
 import { triggerBlobDownload } from '../utils/fileDownload';
@@ -99,11 +100,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
   const [searchEnabled, setSearchEnabled] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<DecompositionResult | null>(null);
+  const [persistedTrace, setPersistedTrace] = useState<PersistedAgentPlanTrace | null>(null);
   const [activeTab, setActiveTab] = useState<
     'all' | 'tasks' | 'entities' | 'plan' | 'audit' | 'benchmark' | 'fulfillment'
   >('all');
   const [copiedFulfillment, setCopiedFulfillment] = useState(false);
-  const [simulatedInferenceStep, setSimulatedInferenceStep] = useState(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // Self-Healing Auto-Fix Trigger State
@@ -123,7 +124,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     setIsLoading(false);
   };
 
-  // Execute decomposition using Multi-Tier Autonomous DAG Engine
+  // Execute decomposition using Multi-Tier Autonomous DAG Engine and load persisted JSON trace
   const handleExecuteDecomposition = async (customText?: string) => {
     const textToRun = (customText || instructionText).trim();
     if (!textToRun || isLoading) return;
@@ -135,11 +136,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     abortControllerRef.current = controller;
 
     setIsLoading(true);
-    setSimulatedInferenceStep(1);
-
-    const interval = setInterval(() => {
-      setSimulatedInferenceStep((prev) => (prev < 5 ? prev + 1 : prev));
-    }, 900);
+    setPersistedTrace(null);
 
     try {
       const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
@@ -150,16 +147,18 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
       try {
         const raw = localStorage.getItem('tatva_ai_settings');
         if (raw) {
-          const s = JSON.parse(raw);
-          if (s?.geminiApiKey) headers['x-gemini-api-key'] = s.geminiApiKey.trim();
-          if (s?.groqApiKey) headers['x-groq-api-key'] = s.groqApiKey.trim();
-          if (s?.nvidiaApiKey) headers['x-nvidia-api-key'] = s.nvidiaApiKey.trim();
-          if (s?.openrouterApiKey) headers['x-openrouter-api-key'] = s.openrouterApiKey.trim();
-          if (s?.sarvamApiKey) headers['x-sarvam-api-key'] = s.sarvamApiKey.trim();
-          if (s?.cloudflareAccountId) headers['x-cloudflare-account-id'] = s.cloudflareAccountId.trim();
-          if (s?.cloudflareApiToken) headers['x-cloudflare-api-token'] = s.cloudflareApiToken.trim();
+          const s = JSON.parse(raw) as Record<string, unknown>;
+          if (typeof s?.geminiApiKey === 'string') headers['x-gemini-api-key'] = s.geminiApiKey.trim();
+          if (typeof s?.groqApiKey === 'string') headers['x-groq-api-key'] = s.groqApiKey.trim();
+          if (typeof s?.nvidiaApiKey === 'string') headers['x-nvidia-api-key'] = s.nvidiaApiKey.trim();
+          if (typeof s?.openrouterApiKey === 'string') headers['x-openrouter-api-key'] = s.openrouterApiKey.trim();
+          if (typeof s?.sarvamApiKey === 'string') headers['x-sarvam-api-key'] = s.sarvamApiKey.trim();
+          if (typeof s?.cloudflareAccountId === 'string') headers['x-cloudflare-account-id'] = s.cloudflareAccountId.trim();
+          if (typeof s?.cloudflareApiToken === 'string') headers['x-cloudflare-api-token'] = s.cloudflareApiToken.trim();
         }
-      } catch {}
+      } catch {
+        // Ignore malformed local settings
+      }
 
       const response = await fetch(apiUrl('/api/foundational-model/decompose'), {
         method: 'POST',
@@ -177,11 +176,50 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         throw new Error(`Failed to decompose: ${response.status}`);
       }
 
-      const data: DecompositionResult = await response.json();
+      const data = (await response.json()) as DecompositionResult;
       setResult(data);
-      setSimulatedInferenceStep(5);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
+
+      // Load canonical persisted JSON execution trace from GET /api/admin/agent/plans/:id when permitted
+      let loadedTrace: PersistedAgentPlanTrace | null = null;
+      if (data.planId) {
+        try {
+          const traceRes = await fetch(apiUrl(`/api/admin/agent/plans/${encodeURIComponent(data.planId)}`), {
+            headers,
+            signal: controller.signal,
+          });
+          if (traceRes.ok) {
+            const tracePayload = (await traceRes.json()) as { trace?: PersistedAgentPlanTrace };
+            if (tracePayload?.trace) {
+              loadedTrace = tracePayload.trace;
+            }
+          }
+        } catch {
+          // Non-admin users cannot access admin endpoint; fall through to response trace snapshot if present
+        }
+      }
+      if (!loadedTrace && data.trace) {
+        loadedTrace = {
+          id: data.trace.id,
+          prompt: textToRun,
+          mode: data.mode || agentMode,
+          goalSummary: data.summary,
+          complexity: 'moderate',
+          planningStrategy: 'llm_assisted',
+          ok: true,
+          partialSuccess: false,
+          verificationVerdict: data.trace.verificationVerdict || data.logicalAudit?.consistencyCheck || '',
+          citedObservations: [],
+          waves: data.trace.waves || [],
+          subtasks: data.trace.subtasks || [],
+          steps: data.trace.steps || [],
+          executionTimeMs: data.diagnostics?.latencyMs ?? 0,
+          createdAt: data.diagnostics?.timestamp || new Date().toISOString(),
+          updatedAt: data.diagnostics?.timestamp || new Date().toISOString(),
+        };
+      }
+      setPersistedTrace(loadedTrace);
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         setHealingLog(
           language === 'hi'
             ? '⏹️ उपयोगकर्ता द्वारा रीज़निंग निष्पादन रोका गया।'
@@ -189,10 +227,9 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         );
       } else {
         console.error('Error during decomposition:', err);
-        triggerSelfHealing(err.message || 'Decomposition network fault');
+        triggerSelfHealing(err instanceof Error ? err.message : 'Decomposition network fault');
       }
     } finally {
-      clearInterval(interval);
       abortControllerRef.current = null;
       setIsLoading(false);
     }
@@ -515,42 +552,20 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         </div>
       )}
 
-      {/* Inference Step Visualizer Animation */}
+      {/* Honest Live Loading State (No simulated step timers — states render from persisted trace only) */}
       {isLoading && (
-        <div className="p-4 rounded-xl bg-slate-900 border border-orange-500/40 flex flex-col gap-2">
-          <div className="flex items-center justify-between text-xs font-semibold text-orange-300">
-            <span className="flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-orange-400 animate-spin" />
-              <span>
-                {language === 'hi'
-                  ? 'OpenAI GPT OSS 120B DAG रीज़निंग पाइपलाइन सक्रिय है...'
-                  : 'OpenAI GPT OSS 120B Master Reasoning Active...'}
-              </span>
+        <div className="p-4 rounded-xl bg-slate-900 border border-orange-500/40 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2 text-xs font-semibold text-orange-300">
+            <Cpu className="w-4 h-4 text-orange-400 animate-spin" />
+            <span>
+              {language === 'hi'
+                ? 'DAG निष्पादन व पर्सिस्टेड ट्रेस की प्रतीक्षा जारी है...'
+                : 'Executing DAG plan and recording persisted JSON trace...'}
             </span>
-            <span className="font-mono text-slate-400">Step {simulatedInferenceStep} of 5</span>
-          </div>
-
-          <div className="grid grid-cols-5 gap-1.5">
-            {[
-              { num: 1, label: 'Requirement Tokenizer' },
-              { num: 2, label: 'Entity Matrix' },
-              { num: 3, label: 'Logical Audit' },
-              { num: 4, label: '5-10 Step DAG Plan' },
-              { num: 5, label: 'GPT OSS 120B Synthesis' },
-            ].map((st) => (
-              <div
-                key={st.num}
-                className={`p-2 rounded-lg text-center border transition-all ${
-                  simulatedInferenceStep >= st.num
-                    ? 'bg-orange-950/60 border-orange-500 text-orange-300 font-bold'
-                    : 'bg-slate-950 border-slate-800 text-slate-600'
-                }`}
-              >
-                <div className="text-[10px] font-mono">0{st.num}</div>
-                <div className="text-[10px] truncate">{st.label}</div>
-              </div>
-            ))}
-          </div>
+          </span>
+          <span className="text-[11px] font-mono text-slate-400">
+            {language === 'hi' ? 'ट्रेस लंबित' : 'Trace Pending'}
+          </span>
         </div>
       )}
 
@@ -579,7 +594,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
 
           {/* Tab Navigation for Deep Dive */}
           <div className="flex items-center gap-1.5 border-b border-slate-800 pb-2 overflow-x-auto">
-            {[
+            {([
               { id: 'all', label: language === 'hi' ? '🔍 संपूर्ण दृश्य' : '🔍 Complete View' },
               { id: 'plan', label: language === 'hi' ? '🗺️ 5-10 चरण निष्पादन DAG' : '🗺️ 5-10 Step DAG Plan' },
               { id: 'benchmark', label: language === 'hi' ? '📊 द्वितीयक मॉडल्स तुलना' : '📊 Secondary Models Benchmark' },
@@ -587,10 +602,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
               { id: 'entities', label: language === 'hi' ? '🏷️ तत्व व मैट्रिक्स' : '🏷️ Entities' },
               { id: 'audit', label: language === 'hi' ? '⚖️ तार्किक संगति व सेल्फ-हीलिंग' : '⚖️ Logic Audit & Healing' },
               { id: 'fulfillment', label: labelFulfillment(language) },
-            ].map((tab) => (
+            ] as const).map((tab) => (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
+                onClick={() => setActiveTab(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                   activeTab === tab.id
                     ? 'bg-orange-950 text-orange-300 border border-orange-500/50 shadow-sm'
@@ -652,7 +667,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                       <div className="text-xs font-bold text-emerald-400 mb-1">🟢 Gemini 3.8 Flash</div>
                       <div className="text-[10px] text-slate-400 mb-2">Multimodal & Grounding Node</div>
                       <p className="text-xs text-slate-300 italic">
-                        "मल्टीमॉडल इन्वेंटरी इमेज एनालिसिस और टेलवी (Tavily) सर्च ग्राउंडिंग द्वारा लाइव फैक्ट चेक प्रदान करता है।"
+                        "मल्टीमॉडल इन्वेंटरी इमेज एनालिसिस और टैविली (Tavily) सर्च ग्राउंडिंग द्वारा लाइव फैक्ट चेक प्रदान करता है।"
                       </p>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
@@ -753,48 +768,53 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {result.atomicTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    className="p-3 rounded-xl bg-slate-950/80 border border-slate-800/80 hover:border-cyan-500/30 transition-all flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-xs font-mono font-bold text-cyan-400 bg-cyan-950 px-2 py-0.5 rounded border border-cyan-500/30">
-                          {task.id}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${
-                              task.priority === 'Critical'
-                                ? 'bg-rose-950 text-rose-300 border border-rose-500/40'
-                                : 'bg-amber-950 text-amber-300 border border-amber-500/40'
-                            }`}
-                          >
-                            {task.priority}
+                {result.atomicTasks.map((task) => {
+                  const tracedSubtask = persistedTrace?.subtasks.find((s) => s.id === task.id);
+                  const tracedStep = persistedTrace?.steps.find((s) => s.subtaskId === task.id);
+                  const renderedState = tracedSubtask?.status || tracedStep?.status || 'untraced';
+                  return (
+                    <div
+                      key={task.id}
+                      className="p-3 rounded-xl bg-slate-950/80 border border-slate-800/80 hover:border-cyan-500/30 transition-all flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-xs font-mono font-bold text-cyan-400 bg-cyan-950 px-2 py-0.5 rounded border border-cyan-500/30">
+                            {task.id}
                           </span>
-                          <span className="text-[9px] font-mono text-slate-400 bg-slate-900 px-1.5 py-0.2 rounded">
-                            {task.category}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${
+                                task.priority === 'Critical'
+                                  ? 'bg-rose-950 text-rose-300 border border-rose-500/40'
+                                  : 'bg-amber-950 text-amber-300 border border-amber-500/40'
+                              }`}
+                            >
+                              {task.priority}
+                            </span>
+                            <span className="text-[9px] font-mono text-slate-400 bg-slate-900 px-1.5 py-0.2 rounded">
+                              {task.category}
+                            </span>
+                          </div>
                         </div>
+                        <p className="text-xs text-slate-200 font-medium leading-relaxed">
+                          {task.instruction}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-200 font-medium leading-relaxed">
-                        {task.instruction}
-                      </p>
-                    </div>
 
-                    <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500">
-                      <span className="flex items-center gap-1">
-                        <GitBranch className="w-3 h-3 text-cyan-400" />
-                        Prereq: {task.prerequisites.join(', ')}
-                      </span>
-                      <span className="text-emerald-400 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Status: {task.status}
-                      </span>
+                      <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500">
+                        <span className="flex items-center gap-1">
+                          <GitBranch className="w-3 h-3 text-cyan-400" />
+                          Prereq: {task.prerequisites.join(', ')}
+                        </span>
+                        <span className="text-emerald-400 flex items-center gap-1 font-mono">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Trace State: {renderedState}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -872,8 +892,8 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                       <LifeBuoy className="w-3.5 h-3.5" />
                       <span>सेल्फ-हीलिंग सुरक्षा स्थिति (Self-Healing System)</span>
                     </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-500/30">
-                      Status: Nominal 🟢
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700">
+                      Outcome: {result.selfHealingStatus?.health || 'unverified'}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300 font-mono">

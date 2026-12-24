@@ -216,7 +216,8 @@ export function captureErrorTelemetry(
 
     const envelopeUrl = `${parsed.protocol}//${parsed.host}/api/${projectId}/envelope/`;
     const eventId = crypto.randomUUID().replace(/-/g, '');
-    const message = redactSensitiveTelemetryText(String((err as any)?.message || err || 'Unknown error'), 500);
+    const errMessage = err instanceof Error ? err.message : String(err || 'Unknown error');
+    const message = redactSensitiveTelemetryText(errMessage, 500);
     const header = JSON.stringify({
       event_id: eventId,
       sent_at: new Date().toISOString(),
@@ -264,8 +265,9 @@ export function observabilityMiddleware(req: Request, res: Response, next: NextF
   const rawTraceHeader = typeof req.headers['traceparent'] === 'string' ? req.headers['traceparent'] : undefined;
   const trace = parseOrCreateTraceContext(rawTraceHeader);
 
-  (req as any).traceId = trace.traceId;
-  (req as any).spanId = trace.spanId;
+  const tracedReq = req as Request & { traceId?: string; spanId?: string };
+  tracedReq.traceId = trace.traceId;
+  tracedReq.spanId = trace.spanId;
   res.setHeader('traceparent', trace.traceparent);
   res.setHeader('x-trace-id', trace.traceId);
 

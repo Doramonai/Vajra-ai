@@ -8,7 +8,6 @@ import {
   Monitor,
   MonitorOff,
   Send,
-  Sparkles,
   Brain,
   X,
   RefreshCw,
@@ -27,7 +26,9 @@ import {
   Globe,
   ExternalLink,
   Eye,
+  MoreHorizontal,
 } from 'lucide-react';
+import { AppBottomSheet, AppSwitch } from './ui/RadixPrimitives';
 import { ThemeAccent, MITRA_VOICE_PROFILES } from '../types';
 import { upsertDeviceAlarm, saveHardwareState } from '../lib/androidBridge';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
@@ -53,6 +54,11 @@ import {
   mergeLiveTranscriptChunk,
   PRIMARY_LIVE_MODEL,
   FALLBACK_LIVE_MODEL,
+  PROACTIVE_VISION_MIN_INTERVAL_MS,
+  PROACTIVE_VISION_COOLDOWN_MS,
+  PROACTIVE_VISION_DIFF_THRESHOLD,
+  PROACTIVE_VISION_BARGE_IN_PAUSE_MS,
+  shouldSendProactiveVisionFrame,
 } from '../lib/liveWsProtocol';
 import {
   getPreferredVoice,
@@ -155,84 +161,84 @@ interface LiveThemeConfig {
 
 const THEME_CONFIG: Record<ThemeAccent, LiveThemeConfig> = {
   violet: {
-    modalBorder: 'border-violet-500/30',
-    modalGlow: 'shadow-[0_0_60px_rgba(139,92,246,0.22)]',
-    headerBadge: 'bg-violet-950/60 border-cyan-400/40 text-cyan-300',
-    accentText: 'text-violet-400',
-    orbOuterGlow: 'shadow-[0_0_48px_rgba(139,92,246,0.35)]',
-    orbBorder: 'border-violet-500/40',
-    orbGradient: 'from-violet-600/20 via-indigo-600/10 to-transparent',
-    robotPrimary: '#8B5CF6',
-    robotSecondary: '#6366F1',
-    robotEye: '#22D3EE',
-    statusPill: 'bg-emerald-950/75 border-emerald-500/50 text-emerald-300',
-    voiceActive: 'bg-gradient-to-r from-cyan-600 to-teal-500 border-cyan-400/60 text-white shadow-sm shadow-cyan-500/25',
-    sendButton: 'bg-violet-600/90 hover:bg-violet-500 border border-violet-400/40 text-white',
-    activeControl: 'bg-violet-950/80 border-violet-400/60 text-violet-300',
-    waveStrokePrimary: '#A78BFA',
-    waveStrokeSecondary: '#818CF8',
-    waveDotStart: '#8B5CF6',
-    waveDotEnd: '#EC4899',
+    modalBorder: 'border-indigo-500/35',
+    modalGlow: 'shadow-[0_0_48px_rgba(79,70,229,0.22)]',
+    headerBadge: 'bg-indigo-950/60 border-teal-400/40 text-teal-300',
+    accentText: 'text-indigo-400',
+    orbOuterGlow: 'shadow-[0_0_44px_rgba(79,70,229,0.32)]',
+    orbBorder: 'border-indigo-400/45',
+    orbGradient: 'from-indigo-600/20 via-teal-600/10 to-transparent',
+    robotPrimary: '#4F46E5',
+    robotSecondary: '#0D9488',
+    robotEye: '#2DD4BF',
+    statusPill: 'bg-teal-950/75 border-teal-500/50 text-teal-200',
+    voiceActive: 'bg-gradient-to-r from-indigo-600 to-teal-600 border-teal-400/60 text-white shadow-sm shadow-teal-500/25',
+    sendButton: 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-500 hover:to-teal-500 border border-indigo-400/40 text-white',
+    activeControl: 'bg-indigo-950/80 border-indigo-400/60 text-indigo-200',
+    waveStrokePrimary: '#6366F1',
+    waveStrokeSecondary: '#14B8A6',
+    waveDotStart: '#4F46E5',
+    waveDotEnd: '#0D9488',
   },
   amber: {
-    modalBorder: 'border-amber-500/30',
-    modalGlow: 'shadow-[0_0_60px_rgba(249,115,22,0.22)]',
-    headerBadge: 'bg-amber-950/60 border-amber-400/45 text-amber-300',
-    accentText: 'text-amber-400',
-    orbOuterGlow: 'shadow-[0_0_48px_rgba(249,115,22,0.35)]',
-    orbBorder: 'border-amber-500/45',
-    orbGradient: 'from-amber-500/20 via-orange-600/10 to-transparent',
-    robotPrimary: '#F97316',
-    robotSecondary: '#F59E0B',
-    robotEye: '#FDE047',
-    statusPill: 'bg-amber-950/75 border-amber-500/50 text-amber-300',
-    voiceActive: 'bg-gradient-to-r from-orange-500 to-amber-500 border-amber-400/60 text-white shadow-sm shadow-orange-500/25',
-    sendButton: 'bg-orange-600/90 hover:bg-orange-500 border border-orange-400/40 text-white',
-    activeControl: 'bg-amber-950/80 border-amber-400/60 text-amber-300',
-    waveStrokePrimary: '#FBBF24',
-    waveStrokeSecondary: '#F97316',
-    waveDotStart: '#F59E0B',
-    waveDotEnd: '#FB7185',
+    modalBorder: 'border-indigo-500/35',
+    modalGlow: 'shadow-[0_0_48px_rgba(79,70,229,0.22)]',
+    headerBadge: 'bg-indigo-950/60 border-teal-400/40 text-teal-300',
+    accentText: 'text-indigo-400',
+    orbOuterGlow: 'shadow-[0_0_44px_rgba(79,70,229,0.32)]',
+    orbBorder: 'border-indigo-400/45',
+    orbGradient: 'from-indigo-600/20 via-teal-600/10 to-transparent',
+    robotPrimary: '#4F46E5',
+    robotSecondary: '#0D9488',
+    robotEye: '#2DD4BF',
+    statusPill: 'bg-teal-950/75 border-teal-500/50 text-teal-200',
+    voiceActive: 'bg-gradient-to-r from-indigo-600 to-teal-600 border-teal-400/60 text-white shadow-sm shadow-teal-500/25',
+    sendButton: 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-500 hover:to-teal-500 border border-indigo-400/40 text-white',
+    activeControl: 'bg-indigo-950/80 border-indigo-400/60 text-indigo-200',
+    waveStrokePrimary: '#6366F1',
+    waveStrokeSecondary: '#14B8A6',
+    waveDotStart: '#4F46E5',
+    waveDotEnd: '#0D9488',
   },
   cyan: {
-    modalBorder: 'border-cyan-500/30',
-    modalGlow: 'shadow-[0_0_60px_rgba(6,182,212,0.22)]',
-    headerBadge: 'bg-cyan-950/60 border-cyan-400/45 text-cyan-300',
-    accentText: 'text-cyan-400',
-    orbOuterGlow: 'shadow-[0_0_48px_rgba(6,182,212,0.35)]',
-    orbBorder: 'border-cyan-500/45',
-    orbGradient: 'from-cyan-500/20 via-teal-600/10 to-transparent',
-    robotPrimary: '#06B6D4',
-    robotSecondary: '#0EA5E9',
-    robotEye: '#67E8F9',
-    statusPill: 'bg-cyan-950/75 border-cyan-500/50 text-cyan-300',
-    voiceActive: 'bg-gradient-to-r from-cyan-500 to-sky-500 border-cyan-300/60 text-white shadow-sm shadow-cyan-500/25',
-    sendButton: 'bg-cyan-600/90 hover:bg-cyan-500 border border-cyan-400/40 text-white',
-    activeControl: 'bg-cyan-950/80 border-cyan-400/60 text-cyan-300',
-    waveStrokePrimary: '#22D3EE',
-    waveStrokeSecondary: '#38BDF8',
-    waveDotStart: '#06B6D4',
-    waveDotEnd: '#A855F7',
+    modalBorder: 'border-teal-500/35',
+    modalGlow: 'shadow-[0_0_48px_rgba(13,148,136,0.22)]',
+    headerBadge: 'bg-teal-950/60 border-teal-400/45 text-teal-200',
+    accentText: 'text-teal-400',
+    orbOuterGlow: 'shadow-[0_0_44px_rgba(13,148,136,0.32)]',
+    orbBorder: 'border-teal-400/45',
+    orbGradient: 'from-teal-500/20 via-indigo-600/10 to-transparent',
+    robotPrimary: '#4F46E5',
+    robotSecondary: '#0D9488',
+    robotEye: '#5EEAD4',
+    statusPill: 'bg-teal-950/75 border-teal-500/50 text-teal-200',
+    voiceActive: 'bg-gradient-to-r from-indigo-600 to-teal-600 border-teal-400/60 text-white shadow-sm shadow-teal-500/25',
+    sendButton: 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-500 hover:to-teal-500 border border-teal-400/40 text-white',
+    activeControl: 'bg-teal-950/80 border-teal-400/60 text-teal-200',
+    waveStrokePrimary: '#14B8A6',
+    waveStrokeSecondary: '#6366F1',
+    waveDotStart: '#4F46E5',
+    waveDotEnd: '#0D9488',
   },
   emerald: {
-    modalBorder: 'border-emerald-500/30',
-    modalGlow: 'shadow-[0_0_60px_rgba(16,185,129,0.22)]',
-    headerBadge: 'bg-emerald-950/60 border-emerald-400/45 text-emerald-300',
-    accentText: 'text-emerald-400',
-    orbOuterGlow: 'shadow-[0_0_48px_rgba(16,185,129,0.35)]',
-    orbBorder: 'border-emerald-500/45',
-    orbGradient: 'from-emerald-500/20 via-teal-600/10 to-transparent',
-    robotPrimary: '#10B981',
-    robotSecondary: '#14B8A6',
-    robotEye: '#6EE7B7',
-    statusPill: 'bg-emerald-950/75 border-emerald-500/50 text-emerald-300',
-    voiceActive: 'bg-gradient-to-r from-emerald-500 to-teal-500 border-emerald-300/60 text-white shadow-sm shadow-emerald-500/25',
-    sendButton: 'bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400/40 text-white',
-    activeControl: 'bg-emerald-950/80 border-emerald-400/60 text-emerald-300',
-    waveStrokePrimary: '#34D399',
-    waveStrokeSecondary: '#2DD4BF',
-    waveDotStart: '#10B981',
-    waveDotEnd: '#22D3EE',
+    modalBorder: 'border-teal-500/35',
+    modalGlow: 'shadow-[0_0_48px_rgba(13,148,136,0.22)]',
+    headerBadge: 'bg-teal-950/60 border-teal-400/45 text-teal-200',
+    accentText: 'text-teal-400',
+    orbOuterGlow: 'shadow-[0_0_44px_rgba(13,148,136,0.32)]',
+    orbBorder: 'border-teal-400/45',
+    orbGradient: 'from-teal-500/20 via-indigo-600/10 to-transparent',
+    robotPrimary: '#4F46E5',
+    robotSecondary: '#0D9488',
+    robotEye: '#5EEAD4',
+    statusPill: 'bg-teal-950/75 border-teal-500/50 text-teal-200',
+    voiceActive: 'bg-gradient-to-r from-indigo-600 to-teal-600 border-teal-400/60 text-white shadow-sm shadow-teal-500/25',
+    sendButton: 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-500 hover:to-teal-500 border border-teal-400/40 text-white',
+    activeControl: 'bg-teal-950/80 border-teal-400/60 text-teal-200',
+    waveStrokePrimary: '#14B8A6',
+    waveStrokeSecondary: '#6366F1',
+    waveDotStart: '#4F46E5',
+    waveDotEnd: '#0D9488',
   },
 };
 
@@ -270,7 +276,6 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const [micLevel, setMicLevel] = useState<number>(0);
   const [memoriesCount, setMemoriesCount] = useState<number>(0);
   const [recalledMemories, setRecalledMemories] = useState<string[]>([]);
-  const [showMemoriesDrawer, setShowMemoriesDrawer] = useState<boolean>(false);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [textInput, setTextInput] = useState<string>('');
   const [elapsedSec, setElapsedSec] = useState<number>(0);
@@ -281,6 +286,26 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const [serverAckedVideoFrames, setServerAckedVideoFrames] = useState<number>(0);
   const [pipMode, setPipMode] = useState<'none' | 'document_pip' | 'floating_pill'>('none');
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
+  const [isMoreSheetOpen, setIsMoreSheetOpen] = useState<boolean>(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+  const prefersReducedMotionRef = useRef<boolean>(prefersReducedMotion);
+  prefersReducedMotionRef.current = prefersReducedMotion;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => {
+      setPrefersReducedMotion(mq.matches);
+      prefersReducedMotionRef.current = mq.matches;
+    };
+    sync();
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
   const [acousticMode, setAcousticMode] = useState<AcousticFidelityMode>('voice-focus');
   const [acousticFeatures, setAcousticFeatures] = useState<AcousticAudioFeatures>({
     rms: 0,
@@ -300,11 +325,22 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const [liveToolSources, setLiveToolSources] = useState<Array<{ title: string; url: string }>>([]);
 
   const [proactiveVisionEnabled, setProactiveVisionEnabled] = useState<boolean>(false);
+  const [proactiveStatus, setProactiveStatus] = useState<'off' | 'watching' | 'paused'>('off');
   const proactiveVisionEnabledRef = useRef<boolean>(false);
   proactiveVisionEnabledRef.current = proactiveVisionEnabled;
   const lastProactiveSentRef = useRef<number>(0);
   const proactiveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const lastProactiveThumbRef = useRef<string | null>(null);
+  const lastProactiveSigRef = useRef<Uint8ClampedArray | null>(null);
+  const lastUserSpeechAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (visionSource !== 'camera' && proactiveVisionEnabled) {
+      setProactiveVisionEnabled(false);
+      proactiveVisionEnabledRef.current = false;
+      setProactiveStatus('off');
+      lastProactiveSigRef.current = null;
+    }
+  }, [visionSource, proactiveVisionEnabled]);
 
   useEffect(() => {
     if (!proactiveVisionEnabled || visionSource !== 'camera' || callPhase !== 'connected') {
@@ -312,55 +348,80 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         clearInterval(proactiveIntervalRef.current);
         proactiveIntervalRef.current = null;
       }
+      setProactiveStatus(proactiveVisionEnabled ? 'paused' : 'off');
+      if (!proactiveVisionEnabled || visionSource !== 'camera') {
+        lastProactiveSigRef.current = null;
+      }
       return;
     }
+
+    setProactiveStatus('watching');
 
     proactiveIntervalRef.current = setInterval(() => {
       if (!proactiveVisionEnabledRef.current || visionSource !== 'camera' || callPhase !== 'connected') {
         return;
       }
-      if (aiSpeakingRef.current || isMutedRef.current || isHybridTurnBusyRef.current) {
-        return;
-      }
+
       const now = Date.now();
-      if (now - lastProactiveSentRef.current < 10000) {
+      const userSpeakingNow = !isMutedRef.current && micLevelRef.current > 0.032;
+      if (userSpeakingNow) {
+        lastUserSpeechAtRef.current = now;
+      }
+
+      const snap = liveVisionRef.current?.captureProactiveSnapshot?.(lastProactiveSigRef.current);
+      if (!snap) {
         return;
       }
 
-      const snapshotBase64 = liveVisionRef.current?.captureSnapshotBase64?.();
-      if (!snapshotBase64) {
-        return;
-      }
+      const gate = shouldSendProactiveVisionFrame({
+        enabled: proactiveVisionEnabledRef.current,
+        cameraActive: visionSource === 'camera',
+        connected: callPhase === 'connected',
+        aiSpeaking: aiSpeakingRef.current,
+        userSpeaking: userSpeakingNow,
+        isBusy: isHybridTurnBusyRef.current,
+        nowMs: now,
+        lastSentAtMs: lastProactiveSentRef.current,
+        lastUserSpeechAtMs: lastUserSpeechAtRef.current,
+        cooldownMs: PROACTIVE_VISION_COOLDOWN_MS,
+        bargeInPauseMs: PROACTIVE_VISION_BARGE_IN_PAUSE_MS,
+        diffScore: snap.diffScore,
+        diffThreshold: PROACTIVE_VISION_DIFF_THRESHOLD,
+      });
 
-      const thumb = snapshotBase64.slice(0, 120);
-      if (lastProactiveThumbRef.current === thumb) {
+      if (gate.reason === 'ai_speaking' || gate.reason === 'user_speaking' || gate.reason === 'barge_in_pause' || gate.reason === 'busy') {
+        setProactiveStatus('paused');
         return;
       }
-      lastProactiveThumbRef.current = thumb;
-      lastProactiveSentRef.current = now;
+      setProactiveStatus('watching');
+
+      if (!gate.send) {
+        return;
+      }
 
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && setupCompleteRef.current) {
         try {
-          const cleanBase64 = snapshotBase64.replace(/^data:image\/[a-z]+;base64,/, '');
           ws.send(
             JSON.stringify({
               realtimeInput: {
                 mediaChunks: [
                   {
                     mimeType: 'image/jpeg',
-                    data: cleanBase64,
+                    data: snap.base64Jpeg,
                   },
                 ],
               },
               proactiveVision: true,
             })
           );
+          lastProactiveSigRef.current = snap.lumaSignature;
+          lastProactiveSentRef.current = now;
         } catch {
-          // ignore
+          // Non-fatal: keep Live Voice call running smoothly
         }
       }
-    }, 2500);
+    }, PROACTIVE_VISION_MIN_INTERVAL_MS);
 
     return () => {
       if (proactiveIntervalRef.current) {
@@ -687,11 +748,13 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
       setProactiveVisionEnabled(false);
       proactiveVisionEnabledRef.current = false;
+      setProactiveStatus('off');
       if (proactiveIntervalRef.current) {
         clearInterval(proactiveIntervalRef.current);
         proactiveIntervalRef.current = null;
       }
-      lastProactiveThumbRef.current = null;
+      lastProactiveSigRef.current = null;
+      lastProactiveSentRef.current = 0;
 
       stopVideoFeed();
 
@@ -998,6 +1061,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           },
           onVolumeChange: (rms) => {
             micLevelRef.current = rms;
+            if (!isMutedRef.current && rms > 0.032) {
+              lastUserSpeechAtRef.current = Date.now();
+            }
             setMicLevel(rms);
           },
           onStateChange: (nextState) => {
@@ -1668,7 +1734,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         const combined = `${finalText} ${interimText}`.replace(/\s+/g, ' ').trim();
         if (!combined) return;
 
-        // Instant barge-in: if user starts talking while AI is speaking, pause TTS and listen
+        // Instant barge-in: if user starts talking while AI is speaking, pause TTS and proactive vision
+        if (combined.length >= 2) {
+          lastUserSpeechAtRef.current = Date.now();
+        }
         if (aiSpeakingRef.current && combined.length >= 3) {
           interruptHybridPlayback();
         }
@@ -1918,9 +1987,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           targetEnergy = Math.max(0.08, normFreq * (isAiActive ? 0.95 : 1.0));
         } else if (callPhase === 'connected') {
           const sampleVal = Math.abs(pcmFallback[i % pcmFallback.length] || 0);
-          targetEnergy = Math.max(0.09, Math.min(1, Math.max(micEnergy, sampleVal * 2.2)));
+          targetEnergy = Math.max(0.08, Math.min(1, Math.max(micEnergy, sampleVal * 2.2)));
+        } else if (prefersReducedMotionRef.current) {
+          targetEnergy = 0.08;
         } else {
-          targetEnergy = 0.06 + Math.abs(Math.sin(phase * 1.1 + i * 0.35)) * 0.08;
+          targetEnergy = 0.06 + Math.abs(Math.sin(phase * 1.1 + i * 0.35)) * 0.06;
         }
 
         const prevBar = smoothedBarsRef.current[i] ?? 0.08;
@@ -1989,7 +2060,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       ctx.restore();
 
       ctx.restore();
-      phase += isAiActive ? 0.13 : 0.065;
+      if (!prefersReducedMotionRef.current) {
+        phase += isAiActive ? 0.13 : 0.065;
+      }
       waveformRafRef.current = requestAnimationFrame(draw);
     };
 
@@ -2056,11 +2129,44 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
   const handleToggleCamera = async () => {
     if (visionSource === 'camera') {
+      setProactiveVisionEnabled(false);
+      proactiveVisionEnabledRef.current = false;
+      setProactiveStatus('off');
+      lastProactiveSigRef.current = null;
       liveVisionRef.current?.stopVision();
       return;
     }
     setErrorMessage(null);
     await liveVisionRef.current?.startCamera();
+  };
+
+  const handleToggleProactiveVision = async () => {
+    if (proactiveVisionEnabledRef.current) {
+      setProactiveVisionEnabled(false);
+      proactiveVisionEnabledRef.current = false;
+      setProactiveStatus('off');
+      lastProactiveSigRef.current = null;
+      if (proactiveIntervalRef.current) {
+        clearInterval(proactiveIntervalRef.current);
+        proactiveIntervalRef.current = null;
+      }
+      return;
+    }
+    setErrorMessage(null);
+    if (visionSource !== 'camera') {
+      const granted = await liveVisionRef.current?.startCamera();
+      if (!granted) {
+        setProactiveVisionEnabled(false);
+        proactiveVisionEnabledRef.current = false;
+        setProactiveStatus('off');
+        return;
+      }
+    }
+    lastProactiveSigRef.current = null;
+    lastProactiveSentRef.current = 0;
+    proactiveVisionEnabledRef.current = true;
+    setProactiveVisionEnabled(true);
+    setProactiveStatus(callPhase === 'connected' ? 'watching' : 'paused');
   };
 
   const handleToggleScreenShare = async () => {
@@ -2385,6 +2491,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           <button
             type="button"
             onClick={handleToggleMute}
+            aria-label={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
             className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
               isMuted
                 ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
@@ -2392,7 +2499,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             }`}
             title={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
           >
-            {isMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            {isMuted ? <MicOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Mic className="w-3.5 h-3.5" aria-hidden="true" />}
           </button>
           <button
             type="button"
@@ -2408,6 +2515,30 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     </div>
   );
 
+  const liveStateBadgeLabel =
+    callPhase === 'initializing' || callPhase === 'connecting'
+      ? 'Connecting'
+      : callPhase === 'reconnecting'
+        ? 'Reconnecting'
+        : callPhase === 'error'
+          ? 'Error'
+          : isAiSpeaking
+            ? 'Speaking'
+            : isMuted
+              ? 'Muted'
+              : 'Listening';
+
+  const canScreenShare = visionCapabilities.hasScreenCaptureApi && visionCapabilities.isSecureContext;
+  const screenShareUnavailableText =
+    visionCapabilities.screenCaptureUnsupportedReason ||
+    'Screen share is unavailable in mobile browsers (getDisplayMedia requires desktop Chrome/Edge/Firefox). Use Live Camera Vision instead.';
+
+  const orbDynamicScale = prefersReducedMotion
+    ? 1
+    : isAiSpeaking
+      ? 1.04
+      : 1 + Math.min(0.08, micLevel * 0.24);
+
   return (
     <>
       {pipMode === 'document_pip' && pipContainer && createPortal(renderMiniPipCard(true), pipContainer)}
@@ -2419,179 +2550,129 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }}
         className={
           pipMode === 'none'
-            ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xl p-2.5 sm:p-4 animate-fadeIn'
+            ? 'fixed inset-0 z-50 h-dvh w-screen bg-[#06080f] text-slate-100 flex flex-col safe-top safe-bottom animate-fadeIn'
             : 'hidden'
         }
       >
         <div
           data-testid="mitra-live-modal"
-          className="relative w-full max-w-4xl max-h-[95vh] flex flex-col rounded-[28px] bg-gradient-to-b from-[#070910] via-[#0c101b] to-[#06080f] border border-white/12 shadow-[0_24px_80px_rgba(0,0,0,0.8)] overflow-hidden text-slate-100 transition-all duration-300"
+          className="relative w-full h-full flex flex-col overflow-hidden bg-gradient-to-b from-[#070910] via-[#0b0f1a] to-[#06080f]"
         >
-          {/* Reactive Ambient Studio Glow */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[480px] h-[240px] rounded-full blur-3xl transition-opacity duration-500"
-            style={{
-              background: isAiSpeaking
-                ? `radial-gradient(circle, ${styles.robotEye}30 0%, ${styles.robotPrimary}18 45%, transparent 75%)`
-                : `radial-gradient(circle, ${styles.robotPrimary}22 0%, ${styles.robotSecondary}10 50%, transparent 75%)`,
-              opacity: callPhase === 'connected' ? (isAiSpeaking ? 0.95 : 0.6) : 0.35,
-            }}
-          />
-          {/* Top Header */}
-          <header className="px-4 sm:px-5 pt-4 pb-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Radio className={`w-4 h-4 sm:w-5 sm:h-5 ${styles.accentText} shrink-0`} />
-              <h2 className="font-display font-bold text-base sm:text-lg text-slate-100 whitespace-nowrap truncate">
-                {brand.liveName}
-              </h2>
+          {/* Minimal Calm Header */}
+          <header className="px-4 sm:px-6 py-3 flex items-center justify-between gap-2 border-b border-white/8 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Radio className={`w-4 h-4 sm:w-5 sm:h-5 ${styles.accentText} shrink-0`} aria-hidden="true" />
+              <div className="min-w-0">
+                <h2 className="font-display font-bold text-sm sm:text-base text-slate-100 truncate">
+                  {brand.liveName}
+                </h2>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {modelLabel} • {selectedVoice}
+                </p>
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <span
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full border text-[11px] font-semibold whitespace-nowrap ${styles.headerBadge}`}
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Clear Live Status Strip */}
+              <div
+                data-testid="live-state-badge"
+                aria-live="polite"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] border text-xs font-semibold whitespace-nowrap ${
+                  callPhase === 'error'
+                    ? 'bg-rose-950/75 border-rose-500/50 text-rose-200'
+                    : callPhase === 'reconnecting' || callPhase === 'connecting' || callPhase === 'initializing'
+                      ? 'bg-amber-950/70 border-amber-500/45 text-amber-200'
+                      : isMuted
+                        ? 'bg-slate-800/90 border-slate-600 text-slate-200'
+                        : styles.statusPill
+                }`}
               >
-                <Sparkles className="w-3 h-3 shrink-0" />
-                <span>{modelLabel}</span>
-              </span>
+                {callPhase === 'error' ? (
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : callPhase === 'connecting' || callPhase === 'initializing' || callPhase === 'reconnecting' ? (
+                  <Loader2 className={`w-3.5 h-3.5 shrink-0 ${prefersReducedMotion ? '' : 'animate-spin'}`} aria-hidden="true" />
+                ) : isMuted ? (
+                  <MicOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : isAiSpeaking ? (
+                  <Volume2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Wifi className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{liveStateBadgeLabel}</span>
+                {(callPhase === 'connected' || callPhase === 'reconnecting') && (
+                  <span className="font-mono tabular-nums text-[11px] opacity-85">
+                    {formatTimer(elapsedSec)}
+                  </span>
+                )}
+              </div>
 
               <button
                 type="button"
                 data-testid="mitra-mini-pip-btn"
                 onClick={() => void handleEnterMiniPip()}
-                className="h-8 px-2.5 rounded-full bg-[#151822] border border-[#282C3A] text-cyan-300 hover:bg-[#1E2230] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-                title="Mini PiP मोड में छोटा करें (कॉल चालू रहेगी)"
+                aria-label="Mini PiP मोड खोलें"
+                className="min-w-[40px] min-h-[40px] px-2.5 rounded-[12px] bg-[#151822] border border-[#282C3A] text-slate-200 hover:text-white hover:bg-[#1E2230] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                title="Mini PiP"
               >
-                <PictureInPicture2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden xs:inline">Mini PiP</span>
+                <PictureInPicture2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Mini PiP</span>
               </button>
-
-              {memoriesCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowMemoriesDrawer((v) => !v)}
-                  className="w-8 h-8 rounded-full bg-[#151822] border border-[#282C3A] text-emerald-300 hover:bg-[#1E2230] flex items-center justify-center transition-colors cursor-pointer"
-                  title={`Chroma Vector मेमोरी (${memoriesCount})`}
-                >
-                  <Brain className="w-3.5 h-3.5" />
-                </button>
-              )}
 
               <button
                 type="button"
                 onClick={handleEndCall}
-                className="w-8 h-8 rounded-full bg-[#151822] border border-[#282C3A] text-slate-300 hover:text-white hover:bg-[#1E2230] flex items-center justify-center transition-colors cursor-pointer"
-                title="बंद करें"
+                aria-label="लाइव कॉल बंद करें"
+                className="min-w-[40px] min-h-[40px] rounded-[12px] bg-[#151822] border border-[#282C3A] text-slate-300 hover:text-white hover:bg-[#1E2230] flex items-center justify-center transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </header>
 
-        {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-5 pb-4 space-y-3.5 custom-scrollbar min-h-0">
-          {/* WebSocket Status Strip */}
-          <div className="rounded-xl bg-[#11131A] border border-[#262A38] px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              {callPhase === 'error' ? (
-                <WifiOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              ) : (
-                <Wifi
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    callPhase === 'connected' ? 'text-emerald-400' : styles.accentText
-                  }`}
-                />
-              )}
-              <span className="text-slate-200 font-medium truncate">{statusMessage}</span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono tabular-nums text-slate-400">
-              {resumptionActive && (
-                <span title="32k Compression + Auto-Resume Active" className="text-emerald-400 inline-flex items-center">
-                  <InfinityIcon className="w-3.5 h-3.5" />
-                </span>
-              )}
-              {(callPhase === 'connected' || callPhase === 'reconnecting') && (
-                <span>{formatTimer(elapsedSec)}</span>
-              )}
-            </div>
-          </div>
-
-          {/* Optional Chroma Vector Recalled Memories Drawer */}
-          {showMemoriesDrawer && (
-            <div className="rounded-2xl bg-[#11131A] border border-[#262A38] p-3 text-xs space-y-1.5">
-              <div className="flex items-center justify-between text-emerald-300 font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <Brain className="w-3.5 h-3.5" />
-                  Chroma Vector मेमोरी ({memoriesCount})
-                </span>
+          {/* Immersive Center Stage */}
+          <main className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 sm:px-6 py-4 gap-4 overflow-y-auto overscroll-contain-y">
+            {errorMessage && (
+              <div
+                role="alert"
+                className="w-full max-w-xl flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] bg-rose-950/80 border border-rose-500/45 text-xs text-rose-100 shrink-0"
+              >
+                <span className="truncate">{errorMessage}</span>
                 <button
                   type="button"
-                  onClick={() => setShowMemoriesDrawer(false)}
-                  className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                  onClick={startLiveSession}
+                  aria-label="लाइव सेशन पुनः जोड़ें"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer shrink-0"
                 >
-                  छुपाएं
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>पुनः जुड़ें</span>
                 </button>
               </div>
-              {recalledMemories.slice(0, 4).map((mem, idx) => (
-                <div key={idx} className="truncate text-slate-300 bg-[#0B0C11] px-2.5 py-1.5 rounded-lg border border-[#222634]">
-                  {mem}
-                </div>
-              ))}
-            </div>
-          )}
+            )}
 
-          {/* Error Alert Bar */}
-          {errorMessage && (
-            <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-rose-950/75 border border-rose-500/45 text-xs text-rose-200">
-              <span className="truncate">{errorMessage}</span>
-              <button
-                type="button"
-                onClick={startLiveSession}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer shrink-0"
-              >
-                <RefreshCw className="w-3 h-3" />
-                पुनः जुड़ें
-              </button>
-            </div>
-          )}
-
-          {/* Central Full-Stage Theater Viewport / Hero Voice Orb */}
-          {/* Central Full-Stage Theater Viewport / Hero Voice Stage */}
-          <div className="relative flex flex-col items-center justify-center py-1 w-full">
             {visionSource === 'none' && !hasVisionError && (
               <div
                 data-testid="theater-studio-stage"
-                className="relative w-full max-w-4xl aspect-[16/10] sm:aspect-video rounded-3xl bg-gradient-to-b from-[#090d18] via-[#070912] to-[#04060a] border border-white/10 shadow-[0_20px_60px_rgba(0,0,0,0.7)] flex flex-col items-center justify-center p-4 sm:p-6 text-center overflow-hidden"
+                className="w-full max-w-2xl flex flex-col items-center justify-center text-center gap-5 py-2"
               >
-                {/* Stage background subtle grid texture */}
+                {/* Hero Orb scaled strictly by real audio level (static when prefers-reduced-motion) */}
                 <div
-                  aria-hidden="true"
-                  className="absolute inset-0 opacity-[0.06] pointer-events-none bg-[radial-gradient(#ffffff_1px,transparent_1px)] [background-size:24px_24px]"
-                />
-
-                {/* Top stage pill */}
-                <div className="absolute top-3 left-3 sm:top-4 sm:left-4 z-10 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-[10px] sm:text-xs font-semibold text-slate-300 backdrop-blur-md">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>Mitra Live Studio • Voice & Vision</span>
-                </div>
-
-                {/* Ambient radial glow orb */}
-                <div
-                  className={`relative w-32 h-32 sm:w-40 sm:h-40 rounded-full bg-gradient-to-b ${styles.orbGradient} bg-[#13151F] border ${styles.orbBorder} ${styles.orbOuterGlow} flex items-center justify-center transition-transform duration-200 z-10`}
+                  data-testid="live-audio-orb"
+                  className={`relative w-36 h-36 sm:w-44 sm:h-44 rounded-full bg-gradient-to-b ${styles.orbGradient} bg-[#111521] border ${styles.orbBorder} ${styles.orbOuterGlow} flex items-center justify-center transition-transform duration-150`}
                   style={{
-                    transform: isAiSpeaking
-                      ? 'scale(1.05)'
-                      : `scale(${1 + Math.min(0.06, micLevel * 0.16)})`,
+                    transform: `scale(${orbDynamicScale})`,
                   }}
                 >
                   {callPhase === 'initializing' || callPhase === 'connecting' ? (
-                    <Loader2 className={`w-12 h-12 animate-spin ${styles.accentText}`} />
+                    <Loader2
+                      className={`w-12 h-12 ${styles.accentText} ${prefersReducedMotion ? '' : 'animate-spin'}`}
+                      aria-hidden="true"
+                    />
                   ) : (
-                    /* Custom Glowing Robot Mascot SVG dynamically themed */
                     <svg
                       viewBox="0 0 120 120"
-                      className="w-22 h-22 sm:w-28 sm:h-28 drop-shadow-md"
-                      aria-label={`${appName || 'AI'} Avatar`}
+                      className="w-24 h-24 sm:w-28 sm:h-28 drop-shadow-md"
+                      role="img"
+                      aria-label={`${appName || 'AI'} Live Avatar`}
                     >
                       <defs>
                         <linearGradient id={`mitraBotGrad-${themeAccent}`} x1="0%" y1="0%" x2="100%" y2="100%">
@@ -2599,20 +2680,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                           <stop offset="100%" stopColor={styles.robotSecondary} />
                         </linearGradient>
                       </defs>
-                      {/* Antenna */}
                       <rect x="57" y="13" width="6" height="12" rx="3" fill={`url(#mitraBotGrad-${themeAccent})`} />
                       <circle cx="60" cy="11" r="6" fill={styles.robotEye} />
-                      {/* Headphones / Ears */}
                       <rect x="14" y="44" width="11" height="24" rx="5.5" fill={`url(#mitraBotGrad-${themeAccent})`} />
                       <rect x="95" y="44" width="11" height="24" rx="5.5" fill={`url(#mitraBotGrad-${themeAccent})`} />
-                      {/* Head Outer Frame */}
                       <rect x="24" y="25" width="72" height="58" rx="20" fill={`url(#mitraBotGrad-${themeAccent})`} />
-                      {/* Visor Face */}
-                      <rect x="33" y="34" width="54" height="40" rx="14" fill="#11131B" />
-                      {/* Glowing Eyes */}
+                      <rect x="33" y="34" width="54" height="40" rx="14" fill="#0B0F17" />
                       <circle cx="48" cy="50" r="6" fill={styles.robotEye} />
                       <circle cx="72" cy="50" r="6" fill={styles.robotEye} />
-                      {/* Friendly Smile */}
                       <path
                         d="M 49 62 Q 60 69 71 62"
                         fill="none"
@@ -2620,7 +2695,6 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                         strokeWidth="3.5"
                         strokeLinecap="round"
                       />
-                      {/* Shoulders / Base */}
                       <path
                         d="M 28 106 C 31 92 43 87 60 87 C 77 87 89 92 92 106 Z"
                         fill={`url(#mitraBotGrad-${themeAccent})`}
@@ -2629,11 +2703,23 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                   )}
                 </div>
 
-                {/* Status Capsule overlapping bottom of orb */}
-                <div
-                  className={`-mt-3 z-20 px-4 py-1 rounded-full border text-[11px] sm:text-xs font-semibold tracking-wide shadow-md ${styles.statusPill}`}
-                >
-                  {orbStateLabel}
+                {/* Real-audio driven Waveform */}
+                <div className="w-full max-w-md rounded-[16px] bg-[#0B0E17] border border-white/10 p-2">
+                  <canvas
+                    ref={waveformCanvasRef}
+                    data-testid="live-audio-waveform"
+                    width={460}
+                    height={64}
+                    className="w-full h-[64px] block"
+                  />
+                </div>
+
+                {/* Concise Live Caption / State Strip */}
+                <div aria-live="polite" className="w-full max-w-xl space-y-1.5">
+                  <p className="text-sm font-semibold text-slate-100">{orbStateLabel}</p>
+                  <p className="text-xs sm:text-sm text-slate-300 line-clamp-2 leading-relaxed">
+                    {latestTranscriptLine}
+                  </p>
                 </div>
               </div>
             )}
@@ -2663,27 +2749,24 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 onToggleExpand={() => setIsVisionExpanded((v) => !v)}
               />
 
-              {/* Compact Docked Floating Corner Voice Orb Pill while Camera / Screen Share is active */}
               {visionSource !== 'none' && (
                 <div
                   data-testid="docked-voice-orb-pill"
-                  className="mt-2 sm:mt-0 sm:absolute sm:bottom-14 sm:right-3 z-30 inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full backdrop-blur-xl bg-black/75 border border-white/15 shadow-2xl pointer-events-none self-end"
+                  className="mt-2 sm:mt-0 sm:absolute sm:bottom-14 sm:right-3 z-30 inline-flex items-center gap-2.5 px-3 py-1.5 rounded-[12px] glass-popover pointer-events-none self-end"
                 >
                   <div
                     className={`w-7 h-7 rounded-full bg-gradient-to-b ${styles.orbGradient} border ${styles.orbBorder} flex items-center justify-center shrink-0 transition-transform duration-150`}
                     style={{
-                      transform: isAiSpeaking
-                        ? 'scale(1.1)'
-                        : `scale(${1 + Math.min(0.12, micLevel * 0.35)})`,
+                      transform: `scale(${prefersReducedMotion ? 1 : isAiSpeaking ? 1.08 : 1 + Math.min(0.12, micLevel * 0.3)})`,
                     }}
                   >
-                    <Radio className={`w-3.5 h-3.5 ${styles.accentText}`} />
+                    <Radio className={`w-3.5 h-3.5 ${styles.accentText}`} aria-hidden="true" />
                   </div>
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-[11px] font-semibold text-white whitespace-nowrap">
+                    <span className="text-xs font-semibold text-white whitespace-nowrap">
                       {orbStateLabel}
                     </span>
-                    <span className="text-[10px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                    <span className="text-xs font-mono tabular-nums text-slate-300 whitespace-nowrap">
                       {selectedVoice}
                     </span>
                   </div>
@@ -2691,19 +2774,21 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               )}
             </div>
 
-            {/* Clean Live Tool Activity & Web Search Sources Bar near bottom of stage */}
             {(activeToolActivity || liveToolSources.length > 0) && (
               <div
                 data-testid="live-tool-activity-bar"
-                className="w-full max-w-4xl mx-auto rounded-2xl backdrop-blur-xl bg-white/5 border border-white/10 px-3.5 py-2.5 flex flex-col gap-2 text-xs shadow-xl"
+                className="w-full max-w-2xl mx-auto rounded-[16px] bg-[#0B0E17] border border-white/10 px-3.5 py-2.5 flex flex-col gap-2 text-xs shrink-0"
               >
                 {activeToolActivity && (
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       {activeToolActivity.status === 'running' ? (
-                        <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" />
+                        <Loader2
+                          className={`w-3.5 h-3.5 text-teal-400 shrink-0 ${prefersReducedMotion ? '' : 'animate-spin'}`}
+                          aria-hidden="true"
+                        />
                       ) : (
-                        <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
                       )}
                       <span className="font-semibold text-slate-200 truncate">
                         {activeToolActivity.name === 'web_search'
@@ -2714,7 +2799,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                         {activeToolActivity.query ? ` · "${activeToolActivity.query}"` : ''}
                       </span>
                     </div>
-                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                    <span className="text-[11px] font-mono text-slate-400 shrink-0">
                       {activeToolActivity.status === 'running' ? 'Running' : 'Done'}
                     </span>
                   </div>
@@ -2728,9 +2813,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                         href={src.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-cyan-300 hover:text-cyan-200 max-w-[240px] transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-teal-300 hover:text-teal-200 max-w-[240px] transition-colors"
                       >
-                        <ExternalLink className="w-3 h-3 shrink-0" />
+                        <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
                         <span className="truncate">{src.title}</span>
                       </a>
                     ))}
@@ -2738,96 +2823,231 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 )}
               </div>
             )}
+          </main>
+
+          {/* Minimal Primary Control Bar: Strictly 3 Primary Controls (Mic, Camera, End) + 1 More Sheet Trigger */}
+          <footer
+            data-testid="live-primary-controls"
+            className="px-4 sm:px-6 pt-3 pb-4 safe-bottom border-t border-white/8 bg-[#070910] shrink-0"
+          >
+            <div className="max-w-lg mx-auto flex items-center justify-center gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                data-testid="live-primary-mic-btn"
+                onClick={handleToggleMute}
+                aria-pressed={isMuted}
+                aria-label={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
+                className={`min-h-[44px] px-4 rounded-[14px] border inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                  isMuted
+                    ? 'bg-rose-950/85 border-rose-500/60 text-rose-200'
+                    : 'bg-[#151926] border-white/12 text-slate-100 hover:bg-[#1d2233]'
+                }`}
+              >
+                {isMuted ? (
+                  <MicOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Mic className="w-4 h-4 text-teal-400 shrink-0" aria-hidden="true" />
+                )}
+                <span>{isMuted ? 'अनम्यूट' : 'माइक'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="live-primary-camera-btn"
+                onClick={handleToggleCamera}
+                aria-pressed={visionSource === 'camera'}
+                aria-label={visionSource === 'camera' ? 'कैमरा बंद करें' : 'कैमरा चालू करें'}
+                className={`min-h-[44px] px-4 rounded-[14px] border inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                  visionSource === 'camera'
+                    ? 'bg-gradient-to-r from-indigo-600 to-teal-600 border-transparent text-white shadow-sm'
+                    : 'bg-[#151926] border-white/12 text-slate-100 hover:bg-[#1d2233]'
+                }`}
+              >
+                {visionSource === 'camera' ? (
+                  <VideoOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Video className="w-4 h-4 text-indigo-400 shrink-0" aria-hidden="true" />
+                )}
+                <span>कैमरा</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="mitra-live-more-btn"
+                onClick={() => setIsMoreSheetOpen(true)}
+                aria-label="अधिक लाइव विकल्प (Screen Share, Voices, Transcript)"
+                className="min-h-[44px] px-4 rounded-[14px] border border-white/12 bg-[#151926] hover:bg-[#1d2233] text-slate-100 inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              >
+                <MoreHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>More</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="live-primary-end-btn"
+                onClick={handleEndCall}
+                disabled={isSavingMemory}
+                aria-label={isSavingMemory ? 'मेमोरी सहेजी जा रही है' : 'कॉल समाप्त करें'}
+                className="min-h-[44px] px-5 rounded-[14px] bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isSavingMemory ? (
+                  <Loader2 className={`w-4 h-4 ${prefersReducedMotion ? '' : 'animate-spin'}`} aria-hidden="true" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                )}
+                <span>{isSavingMemory ? 'सहेज रहे...' : 'समाप्त'}</span>
+              </button>
+            </div>
+          </footer>
+        </div>
+      </div>
+
+      {/* Radix Bottom Sheet for Secondary Controls, Screen Share, Voices, Acoustics & Transcript */}
+      <AppBottomSheet
+        open={isMoreSheetOpen}
+        onOpenChange={setIsMoreSheetOpen}
+        testId="mitra-live-more-sheet"
+        title="More Live Controls"
+        subtitle={`${brand.liveName} • Screen Share, HD Voices, Acoustic Mode & Transcript`}
+        closeLabel="More विकल्प बंद करें"
+      >
+        <div className="space-y-4">
+          {/* Vision & Honest Mobile Screen Share Notice */}
+          <div className="rounded-[12px] bg-slate-100 dark:bg-[#11131A] border border-slate-200 dark:border-[#262A38] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                <div>
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Auto-Vision (देखकर बताए)
+                  </p>
+                  <p className="text-caption text-slate-600 dark:text-slate-400">
+                    {proactiveVisionEnabled
+                      ? proactiveStatus === 'watching'
+                        ? 'सक्रिय — बदलते फ्रेम देख रहा है'
+                        : 'कैमरा सक्रिय होने की प्रतीक्षा'
+                      : 'बंद'}
+                  </p>
+                </div>
+              </div>
+              <AppSwitch
+                checked={proactiveVisionEnabled}
+                onCheckedChange={() => void handleToggleProactiveVision()}
+                label="Toggle Auto-Vision"
+              />
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 dark:border-[#222634] space-y-2">
+              <button
+                type="button"
+                data-testid="live-screen-share-btn"
+                disabled={!canScreenShare && visionSource !== 'screen'}
+                onClick={() => void handleToggleScreenShare()}
+                className={`w-full min-h-[40px] px-3 rounded-[12px] border flex items-center justify-between text-xs font-semibold transition-colors ${
+                  visionSource === 'screen'
+                    ? 'bg-gradient-to-r from-indigo-600 to-teal-600 border-transparent text-white cursor-pointer'
+                    : canScreenShare
+                      ? 'bg-white dark:bg-[#151822] border-slate-200 dark:border-[#262A38] text-slate-800 dark:text-slate-100 hover:border-indigo-500/50 cursor-pointer'
+                      : 'bg-slate-200/70 dark:bg-[#141720] border-slate-300 dark:border-[#242836] text-slate-500 dark:text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  {canScreenShare ? (
+                    <Monitor className="w-4 h-4 text-indigo-500 dark:text-indigo-400" aria-hidden="true" />
+                  ) : (
+                    <MonitorOff className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                  )}
+                  <span>
+                    {visionSource === 'screen' ? 'स्क्रीन शेयर बंद करें' : 'स्क्रीन शेयर (Desktop Screen Share)'}
+                  </span>
+                </span>
+                <span className="text-[11px] font-mono">
+                  {visionSource === 'screen' ? 'Active' : canScreenShare ? 'Ready' : 'Unavailable'}
+                </span>
+              </button>
+
+              <p
+                data-testid="live-screen-share-note"
+                className="text-caption leading-relaxed text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-500/30 rounded-[10px] px-2.5 py-2"
+              >
+                {canScreenShare
+                  ? 'Note: Screen share is unavailable in mobile browsers (Android/iOS WebView do not expose getDisplayMedia). On mobile devices, use Live Camera instead.'
+                  : screenShareUnavailableText}
+              </p>
+            </div>
           </div>
 
-          {/* Voice Selector Row + Expandable All 30 Gemini Live HD Voices Drawer */}
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs text-slate-400 font-medium leading-tight shrink-0">
-                आवाज़
-                <span className="block sm:inline sm:ml-1 text-[10px] text-slate-500">(Voice):</span>
+          {/* Gemini Live HD Voices */}
+          <div className="rounded-[12px] bg-slate-100 dark:bg-[#11131A] border border-slate-200 dark:border-[#262A38] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                Gemini Live HD Voices ({MITRA_VOICE_PROFILES.length})
               </span>
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 flex-1 justify-end">
-                {(QUICK_VOICE_IDS.includes(selectedVoice)
-                  ? QUICK_VOICE_IDS
-                  : [selectedVoice, ...QUICK_VOICE_IDS.slice(0, 6)]
-                ).map((voiceId) => {
-                  const isSelected = selectedVoice === voiceId;
-                  return (
-                    <button
-                      key={voiceId}
-                      type="button"
-                      onClick={() => handleVoiceChange(voiceId)}
-                      className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                        isSelected
-                          ? styles.voiceActive
-                          : 'bg-[#141720] border-[#262A38] text-slate-300 hover:text-white hover:border-slate-500'
-                      }`}
-                    >
-                      {voiceId}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  data-testid="toggle-all-voices-btn"
-                  onClick={() => setShowAllVoices((v) => !v)}
-                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1 transition-all cursor-pointer shrink-0 ${
-                    showAllVoices
-                      ? styles.activeControl
-                      : 'bg-[#141720] border-[#262A38] text-cyan-300 hover:border-cyan-400/60'
-                  }`}
-                >
-                  <span>सभी {MITRA_VOICE_PROFILES.length}</span>
-                  {showAllVoices ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </div>
+              <button
+                type="button"
+                data-testid="toggle-all-voices-btn"
+                onClick={() => setShowAllVoices((v) => !v)}
+                className="text-xs font-semibold text-indigo-600 dark:text-teal-400 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>{showAllVoices ? 'कम दिखाएँ' : `सभी ${MITRA_VOICE_PROFILES.length} देखें`}</span>
+                {showAllVoices ? <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" /> : <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(QUICK_VOICE_IDS.includes(selectedVoice)
+                ? QUICK_VOICE_IDS
+                : [selectedVoice, ...QUICK_VOICE_IDS.slice(0, 5)]
+              ).map((voiceId) => {
+                const isSelected = selectedVoice === voiceId;
+                return (
+                  <button
+                    key={voiceId}
+                    type="button"
+                    onClick={() => handleVoiceChange(voiceId)}
+                    className={`px-2.5 py-1.5 rounded-[10px] border text-xs font-semibold transition-colors cursor-pointer ${
+                      isSelected
+                        ? styles.voiceActive
+                        : 'bg-white dark:bg-[#151822] border-slate-200 dark:border-[#262A38] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {voiceId}
+                  </button>
+                );
+              })}
             </div>
 
             {showAllVoices && (
-              <div
-                data-testid="all-voices-drawer"
-                className="rounded-2xl bg-[#11131A] border border-[#262A38] p-3 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-[11px] font-semibold text-slate-200">
-                    Gemini Live HD आवाज़ें ({MITRA_VOICE_PROFILES.length} Real Voices)
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {(
-                      [
-                        { key: 'all', label: `सभी (${MITRA_VOICE_PROFILES.length})` },
-                        {
-                          key: 'female',
-                          label: `महिला (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'female').length})`,
-                        },
-                        {
-                          key: 'male',
-                          label: `पुरुष (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'male').length})`,
-                        },
-                      ] as const
-                    ).map((tab) => (
-                      <button
-                        key={tab.key}
-                        type="button"
-                        onClick={() => setVoiceGenderFilter(tab.key)}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer transition-colors ${
-                          voiceGenderFilter === tab.key
-                            ? styles.voiceActive
-                            : 'bg-[#171A24] border-[#262A38] text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
+              <div data-testid="all-voices-drawer" className="space-y-2 pt-2 border-t border-slate-200 dark:border-[#222634]">
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { key: 'all', label: `सभी (${MITRA_VOICE_PROFILES.length})` },
+                      {
+                        key: 'female',
+                        label: `महिला (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'female').length})`,
+                      },
+                      {
+                        key: 'male',
+                        label: `पुरुष (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'male').length})`,
+                      },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setVoiceGenderFilter(tab.key)}
+                      className={`px-2.5 py-1 rounded-[10px] text-xs font-semibold border cursor-pointer ${
+                        voiceGenderFilter === tab.key
+                          ? styles.voiceActive
+                          : 'bg-white dark:bg-[#171A24] border-slate-200 dark:border-[#262A38] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto custom-scrollbar pr-0.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-0.5">
                   {MITRA_VOICE_PROFILES.filter(
                     (vp) => voiceGenderFilter === 'all' || vp.gender === voiceGenderFilter
                   ).map((vp) => {
@@ -2837,49 +3057,39 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                     return (
                       <div
                         key={vp.id}
-                        onClick={() => handleVoiceChange(vId)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleVoiceChange(vId);
-                          }
-                        }}
-                        className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] border text-left ${
                           isSelected
-                            ? `${styles.activeControl} shadow-sm`
-                            : 'bg-[#151822] border-[#242836] hover:border-slate-500/70'
+                            ? styles.activeControl
+                            : 'bg-white dark:bg-[#151822] border-slate-200 dark:border-[#242836]'
                         }`}
                       >
-                        <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handleVoiceChange(vId)}
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                        >
                           <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-bold text-slate-100 truncate">
+                            <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                               {vp.id}
                             </span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/30 text-slate-300 border border-white/10 shrink-0">
+                            <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-black/30 text-slate-700 dark:text-slate-300 shrink-0">
                               {vp.tone}
                             </span>
                           </div>
-                          <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                          <p className="text-caption text-slate-600 dark:text-slate-400 truncate mt-0.5">
                             {vp.description}
                           </p>
-                        </div>
-
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => void handlePreviewVoice(vId, e)}
-                          className={`p-1.5 rounded-lg border text-[10px] shrink-0 cursor-pointer transition-colors ${
-                            isPreviewing
-                              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
-                              : 'bg-[#0D0F16] border-[#2A2F40] text-slate-300 hover:text-white'
-                          }`}
-                          title={`${vp.id} आवाज़ सुनें`}
+                          aria-label={`${vp.id} आवाज़ सुनें`}
+                          className="min-w-[36px] min-h-[36px] rounded-[10px] border border-slate-200 dark:border-[#2A2F40] bg-slate-100 dark:bg-[#0D0F16] text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
                         >
                           {isPreviewing ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <Loader2 className={`w-3.5 h-3.5 ${prefersReducedMotion ? '' : 'animate-spin'}`} aria-hidden="true" />
                           ) : (
-                            <Volume2 className="w-3.5 h-3.5" />
+                            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
                           )}
                         </button>
                       </div>
@@ -2890,243 +3100,107 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             )}
           </div>
 
-          {/* Real-time PCM Audio Pipeline Card */}
-          <div className="rounded-2xl bg-[#11131A] border border-[#262A38] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 text-slate-300 font-medium">
-                <Zap className={`w-3.5 h-3.5 ${styles.accentText} shrink-0`} />
-                <span>Real-time PCM Audio Pipeline</span>
-              </div>
-              <span
-                className={`inline-flex items-center gap-1.5 font-semibold text-[11px] whitespace-nowrap ${
-                  callPhase !== 'connected'
-                    ? 'text-amber-300'
-                    : isAiSpeaking
-                      ? 'text-cyan-300'
-                      : isMuted
-                        ? 'text-rose-300'
-                        : micStreamState === 'capturing'
-                          ? 'text-emerald-400'
-                          : micStreamState === 'error'
-                            ? 'text-rose-400'
-                            : 'text-emerald-400'
-                }`}
-              >
-                {callPhase === 'connected' && micStreamState === 'capturing' && !isMuted && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                )}
-                <span>
-                  {callPhase !== 'connected'
-                    ? 'Connecting...'
-                    : isAiSpeaking
-                      ? 'AI Speaking • 24kHz'
-                      : isMuted
-                        ? 'Mic Muted'
-                        : micStreamState === 'capturing'
-                          ? 'Mic Active • 16kHz PCM'
-                          : micStreamState === 'error'
-                            ? 'Mic Unavailable'
-                            : 'Live Stream Active'}
-                </span>
-              </span>
-            </div>
-
-            <div className="rounded-xl bg-[#07080C] border border-[#1E222E] overflow-hidden">
-              <canvas
-                ref={waveformCanvasRef}
-                width={460}
-                height={72}
-                className="w-full h-[72px] block"
-              />
-            </div>
-          </div>
-
-          {/* Acoustic Intelligence & Source Separation HUD */}
-          <div className="rounded-2xl bg-[#11131A] border border-[#262A38] p-3 space-y-2.5">
+          {/* Acoustic Mode & Source Separation */}
+          <div className="rounded-[12px] bg-slate-100 dark:bg-[#11131A] border border-slate-200 dark:border-[#262A38] p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-                <span className="text-xs font-bold text-amber-300 truncate">
-                  Acoustic Intelligence & Source Separation
+              <div className="flex items-center gap-2 min-w-0">
+                <Zap className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+                <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                  Acoustic Intelligence
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleToggleAcousticMode}
-                  className={`px-2 py-1 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer ${
-                    acousticMode === 'high-fidelity'
-                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
-                      : 'bg-[#151822] border-[#242836] text-slate-400 hover:text-white'
-                  }`}
-                  title="Acoustic Fidelity Mode: High-Fidelity keeps music and ambient speech audible without browser gating"
+                  className="px-2.5 py-1.5 rounded-[10px] border border-slate-200 dark:border-[#242836] bg-white dark:bg-[#151822] text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
                 >
-                  {acousticMode === 'high-fidelity' ? '🎵 हाई-फिडेलिटी (म्यूजिक ऑन)' : '🎙️ वॉयस फ़ोकस'}
+                  {acousticMode === 'high-fidelity' ? 'High-Fidelity' : 'Voice Focus'}
                 </button>
                 <button
                   type="button"
                   onClick={handleAcousticAnalysisRequest}
-                  className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 text-[10px] font-semibold transition-colors cursor-pointer active:scale-95"
-                  title={`${brand.shortName} से बैकग्राउंड आवाज़ और संगीत पहचानने को कहें`}
+                  className="px-2.5 py-1.5 rounded-[10px] bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
                 >
-                  🔍 बैकग्राउंड विश्लेषण
+                  Analyze Scene
                 </button>
               </div>
             </div>
-
-            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-              <div
-                className={`p-2 rounded-xl border text-center transition-all ${
-                  acousticFeatures.isSpeechDetected
-                    ? 'bg-emerald-950/40 border-emerald-500/60 shadow-sm shadow-emerald-500/20'
-                    : 'bg-[#08090C] border-[#1E222E]'
-                }`}
-              >
-                <div className="flex items-center justify-center gap-1 text-emerald-400 font-bold mb-0.5">
-                  {acousticFeatures.isSpeechDetected && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  )}
-                  <span>🎤 मुख्य आवाज़</span>
-                </div>
-                <div className="text-slate-400">Foreground Voice</div>
+            <div className="grid grid-cols-3 gap-1.5 text-center text-caption">
+              <div className={`p-2 rounded-[10px] border ${acousticFeatures.isSpeechDetected ? 'border-teal-500 bg-teal-500/10 text-teal-700 dark:text-teal-300' : 'border-slate-200 dark:border-[#222634] text-slate-600 dark:text-slate-400'}`}>
+                Foreground Voice
               </div>
-
-              <div
-                className={`p-2 rounded-xl border text-center transition-all ${
-                  acousticFeatures.isMusicDetected
-                    ? 'bg-amber-950/50 border-amber-500/70 shadow-sm shadow-amber-500/25'
-                    : 'bg-[#08090C] border-[#1E222E]'
-                }`}
-              >
-                <div className="flex items-center justify-center gap-1 text-amber-400 font-bold mb-0.5">
-                  {acousticFeatures.isMusicDetected && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                  )}
-                  <span>🎵 बैकग्राउंड संगीत</span>
-                </div>
-                <div className="text-slate-400">Music Separation</div>
+              <div className={`p-2 rounded-[10px] border ${acousticFeatures.isMusicDetected ? 'border-indigo-500 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300' : 'border-slate-200 dark:border-[#222634] text-slate-600 dark:text-slate-400'}`}>
+                Music
               </div>
-
-              <div
-                className={`p-2 rounded-xl border text-center transition-all ${
-                  acousticFeatures.isAmbientDetected
-                    ? 'bg-cyan-950/40 border-cyan-500/60 shadow-sm shadow-cyan-500/20'
-                    : 'bg-[#08090C] border-[#1E222E]'
-                }`}
-              >
-                <div className="flex items-center justify-center gap-1 text-cyan-400 font-bold mb-0.5">
-                  {acousticFeatures.isAmbientDetected && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                  )}
-                  <span>🗣️ अन्य बातचीत</span>
-                </div>
-                <div className="text-slate-400">Ambient Speech</div>
+              <div className={`p-2 rounded-[10px] border ${acousticFeatures.isAmbientDetected ? 'border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'border-slate-200 dark:border-[#222634] text-slate-600 dark:text-slate-400'}`}>
+                Ambient
               </div>
             </div>
           </div>
 
-          {/* Live Transcript / Listening Box */}
-          <div className="rounded-2xl bg-[#11131A] border border-[#262A38] px-4 py-3.5 min-h-[84px] max-h-44 overflow-y-auto custom-scrollbar flex flex-col justify-start">
-            {transcript.length === 0 ? (
-              <p className="text-xs sm:text-sm text-slate-400 italic text-center my-auto">
-                सामान्य रूप से बोलें या टाइप करें, {brand.shortName} आपकी बात सुन रहा है...
-              </p>
-            ) : (
-              <div className="space-y-2.5 w-full">
-                {transcript.map((item) => (
-                  <div key={item.id} className="text-xs sm:text-[13px] leading-relaxed [word-spacing:0.06em] tracking-[0.01em] whitespace-pre-wrap break-words">
-                    <span className={`font-semibold mr-1.5 ${item.role === 'user' ? 'text-cyan-400' : item.role === 'system' ? 'text-amber-400' : styles.accentText}`}>
+          {/* Chroma Recalled Memories */}
+          {memoriesCount > 0 && (
+            <div className="rounded-[12px] bg-slate-100 dark:bg-[#11131A] border border-slate-200 dark:border-[#262A38] p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold text-teal-700 dark:text-teal-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <Brain className="w-4 h-4" aria-hidden="true" />
+                  Chroma Memories ({memoriesCount})
+                </span>
+                {resumptionActive && (
+                  <InfinityIcon className="w-4 h-4 text-emerald-500" aria-hidden="true" />
+                )}
+              </div>
+              {recalledMemories.slice(0, 4).map((mem, idx) => (
+                <div key={idx} className="text-caption truncate text-slate-700 dark:text-slate-300 bg-white dark:bg-[#0B0C11] px-2.5 py-1.5 rounded-[10px] border border-slate-200 dark:border-[#222634]">
+                  {mem}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Full Transcript + Mid-Call Text Input */}
+          <div className="rounded-[12px] bg-slate-100 dark:bg-[#11131A] border border-slate-200 dark:border-[#262A38] p-3 space-y-2.5">
+            <div className="max-h-40 overflow-y-auto custom-scrollbar space-y-2">
+              {transcript.length === 0 ? (
+                <p className="text-xs text-slate-600 dark:text-slate-400 italic text-center py-2">
+                  बोलें या नीचे लिखकर {brand.shortName} से संवाद करें...
+                </p>
+              ) : (
+                transcript.map((item) => (
+                  <div key={item.id} className="text-xs leading-relaxed whitespace-pre-wrap break-words">
+                    <span className="font-semibold mr-1.5 text-indigo-600 dark:text-teal-300">
                       {item.role === 'user' ? 'आप:' : item.role === 'system' ? 'सिस्टम:' : `${brand.shortName}:`}
                     </span>
-                    <span className="text-slate-100">{item.text}</span>
+                    <span className="text-slate-900 dark:text-slate-100">{item.text}</span>
                   </div>
-                ))}
-                <div ref={transcriptEndRef} />
-              </div>
-            )}
-          </div>
-
-          {/* Text Input + Send Row */}
-          <form onSubmit={handleSendTextMidCall} className="flex items-center gap-2">
-            <input
-              type="text"
-              value={textInput}
-              onChange={(e) => setTextInput(e.target.value)}
-              placeholder={`या यहाँ बोलकर / टाइप करके ${brand.shortName} से बात करें...`}
-              className="flex-1 min-w-0 rounded-full bg-[#11131A] border border-[#262A38] focus:border-slate-500 px-4 py-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!textInput.trim() || callPhase !== 'connected'}
-              className={`px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-45 cursor-pointer shrink-0 ${styles.sendButton}`}
-            >
-              <Send className="w-3.5 h-3.5 hidden sm:inline" />
-              <span>भेजें</span>
-            </button>
-          </form>
-
-          {/* Bottom Hardware Controls & End Call Floating Frosted-Glass Dock */}
-          <div className="backdrop-blur-xl bg-white/5 border border-white/10 rounded-2xl shadow-2xl px-3 py-2.5 flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
-            <button
-              type="button"
-              onClick={handleToggleCamera}
-              aria-label={visionSource === 'camera' ? 'कैमरा बंद करें' : 'कैमरा (Camera)'}
-              className={`h-11 px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                visionSource === 'camera'
-                  ? 'bg-cyan-600 border-cyan-400 text-white shadow-lg shadow-cyan-600/30'
-                  : 'bg-white/5 border-white/10 text-slate-200 hover:text-white hover:bg-white/10'
-              }`}
-              title={visionSource === 'camera' ? 'कैमरा बंद करें (Stop Camera)' : 'कैमरा चालू करें (Start Camera)'}
-            >
-              <Video className={`w-4 h-4 shrink-0 ${visionSource === 'camera' ? 'text-white' : 'text-cyan-400'}`} />
-              <span>कैमरा (Camera)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleScreenShare}
-              aria-label={visionSource === 'screen' ? 'स्क्रीन शेयर बंद करें' : 'स्क्रीन शेयर (Screen Share)'}
-              className={`h-11 px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                visionSource === 'screen'
-                  ? 'bg-indigo-600 border-indigo-400 text-white shadow-lg shadow-indigo-600/30'
-                  : 'bg-white/5 border-white/10 text-slate-200 hover:text-white hover:bg-white/10'
-              }`}
-              title={visionSource === 'screen' ? 'स्क्रीन शेयर बंद करें (Stop Sharing)' : 'स्क्रीन शेयर करें (Share Screen)'}
-            >
-              <Monitor className={`w-4 h-4 shrink-0 ${visionSource === 'screen' ? 'text-white' : 'text-indigo-400'}`} />
-              <span>स्क्रीन शेयर (Screen Share)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleMute}
-              className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-                isMuted
-                  ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
-                  : 'bg-white/5 border-white/10 text-slate-200 hover:text-white hover:bg-white/10'
-              }`}
-              title={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
-            >
-              {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleEndCall}
-              disabled={isSavingMemory}
-              className="h-11 px-5 rounded-full bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-lg shadow-rose-600/30 transition-all active:scale-95 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-            >
-              {isSavingMemory ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Square className="w-3.5 h-3.5 fill-current" />
+                ))
               )}
-              <span>{isSavingMemory ? 'सहेज रहे हैं...' : 'समाप्त करें'}</span>
-            </button>
+              <div ref={transcriptEndRef} />
+            </div>
+
+            <form onSubmit={handleSendTextMidCall} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={textInput}
+                onChange={(e) => setTextInput(e.target.value)}
+                aria-label="कॉल के दौरान संदेश टाइप करें"
+                placeholder={`कॉल में संदेश लिखें...`}
+                className="flex-1 min-w-0 rounded-[12px] bg-white dark:bg-[#0B0C11] border border-slate-200 dark:border-[#262A38] px-3 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!textInput.trim() || callPhase !== 'connected'}
+                aria-label="संदेश भेजें"
+                className={`min-h-[38px] px-3.5 rounded-[12px] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer shrink-0 ${styles.sendButton}`}
+              >
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>भेजें</span>
+              </button>
+            </form>
           </div>
         </div>
-      </div>
-    </div>
+      </AppBottomSheet>
     </>
   );
 };

@@ -7,14 +7,19 @@
  */
 import DOMPurify from 'dompurify';
 
-function getPurifier(): any {
+interface PurifierLike {
+  sanitize: (dirty: string, cfg?: Record<string, unknown>) => string;
+}
+
+function getPurifier(): PurifierLike | null {
   if (typeof window !== 'undefined') {
-    if (typeof (DOMPurify as any)?.sanitize === 'function') {
-      return DOMPurify;
+    const dp = DOMPurify as unknown as PurifierLike | ((win: Window) => PurifierLike);
+    if (typeof (dp as PurifierLike)?.sanitize === 'function') {
+      return dp as PurifierLike;
     }
-    if (typeof DOMPurify === 'function') {
+    if (typeof dp === 'function') {
       try {
-        return (DOMPurify as any)(window);
+        return dp(window);
       } catch {
         return null;
       }

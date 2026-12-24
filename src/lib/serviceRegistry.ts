@@ -39,20 +39,20 @@ class ServiceRegistryManager {
     if (svc.status === 'ready') return true;
 
     svc.status = 'initializing';
-    console.log(`[ServiceRegistry] Initializing service: ${name}...`);
+    console.info(`[ServiceRegistry] Initializing service: ${name}...`);
 
     try {
       const success = await svc.init();
       svc.status = success ? 'ready' : 'error';
       if (success) {
-        console.log(`[ServiceRegistry] ✓ Service '${name}' initialized successfully.`);
+        console.info(`[ServiceRegistry] ✓ Service '${name}' initialized successfully.`);
       } else {
         console.warn(`[ServiceRegistry] ⚠ Service '${name}' returned false on init.`);
       }
       return success;
-    } catch (err: any) {
+    } catch (err: unknown) {
       svc.status = 'error';
-      svc.error = err?.message || String(err);
+      svc.error = err instanceof Error ? err.message : String(err);
       console.error(`[ServiceRegistry] ✕ Failed to initialize service '${name}':`, svc.error);
       return false;
     }
@@ -68,7 +68,7 @@ class ServiceRegistryManager {
       return results;
     }
 
-    console.log('[ServiceRegistry] Starting non-blocking sequential startup orchestrator...');
+    console.info('[ServiceRegistry] Starting non-blocking sequential startup orchestrator...');
     const results: Record<string, boolean> = {};
 
     for (const [name, svc] of this.services.entries()) {
@@ -78,7 +78,7 @@ class ServiceRegistryManager {
     }
 
     this.isInitialized = true;
-    console.log('[ServiceRegistry] All services sequence completed.', results);
+    console.info('[ServiceRegistry] All services sequence completed.', results);
     return results;
   }
 
@@ -102,8 +102,8 @@ serviceRegistry.register('FirebaseCore', async () => {
     // Non-blocking initialization check for Firebase Auth & Firestore
     const { auth, db } = await import('./firebase.ts');
     return Boolean(auth || db);
-  } catch (err: any) {
-    console.warn('[ServiceRegistry] FirebaseCore init notice:', err?.message);
+  } catch (err: unknown) {
+    console.warn('[ServiceRegistry] FirebaseCore init notice:', err instanceof Error ? err.message : String(err));
     return true; // Soft failover
   }
 });
@@ -123,8 +123,8 @@ serviceRegistry.register('GoogleWorkspaceOAuth', async () => {
     const { getAccessToken } = await import('./googleDocs.ts');
     const token = await getAccessToken();
     return true; // Namespace isolated
-  } catch (err: any) {
-    console.warn('[ServiceRegistry] GoogleWorkspaceOAuth init notice:', err?.message);
+  } catch (err: unknown) {
+    console.warn('[ServiceRegistry] GoogleWorkspaceOAuth init notice:', err instanceof Error ? err.message : String(err));
     return true;
   }
 });
@@ -134,8 +134,8 @@ serviceRegistry.register('AndroidDeviceBridge', async () => {
     await import('../bridge/AndroidBridge.ts');
     // Device bridge ready (no localStorage refresh tokens)
     return true;
-  } catch (err: any) {
-    console.warn('[ServiceRegistry] AndroidDeviceBridge init notice:', err?.message);
+  } catch (err: unknown) {
+    console.warn('[ServiceRegistry] AndroidDeviceBridge init notice:', err instanceof Error ? err.message : String(err));
     return true;
   }
 });
@@ -210,6 +210,10 @@ function setupGlobalErrorListener() {
 }
 
 if (typeof window !== 'undefined') {
-  (window as any).InitializeService = InitializeService;
-  (window as any).serviceRegistry = serviceRegistry;
+  const win = window as Window & {
+    InitializeService?: typeof InitializeService;
+    serviceRegistry?: typeof serviceRegistry;
+  };
+  win.InitializeService = InitializeService;
+  win.serviceRegistry = serviceRegistry;
 }

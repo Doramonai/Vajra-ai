@@ -58,7 +58,7 @@ export function redactLogPayload(value: unknown, depth = 0): unknown {
   }
   if (value && typeof value === 'object') {
     // Preserve Node Streams / HTTP IncomingMessage / ServerResponse so pino-http serializers retain headersSent & statusCode
-    const maybeStream = value as Record<string, any>;
+    const maybeStream = value as Record<string, unknown>;
     if (
       typeof maybeStream.pipe === 'function' ||
       ('headersSent' in maybeStream && typeof maybeStream.setHeader === 'function') ||
@@ -130,9 +130,10 @@ export const logger = pino({
 export const httpLoggerMiddleware = pinoHttp({
   logger,
   genReqId: (req, res) => {
-    const reqId = sanitizeRequestId(req.headers['x-request-id'] || (req as any).id);
-    (req as any).id = reqId;
-    (req as any).requestId = reqId;
+    const reqWithId = req as typeof req & { id?: unknown; requestId?: string };
+    const reqId = sanitizeRequestId(req.headers['x-request-id'] || reqWithId.id);
+    reqWithId.id = reqId;
+    reqWithId.requestId = reqId;
     if (typeof res.setHeader === 'function' && !res.headersSent) {
       res.setHeader('x-request-id', reqId);
     }
@@ -171,14 +172,14 @@ export const httpLoggerMiddleware = pinoHttp({
   serializers: {
     req(req) {
       return {
-        id: (req as any).id,
+        id: (req as typeof req & { id?: unknown }).id,
         method: req.method,
         url: redactSecretPatterns(String(req.url || '')),
         remoteAddress: req.remoteAddress,
       };
     },
     res(res) {
-      const raw = (res as any)?.raw || res;
+      const raw = (res as typeof res & { raw?: { statusCode?: number } })?.raw || res;
       const code =
         typeof res?.statusCode === 'number'
           ? res.statusCode

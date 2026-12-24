@@ -58,7 +58,16 @@ export const BatteryStatusWidget: React.FC<{
     }
 
     if (typeof navigator !== 'undefined' && 'getBattery' in navigator) {
-      (navigator as any).getBattery().then((battery: any) => {
+      const nav = navigator as Navigator & {
+        getBattery?: () => Promise<{
+          level: number;
+          charging: boolean;
+          chargingTime?: number;
+          dischargingTime?: number;
+          addEventListener: (event: string, listener: () => void) => void;
+        }>;
+      };
+      nav.getBattery?.().then((battery) => {
         const updateAll = () => {
           const lvl = Math.round(battery.level * 100);
           setBatteryState({
@@ -310,8 +319,8 @@ export const AndroidAutomationBridge: React.FC<AndroidAutomationBridgeProps> = (
                 {intent.type === 'SYSTEM_NOTIFICATION' && intent.status === 'completed' && Array.isArray(intent.value) && (
                   <div className="w-full mt-3 pt-3 border-t border-slate-800 space-y-1.5">
                     <div className="text-[9px] font-bold text-slate-500 uppercase px-1">Retrieved Notifications:</div>
-                    {intent.value.map((notif: any) => (
-                      <div key={notif.id} className="p-2 rounded-xl bg-black/40 border border-slate-800/60 flex items-start gap-2">
+                    {(intent.value as Array<{ id?: string; app?: string; time?: string; text?: string }>).map((notif, nIdx) => (
+                      <div key={notif.id || nIdx} className="p-2 rounded-xl bg-black/40 border border-slate-800/60 flex items-start gap-2">
                         <div className="w-7 h-7 rounded-lg bg-indigo-500/10 flex items-center justify-center flex-shrink-0">
                            <Bell className="w-3.5 h-3.5 text-indigo-400" />
                         </div>
@@ -328,20 +337,23 @@ export const AndroidAutomationBridge: React.FC<AndroidAutomationBridgeProps> = (
                 )}
 
                 {/* Sub-Payload Details for Battery Status */}
-                {intent.type === 'GET_BATTERY_STATUS' && intent.status === 'completed' && intent.value && (
+                {intent.type === 'GET_BATTERY_STATUS' && intent.status === 'completed' && Boolean(intent.value) && typeof intent.value === 'object' && (() => {
+                  const batt = intent.value as { level?: number; charging?: boolean };
+                  return (
                   <div className="w-full mt-3 pt-3 border-t border-slate-800 space-y-1.5">
                     <div className="text-[9px] font-bold text-slate-500 uppercase px-1">Battery Telemetry Report:</div>
                     <div className="p-2.5 rounded-xl bg-black/40 border border-slate-800/60 flex items-center justify-between text-xs font-mono">
                       <div className="flex items-center gap-2">
                         <BatteryCharging className="w-4 h-4 text-emerald-400 animate-pulse" />
-                        <span className="text-slate-200 font-bold">Battery Level: {intent.value.level}%</span>
+                        <span className="text-slate-200 font-bold">Battery Level: {batt.level}%</span>
                       </div>
-                      <span className={`text-[10px] font-bold ${intent.value.charging ? 'text-emerald-400' : 'text-amber-400'}`}>
-                        {intent.value.charging ? '⚡ CHARGING' : '🔋 DISCHARGING'}
+                      <span className={`text-[10px] font-bold ${batt.charging ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {batt.charging ? '⚡ CHARGING' : '🔋 DISCHARGING'}
                       </span>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
               </div>
 
             );

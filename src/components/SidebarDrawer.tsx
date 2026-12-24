@@ -54,6 +54,7 @@ import {
   ShieldCheck,
   Swords,
   FileDown,
+  Moon,
 } from 'lucide-react';
 import {
   AVAILABLE_MODELS,
@@ -62,6 +63,7 @@ import {
   InternalSpecializedModelItem,
 } from '../lib/models';
 import {
+  getVisibleSelectableModels,
   resolveSelectableModelStatus,
   ModelSelectorStatusContext,
   ResolvedModelSelectorStatus,
@@ -72,6 +74,8 @@ interface SidebarDrawerProps {
   onClose: () => void;
   appName: string;
   themeAccent: ThemeAccent;
+  colorMode?: 'dark' | 'light';
+  onToggleColorMode?: () => void;
   currentScreen: AppScreen;
   onNavigate: (screen: AppScreen) => void;
   onNewChat: () => void;
@@ -113,6 +117,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onClose,
   appName,
   themeAccent,
+  colorMode = 'dark',
+  onToggleColorMode,
   currentScreen,
   onNavigate,
   onNewChat,
@@ -280,27 +286,18 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   const getThemeBtnColor = () => {
     switch (themeAccent) {
       case 'amber':
-        return 'bg-amber-600 hover:bg-amber-500 shadow-amber-600/20';
+        return 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:brightness-110 shadow-indigo-600/20';
       case 'cyan':
-        return 'bg-cyan-600 hover:bg-cyan-500 shadow-cyan-600/20';
+        return 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:brightness-110 shadow-teal-600/20';
       case 'emerald':
-        return 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20';
+        return 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:brightness-110 shadow-teal-600/20';
       default:
-        return 'bg-violet-600 hover:bg-violet-500 shadow-violet-600/20';
+        return 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:brightness-110 shadow-indigo-600/20';
     }
   };
 
   const getThemeActiveStyle = () => {
-    switch (themeAccent) {
-      case 'amber':
-        return 'bg-amber-500/15 text-amber-200 border-amber-500/40';
-      case 'cyan':
-        return 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40';
-      case 'emerald':
-        return 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40';
-      default:
-        return 'bg-violet-500/15 text-violet-200 border-violet-500/40';
-    }
+    return 'bg-indigo-50 text-indigo-800 border-indigo-300 dark:bg-indigo-950/60 dark:text-teal-200 dark:border-teal-500/40';
   };
 
   const startEditing = (e: React.MouseEvent, s: ChatSession) => {
@@ -372,30 +369,43 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             animate={{ x: 0 }}
             exit={{ x: '-100%', transition: { duration: 0.18, ease: 'easeIn' } }}
             transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-            className="relative w-80 max-w-[88vw] h-full bg-[#111318] border-r border-[#262935] shadow-2xl flex flex-col z-10 p-3.5 sm:p-4 safe-top safe-bottom"
+            className="relative w-80 max-w-[88vw] h-full bg-white dark:bg-[#111318] text-slate-900 dark:text-slate-100 border-r border-slate-200 dark:border-[#262935] shadow-2xl flex flex-col z-10 p-3.5 sm:p-4 safe-top safe-bottom"
           >
         {/* Drawer Header */}
-        <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-[#262935] flex-shrink-0">
+        <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-slate-200 dark:border-[#262935] flex-shrink-0">
           {(() => {
             const brand = resolveActiveBrandIdentity(appName);
             return (
               <div className="flex items-center gap-2.5 min-w-0">
                 <RobotAvatar size="sm" accent={themeAccent} pulse />
                 <div className="min-w-0">
-                  <div className="font-display font-bold text-sm text-white truncate">{brand.fullName}</div>
-                  <div className="text-[10px] text-slate-400 truncate">{brand.englishName} • {brand.taglineEn}</div>
+                  <div className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">{brand.fullName}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{brand.englishName} · {brand.taglineEn}</div>
                 </div>
               </div>
             );
           })()}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close menu"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex-shrink-0 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onToggleColorMode && (
+              <button
+                type="button"
+                onClick={onToggleColorMode}
+                aria-label={colorMode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={colorMode === 'dark' ? 'Light theme' : 'Dark theme'}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {colorMode === 'dark' ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close menu"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex-shrink-0 cursor-pointer"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {/* TOP SECTION: New Chat & Search */}
@@ -406,30 +416,30 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               onNewChat();
               onClose();
             }}
-            className={`w-full min-h-[44px] py-2.5 px-3.5 rounded-xl ${getThemeBtnColor()} text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer`}
+            className={`w-full min-h-[44px] py-2.5 px-3.5 rounded-[12px] ${getThemeBtnColor()} text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer`}
           >
-            <Plus className="w-4 h-4 shrink-0" />
+            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>नई बातचीत (New Chat)</span>
           </button>
 
-          <div className="relative flex items-center bg-[#0d0f14] border border-[#262935] focus-within:border-cyan-500/60 rounded-xl px-2.5 py-1.5 transition-colors">
-            <Search className="w-3.5 h-3.5 text-slate-500 mr-1.5 flex-shrink-0" />
+          <div className="relative flex items-center bg-slate-100 dark:bg-[#0d0f14] border border-slate-200 dark:border-[#262935] focus-within:border-teal-500 rounded-[12px] px-2.5 py-1.5 transition-colors">
+            <Search className="w-3.5 h-3.5 text-slate-500 mr-1.5 flex-shrink-0" aria-hidden="true" />
             <input
               type="text"
               placeholder="चैट खोजें (Search past chats)..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-transparent text-[16px] sm:text-xs text-white placeholder-slate-500 outline-none"
+              className="w-full bg-transparent text-[16px] sm:text-xs text-slate-900 dark:text-white placeholder-slate-500 outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-500 hover:text-white cursor-pointer"
+                className="min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                 title="Clear search"
                 aria-label="Clear chat search"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -508,18 +518,22 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                 className="w-full bg-[#0d0f14] border border-cyan-500/60 rounded px-2 py-0.5 text-xs text-white outline-none"
                               />
                               <button
+                                type="button"
                                 onClick={(e) => saveEditing(e, s.id)}
-                                className="p-1 rounded hover:bg-emerald-500/20 text-emerald-400"
+                                className="p-1.5 rounded hover:bg-emerald-500/20 text-emerald-500 dark:text-emerald-400 cursor-pointer"
                                 title="Save"
+                                aria-label="Save topic title"
                               >
-                                <Check className="w-3.5 h-3.5" />
+                                <Check className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                               <button
+                                type="button"
                                 onClick={cancelEditing}
-                                className="p-1 rounded hover:bg-rose-500/20 text-slate-400"
+                                className="p-1.5 rounded hover:bg-rose-500/20 text-slate-500 dark:text-slate-400 cursor-pointer"
                                 title="Cancel"
+                                aria-label="Cancel renaming topic"
                               >
-                                <X className="w-3.5 h-3.5" />
+                                <X className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           ) : (
@@ -647,7 +661,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        सारे मॉडल्स ({AVAILABLE_MODELS.length + SPECIALIZED_SYSTEM_MODELS.length})
+                        सारे मॉडल्स ({getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length})
                       </button>
                       <button
                         type="button"
@@ -702,7 +716,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           onClick={() => setModelViewMode('all_catalog')}
                           className="w-full py-1.5 text-center text-[10px] text-cyan-400 hover:text-cyan-300 font-medium cursor-pointer"
                         >
-                          + सारे {AVAILABLE_MODELS.length} मॉडल्स ब्राउज़ करें (Groq, NVIDIA, Gemini, Cloudflare, OpenRouter, Sarvam)
+                          + सारे {getVisibleSelectableModels(AVAILABLE_MODELS).length} मॉडल्स ब्राउज़ करें (Groq, NVIDIA, Gemini, Cloudflare, OpenRouter, Sarvam)
                         </button>
                       </div>
                     ) : (
@@ -722,10 +736,11 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                             <button
                               type="button"
                               onClick={() => setModelSearch('')}
-                              className="p-0.5 text-slate-500 hover:text-white cursor-pointer"
+                              className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                               title="Clear model search"
+                              aria-label="Clear model search"
                             >
-                              <X className="w-3 h-3" />
+                              <X className="w-3 h-3" aria-hidden="true" />
                             </button>
                           )}
                         </div>
@@ -759,7 +774,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
 
                         {/* Provider Filter Tabs (when not strictly viewing system models) */}
                         {modelCategoryTab !== 'system' && (
-                          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 custom-scrollbar text-[9px] font-mono">
+                          <div className="flex flex-wrap items-center gap-1 pb-0.5 text-[10px] font-mono">
                             {(
                               [
                                 { id: 'all', label: 'All Providers' },

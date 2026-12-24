@@ -149,12 +149,12 @@ export function assertVaultPayloadSize(input: unknown): void {
   assertVaultSize(input);
 }
 
-function stripDangerousObjectKeys(val: unknown): any {
+function stripDangerousObjectKeys(val: unknown): unknown {
   if (Array.isArray(val)) {
     return val.map(stripDangerousObjectKeys);
   }
   if (val && typeof val === 'object') {
-    const out: Record<string, any> = {};
+    const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       out[k] = stripDangerousObjectKeys(v);
@@ -245,27 +245,35 @@ export async function decryptVaultPayload(
     throw new Error('Vault payload exceeds the maximum allowed size of 25 MB.');
   }
 
-  let parsed: any;
+  let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(decryptedBuf));
   } catch {
     throw new Error('डिक्रिप्टेड डेटा अमान्य JSON प्रारूप में है।');
   }
 
-  if (!parsed || typeof parsed !== 'object' || parsed.version !== 1 || !Array.isArray(parsed.sessions)) {
+  const parsedObj =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+
+  if (!parsedObj || parsedObj.version !== 1 || !Array.isArray(parsedObj.sessions)) {
     throw new Error('डिक्रिप्टेड डेटा में मान्य तत्व v1 चैट सत्र नहीं मिले।');
   }
 
   // Prevent prototype pollution
-  const cleanSessions = parsed.sessions
-    .filter((s: any) => s && typeof s === 'object' && typeof s.id === 'string')
-    .map((s: any) => stripDangerousObjectKeys(s));
+  const cleanSessions = parsedObj.sessions
+    .filter(
+      (s): s is Record<string, unknown> =>
+        Boolean(s && typeof s === 'object' && typeof (s as { id?: unknown }).id === 'string')
+    )
+    .map((s) => stripDangerousObjectKeys(s) as ChatSession);
 
   return {
     version: 1,
-    appName: typeof parsed.appName === 'string' ? parsed.appName : 'Tattva AI',
-    exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
+    appName: typeof parsedObj.appName === 'string' ? parsedObj.appName : 'Tattva AI',
+    exportedAt: typeof parsedObj.exportedAt === 'string' ? parsedObj.exportedAt : new Date().toISOString(),
     sessions: cleanSessions,
-    writingStyleCard: typeof parsed.writingStyleCard === 'string' ? parsed.writingStyleCard : undefined,
+    writingStyleCard: typeof parsedObj.writingStyleCard === 'string' ? parsedObj.writingStyleCard : undefined,
   };
 }

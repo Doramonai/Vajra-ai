@@ -66,6 +66,7 @@ export type ValidatedLiveWsMessage =
       hasMalformedAuthToken?: boolean;
       languageCodes?: string[];
       modelCoercedFrom?: string;
+      proactiveVision?: boolean;
     }
   | {
       type: 'audio';
@@ -187,6 +188,7 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
         ...(hasMalformedAuthToken ? { hasMalformedAuthToken: true } : {}),
         languageCodes,
         modelCoercedFrom: normalizedModel.coercedFrom,
+        ...(msg.proactiveVision === true ? { proactiveVision: true } : {}),
       },
     };
   }
@@ -367,4 +369,89 @@ export function mergeLiveTranscriptChunk(prevText: string, rawText: string): str
   }
 
   return `${prevTrimmed} ${trimmedNew}`.replace(/ {2,}/g, ' ').trim();
+}
+
+export const PROACTIVE_VISION_MIN_INTERVAL_MS = 2500;
+export const PROACTIVE_VISION_COOLDOWN_MS = 10_000;
+export const PROACTIVE_VISION_SERVER_MIN_COOLDOWN_MS = 8_000;
+export const PROACTIVE_VISION_DIFF_THRESHOLD = 0.08;
+export const PROACTIVE_VISION_BARGE_IN_PAUSE_MS = 3_500;
+
+export function computeLumaDiffScore(
+  prevSig: ArrayLike<number> | null | undefined,
+  currSig: ArrayLike<number> | null | undefined
+): number {
+  if (!prevSig || !currSig || prevSig.length === 0 || prevSig.length !== currSig.length) {
+    return 1;
+  }
+  const prevArr = Array.from(prevSig);
+  const currArr = Array.from(currSig);
+  const prevIter = prevArr.values();
+  let diffSum = 0;
+  for (const currVal of currArr) {
+    const prevVal = prevIter.next().value ?? 0;
+    diffSum += Math.abs(currVal - prevVal);
+  }
+  return diffSum / (currArr.length * 255);
+}
+
+export interface ProactiveVisionGateInput {
+  enabled: boolean;
+  cameraActive: boolean;
+  connected: boolean;
+  aiSpeaking: boolean;
+  userSpeaking: boolean;
+  isBusy: boolean;
+  nowMs: number;
+  lastSentAtMs: number;
+  lastUserSpeechAtMs?: number;
+  cooldownMs?: number;
+  bargeInPauseMs?: number;
+  diffScore: number;
+  diffThreshold?: number;
+}
+
+export type ProactiveVisionGateReason =
+  | 'send'
+  | 'disabled'
+  | 'camera_inactive'
+  | 'disconnected'
+  | 'ai_speaking'
+  | 'user_speaking'
+  | 'busy'
+  | 'barge_in_pause'
+  | 'cooldown'
+  | 'unchanged_scene';
+
+export function shouldSendProactiveVisionFrame(input: ProactiveVisionGateInput): {
+  send: boolean;
+  reason: ProactiveVisionGateReason;
+} {
+  if (!input.enabled) return { send: false, reason: 'disabled' };
+  if (!input.cameraActive) return { send: false, reason: 'camera_inactive' };
+  if (!input.connected) return { send: false, reason: 'disconnected' };
+  if (input.aiSpeaking) return { send: false, reason: 'ai_speaking' };
+  if (input.userSpeaking) return { send: false, reason: 'user_speaking' };
+  if (input.isBusy) return { send: false, reason: 'busy' };
+
+  const bargeInPauseMs = input.bargeInPauseMs ?? PROACTIVE_VISION_BARGE_IN_PAUSE_MS;
+  if (
+    typeof input.lastUserSpeechAtMs === 'number' &&
+    input.lastUserSpeechAtMs > 0 &&
+    input.nowMs - input.lastUserSpeechAtMs < bargeInPauseMs
+  ) {
+    return { send: false, reason: 'barge_in_pause' };
+  }
+
+  const cooldownMs = input.cooldownMs ?? PROACTIVE_VISION_COOLDOWN_MS;
+  if (input.lastSentAtMs > 0 && input.nowMs - input.lastSentAtMs < cooldownMs) {
+    return { send: false, reason: 'cooldown' };
+  }
+
+  const threshold = input.diffThreshold ?? PROACTIVE_VISION_DIFF_THRESHOLD;
+  if (input.diffScore < threshold) {
+    return { send: false, reason: 'unchanged_scene' };
+  }
+
+  return { send: true, reason: 'send' };
 }

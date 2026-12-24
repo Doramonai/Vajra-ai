@@ -104,7 +104,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
 
   // Timer Countdown Ticker
   useEffect(() => {
-    let interval: any = null;
+    let interval: ReturnType<typeof setInterval> | null = null;
     if (isTimerRunning && timerRemaining > 0) {
       interval = setInterval(() => {
         setTimerRemaining((prev) => {
@@ -141,10 +141,10 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
     getDeviceBatteryStatus().then((b) => setBattery(b));
 
     const unsubscribe = subscribeToDeviceBridge((type, data) => {
-      if (type === 'battery') setBattery(data);
-      if (type === 'hardware') setHardware(data);
-      if (type === 'alarms') setAlarms(data);
-      if (type === 'notifications') setNotifications(data);
+      if (type === 'battery') setBattery(data as BatteryState);
+      if (type === 'hardware') setHardware(data as DeviceHardwareState);
+      if (type === 'alarms' && Array.isArray(data)) setAlarms(data as DeviceAlarm[]);
+      if (type === 'notifications' && Array.isArray(data)) setNotifications(data as DeviceNotification[]);
       if (type === 'low_battery_alert' || type === 'alarm_triggered') {
         setNotifications(getStoredNotifications());
       }
@@ -274,11 +274,13 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
 
           {variant === 'drawer' && (
             <button
+              type="button"
               onClick={onClose}
+              aria-label="डिवाइस नियंत्रण बंद करें"
               className="p-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
               title="बंद करें"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
         </div>

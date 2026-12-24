@@ -1,21 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
-  Cpu,
   Globe,
-  Radio,
   Sparkles,
-  Info,
   Trash2,
   CheckCircle2,
   Layers,
   HelpCircle,
-  X,
   Youtube,
+  Brain,
+  Zap,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { Language, AppViewMode } from '../types';
 import { UI_STRINGS } from '../data/translations';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
-import { Brain, MessageSquare, Zap } from 'lucide-react';
+import { AppDialog } from './ui/RadixPrimitives';
 
 interface HeaderProps {
   appName?: string;
@@ -27,6 +27,8 @@ interface HeaderProps {
   viewMode: AppViewMode;
   onViewModeChange: (mode: AppViewMode) => void;
   onOpenYouTubeHub?: () => void;
+  colorMode?: 'dark' | 'light';
+  onToggleColorMode?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -39,105 +41,103 @@ export const Header: React.FC<HeaderProps> = ({
   viewMode,
   onViewModeChange,
   onOpenYouTubeHub,
+  colorMode = 'dark',
+  onToggleColorMode,
 }) => {
   const [showInfoModal, setShowInfoModal] = useState(false);
   const t = UI_STRINGS[language];
   const brand = resolveActiveBrandIdentity(appName);
 
-  useEffect(() => {
-    if (!showInfoModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowInfoModal(false);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [showInfoModal]);
-
   return (
-    <header className="sticky top-0 z-30 border-b border-cyan-500/20 bg-slate-950/85 backdrop-blur-md px-3 sm:px-4 py-2.5 sm:py-3 safe-top text-slate-100">
+    <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-[#262935] bg-white/95 dark:bg-[#08090C]/95 px-3 sm:px-4 py-2.5 sm:py-3 safe-top text-slate-900 dark:text-slate-100">
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         {/* Brand / Logo */}
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-          <div className="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-cyan-500 via-indigo-600 to-purple-600 p-0.5 shadow-lg shadow-cyan-500/20 shrink-0">
-            <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
-              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-cyan-400 animate-pulse" />
+          <div className="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-[12px] bg-gradient-to-br from-indigo-600 to-teal-500 p-0.5 shadow-sm shrink-0">
+            <div className="w-full h-full bg-white dark:bg-[#0c0f16] rounded-[10px] flex items-center justify-center">
+              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-indigo-600 dark:text-teal-400" aria-hidden="true" />
             </div>
-            <span className="absolute -top-1 -right-1 flex h-3 w-3">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
-            </span>
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-base sm:text-lg md:text-xl font-bold bg-gradient-to-r from-cyan-300 via-indigo-200 to-purple-300 bg-clip-text text-transparent tracking-tight truncate">
+              <h1 className="text-base sm:text-lg md:text-xl font-bold accent-gradient-text tracking-tight truncate">
                 {appName ? brand.fullName : t.appTitle}
               </h1>
-              <span className="hidden sm:inline-block text-[10px] font-semibold tracking-wider uppercase px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 whitespace-nowrap shrink-0">
-                v3.8 Ultra
+              <span className="hidden sm:inline-block text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-teal-300 whitespace-nowrap shrink-0">
+                v3.8
               </span>
             </div>
-            <p className="text-xs text-slate-400 hidden sm:block truncate">
+            <p className="text-xs text-slate-600 dark:text-slate-400 hidden sm:block truncate">
               {t.badgeEngine}
             </p>
           </div>
         </div>
 
-        {/* Main View Mode Selector (Foundational Model Studio vs. Agent Workstation) */}
-        <div className="flex items-center bg-slate-900/90 border border-slate-800 p-0.5 rounded-xl shadow-inner max-w-full overflow-x-auto no-scrollbar order-3 lg:order-2 w-full lg:w-auto">
+        {/* Main View Mode Selector */}
+        <div className="flex items-center bg-slate-100 dark:bg-[#111318] border border-slate-200 dark:border-[#262935] p-0.5 rounded-[12px] max-w-full overflow-x-auto no-scrollbar order-3 lg:order-2 w-full lg:w-auto">
           <button
             type="button"
             onClick={() => onViewModeChange('foundational_preview')}
-            className={`flex-1 lg:flex-initial min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+            aria-label={language === 'hi' ? 'नींव मॉडल स्टूडियो खोलें' : 'Open Model Studio'}
+            className={`flex-1 lg:flex-initial min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-[10px] text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               viewMode === 'foundational_preview'
-                ? 'bg-gradient-to-r from-cyan-600 via-indigo-600 to-purple-600 text-white shadow-md shadow-cyan-500/20'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-gradient-to-r from-indigo-600 to-teal-600 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Brain className="w-3.5 h-3.5 shrink-0" />
+            <Brain className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>{language === 'hi' ? 'नींव मॉडल' : 'Model Studio'}</span>
-            <span className="hidden sm:inline text-[9px] px-1 py-0.2 rounded bg-cyan-950/80 border border-cyan-400/40 text-cyan-300 font-mono">
-              PREVIEW
-            </span>
           </button>
 
           <button
             type="button"
             onClick={() => onViewModeChange('chat_workstation')}
-            className={`flex-1 lg:flex-initial min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+            aria-label={language === 'hi' ? 'स्वायत्त एजेंट चैट खोलें' : 'Open Agent Chat'}
+            className={`flex-1 lg:flex-initial min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-[10px] text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               viewMode === 'chat_workstation'
-                ? 'bg-slate-800 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-gradient-to-r from-indigo-600 to-teal-600 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Zap className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>{language === 'hi' ? 'स्वायत्त एजेंट' : 'Agent Chat'}</span>
           </button>
         </div>
 
         {/* Action Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 order-2 lg:order-3 overflow-x-auto no-scrollbar max-w-full shrink-0">
+          {onToggleColorMode && (
+            <button
+              type="button"
+              onClick={onToggleColorMode}
+              aria-label={colorMode === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-[12px] bg-slate-100 dark:bg-[#141720] border border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-200 hover:border-teal-500 transition-colors cursor-pointer shrink-0"
+              title={colorMode === 'light' ? 'Dark Mode' : 'Light Mode'}
+            >
+              {colorMode === 'light' ? (
+                <Moon className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Sun className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
           {/* Live Search Grounding Toggle */}
           <button
             type="button"
             onClick={onToggleSearch}
             aria-label={`Search grounding ${searchEnabled ? 'on' : 'off'}`}
-            className={`min-h-[40px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all border cursor-pointer ${
+            className={`min-h-[40px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-[12px] text-xs font-medium whitespace-nowrap shrink-0 transition-all border cursor-pointer ${
               searchEnabled
-                ? 'bg-emerald-950/50 border-emerald-500/50 text-emerald-300 hover:bg-emerald-900/50 shadow-sm shadow-emerald-500/20'
-                : 'bg-slate-900/60 border-slate-700/60 text-slate-400 hover:bg-slate-800/80'
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 dark:border-emerald-500/50 text-emerald-800 dark:text-emerald-200'
+                : 'bg-slate-100 dark:bg-[#141720] border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-300'
             }`}
             title="Toggle Live Tavily Search Grounding"
           >
-            <Globe className={`w-3.5 h-3.5 shrink-0 ${searchEnabled ? 'text-emerald-400' : 'text-slate-500'}`} />
+            <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden md:inline">{t.searchGrounding}</span>
-            <span
-              className={`text-[10px] px-1 py-0.2 rounded ${
-                searchEnabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {searchEnabled ? 'ON' : 'OFF'}
-            </span>
+            <span className="text-xs font-mono">{searchEnabled ? 'ON' : 'OFF'}</span>
           </button>
 
           {/* YouTube Hub Trigger */}
@@ -146,35 +146,36 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onOpenYouTubeHub}
               aria-label="Open YouTube Hub"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 bg-rose-950/40 border border-rose-500/30 text-rose-300 hover:bg-rose-900/40 transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[12px] text-xs font-medium whitespace-nowrap shrink-0 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-200 transition-colors cursor-pointer"
               title="Open YouTube Hub"
             >
-              <Youtube className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <Youtube className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden md:inline">YouTube</span>
             </button>
           )}
 
-          {/* Why Apex Better Modal Trigger */}
+          {/* Comparison Dialog Trigger */}
           <button
             type="button"
             onClick={() => setShowInfoModal(true)}
             aria-label="Comparison with single models"
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 bg-indigo-950/40 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-900/40 transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-[12px] text-xs font-medium whitespace-nowrap shrink-0 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-200 transition-colors cursor-pointer"
             title="Comparison with single models"
           >
-            <HelpCircle className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            <HelpCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden lg:inline">{language === 'hi' ? 'क्यों अधिक शक्तिशाली?' : 'Why Superior?'}</span>
           </button>
 
           {/* Language Switcher */}
-          <div className="hidden sm:flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 shrink-0">
+          <div className="hidden sm:flex items-center bg-slate-100 dark:bg-[#111318] border border-slate-200 dark:border-[#262935] rounded-[12px] p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => onLanguageChange('hi')}
-              className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+              aria-label="Select Hindi language"
+              className={`min-h-[36px] px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                 language === 'hi'
-                  ? 'bg-gradient-to-r from-orange-500 to-amber-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-gradient-to-r from-indigo-600 to-teal-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               हिन्दी
@@ -182,10 +183,11 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => onLanguageChange('en')}
-              className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+              aria-label="Select English language"
+              className={`min-h-[36px] px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                 language === 'en'
-                  ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-gradient-to-r from-indigo-600 to-teal-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               English
@@ -197,118 +199,96 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={onClearChat}
             aria-label={t.clearChat}
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-950/30 border border-transparent hover:border-rose-500/20 rounded-lg transition-colors shrink-0 cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-[12px] transition-colors shrink-0 cursor-pointer"
             title={t.clearChat}
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* Comparison Modal */}
-      {showInfoModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 safe-top safe-bottom bg-black/70 backdrop-blur-sm"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowInfoModal(false);
-          }}
-        >
-          <div className="relative w-full max-w-2xl bg-slate-900 border border-cyan-500/40 rounded-2xl p-4 sm:p-6 shadow-2xl text-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
+      {/* Radix Comparison Dialog */}
+      <AppDialog
+        open={showInfoModal}
+        onOpenChange={setShowInfoModal}
+        title={t.whyBetterHeader}
+        description="Single Model vs. Multi-Agent Autonomous Consensus"
+        closeLabel="Close comparison dialog"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-[12px] bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-500/30">
+              <Layers className="w-5 h-5 text-indigo-600 dark:text-teal-400" aria-hidden="true" />
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {brand.fullName} combines multi-provider cascade routing, verified search grounding, and isolated thought reasoning.
+            </p>
+          </div>
+
+          <div className="grid gap-3">
+            {t.whyBetterPoints.map((point, idx) => (
+              <div
+                key={idx}
+                className="p-3.5 rounded-[12px] bg-slate-50 dark:bg-[#0d1017] border border-slate-200 dark:border-[#262935]"
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" aria-hidden="true" />
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                    {point.title}
+                  </h4>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pl-6">
+                  {point.desc}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <div className="pt-2 border-t border-slate-200 dark:border-[#262935] text-xs">
+            <h4 className="font-semibold text-slate-800 dark:text-slate-200 mb-2">
+              {language === 'hi' ? 'तुलनात्मक मैट्रिक्स' : 'Comparative Matrix'}:
+            </h4>
+            <div className="overflow-x-auto rounded-[12px] border border-slate-200 dark:border-[#262935]">
+              <table className="w-full text-left">
+                <thead className="bg-slate-100 dark:bg-[#0c0e14] text-slate-600 dark:text-slate-400 uppercase text-xs">
+                  <tr>
+                    <th className="p-2.5">फ़ीचर (Feature)</th>
+                    <th className="p-2.5">Single Model</th>
+                    <th className="p-2.5 text-indigo-700 dark:text-teal-300 font-bold">{brand.fullName}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-[#222634] text-slate-700 dark:text-slate-300">
+                  <tr>
+                    <td className="p-2.5 font-medium">सर्वसम्मति (Consensus)</td>
+                    <td className="p-2.5 text-rose-600 dark:text-rose-400">एकल मॉडल</td>
+                    <td className="p-2.5 text-emerald-700 dark:text-emerald-400 font-medium">Tri-Brain सिंथेसिस</td>
+                  </tr>
+                  <tr>
+                    <td className="p-2.5 font-medium">लाइव वेब ग्राउंडिंग</td>
+                    <td className="p-2.5 text-amber-700 dark:text-amber-300">सीमित</td>
+                    <td className="p-2.5 text-emerald-700 dark:text-emerald-400 font-medium">रीयल-टाइम सर्च</td>
+                  </tr>
+                  <tr>
+                    <td className="p-2.5 font-medium">विचार ट्रेस (Thoughts)</td>
+                    <td className="p-2.5">अस्पष्ट</td>
+                    <td className="p-2.5 text-emerald-700 dark:text-emerald-400 font-medium">अलग Thoughts टैब</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-2">
             <button
               type="button"
               onClick={() => setShowInfoModal(false)}
-              aria-label="Close comparison dialog"
-              className="absolute top-3 right-3 min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-slate-200 rounded-xl bg-slate-800 cursor-pointer"
+              className="min-h-[40px] px-4 py-2 rounded-[12px] accent-gradient-bg font-semibold text-xs cursor-pointer"
             >
-              <X className="w-5 h-5" />
+              {language === 'hi' ? 'समझ गया, आगे बढ़ें' : 'Got it, Proceed'}
             </button>
-
-            <div className="flex items-center gap-3 mb-4">
-              <div className="p-2.5 rounded-xl bg-gradient-to-br from-cyan-500/20 to-purple-500/20 border border-cyan-500/40">
-                <Layers className="w-6 h-6 text-cyan-400" />
-              </div>
-              <div>
-                <h3 className="text-lg font-bold text-slate-100">
-                  {t.whyBetterHeader}
-                </h3>
-                <p className="text-xs text-cyan-400">
-                  Single Model vs. Multi-Agent Autonomous Consensus
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-3 my-4">
-              {t.whyBetterPoints.map((point, idx) => (
-                <div
-                  key={idx}
-                  className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-cyan-500/30 transition-colors"
-                >
-                  <div className="flex items-center gap-2 mb-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                    <h4 className="font-semibold text-sm text-slate-200">
-                      {point.title}
-                    </h4>
-                  </div>
-                  <p className="text-xs text-slate-400 leading-relaxed pl-6">
-                    {point.desc}
-                  </p>
-                </div>
-              ))}
-            </div>
-
-            {/* Model Comparison Table */}
-            <div className="mt-4 pt-4 border-t border-slate-800 text-xs">
-              <h4 className="font-semibold text-slate-300 mb-2">
-                {language === 'hi' ? 'तुलनात्मक मैट्रिक्स' : 'Comparative Matrix'}:
-              </h4>
-              <div className="overflow-x-auto rounded-lg border border-slate-800">
-                <table className="w-full text-left">
-                  <thead className="bg-slate-950 text-slate-400 uppercase text-[10px]">
-                    <tr>
-                      <th className="p-2">फ़ीचर (Feature)</th>
-                      <th className="p-2 text-slate-400">Gemini / GPT / Claude</th>
-                      <th className="p-2 text-cyan-400 font-bold">{brand.fullName}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                    <tr>
-                      <td className="p-2 font-medium">त्रिमूर्ति सर्वसम्मति (Consensus)</td>
-                      <td className="p-2 text-rose-400/80">❌ केवल एकल मॉडल</td>
-                      <td className="p-2 text-emerald-400 font-medium">✅ Tri-Brain सिंथेसिस</td>
-                    </tr>
-                    <tr>
-                      <td className="p-2 font-medium">लाइव वेब ग्राउंडिंग</td>
-                      <td className="p-2 text-amber-400/80">⚠️ सीमित या असंगत</td>
-                      <td className="p-2 text-emerald-400 font-medium">✅ रीयल-टाइम Tavily सर्च</td>
-                    </tr>
-                    <tr>
-                      <td className="p-2 font-medium">संज्ञानात्मक विचार ट्रेस</td>
-                      <td className="p-2 text-slate-500">अस्पष्ट / छिपा हुआ</td>
-                      <td className="p-2 text-emerald-400 font-medium">✅ पूर्ण पारदर्शी ट्रेस</td>
-                    </tr>
-                    <tr>
-                      <td className="p-2 font-medium">कोड सैंडबॉक्स व Big-O</td>
-                      <td className="p-2 text-slate-500">केवल टेक्स्ट</td>
-                      <td className="p-2 text-emerald-400 font-medium">✅ सैंडबॉक्स सिमुलेशन</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="mt-6 flex justify-end">
-              <button
-                onClick={() => setShowInfoModal(false)}
-                className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold text-xs transition-colors"
-              >
-                {language === 'hi' ? 'समझ गया, आगे बढ़ें' : 'Got it, Proceed'}
-              </button>
-            </div>
           </div>
         </div>
-      )}
+      </AppDialog>
     </header>
   );
 };

@@ -5,16 +5,21 @@
 
 import { getDeviceBatteryStatus } from '../lib/androidBridge';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
+import type { SelfHealingOutcome } from '../lib/selfHealingLoop';
 
 import { apiUrl } from '../lib/apiBase';
 
 export interface AppHealingResult {
   timestamp: string;
   success: boolean;
+  overallOutcome: SelfHealingOutcome;
+  measuredRecoveryTimeMs: number | null;
   healedComponents: Array<{
     name: string;
     actionTaken: string;
-    status: 'healed' | 'nominal' | 'failed';
+    status: SelfHealingOutcome;
+    rolledBack?: boolean;
+    recoveryTimeMs?: number;
   }>;
   overallHealthScore: number;
   message: string;
@@ -22,73 +27,88 @@ export interface AppHealingResult {
 
 /**
  * Universal Self-Healing Engine for Full App Bug Operations
- * Gives real administrative access across client and server subsystems
+ * Computes real outcomes (acted / no_effect / escalated) across client and server subsystems.
  */
 export async function executeFullAppHealing(): Promise<AppHealingResult> {
   const healedComponents: AppHealingResult['healedComponents'] = [];
   const t0 = Date.now();
 
-  // 1. Audio Pipeline Healing (Client-side)
+  // 1. Audio Pipeline Recovery (only act if speech synthesis was actively stuck/speaking/paused)
   try {
-    // Unfreeze stuck Web Speech Synthesis
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      healedComponents.push({
-        name: 'Web Speech Synthesis Engine',
-        actionTaken: 'Cancelled pending audio queues & unpaused TTS synthesis engine',
-        status: 'healed',
-      });
+      const synth = window.speechSynthesis;
+      const wasActiveOrPaused = Boolean(synth.speaking || synth.pending || synth.paused);
+      if (wasActiveOrPaused) {
+        synth.cancel();
+        healedComponents.push({
+          name: 'Web Speech Synthesis Engine',
+          actionTaken: 'Cancelled active/paused TTS audio queue and verified synthesis idle state',
+          status: synth.speaking || synth.pending ? 'escalated' : 'acted',
+        });
+      } else {
+        healedComponents.push({
+          name: 'Web Speech Synthesis Engine',
+          actionTaken: 'Speech queue already idle — no intervention required',
+          status: 'no_effect',
+        });
+      }
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     healedComponents.push({
       name: 'Web Speech Engine',
-      actionTaken: `Voice recovery executed with notice: ${err.message}`,
-      status: 'nominal',
+      actionTaken: `Voice recovery probe error: ${err instanceof Error ? err.message : String(err)}`,
+      status: 'escalated',
     });
   }
 
-  // 2. Storage & State Integrity Healing
+  // 2. Storage & State Integrity Recovery
   try {
     if (typeof localStorage !== 'undefined') {
-      // Validate device hardware state
       const hwRaw = localStorage.getItem('tatva_device_hardware_state');
       if (hwRaw) {
         try {
           JSON.parse(hwRaw);
+          healedComponents.push({
+            name: 'Device Hardware State Store',
+            actionTaken: 'Verified hardware state JSON integrity — no purge needed',
+            status: 'no_effect',
+          });
         } catch {
           localStorage.removeItem('tatva_device_hardware_state');
           healedComponents.push({
             name: 'Device Hardware State Store',
-            actionTaken: 'Pruned corrupted JSON hardware state cache',
-            status: 'healed',
+            actionTaken: 'Purged corrupted JSON hardware state cache and re-verified removal',
+            status: localStorage.getItem('tatva_device_hardware_state') === null ? 'acted' : 'escalated',
           });
         }
       }
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.warn('[Healing] Storage validation notice:', err);
   }
 
-  // 3. Android Automation Bridge & Battery Status Healing
+  // 3. Android Automation Bridge & Battery Status Probe
   try {
     await getDeviceBatteryStatus();
     healedComponents.push({
       name: 'Device Automation Battery Sensor',
-      actionTaken: 'Polled native Battery API and re-armed <15% low battery notification listener',
-      status: 'healed',
+      actionTaken: 'Probed native Battery telemetry; sensor responsive without intervention',
+      status: 'no_effect',
     });
-  } catch (err: any) {
+  } catch {
     healedComponents.push({
       name: 'Device Automation Sensor',
-      actionTaken: 'Fallback battery telemetry armed',
-      status: 'nominal',
+      actionTaken: 'Battery telemetry probe failed — escalated for manual hardware check',
+      status: 'escalated',
     });
   }
 
-  // 4. Server-Side Deep Healer Execution & Real Diagnostics Verification
+  // 4. Server-Side Closed-Loop Self-Healing Execution & Real Diagnostics Verification
   let serverOk = false;
   let realHealthScore = 100;
   let realIssuesCount = 0;
+  let serverMeasuredRecoveryMs: number | null = null;
+  let serverOutcome: SelfHealingOutcome | null = null;
 
   try {
     const authHeaders = await getFirebaseAuthHeaders();
@@ -103,21 +123,47 @@ export async function executeFullAppHealing(): Promise<AppHealingResult> {
 
     if (res.ok) {
       serverOk = true;
-      const serverReport = await res.json();
+      const serverReport = (await res.json()) as {
+        overallOutcome?: SelfHealingOutcome;
+        measuredRecoveryTimeMs?: number | null;
+        serverActions?: Array<{
+          name?: string;
+          action?: string;
+          status?: SelfHealingOutcome;
+          rolledBack?: boolean;
+          recoveryTimeMs?: number;
+        }>;
+      };
+      if (
+        serverReport.overallOutcome === 'acted' ||
+        serverReport.overallOutcome === 'no_effect' ||
+        serverReport.overallOutcome === 'escalated'
+      ) {
+        serverOutcome = serverReport.overallOutcome;
+      }
+      if (typeof serverReport.measuredRecoveryTimeMs === 'number') {
+        serverMeasuredRecoveryMs = serverReport.measuredRecoveryTimeMs;
+      }
       if (serverReport.serverActions && Array.isArray(serverReport.serverActions)) {
-        serverReport.serverActions.forEach((item: any) => {
+        serverReport.serverActions.forEach((item) => {
+          const itemStatus: SelfHealingOutcome =
+            item.status === 'acted' || item.status === 'no_effect' || item.status === 'escalated'
+              ? item.status
+              : 'no_effect';
           healedComponents.push({
             name: item.name || 'Backend Core',
             actionTaken: item.action || 'Diagnostics verified',
-            status: item.status || 'healed',
+            status: itemStatus,
+            rolledBack: item.rolledBack,
+            recoveryTimeMs: item.recoveryTimeMs,
           });
         });
       }
     } else {
       healedComponents.push({
         name: 'Backend API Gateway Probe',
-        actionTaken: `Server recovery returned HTTP ${res.status}`,
-        status: 'failed',
+        actionTaken: `Server closed-loop recovery returned HTTP ${res.status}`,
+        status: 'escalated',
       });
     }
 
@@ -125,33 +171,39 @@ export async function executeFullAppHealing(): Promise<AppHealingResult> {
       headers: authHeaders,
     });
     if (scanRes.ok) {
-      const scanData = await scanRes.json();
+      const scanData = (await scanRes.json()) as { healthScore?: number; issues?: unknown[] };
       if (typeof scanData.healthScore === 'number') {
         realHealthScore = scanData.healthScore;
       }
       realIssuesCount = Array.isArray(scanData.issues) ? scanData.issues.length : 0;
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     healedComponents.push({
       name: 'Backend Gateway Connectivity',
-      actionTaken: `Server unreachable: ${err?.message || 'network error'}`,
-      status: 'failed',
+      actionTaken: `Server unreachable: ${err instanceof Error ? err.message : 'network error'}`,
+      status: 'escalated',
     });
     realHealthScore = 40;
   }
 
   const duration = Date.now() - t0;
-  const anyFailed = healedComponents.some((c) => c.status === 'failed');
+  const anyEscalated = healedComponents.some((c) => c.status === 'escalated') || serverOutcome === 'escalated';
+  const anyActed = healedComponents.some((c) => c.status === 'acted') || serverOutcome === 'acted';
+  const overallOutcome: SelfHealingOutcome = anyEscalated ? 'escalated' : anyActed ? 'acted' : 'no_effect';
 
   return {
     timestamp: new Date().toLocaleTimeString(),
-    success: serverOk && !anyFailed,
+    success: serverOk && !anyEscalated,
+    overallOutcome,
+    measuredRecoveryTimeMs: serverMeasuredRecoveryMs,
     healedComponents,
     overallHealthScore: realHealthScore,
-    message: anyFailed
-      ? `रिकवरी जांच पूर्ण (${duration}ms), लेकिन कुछ घटक विफल रहे।`
+    message: anyEscalated
+      ? `रिकवरी जांच पूर्ण (${duration}ms) [escalated] — कुछ समस्याएं स्वचालित सुधार के बाद भी शेष हैं या रोलबैक हुई हैं।`
+      : anyActed
+      ? `बंद-लूप रिकवरी पूर्ण (${duration}ms) [acted] — सक्रिय फ़ॉल्ट सुधारे गए व री-प्रोब द्वारा सत्यापित किए गए।`
       : realIssuesCount > 0
-      ? `रिकवरी पूर्ण (${duration}ms) — ${realIssuesCount} वास्तविक डायग्नोस्टिक समस्याएं शेष हैं।`
-      : `रिकवरी व वास्तविक फ़ाइल स्कैन पूर्ण (${duration}ms)। सभी सिस्टम सामान्य हैं।`,
+      ? `जांच पूर्ण (${duration}ms) [no_effect] — ${realIssuesCount} डायग्नोस्टिक चेतावनी लॉग है।`
+      : `बंद-लूप जांच पूर्ण (${duration}ms) [no_effect] — कोई सक्रिय दोष नहीं मिला, कोई हस्तक्षेप आवश्यक नहीं।`,
   };
 }

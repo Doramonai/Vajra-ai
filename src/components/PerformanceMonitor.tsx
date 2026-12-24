@@ -191,25 +191,31 @@ export const PerformanceMonitor: React.FC<PerformanceMonitorProps> = ({
 
         <div className="flex items-center gap-1">
           <button
+            type="button"
             onClick={onReset}
+            aria-label="रीसेट आंकड़े"
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
             title="रीसेट आंकड़े (Reset Metrics)"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <button
+            type="button"
             onClick={() => setIsMinimized((prev) => !prev)}
+            aria-label={isMinimized ? 'परफॉर्मेंस पैनल विस्तार करें' : 'परफॉर्मेंस पैनल छोटा करें'}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
             title={isMinimized ? 'विस्तार करें' : 'छोटा करें'}
           >
-            {isMinimized ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {isMinimized ? <ChevronUp className="w-4 h-4" aria-hidden="true" /> : <ChevronDown className="w-4 h-4" aria-hidden="true" />}
           </button>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="परफॉर्मेंस मॉनिटर बंद करें"
             className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors cursor-pointer"
             title="बंद करें"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>

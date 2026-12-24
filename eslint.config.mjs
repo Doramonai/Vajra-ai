@@ -23,10 +23,128 @@ try {
   tsEslintConfigs = [];
 }
 
+const rawSourceByFile = new Map();
+
+function stripCommentsAndStrings(code) {
+  let out = '';
+  let i = 0;
+  const len = code.length;
+  while (i < len) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === '/' && next === '/') {
+      out += '  ';
+      i += 2;
+      while (i < len && code[i] !== '\n') {
+        out += ' ';
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < len && !(code[i] === '*' && code[i + 1] === '/')) {
+        out += code[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < len) {
+        out += '  ';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      out += ' ';
+      i += 1;
+      while (i < len && code[i] !== '\n') {
+        if (code[i] === '\\' && i + 1 < len) {
+          out += code[i + 1] === '\n' ? ' \n' : '  ';
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          out += ' ';
+          i += 1;
+          break;
+        }
+        out += ' ';
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      out += ' ';
+      i += 1;
+      while (i < len) {
+        if (code[i] === '\\' && i + 1 < len) {
+          out += code[i + 1] === '\n' ? ' \n' : '  ';
+          i += 2;
+          continue;
+        }
+        if (code[i] === '`') {
+          out += ' ';
+          i += 1;
+          break;
+        }
+        out += code[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+const omniagentPlugin = {
+  rules: {
+    'no-explicit-any': {
+      meta: {
+        type: 'problem',
+        docs: { description: 'Disallow new explicit `: any` or `as any` annotations.' },
+        schema: [],
+      },
+      create(context) {
+        return {
+          Program(node) {
+            const filename = String(context.filename || context.getFilename?.() || '');
+            const raw = rawSourceByFile.get(filename);
+            if (!raw) return;
+            const scrubbed = stripCommentsAndStrings(raw);
+            const lines = scrubbed.split('\n');
+            const anyRegex = /(:\s*any\b|\bas\s+any\b)/g;
+            for (let idx = 0; idx < lines.length; idx += 1) {
+              const line = lines[idx];
+              anyRegex.lastIndex = 0;
+              let match;
+              while ((match = anyRegex.exec(line)) !== null) {
+                context.report({
+                  node,
+                  loc: {
+                    start: { line: idx + 1, column: match.index },
+                    end: { line: idx + 1, column: match.index + match[0].length },
+                  },
+                  message: `Unexpected explicit '${match[0].trim()}'. Use a concrete type or 'unknown' with narrowing.`,
+                });
+              }
+            }
+          },
+        };
+      },
+    },
+  },
+};
+
 const ts7CompatibleParser = {
   meta: { name: 'omniagent-ts7-espree-parser', version: '1.0.0' },
   parseForESLint(code, options = {}) {
     const filePath = String(options.filePath || '');
+    if (filePath) {
+      rawSourceByFile.set(filePath, code);
+    }
     const isTsx = filePath.endsWith('.tsx');
     let jsCode = code;
     if (isTsx) {
@@ -80,6 +198,9 @@ export default [
       ecmaVersion: 'latest',
       sourceType: 'module',
     },
+    plugins: {
+      omniagent: omniagentPlugin,
+    },
     rules: {
       'no-debugger': 'error',
       'no-eval': 'error',
@@ -95,6 +216,7 @@ export default [
       'no-unsafe-negation': 'error',
       'no-constant-binary-expression': 'error',
       'no-self-compare': 'error',
+      'omniagent/no-explicit-any': 'error',
     },
   },
   {

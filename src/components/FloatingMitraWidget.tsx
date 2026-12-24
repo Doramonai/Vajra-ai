@@ -6,27 +6,18 @@
 import React, { useState, useEffect } from 'react';
 import {
   Sparkles,
-  Radio,
-  X,
   FileText,
-  Sliders,
   Flashlight,
   Play,
   Pause,
   AlarmClock,
-  BatteryCharging,
   Zap,
-  Mic,
-  Volume2,
-  Minimize2,
-  Maximize2,
-  Smartphone,
-  ChevronUp,
 } from 'lucide-react';
 import { RobotAvatar } from './RobotAvatar';
 import { ThemeAccent, MobileChatMessage } from '../types';
-import { executeAndroidBridgeIntent, getDeviceBatteryStatus, saveHardwareState, getStoredHardwareState } from '../lib/androidBridge';
+import { executeAndroidBridgeIntent, getDeviceBatteryStatus, getStoredHardwareState } from '../lib/androidBridge';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { AppBottomSheet } from './ui/RadixPrimitives';
 
 interface FloatingMitraWidgetProps {
   appName?: string;
@@ -45,12 +36,10 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
   const [isOpen, setIsOpen] = useState(false);
-  const [isMinimized, setIsMinimized] = useState(true);
   const [summaryText, setSummaryText] = useState<string | null>(null);
   const [isSummarizing, setIsSummarizing] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  // Local Device Hardware States
   const [flashlightOn, setFlashlightOn] = useState(false);
   const [powerSaverOn, setPowerSaverOn] = useState(false);
   const [isPlayingMedia, setIsPlayingMedia] = useState(false);
@@ -63,25 +52,20 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
 
     getDeviceBatteryStatus().then((b) => setBatteryLevel(b.level));
 
-    // Robust long-press & hardware assistant keydown interceptor
-    let keyHoldTimer: any = null;
+    let keyHoldTimer: ReturnType<typeof setTimeout> | null = null;
     let isHolding = false;
 
     const handleKeydownCapture = (e: KeyboardEvent) => {
-      // Intercept long-press patterns (e.g., holding Home/Power/Space/Assistant)
       if ((e.code === 'Space' && (e.ctrlKey || e.metaKey)) || e.key === 'F4' || e.code === 'Assistant' || e.key === 'Meta') {
         if (!isHolding) {
           isHolding = true;
           keyHoldTimer = setTimeout(() => {
-            // Intent-based redirect to force Mitra AI chat overlay activation
             e.preventDefault();
             e.stopPropagation();
             e.stopImmediatePropagation();
-
             setIsOpen(true);
-            setIsMinimized(false);
-            window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
-          }, 400); // 400ms long press threshold
+            onOpenMitraLive();
+          }, 400);
         }
       }
     };
@@ -94,20 +78,16 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
         }
         if (isHolding) {
           isHolding = false;
-          // Instant tap fallback if released before long-press threshold
           e.preventDefault();
           e.stopPropagation();
           setIsOpen((prev) => !prev);
-          setIsMinimized(false);
         }
       }
     };
 
-    // Register global window event listeners with capturing phase
     window.addEventListener('keydown', handleKeydownCapture, { capture: true, passive: false });
     window.addEventListener('keyup', handleKeyupCapture, { capture: true, passive: false });
 
-    // Also register Web Share Target / PWA Protocol Handlers if supported
     if ('locks' in navigator) {
       navigator.locks?.request('mitra_ai_assistant_exclusive_lock', { ifAvailable: true }, async () => {
         console.info('[Mitra AI] Secured exclusive assistant hardware lock.');
@@ -115,18 +95,17 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
     }
 
     return () => {
-      window.removeEventListener('keydown', handleKeydownCapture, { capture: true } as any);
-      window.removeEventListener('keyup', handleKeyupCapture, { capture: true } as any);
+      window.removeEventListener('keydown', handleKeydownCapture, { capture: true });
+      window.removeEventListener('keyup', handleKeyupCapture, { capture: true });
       if (keyHoldTimer) clearTimeout(keyHoldTimer);
     };
-  }, []);
+  }, [onOpenMitraLive]);
 
   const showFeedback = (msg: string) => {
     setActionNotice(msg);
     setTimeout(() => setActionNotice(null), 3000);
   };
 
-  // Screen / Chat Summary Generator
   const handleSummarizeScreen = async () => {
     if (messages.length === 0) {
       setSummaryText('चैट में कोई हालिया संदेश उपलब्ध नहीं हैं।');
@@ -151,7 +130,6 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
     }
   };
 
-  // Device Action Triggers
   const toggleTorch = async () => {
     const nextVal = !flashlightOn;
     setFlashlightOn(nextVal);
@@ -161,7 +139,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       target: 'flashlight',
       value: nextVal,
     });
-    showFeedback(nextVal ? '🔦 फ्लैशलाइट / टॉर्च चालू की गई' : '🔦 फ्लैशलाइट बंद की गई');
+    showFeedback(nextVal ? 'फ्लैशलाइट चालू की गई' : 'फ्लैशलाइट बंद की गई');
   };
 
   const togglePowerSaver = async () => {
@@ -172,7 +150,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       action: 'TOGGLE',
       value: nextVal,
     });
-    showFeedback(nextVal ? '⚡ पावर सेवर मोड सक्रिय (ON)' : '⚡ पावर सेवर मोड बंद (OFF)');
+    showFeedback(nextVal ? 'पावर सेवर मोड सक्रिय (ON)' : 'पावर सेवर मोड बंद (OFF)');
   };
 
   const toggleMedia = async () => {
@@ -182,7 +160,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       type: 'MEDIA_CONTROL',
       action: nextState ? 'PLAY' : 'PAUSE',
     });
-    showFeedback(nextState ? '🎵 मीडिया प्लेबैक शुरू' : '⏸️ मीडिया प्लेबैक रोका गया');
+    showFeedback(nextState ? 'मीडिया प्लेबैक शुरू' : 'मीडिया प्लेबैक रोका गया');
   };
 
   const setQuickAlarm = async () => {
@@ -191,160 +169,141 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       action: 'CREATE',
       value: { time: '06:30', label: 'प्रातःकाल योग व कार्य' },
     });
-    showFeedback('⏰ 06:30 AM अलार्म सेट किया गया');
+    showFeedback('06:30 AM अलार्म सेट किया गया');
   };
 
   return (
     <>
-      {/* Floating Minimized Orb Button (Always visible on mobile/desktop screen edge) */}
-      {isMinimized && (
-        <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] right-3 sm:right-4 z-40">
+      {/* Safe-offset Floating Trigger positioned well clear of composer & header controls */}
+      {!isOpen && (
+        <div
+          data-testid="floating-mitra-trigger"
+          className="fixed bottom-[calc(env(safe-area-inset-bottom)+12.25rem)] right-3 sm:right-5 z-30 pointer-events-auto"
+        >
           <button
             type="button"
-            onClick={() => {
-              setIsMinimized(false);
-              setIsOpen(true);
-            }}
+            onClick={() => setIsOpen(true)}
             aria-label={`Open ${brand.fullName} quick widget`}
-            className="group min-w-[48px] min-h-[48px] p-2 rounded-full bg-gradient-to-r from-cyan-500 via-indigo-600 to-violet-600 text-white shadow-xl shadow-cyan-500/30 border-2 border-white/20 hover:scale-105 active:scale-95 transition-all cursor-pointer relative flex items-center gap-2"
-            title={`${brand.fullName} क्विक जेस्चर विजेट खोलें`}
+            className="group min-w-[44px] min-h-[44px] p-2 rounded-full accent-gradient-bg shadow-lg border border-white/25 hover:scale-105 active:scale-95 transition-transform cursor-pointer flex items-center gap-2"
+            title={`${brand.fullName} Quick Widget`}
           >
-            <div className="relative">
-              <RobotAvatar size="sm" accent={themeAccent} pulse />
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400" />
-            </div>
-            <span className="hidden group-hover:inline text-xs font-bold font-mono pr-1">
-              {brand.englishShortName} Widget
+            <RobotAvatar size="sm" accent={themeAccent} pulse={false} />
+            <span className="hidden md:group-hover:inline text-xs font-semibold pr-1">
+              {brand.englishShortName}
             </span>
           </button>
         </div>
       )}
 
-      {/* Floating Expanded Assistant Card Widget (Gemini Style) */}
-      {!isMinimized && isOpen && (
-        <div
-          role="dialog"
-          aria-label={`${brand.fullName} Quick Assistant`}
-          className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] right-3 sm:right-4 z-50 w-80 max-w-[calc(100vw-1.5rem)] max-h-[70dvh] overflow-y-auto custom-scrollbar bg-[#0c0e14]/95 border border-cyan-500/40 rounded-3xl p-4 shadow-2xl backdrop-blur-xl animate-fadeIn space-y-3 font-sans"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#262935]">
-            <div className="flex items-center gap-2 min-w-0">
-              <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
-              <span className="font-bold text-xs text-white truncate">{brand.fullName} Quick Assistant</span>
-              <span className="hidden xs:inline text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30 shrink-0">
-                PWA
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsMinimized(true)}
-                aria-label="Minimize widget"
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl bg-slate-900 text-slate-400 hover:text-white transition-colors cursor-pointer"
-                title="छोटा करें"
-              >
-                <Minimize2 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  setIsMinimized(true);
-                }}
-                aria-label="Close widget"
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl bg-slate-900 text-slate-400 hover:text-white transition-colors cursor-pointer"
-                title="बंद करें"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+      {/* Radix Bottom Sheet Quick Assistant (zero control overlap on mobile viewports) */}
+      <AppBottomSheet
+        open={isOpen}
+        onOpenChange={setIsOpen}
+        title={`${brand.fullName} Quick Assistant`}
+        subtitle={`Battery ${batteryLevel}% • Quick Actions`}
+        testId="floating-mitra-sheet"
+        closeLabel="Close quick assistant"
+      >
+        {actionNotice && (
+          <div className="p-2.5 rounded-[12px] bg-teal-50 dark:bg-teal-950/70 border border-teal-300 dark:border-teal-500/40 text-xs text-teal-800 dark:text-teal-200 font-medium text-center">
+            {actionNotice}
           </div>
+        )}
 
-          {/* Action Feedback Banner */}
-          {actionNotice && (
-            <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-[11px] text-cyan-200 font-medium text-center animate-fadeIn">
-              {actionNotice}
-            </div>
-          )}
-
-          {/* Screen / Chat Summary Feature */}
-          <div className="p-2.5 rounded-2xl bg-[#08090C] border border-[#262935] space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-              <span className="flex items-center gap-1 text-slate-200">
-                <FileText className="w-3.5 h-3.5 text-violet-400" />
-                स्क्रीन / चैट सारांश
-              </span>
-              <button
-                onClick={handleSummarizeScreen}
-                disabled={isSummarizing}
-                className="px-2 py-0.5 rounded-lg bg-violet-950 border border-violet-500/40 text-[10px] text-violet-300 font-bold hover:bg-violet-900 transition-colors disabled:opacity-50"
-              >
-                {isSummarizing ? 'विश्लेषण...' : 'सारांश लें'}
-              </button>
-            </div>
-            {summaryText && (
-              <p className="text-[11px] text-slate-300 leading-relaxed italic bg-slate-950 p-2 rounded-xl border border-slate-800">
-                {summaryText}
-              </p>
-            )}
-          </div>
-
-          {/* Quick Local Device Actions Grid */}
-          <div className="space-y-1">
-            <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider block">
-              लोकल डिवाइस एक्शन्स (Device Intents)
+        <div className="p-3 rounded-[12px] bg-slate-50 dark:bg-[#0d1017] border border-slate-200 dark:border-[#262935] space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+            <span className="flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              <span>स्क्रीन / चैट सारांश</span>
             </span>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                onClick={toggleTorch}
-                className={`p-2 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-                  flashlightOn
-                    ? 'bg-amber-950/80 border-amber-500/50 text-amber-300'
-                    : 'bg-[#08090C] border-[#262935] text-slate-300 hover:border-slate-600'
-                }`}
-              >
-                <Flashlight className="w-3.5 h-3.5 text-amber-400" />
-                <span>{flashlightOn ? 'टॉर्च ON' : 'टॉर्च OFF'}</span>
-              </button>
-
-              <button
-                onClick={togglePowerSaver}
-                className={`p-2 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-                  powerSaverOn
-                    ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
-                    : 'bg-[#08090C] border-[#262935] text-slate-300 hover:border-slate-600'
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{powerSaverOn ? 'पावर सेवर ON' : 'पावर सेवर'}</span>
-              </button>
-
-              <button
-                onClick={toggleMedia}
-                className="p-2 rounded-xl bg-[#08090C] border border-[#262935] text-slate-300 hover:border-slate-600 text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer"
-              >
-                {isPlayingMedia ? <Pause className="w-3.5 h-3.5 text-cyan-400" /> : <Play className="w-3.5 h-3.5 text-cyan-400" />}
-                <span>{isPlayingMedia ? 'प्लेबैक रोकें' : 'गाना चलाएं'}</span>
-              </button>
-
-              <button
-                onClick={setQuickAlarm}
-                className="p-2 rounded-xl bg-[#08090C] border border-[#262935] text-slate-300 hover:border-slate-600 text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer"
-              >
-                <AlarmClock className="w-3.5 h-3.5 text-rose-400" />
-                <span>06:30 अलार्म</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleSummarizeScreen}
+              disabled={isSummarizing}
+              aria-label="Summarize recent chat messages"
+              className="min-h-[34px] px-3 py-1 rounded-[10px] accent-gradient-bg text-xs font-semibold disabled:opacity-50 cursor-pointer"
+            >
+              {isSummarizing ? 'विश्लेषण...' : 'सारांश लें'}
+            </button>
           </div>
+          {summaryText && (
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed bg-white dark:bg-[#111318] p-2.5 rounded-[10px] border border-slate-200 dark:border-[#262935]">
+              {summaryText}
+            </p>
+          )}
+        </div>
 
-          {/* Footer Note */}
-          <div className="pt-1 text-[9px] text-slate-500 text-center font-mono border-t border-[#262935]">
-            💡 पावर बटन / होम जेस्चर या विजेट पर टैप करके कहीं भी ऑन करें।
+        <div className="space-y-2">
+          <span className="text-caption font-semibold uppercase tracking-wider block">
+            Quick Device Actions
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={toggleTorch}
+              aria-label={flashlightOn ? 'Turn flashlight off' : 'Turn flashlight on'}
+              className={`min-h-[44px] p-2.5 rounded-[12px] border text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
+                flashlightOn
+                  ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 text-amber-800 dark:text-amber-200'
+                  : 'bg-slate-50 dark:bg-[#0d1017] border-slate-200 dark:border-[#262935] text-slate-800 dark:text-slate-200'
+              }`}
+            >
+              <Flashlight className="w-4 h-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>{flashlightOn ? 'टॉर्च ON' : 'टॉर्च OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={togglePowerSaver}
+              aria-label={powerSaverOn ? 'Disable power saver' : 'Enable power saver'}
+              className={`min-h-[44px] p-2.5 rounded-[12px] border text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
+                powerSaverOn
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 text-emerald-800 dark:text-emerald-200'
+                  : 'bg-slate-50 dark:bg-[#0d1017] border-slate-200 dark:border-[#262935] text-slate-800 dark:text-slate-200'
+              }`}
+            >
+              <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              <span>{powerSaverOn ? 'पावर सेवर ON' : 'पावर सेवर'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleMedia}
+              aria-label={isPlayingMedia ? 'Pause media playback' : 'Play media'}
+              className="min-h-[44px] p-2.5 rounded-[12px] bg-slate-50 dark:bg-[#0d1017] border border-slate-200 dark:border-[#262935] text-slate-800 dark:text-slate-200 text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              {isPlayingMedia ? (
+                <Pause className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              ) : (
+                <Play className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              )}
+              <span>{isPlayingMedia ? 'रोकें' : 'मीडिया चलाएं'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={setQuickAlarm}
+              aria-label="Set 06:30 morning alarm"
+              className="min-h-[44px] p-2.5 rounded-[12px] bg-slate-50 dark:bg-[#0d1017] border border-slate-200 dark:border-[#262935] text-slate-800 dark:text-slate-200 text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <AlarmClock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              <span>06:30 अलार्म</span>
+            </button>
           </div>
         </div>
-      )}
+
+        <button
+          type="button"
+          onClick={() => {
+            setIsOpen(false);
+            onOpenMitraLive();
+          }}
+          className="w-full min-h-[44px] rounded-[12px] accent-gradient-bg text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Sparkles className="w-4 h-4" aria-hidden="true" />
+          <span>{brand.liveName} खोलें</span>
+        </button>
+      </AppBottomSheet>
     </>
   );
 };

@@ -21,11 +21,15 @@ import {
   Calendar,
   BookOpen,
   Rocket,
+  Sun,
+  Moon,
 } from 'lucide-react';
 
 interface LandingViewProps {
   appName: string;
   themeAccent: ThemeAccent;
+  colorMode?: 'dark' | 'light';
+  onToggleColorMode?: () => void;
   onStartChat: (initialPrompt?: string, actionType?: 'chat' | 'photo' | 'doc' | 'code') => void;
   onOpenPrivacy: () => void;
   onOpenSettings: () => void;
@@ -47,6 +51,8 @@ interface LandingViewProps {
 export const LandingView: React.FC<LandingViewProps> = ({
   appName,
   themeAccent,
+  colorMode = 'dark',
+  onToggleColorMode,
   onStartChat,
   onOpenPrivacy,
   onOpenSettings,
@@ -64,88 +70,85 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onSetTheme,
   onOpenAuthModal,
 }) => {
+  void onCycleTheme;
   const brand = resolveActiveBrandIdentity(appName);
 
-  // Dynamic theme accent styling
   const accentClasses = {
-    violet: {
-      text: 'text-violet-400',
-      gradientText: 'from-violet-400 via-purple-300 to-indigo-300',
-      btn: 'bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 shadow-violet-600/30',
-      cardIconBg: 'bg-violet-600/20 text-violet-400 border-violet-500/30',
-      borderGlow: 'hover:border-violet-500/40 hover:shadow-violet-500/10',
-    },
-    amber: {
-      text: 'text-orange-400',
-      gradientText: 'from-orange-400 via-amber-300 to-yellow-300',
-      btn: 'bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 shadow-orange-600/30',
-      cardIconBg: 'bg-orange-600/20 text-orange-400 border-orange-500/30',
-      borderGlow: 'hover:border-orange-500/40 hover:shadow-orange-500/10',
-    },
-    cyan: {
-      text: 'text-cyan-400',
-      gradientText: 'from-cyan-400 via-teal-300 to-blue-300',
-      btn: 'bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 shadow-cyan-600/30',
-      cardIconBg: 'bg-cyan-600/20 text-cyan-400 border-cyan-500/30',
-      borderGlow: 'hover:border-cyan-500/40 hover:shadow-cyan-500/10',
-    },
-    emerald: {
-      text: 'text-emerald-400',
-      gradientText: 'from-emerald-400 via-teal-300 to-green-300',
-      btn: 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-emerald-600/30',
-      cardIconBg: 'bg-emerald-600/20 text-emerald-400 border-emerald-500/30',
-      borderGlow: 'hover:border-emerald-500/40 hover:shadow-emerald-500/10',
-    },
-  }[themeAccent];
+    text: 'text-indigo-600 dark:text-teal-400',
+    gradientText: 'from-indigo-600 via-indigo-500 to-teal-500 dark:from-indigo-400 dark:via-teal-300 dark:to-teal-200',
+    btn: 'bg-gradient-to-r from-indigo-600 to-teal-600 hover:from-indigo-500 hover:to-teal-500 shadow-indigo-600/20',
+    cardIconBg: 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-teal-300 border-indigo-200 dark:border-indigo-500/30',
+    borderGlow: 'hover:border-teal-500/60',
+  };
 
   return (
-    <div className="min-h-screen bg-[#08090C] text-slate-100 flex flex-col relative overflow-hidden font-sans">
-      {/* Background Ambient Glows */}
-      <div className="absolute top-10 left-1/2 -translate-x-1/2 w-[340px] sm:w-[500px] h-[340px] sm:h-[500px] bg-gradient-radial from-violet-600/15 via-orange-600/10 to-transparent blur-3xl pointer-events-none rounded-full" />
-      <div className="absolute bottom-10 right-0 w-72 h-72 bg-cyan-600/10 blur-3xl pointer-events-none rounded-full" />
-
-      {/* Top Bar matching user screenshots */}
-      <header className="sticky top-0 z-30 px-4 py-3 flex items-center justify-between border-b border-[#262935]/60 bg-[#08090C]/80 backdrop-blur-md safe-top">
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col relative overflow-hidden font-sans">
+      {/* Subtle Top Bar */}
+      <header className="sticky top-0 z-30 px-4 py-3 flex items-center justify-between border-b border-slate-200 dark:border-[#262935] bg-white/90 dark:bg-[#08090C]/90 safe-top">
         <div className="flex items-center gap-2.5">
-          <RobotAvatar size="sm" accent={themeAccent} pulse />
+          <RobotAvatar size="sm" accent={themeAccent} pulse={false} />
           <div className="flex items-center gap-1.5">
-            <span className="font-display font-bold text-base sm:text-lg tracking-tight text-white">
+            <span className="font-display font-bold text-base sm:text-lg tracking-tight text-slate-900 dark:text-white">
               {brand.fullName}
             </span>
-            <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-400 font-mono">
+            <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-teal-300 font-mono">
               {brand.englishShortName}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
-          {/* Interactive Theme Converter Pills */}
-          <div className="hidden xs:flex items-center gap-1 p-1 rounded-full bg-[#111318] border border-[#262935]">
+        <div className="flex items-center gap-2 sm:gap-2.5">
+          {onToggleColorMode && (
             <button
+              type="button"
+              onClick={onToggleColorMode}
+              aria-label={colorMode === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-[12px] bg-slate-100 dark:bg-[#111318] border border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-200 hover:border-teal-500 transition-colors cursor-pointer"
+              title={colorMode === 'light' ? 'Dark Mode' : 'Light Mode'}
+            >
+              {colorMode === 'light' ? (
+                <Moon className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Sun className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {/* Interactive Theme Accent Swatches */}
+          <div className="hidden xs:flex items-center gap-1 p-1 rounded-full bg-slate-100 dark:bg-[#111318] border border-slate-200 dark:border-[#262935]">
+            <button
+              type="button"
               onClick={() => onSetTheme?.('violet')}
-              className={`w-4 h-4 rounded-full bg-violet-500 transition-transform ${
-                themeAccent === 'violet' ? 'ring-2 ring-white scale-110' : 'opacity-70 hover:opacity-100'
+              aria-label="Indigo Teal accent theme"
+              className={`w-4 h-4 rounded-full bg-indigo-600 transition-transform cursor-pointer ${
+                themeAccent === 'violet' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
-              title="Electric Violet थीम"
+              title="Indigo Teal थीम"
             />
             <button
+              type="button"
               onClick={() => onSetTheme?.('amber')}
-              className={`w-4 h-4 rounded-full bg-orange-500 transition-transform ${
-                themeAccent === 'amber' ? 'ring-2 ring-white scale-110' : 'opacity-70 hover:opacity-100'
+              aria-label="Warm Amber accent theme"
+              className={`w-4 h-4 rounded-full bg-orange-500 transition-transform cursor-pointer ${
+                themeAccent === 'amber' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
               title="Warm Amber थीम"
             />
             <button
+              type="button"
               onClick={() => onSetTheme?.('cyan')}
-              className={`w-4 h-4 rounded-full bg-cyan-500 transition-transform ${
-                themeAccent === 'cyan' ? 'ring-2 ring-white scale-110' : 'opacity-70 hover:opacity-100'
+              aria-label="Teal Cyan accent theme"
+              className={`w-4 h-4 rounded-full bg-teal-500 transition-transform cursor-pointer ${
+                themeAccent === 'cyan' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
-              title="Neon Cyan थीम"
+              title="Teal Cyan थीम"
             />
             <button
+              type="button"
               onClick={() => onSetTheme?.('emerald')}
-              className={`w-4 h-4 rounded-full bg-emerald-500 transition-transform ${
-                themeAccent === 'emerald' ? 'ring-2 ring-white scale-110' : 'opacity-70 hover:opacity-100'
+              aria-label="Emerald Matrix accent theme"
+              className={`w-4 h-4 rounded-full bg-emerald-500 transition-transform cursor-pointer ${
+                themeAccent === 'emerald' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
               title="Emerald Matrix थीम"
             />
@@ -159,8 +162,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
           />
 
           <button
+            type="button"
             onClick={() => onStartChat()}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-bold text-white shadow-lg transition-all active:scale-95 ${accentClasses.btn}`}
+            className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-bold text-white shadow-sm transition-all active:scale-95 cursor-pointer ${accentClasses.btn}`}
           >
             शुरू करें
           </button>
@@ -169,21 +173,21 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
       {/* Main Hero & Capability Content */}
       <main className="flex-1 max-w-md sm:max-w-xl mx-auto w-full px-4 pt-6 pb-12 flex flex-col items-center text-center relative z-10">
-        {/* Center Glowing Robot Avatar */}
+        {/* Center Robot Avatar */}
         <div className="my-3 relative">
-          <RobotAvatar size="xl" accent={themeAccent} pulse />
+          <RobotAvatar size="xl" accent={themeAccent} pulse={false} />
         </div>
 
         {/* Feature Tag Pill */}
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#151821] border border-[#262935] text-xs text-slate-300 shadow-inner mt-4 mb-3">
-          <Sparkles className={`w-3.5 h-3.5 ${accentClasses.text}`} />
-          <span className="font-medium text-[11px] sm:text-xs">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white dark:bg-[#151821] border border-slate-200 dark:border-[#262935] text-xs text-slate-700 dark:text-slate-300 mt-4 mb-3">
+          <Sparkles className={`w-3.5 h-3.5 ${accentClasses.text}`} aria-hidden="true" />
+          <span className="font-medium text-xs">
             6-Tier Smart AI Engine • हिंदी-फर्स्ट • Auto Failover
           </span>
         </div>
 
         {/* Bold Headline */}
-        <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight font-display">
+        <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight font-display">
           आपका काम। <br />
           <span className={`bg-gradient-to-r ${accentClasses.gradientText} bg-clip-text text-transparent`}>
             {brand.fullName} के साथ।
@@ -191,237 +195,251 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </h1>
 
         {/* Subtitle */}
-        <p className="mt-3 text-xs sm:text-sm text-slate-400 max-w-xs sm:max-w-sm leading-relaxed">
+        <p className="mt-3 text-sm text-slate-600 dark:text-slate-300 max-w-xs sm:max-w-sm hindi-prose">
           सोचने, समझने और बनाने में मदद। Hindi, Hinglish या English में—जैसे आपको पसंद हो।
         </p>
 
-        {/* Primary Glowing Action Button */}
+        {/* Primary Action Button */}
         <button
+          type="button"
           onClick={() => onStartChat()}
-          className={`mt-6 w-full sm:w-auto min-w-[240px] px-6 py-3.5 rounded-2xl text-sm font-bold text-white flex items-center justify-center gap-2 shadow-xl shadow-black/40 transition-all active:scale-[0.98] ${accentClasses.btn}`}
+          className={`mt-6 w-full sm:w-auto min-w-[240px] min-h-[48px] px-6 py-3 rounded-[16px] text-sm font-bold text-white flex items-center justify-center gap-2 shadow-lg transition-all active:scale-[0.98] cursor-pointer ${accentClasses.btn}`}
         >
           <span>{brand.fullName} से बात करें</span>
-          <ArrowRight className="w-4 h-4" />
+          <ArrowRight className="w-4 h-4" aria-hidden="true" />
         </button>
 
         {/* Privacy Note Link */}
         <button
+          type="button"
           onClick={onOpenPrivacy}
-          className="mt-3 text-[11px] text-slate-400 hover:text-slate-200 transition-colors underline underline-offset-4"
+          className="mt-3 min-h-[36px] text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors underline underline-offset-4 cursor-pointer"
         >
           जानें कि आपका data कैसे सुरक्षित रहता है
         </button>
 
-        {/* 4 Interactive Capability Cards matching user screenshots */}
+        {/* 4 Interactive Capability Cards */}
         <div className="mt-8 w-full space-y-3 text-left">
-          {/* Card 1: बात करो */}
-          <div
+          <button
+            type="button"
             onClick={() => onStartChat('चलो कुछ नया सोचते हैं या प्लान करते हैं! मुझे एक उपयोगी योजना तैयार करके दो।', 'chat')}
-            className={`p-4 rounded-2xl glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
+            className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
-              <div className={`p-2.5 rounded-xl border ${accentClasses.cardIconBg} flex-shrink-0 transition-transform group-hover:scale-105`}>
-                <MessageSquare className="w-5 h-5" />
+              <div className={`p-2.5 rounded-[12px] border ${accentClasses.cardIconBg} flex-shrink-0`}>
+                <MessageSquare className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-display font-bold text-sm text-white group-hover:text-violet-300 transition-colors">
+                  <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
                     बात करो
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-white transition-colors" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
                 </div>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
                   Questions, writing, planning और ideas पर clear, useful जवाब।
                 </p>
               </div>
             </div>
-          </div>
+          </button>
 
-          {/* Card 2: दिखाओ */}
-          <div
+          <button
+            type="button"
             onClick={() => onStartChat('कृपया इस फोटो का गहन विश्लेषण करें और उसमें मौजूद हर महत्वपूर्ण चीज़ को समझाएं।', 'photo')}
-            className={`p-4 rounded-2xl glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
+            className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
-              <div className={`p-2.5 rounded-xl border ${accentClasses.cardIconBg} flex-shrink-0 transition-transform group-hover:scale-105`}>
-                <ImageIcon className="w-5 h-5" />
+              <div className={`p-2.5 rounded-[12px] border ${accentClasses.cardIconBg} flex-shrink-0`}>
+                <ImageIcon className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-display font-bold text-sm text-white group-hover:text-violet-300 transition-colors">
+                  <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
                     दिखाओ
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-white transition-colors" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
                 </div>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                  Photo share करो और उसमें मौजूद चीज़ों को समझो (Multimodal Vision)।
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
+                  Photo share करो और उसमें मौजूद चीज़ों को समझो (Multimodal Vision)।
                 </p>
               </div>
             </div>
-          </div>
+          </button>
 
-          {/* Card 3: पढ़वाओ */}
-          <div
+          <button
+            type="button"
             onClick={() => onStartChat('कृपया इस दस्तावेज या नोट्स को पढ़कर इसका स्पष्ट सार, मुख्य बिंदु और निष्कर्ष बताएं।', 'doc')}
-            className={`p-4 rounded-2xl glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
+            className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
-              <div className={`p-2.5 rounded-xl border ${accentClasses.cardIconBg} flex-shrink-0 transition-transform group-hover:scale-105`}>
-                <FileText className="w-5 h-5" />
+              <div className={`p-2.5 rounded-[12px] border ${accentClasses.cardIconBg} flex-shrink-0`}>
+                <FileText className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-display font-bold text-sm text-white group-hover:text-violet-300 transition-colors">
+                  <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
                     पढ़वाओ
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-white transition-colors" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
                 </div>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
                   PDF, notes और वीडियो फ्रेम से summary और answers लो।
                 </p>
               </div>
             </div>
-          </div>
+          </button>
 
-          {/* Card 4: बनाओ */}
-          <div
+          <button
+            type="button"
             onClick={() => onStartChat('कृपया इस प्रोजेक्ट के लिए पूरा कोड, आर्किटेक्चर और चरणबद्ध चेकलिस्ट तैयार करो।', 'code')}
-            className={`p-4 rounded-2xl glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
+            className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
-              <div className={`p-2.5 rounded-xl border ${accentClasses.cardIconBg} flex-shrink-0 transition-transform group-hover:scale-105`}>
-                <Code2 className="w-5 h-5" />
+              <div className={`p-2.5 rounded-[12px] border ${accentClasses.cardIconBg} flex-shrink-0`}>
+                <Code2 className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-display font-bold text-sm text-white group-hover:text-violet-300 transition-colors">
+                  <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
                     बनाओ
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-white transition-colors" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
                 </div>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
                   Coding, drafts, checklists और step-by-step plans तैयार करो।
                 </p>
               </div>
             </div>
-          </div>
+          </button>
         </div>
 
         {/* Quick Utility Access Strip */}
         <div className="mt-8 flex flex-wrap items-center justify-center gap-2.5">
           {onOpenDocs && (
             <button
+              type="button"
               onClick={onOpenDocs}
-              className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-blue-500/50 text-xs text-blue-300 flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-indigo-500/60 text-xs font-medium text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <FileText className="w-3.5 h-3.5 text-blue-400" />
+              <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
               <span>Google Docs</span>
             </button>
           )}
           {onOpenTasks && (
             <button
+              type="button"
               onClick={onOpenTasks}
-              className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-emerald-500/50 text-xs text-emerald-300 flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-teal-500/60 text-xs font-medium text-teal-700 dark:text-teal-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+              <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
               <span>Google Tasks</span>
             </button>
           )}
           {onOpenForms && (
             <button
+              type="button"
               onClick={onOpenForms}
-              className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-purple-500/50 text-xs text-purple-300 flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-indigo-500/60 text-xs font-medium text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-purple-400" />
+              <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
               <span>Google Forms</span>
             </button>
           )}
           {onOpenSlides && (
             <button
+              type="button"
               onClick={onOpenSlides}
-              className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-amber-500/50 text-xs text-amber-300 flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-amber-500/60 text-xs font-medium text-amber-700 dark:text-amber-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Presentation className="w-3.5 h-3.5 text-amber-400" />
+              <Presentation className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
               <span>Google Slides</span>
             </button>
           )}
           {onOpenGmail && (
             <button
+              type="button"
               onClick={onOpenGmail}
-              className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-rose-500/50 text-xs text-rose-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-rose-500/60 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Mail className="w-3.5 h-3.5 text-rose-400" />
+              <Mail className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
               <span>Gmail Workspace</span>
             </button>
           )}
           {onOpenCalendar && (
             <button
+              type="button"
               onClick={onOpenCalendar}
-              className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-blue-500/50 text-xs text-blue-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-indigo-500/60 text-xs font-medium text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Calendar className="w-3.5 h-3.5 text-blue-400" />
+              <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
               <span>Google Calendar</span>
             </button>
           )}
           {onOpenClassroom && (
             <button
+              type="button"
               onClick={onOpenClassroom}
-              className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-red-500/50 text-xs text-red-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-teal-500/60 text-xs font-medium text-teal-700 dark:text-teal-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <BookOpen className="w-3.5 h-3.5 text-red-400" />
+              <BookOpen className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
               <span>Google Classroom</span>
             </button>
           )}
 
           <button
+            type="button"
             onClick={onOpenSettings}
-            className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-slate-600 text-xs text-slate-300 flex items-center gap-1.5 transition-colors"
+            className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-slate-400 dark:hover:border-slate-600 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Settings className="w-3.5 h-3.5 text-amber-400" />
+            <Settings className="w-3.5 h-3.5 text-slate-600 dark:text-amber-400" aria-hidden="true" />
             <span>सेटिंग्स (Settings)</span>
           </button>
           {onOpenDevLab && (
             <button
+              type="button"
               onClick={onOpenDevLab}
-              className="px-3 py-1.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 hover:border-emerald-400 text-xs font-semibold text-emerald-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3 py-2 min-h-[40px] rounded-[12px] bg-teal-50 dark:bg-teal-950/60 border border-teal-400/60 hover:border-teal-500 text-xs font-semibold text-teal-800 dark:text-teal-200 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Rocket className="w-3.5 h-3.5 text-emerald-400" />
+              <Rocket className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
               <span>डेवलपमेंट लैब्स (Development Labs)</span>
             </button>
           )}
           <button
+            type="button"
             onClick={onOpenStudio}
-            className="px-3 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-violet-500 text-xs text-violet-300 flex items-center gap-1.5 transition-colors"
+            className="px-3 py-2 min-h-[40px] rounded-[12px] bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-500/40 hover:border-indigo-500 text-xs font-semibold text-indigo-800 dark:text-indigo-200 flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Cpu className="w-3.5 h-3.5 text-violet-400" />
+            <Cpu className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
             <span>रीजनिंग स्टूडियो (Studio)</span>
           </button>
         </div>
 
-        {/* Trust Badges matching screenshots */}
-        <div className="mt-6 flex flex-col items-center gap-4">
-          <div className="flex items-center justify-center gap-3 sm:gap-4 text-xs flex-wrap">
-            <div className="flex items-center gap-1.5 text-slate-300">
-              <Cpu className="w-4 h-4 text-cyan-400" />
-              <span>6-Engine AI Cascade • Sarvam AI • Gemini</span>
+        {/* Clean Unboxed Footer Metadata */}
+        <div className="mt-6 flex flex-col items-center gap-3">
+          <div className="flex items-center justify-center gap-3 sm:gap-4 text-xs flex-wrap text-slate-700 dark:text-slate-300">
+            <div className="flex items-center gap-1.5">
+              <Cpu className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              <span>6-Engine AI Cascade · Sarvam AI · Gemini</span>
             </div>
-            <span className="text-slate-600">•</span>
-            <div className="flex items-center gap-1.5 text-slate-300">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Privacy-First • OWASP Hardened • Made for India</span>
+            <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              <span>Privacy-First · OWASP Hardened · Made for India</span>
             </div>
           </div>
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={onOpenPrivacy}
-              className="text-[11px] text-slate-400 hover:text-white transition-colors underline underline-offset-2"
+              className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors underline underline-offset-2 cursor-pointer"
             >
               गोपनीयता नीति (Privacy Policy)
             </button>
-            <span className="text-slate-600">•</span>
+            <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
             <button
+              type="button"
               onClick={onOpenSettings}
-              className="text-[11px] text-slate-400 hover:text-white transition-colors underline underline-offset-2"
+              className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors underline underline-offset-2 cursor-pointer"
             >
               सेटिंग्स (Settings)
             </button>
@@ -429,9 +447,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </div>
 
         {/* Footer */}
-        <footer className="mt-6 text-center text-[10px] text-slate-500">
-          6-Engine AI Cascade • Groq • NVIDIA • Gemini • Cloudflare • OpenRouter • Sarvam AI <br />
-          {brand.fullName} ({brand.englishName}) • A thoughtful personal AI companion for everyday work
+        <footer className="mt-6 text-center text-caption">
+          6-Engine AI Cascade · Groq · NVIDIA · Gemini · Cloudflare · OpenRouter · Sarvam AI <br />
+          {brand.fullName} ({brand.englishName}) · A thoughtful personal AI companion for everyday work
         </footer>
       </main>
     </div>

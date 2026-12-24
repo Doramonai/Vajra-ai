@@ -728,7 +728,9 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
 
           {/* Sound Alert Toggle */}
           <button
+            type="button"
             onClick={handleToggleSound}
+            aria-label={soundEnabled ? 'डेडलाइन अलार्म म्यूट करें' : 'डेडलाइन अलार्म ऑन करें'}
             className={`p-2 rounded-xl border transition-colors cursor-pointer ${
               soundEnabled
                 ? 'bg-[#111318] border-[#262935] text-emerald-400 hover:text-emerald-300'
@@ -736,17 +738,19 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             }`}
             title={soundEnabled ? 'डेडलाइन अलार्म ऑन है' : 'डेडलाइन अलार्म म्यूट है'}
           >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            {soundEnabled ? <Volume2 className="w-4 h-4" aria-hidden="true" /> : <VolumeX className="w-4 h-4" aria-hidden="true" />}
           </button>
 
           {isAuthenticated ? (
             <button
+              type="button"
               onClick={loadTaskLists}
               disabled={isLoadingLists || isLoadingTasks}
+              aria-label="टास्क सूची रिफ्रेश करें"
               className="p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               title="रिफ्रेश करें"
             >
-              <RefreshCw className={`w-4 h-4 ${isLoadingLists || isLoadingTasks ? 'animate-spin text-emerald-400' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${isLoadingLists || isLoadingTasks ? 'animate-spin text-emerald-400' : ''}`} aria-hidden="true" />
             </button>
           ) : (
             <button

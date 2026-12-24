@@ -16,7 +16,9 @@ import { stripPrototypePollutionKeys } from './securityShield.ts';
 const getNodeCrypto = (): typeof import('node:crypto') | null => {
   if (typeof window !== 'undefined') return null;
   try {
-    const proc: any = typeof process !== 'undefined' ? process : null;
+    const proc = (typeof process !== 'undefined' ? process : null) as
+      | (NodeJS.Process & { getBuiltinModule?: (name: string) => typeof import('node:crypto') | undefined })
+      | null;
     if (proc && typeof proc.getBuiltinModule === 'function') {
       return proc.getBuiltinModule('node:crypto') ?? null;
     }
@@ -30,7 +32,7 @@ export type ToolRiskTier = 'read_only' | 'external_network' | 'state_mutating' |
 
 export interface ToolValidationResult {
   valid: boolean;
-  args: Record<string, any>;
+  args: Record<string, unknown>;
   riskTier: ToolRiskTier;
   error?: string;
 }
@@ -89,15 +91,16 @@ function sha256Hex(input: string): string {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
-export function stableArgsHash(args: Record<string, any> | undefined): string {
+export function stableArgsHash(args: Record<string, unknown> | undefined): string {
   const safe = args && typeof args === 'object' ? args : {};
-  const sortKeys = (val: any): any => {
+  const sortKeys = (val: unknown): unknown => {
     if (Array.isArray(val)) return val.map(sortKeys);
     if (val && typeof val === 'object') {
-      return Object.keys(val)
+      const obj = val as Record<string, unknown>;
+      return Object.keys(obj)
         .sort()
-        .reduce<Record<string, any>>((acc, k) => {
-          acc[k] = sortKeys(val[k]);
+        .reduce<Record<string, unknown>>((acc, k) => {
+          acc[k] = sortKeys(obj[k]);
           return acc;
         }, {});
     }
@@ -110,7 +113,7 @@ export function requiresUserConfirmation(tier: ToolRiskTier): boolean {
   return tier === 'state_mutating' || tier === 'high_risk';
 }
 
-export function classifyChatToolRisk(toolName: string, args?: Record<string, any>): ToolRiskTier {
+export function classifyChatToolRisk(toolName: string, args?: Record<string, unknown>): ToolRiskTier {
   switch (toolName) {
     case 'get_global_datetime':
     case 'get_datetime':
@@ -358,7 +361,7 @@ export const TOOL_POLICY_MANIFEST: Readonly<Record<string, Omit<ToolPolicyDescri
   },
 };
 
-export function getToolPolicy(toolName: string, args?: Record<string, any>): ToolPolicyDescriptor {
+export function getToolPolicy(toolName: string, args?: Record<string, unknown>): ToolPolicyDescriptor {
   const name = String(toolName || '').trim();
   const base = TOOL_POLICY_MANIFEST[name];
   if (base) {
@@ -541,7 +544,7 @@ function measureObjectDepth(val: unknown, depth = 0): number {
 
 export function validateChatToolArgs(toolName: string, parsedArgs: unknown): ToolValidationResult {
   const baseObj = parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)
-    ? stripPrototypePollutionKeys({ ...(parsedArgs as Record<string, any>) })
+    ? stripPrototypePollutionKeys({ ...(parsedArgs as Record<string, unknown>) })
     : {};
   const riskTier = classifyChatToolRisk(toolName, baseObj);
 
@@ -580,20 +583,20 @@ export function validateChatToolArgs(toolName: string, parsedArgs: unknown): Too
 
   return {
     valid: true,
-    args: parsed.data as Record<string, any>,
+    args: parsed.data as Record<string, unknown>,
     riskTier,
   };
 }
 
 export function validateMcpToolArgs(rawArgs: unknown): {
   valid: boolean;
-  args: Record<string, any>;
+  args: Record<string, unknown>;
   error?: string;
 } {
   if (rawArgs !== undefined && (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))) {
     return { valid: false, args: {}, error: 'MCP tool arguments must be a plain JSON object.' };
   }
-  const clean = stripPrototypePollutionKeys({ ...((rawArgs || {}) as Record<string, any>) });
+  const clean = stripPrototypePollutionKeys({ ...((rawArgs || {}) as Record<string, unknown>) });
   let size = 0;
   try {
     size = new TextEncoder().encode(JSON.stringify(clean)).length;
@@ -613,7 +616,7 @@ export function issueToolConfirmationToken(params: {
   uid: string;
   toolName: string;
   serverId?: string;
-  args?: Record<string, any>;
+  args?: Record<string, unknown>;
   ttlMs?: number;
 }): string {
   const nc = getNodeCrypto();
@@ -640,7 +643,7 @@ export function verifyToolConfirmationToken(
     uid: string;
     toolName: string;
     serverId?: string;
-    args?: Record<string, any>;
+    args?: Record<string, unknown>;
     consume?: boolean;
   }
 ): { valid: boolean; reason?: string } {
@@ -715,7 +718,7 @@ export async function verifyToolConfirmationTokenDistributed(
     uid: string;
     toolName: string;
     serverId?: string;
-    args?: Record<string, any>;
+    args?: Record<string, unknown>;
     consume?: boolean;
   },
   nonceStore?: {
@@ -754,7 +757,9 @@ export async function verifyToolConfirmationTokenDistributed(
     if (!activeStore && typeof window === 'undefined' && typeof process !== 'undefined' && process.versions?.node) {
       try {
         const storePath = ['..', 'server', 'state', 'runtimeStore.ts'].join('/');
-        const mod: any = await import(/* @vite-ignore */ storePath);
+        const mod = (await import(/* @vite-ignore */ storePath)) as {
+          runtimeStore?: typeof nonceStore;
+        };
         activeStore = mod?.runtimeStore;
       } catch {
         // Fallback to local memory nonce check

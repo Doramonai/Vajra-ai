@@ -35,7 +35,7 @@ export interface McpServerConfig {
 export interface McpTool {
   name: string;
   description: string;
-  inputSchema: Record<string, any>;
+  inputSchema: Record<string, unknown>;
   serverId: string;
   riskTier: ToolRiskTier;
   requiresConfirmation: boolean;
@@ -45,17 +45,17 @@ export interface McpJsonRpcRequest {
   jsonrpc: '2.0';
   id: string | number;
   method: string;
-  params?: Record<string, any>;
+  params?: Record<string, unknown>;
 }
 
-export interface McpJsonRpcResponse<T = any> {
+export interface McpJsonRpcResponse<T = Record<string, unknown>> {
   jsonrpc: '2.0';
   id: string | number;
   result?: T;
   error?: {
     code: number;
     message: string;
-    data?: any;
+    data?: unknown;
   };
 }
 
@@ -123,13 +123,21 @@ export class McpClientManager {
     }
 
     const rawTools = Array.isArray(res.result?.tools) ? res.result.tools : [];
-    const tools: McpTool[] = rawTools.map((t: any) => {
+    const tools: McpTool[] = rawTools.map((raw) => {
+      const t = (raw && typeof raw === 'object' ? raw : {}) as {
+        name?: unknown;
+        description?: unknown;
+        inputSchema?: unknown;
+      };
       const name = String(t.name || '').slice(0, 160);
       const riskTier = classifyMcpToolRisk(name);
       return {
         name,
         description: String(t.description || '').slice(0, 600),
-        inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : {},
+        inputSchema:
+          t.inputSchema && typeof t.inputSchema === 'object'
+            ? (t.inputSchema as Record<string, unknown>)
+            : {},
         serverId,
         riskTier,
         requiresConfirmation: requiresUserConfirmation(riskTier),
@@ -147,9 +155,21 @@ export class McpClientManager {
   public async callTool(
     serverId: string,
     toolName: string,
-    rawArgs: Record<string, any> = {},
+    rawArgs: Record<string, unknown>,
+    options: McpCallToolOptions & { wrapOutputForModel: true }
+  ): Promise<string | Record<string, unknown>>;
+  public async callTool(
+    serverId: string,
+    toolName: string,
+    rawArgs?: Record<string, unknown>,
+    options?: McpCallToolOptions
+  ): Promise<Record<string, unknown> & { requiresConfirmation?: boolean }>;
+  public async callTool(
+    serverId: string,
+    toolName: string,
+    rawArgs: Record<string, unknown> = {},
     options: McpCallToolOptions = {}
-  ): Promise<any> {
+  ): Promise<unknown> {
     const server = this.servers.get(serverId);
     if (!server || !server.enabled) {
       throw new Error(`MCP server "${serverId}" is unavailable.`);
@@ -313,9 +333,9 @@ export class McpClientManager {
 
       const json = await response.json();
       return json as McpJsonRpcResponse;
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timeoutTimer);
-      if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
         throw new Error(`MCP request to server "${server.name}" timed out after ${timeoutMs}ms.`);
       }
       throw err;
@@ -337,8 +357,11 @@ export class McpClientManager {
           const fresh = await this.discoverTools(serverId);
           allTools.push(...fresh);
         }
-      } catch (err: any) {
-        console.warn(`[MCP Manager] Failed discovering tools for server "${server.name}":`, err?.message);
+      } catch (err: unknown) {
+        console.warn(
+          `[MCP Manager] Failed discovering tools for server "${server.name}":`,
+          err instanceof Error ? err.message : String(err)
+        );
       }
     }
     return allTools;

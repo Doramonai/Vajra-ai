@@ -41,10 +41,12 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="जेस्चर गाइड बंद करें"
             className="p-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 

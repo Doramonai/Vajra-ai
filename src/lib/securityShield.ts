@@ -1233,7 +1233,8 @@ export function isAllowedCorsOrigin(
   // allow those exact app-container origins even when ALLOWED_ORIGINS is set unless explicitly disabled.
   const allowMobileApkOrigins =
     typeof process === 'undefined' ||
-    String(process.env?.DISABLE_MOBILE_APK_CORS || '').trim().toLowerCase() !== 'true';
+    (String(process.env?.DISABLE_MOBILE_APK_CORS || '').trim().toLowerCase() !== 'true' &&
+      String(process.env?.ALLOW_CAPACITOR_ORIGINS || '').trim().toLowerCase() !== 'false');
   if (allowMobileApkOrigins && (isCapacitorLocalhost || isCapacitorHttpLocalhost)) {
     return true;
   }

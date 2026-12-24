@@ -46,7 +46,7 @@ export const ERROR_CATEGORY_LABELS: Record<DetailedErrorCategory, string> = {
 };
 
 export function classifyProviderErrorCategory(rawError: unknown, statusCode?: number): DetailedErrorCategory {
-  const msg = String((rawError as any)?.message || rawError || '').toLowerCase();
+  const msg = String(rawError instanceof Error ? rawError.message : (rawError as { message?: unknown })?.message || rawError || '').toLowerCase();
 
   // Missing key
   if (
@@ -160,7 +160,7 @@ function sanitizeErrorMessage(raw: string): string {
 }
 
 export function classifyApiError(rawError: unknown, statusCode?: number): ErrorClassification {
-  const msg = String((rawError as any)?.message || rawError || '').toLowerCase();
+  const msg = String(rawError instanceof Error ? rawError.message : (rawError as { message?: unknown })?.message || rawError || '').toLowerCase();
   if (statusCode === 401 || statusCode === 403 || msg.includes('api key not valid') || msg.includes('permission_denied') || msg.includes('invalid_api_key')) {
     return 'AUTH_INVALID';
   }
@@ -559,7 +559,9 @@ class CentralApiHealthManager {
     options?: { skipCircuitTrip?: boolean; retryAfterMs?: number }
   ) {
     const errClass = classifyApiError(error, statusCode);
-    const cleanMsg = sanitizeErrorMessage(String((error as any)?.message || error || 'Unknown provider error'));
+    const cleanMsg = sanitizeErrorMessage(
+      String(error instanceof Error ? error.message : (error as { message?: unknown })?.message || error || 'Unknown provider error')
+    );
     const nowIso = new Date().toISOString();
     const mKey = this.upsertModelKey(provider, model);
     const prev = this.modelStats.get(mKey);
