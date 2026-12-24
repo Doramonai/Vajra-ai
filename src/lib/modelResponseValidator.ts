@@ -69,8 +69,15 @@ export function classifyModelError(
   error: unknown,
   httpStatus?: number
 ): { code: ModelErrorCode; isTransient: boolean; message: string } {
-  const msg = String((error as any)?.message || error || '').trim();
-  const status = typeof httpStatus === 'number' ? httpStatus : (error as any)?.status || (error as any)?.statusCode;
+  const errObj = error && typeof error === 'object' ? (error as { message?: unknown; status?: unknown; statusCode?: unknown }) : null;
+  const msg = String(errObj?.message || error || '').trim();
+  const status = typeof httpStatus === 'number'
+    ? httpStatus
+    : typeof errObj?.status === 'number'
+    ? errObj.status
+    : typeof errObj?.statusCode === 'number'
+    ? errObj.statusCode
+    : undefined;
   const lower = `${msg} ${status || ''}`.toLowerCase();
 
   // Authentication & API Key errors (401, 403 where key is invalid/missing)
@@ -327,7 +334,7 @@ export function createSanitizedRequestDiagnostics(input: {
  * Parses an HTTP Retry-After header value (delta-seconds or HTTP-date) into milliseconds.
  * Clamped to [1s, 120s] to avoid zero-ms spin or multi-hour stalls.
  */
-export function parseRetryAfterHeaderMs(headersOrValue: Headers | Record<string, any> | string | null | undefined): number | undefined {
+export function parseRetryAfterHeaderMs(headersOrValue: Headers | Record<string, string | undefined> | string | null | undefined): number | undefined {
   if (!headersOrValue) return undefined;
   let raw: string | null | undefined;
   if (typeof headersOrValue === 'string') {
@@ -335,8 +342,9 @@ export function parseRetryAfterHeaderMs(headersOrValue: Headers | Record<string,
   } else if (typeof (headersOrValue as Headers).get === 'function') {
     raw = (headersOrValue as Headers).get('retry-after');
   } else if (typeof headersOrValue === 'object') {
-    const obj = headersOrValue as Record<string, any>;
-    raw = obj['retry-after'] ?? obj['Retry-After'];
+    const obj = headersOrValue as Record<string, unknown>;
+    const candidate = obj['retry-after'] ?? obj['Retry-After'];
+    raw = typeof candidate === 'string' ? candidate : undefined;
   }
   if (!raw || typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
@@ -364,6 +372,15 @@ export function parseRetryAfterHeaderMs(headersOrValue: Headers | Record<string,
  * Extracts text & reasoning strings from both string and structured content-block arrays
  * returned by OpenAI-compatible APIs (OpenRouter, NVIDIA NIM, Groq, Sarvam, Cloudflare /v1).
  */
+interface ContentBlockLike {
+  type?: unknown;
+  thinking?: unknown;
+  reasoning?: unknown;
+  text?: unknown;
+  output_text?: unknown;
+  content?: unknown;
+}
+
 export function flattenContentBlocks(content: unknown): { text: string; thinking: string } {
   if (typeof content === 'string') {
     return { text: content, thinking: '' };
@@ -377,32 +394,64 @@ export function flattenContentBlocks(content: unknown): { text: string; thinking
         continue;
       }
       if (!block || typeof block !== 'object') continue;
-      const bType = String((block as any).type || '').toLowerCase();
+      const typedBlock = block as ContentBlockLike;
+      const bType = String(typedBlock.type || '').toLowerCase();
       if (bType === 'thinking' || bType === 'reasoning') {
-        const t = (block as any).thinking ?? (block as any).reasoning ?? (block as any).text ?? (block as any).content ?? '';
+        const t = typedBlock.thinking ?? typedBlock.reasoning ?? typedBlock.text ?? typedBlock.content ?? '';
         if (typeof t === 'string') thinking += t;
         continue;
       }
-      if (typeof (block as any).text === 'string') {
-        text += (block as any).text;
-      } else if (typeof (block as any).output_text === 'string') {
-        text += (block as any).output_text;
-      } else if (typeof (block as any).content === 'string') {
-        text += (block as any).content;
+      if (typeof typedBlock.text === 'string') {
+        text += typedBlock.text;
+      } else if (typeof typedBlock.output_text === 'string') {
+        text += typedBlock.output_text;
+      } else if (typeof typedBlock.content === 'string') {
+        text += typedBlock.content;
       }
     }
     return { text, thinking };
   }
   if (content && typeof content === 'object') {
-    const obj = content as Record<string, any>;
+    const obj = content as Record<string, unknown>;
     if (typeof obj.text === 'string') return { text: obj.text, thinking: '' };
     if (typeof obj.content === 'string') return { text: obj.content, thinking: '' };
   }
   return { text: '', thinking: '' };
 }
 
+interface OpenAiToolCallLike {
+  id?: unknown;
+  name?: unknown;
+  function?: {
+    name?: unknown;
+    arguments?: unknown;
+  };
+}
+
+interface OpenAiChoiceMessageNode {
+  content?: unknown;
+  reasoning_content?: unknown;
+  reasoning?: unknown;
+  thought?: unknown;
+  tool_calls?: OpenAiToolCallLike[];
+}
+
+interface OpenAiChoicePayload {
+  choices?: Array<{
+    delta?: OpenAiChoiceMessageNode;
+    message?: OpenAiChoiceMessageNode;
+    text?: unknown;
+    finish_reason?: unknown;
+  }>;
+  usage?: {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    total_tokens?: unknown;
+  };
+}
+
 export function extractOpenAiChoiceContent(
-  payload: any,
+  payload: unknown,
   isStreamDelta: boolean = false
 ): {
   text: string;
@@ -411,14 +460,15 @@ export function extractOpenAiChoiceContent(
   toolCalls: NormalizedToolCall[];
   usage?: NormalizedUsage;
 } {
-  const choice = payload?.choices?.[0];
+  const typedPayload = payload && typeof payload === 'object' ? (payload as OpenAiChoicePayload) : null;
+  const choice = typedPayload?.choices?.[0];
   const node = isStreamDelta ? (choice?.delta ?? choice?.message) : (choice?.message ?? choice?.delta);
   const rawContent = node?.content ?? (typeof choice?.text === 'string' ? choice.text : '');
   const extracted = flattenContentBlocks(rawContent);
   const reasoningParts: string[] = [];
   if (extracted.thinking) reasoningParts.push(extracted.thinking);
-  for (const field of ['reasoning_content', 'reasoning', 'thought']) {
-    const val = node?.[field];
+  const reasoningFields = [node?.reasoning_content, node?.reasoning, node?.thought];
+  for (const val of reasoningFields) {
     if (typeof val === 'string' && val) {
       reasoningParts.push(val);
     } else if (Array.isArray(val)) {
@@ -448,7 +498,7 @@ export function extractOpenAiChoiceContent(
     }
   }
 
-  const usageRaw = payload?.usage;
+  const usageRaw = typedPayload?.usage;
   const usage: NormalizedUsage | undefined = usageRaw
     ? {
         promptTokens: typeof usageRaw.prompt_tokens === 'number' ? usageRaw.prompt_tokens : undefined,
@@ -469,7 +519,38 @@ export function extractOpenAiChoiceContent(
   };
 }
 
-export function extractGeminiResponseContent(resp: any): {
+interface GeminiFunctionCallLike {
+  id?: unknown;
+  name?: unknown;
+  args?: unknown;
+}
+
+interface GeminiPartLike {
+  text?: unknown;
+  thought?: unknown;
+  functionCall?: GeminiFunctionCallLike;
+}
+
+interface GeminiResponseLike {
+  text?: unknown;
+  candidates?: Array<{
+    content?: {
+      parts?: GeminiPartLike[];
+    };
+    finishReason?: unknown;
+  }>;
+  functionCalls?: GeminiFunctionCallLike[];
+  promptFeedback?: {
+    blockReason?: unknown;
+  };
+  usageMetadata?: {
+    promptTokenCount?: unknown;
+    candidatesTokenCount?: unknown;
+    totalTokenCount?: unknown;
+  };
+}
+
+export function extractGeminiResponseContent(resp: unknown): {
   text: string;
   thought: string;
   finishReason?: string;
@@ -477,8 +558,9 @@ export function extractGeminiResponseContent(resp: any): {
   toolCalls: NormalizedToolCall[];
   usage?: NormalizedUsage;
 } {
-  const candidate = resp?.candidates?.[0];
-  const parts: any[] = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+  const typedResp = resp && typeof resp === 'object' ? (resp as GeminiResponseLike) : null;
+  const candidate = typedResp?.candidates?.[0];
+  const parts: GeminiPartLike[] = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
   let text = '';
   let thought = '';
   const toolCalls: NormalizedToolCall[] = [];
@@ -502,7 +584,7 @@ export function extractGeminiResponseContent(resp: any): {
 
   if (!text) {
     try {
-      const getterText = resp?.text;
+      const getterText = typedResp?.text;
       if (typeof getterText === 'string' && getterText) {
         text = getterText;
       }
@@ -511,9 +593,9 @@ export function extractGeminiResponseContent(resp: any): {
     }
   }
 
-  if (toolCalls.length === 0 && Array.isArray(resp?.functionCalls)) {
-    for (let i = 0; i < resp.functionCalls.length; i++) {
-      const fc = resp.functionCalls[i];
+  if (toolCalls.length === 0 && Array.isArray(typedResp?.functionCalls)) {
+    for (let i = 0; i < typedResp.functionCalls.length; i++) {
+      const fc = typedResp.functionCalls[i];
       if (fc?.name) {
         toolCalls.push({
           id: String(fc.id || `gemini_call_${i}`),
@@ -524,7 +606,7 @@ export function extractGeminiResponseContent(resp: any): {
     }
   }
 
-  const um = resp?.usageMetadata;
+  const um = typedResp?.usageMetadata;
   const usage: NormalizedUsage | undefined = um
     ? {
         promptTokens: typeof um.promptTokenCount === 'number' ? um.promptTokenCount : undefined,
@@ -537,7 +619,7 @@ export function extractGeminiResponseContent(resp: any): {
     text,
     thought,
     finishReason: typeof candidate?.finishReason === 'string' ? candidate.finishReason : undefined,
-    blockReason: typeof resp?.promptFeedback?.blockReason === 'string' ? resp.promptFeedback.blockReason : undefined,
+    blockReason: typeof typedResp?.promptFeedback?.blockReason === 'string' ? typedResp.promptFeedback.blockReason : undefined,
     toolCalls,
     usage,
   };

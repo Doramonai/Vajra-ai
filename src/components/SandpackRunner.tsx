@@ -84,17 +84,17 @@ class SandpackReactErrorBoundary extends React.Component<
     return { hasError: true, message: error?.message || 'Sandpack render error' };
   }
 
-  componentDidUpdate(prevProps: { resetKey: string }) {
+  override componentDidUpdate(prevProps: { resetKey: string }) {
     if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
       this.setState({ hasError: false, message: '' });
     }
   }
 
-  componentDidCatch(error: Error) {
+  override componentDidCatch(error: Error) {
     this.props.onError(error?.stack || error?.message || 'Sandpack component error');
   }
 
-  render() {
+  override render() {
     if (this.state.hasError) {
       return (
         <div className="p-4 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">

@@ -1,10 +1,27 @@
 import firebaseRulesPlugin from '@firebase/eslint-plugin-security-rules';
+import reactHooksPlugin from 'eslint-plugin-react-hooks';
+import securityPlugin from 'eslint-plugin-security';
 import { createRequire } from 'node:module';
 import { stripTypeScriptTypes } from 'node:module';
 import * as esbuild from 'esbuild';
 
 const require = createRequire(import.meta.url);
 const espree = require('espree');
+
+// typescript-eslint@^8.77.0 throws at load time when TypeScript >= 7.0 is installed
+// (https://github.com/typescript-eslint/typescript-eslint/issues/10940).
+// Automatically activate typescript-eslint recommended rules once TS < 7 or a TS7-compatible release is present.
+let tsEslintConfigs = [];
+try {
+  const tsPkg = require('typescript/package.json');
+  const tsMajor = Number(String(tsPkg?.version || '0').split('.')[0]);
+  if (tsMajor > 0 && tsMajor < 7) {
+    const tseslint = require('typescript-eslint');
+    tsEslintConfigs = tseslint.configs.recommended || [];
+  }
+} catch {
+  tsEslintConfigs = [];
+}
 
 const ts7CompatibleParser = {
   meta: { name: 'omniagent-ts7-espree-parser', version: '1.0.0' },
@@ -43,11 +60,19 @@ const ts7CompatibleParser = {
   },
 };
 
+const securityRecommendedRules = Object.fromEntries(
+  Object.entries(securityPlugin.configs?.recommended?.rules || {}).map(([rule, sev]) => [
+    rule,
+    sev === 'warn' || sev === 1 ? 'error' : sev,
+  ])
+);
+
 export default [
   {
     ignores: ['dist/**/*', 'node_modules/**/*', 'coverage/**/*'],
   },
   firebaseRulesPlugin.configs['flat/recommended'],
+  ...tsEslintConfigs,
   {
     files: ['src/**/*.{ts,tsx}', 'server.ts', 'scripts/**/*.ts', 'tests/**/*.ts'],
     languageOptions: {
@@ -70,6 +95,27 @@ export default [
       'no-unsafe-negation': 'error',
       'no-constant-binary-expression': 'error',
       'no-self-compare': 'error',
+    },
+  },
+  {
+    // Group B3: Security plugin rules enforced across production code (baselined in .eslint-baseline.json)
+    files: ['src/**/*.{ts,tsx}', 'server.ts', 'scripts/**/*.ts'],
+    plugins: {
+      security: securityPlugin,
+    },
+    rules: {
+      ...securityRecommendedRules,
+    },
+  },
+  {
+    // Group B3: React Hooks rules enforced across React UI code (baselined in .eslint-baseline.json)
+    files: ['src/**/*.{ts,tsx}'],
+    plugins: {
+      'react-hooks': reactHooksPlugin,
+    },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'error',
     },
   },
   {

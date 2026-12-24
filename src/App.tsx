@@ -41,7 +41,12 @@ import {
 } from './lib/chatStreamRecovery';
 import {
   stripReasoningTags,
+  stripLeakedLeadingThought,
 } from './lib/modelResponseValidator';
+import {
+  buildUnifiedProviderStatusContext,
+  type ServerProviderAvailabilityMap,
+} from './lib/modelSelectorStatus';
 
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const PrivacyPolicyView = lazy(() => import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView })));
@@ -269,6 +274,53 @@ function AppContent() {
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedMessage[]>([]);
   const [isFlushingOfflineQueue, setIsFlushingOfflineQueue] = useState(false);
   const flushingQueueRef = useRef(false);
+  const [serverProviderAvailability, setServerProviderAvailability] = useState<ServerProviderAvailabilityMap | null>(null);
+
+  // Fetch safe boolean-only backend provider availability once on mount (single source of truth)
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl('/api/health'))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.providerAvailability && typeof data.providerAvailability === 'object') {
+          setServerProviderAvailability(data.providerAvailability as ServerProviderAvailabilityMap);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const providerStatusContext = React.useMemo(
+    () =>
+      buildUnifiedProviderStatusContext({
+        customKeys: {
+          gemini: Boolean(settings.geminiApiKey && settings.geminiApiKey.trim().length > 0),
+          groq: Boolean(settings.groqApiKey && settings.groqApiKey.trim().length > 0),
+          nvidia: Boolean(settings.nvidiaApiKey && settings.nvidiaApiKey.trim().length > 0),
+          cloudflare: Boolean(
+            settings.cloudflareAccountId &&
+              settings.cloudflareAccountId.trim().length >= 8 &&
+              settings.cloudflareApiToken &&
+              settings.cloudflareApiToken.trim().length >= 10
+          ),
+          openrouter: Boolean(settings.openrouterApiKey && settings.openrouterApiKey.trim().length > 0),
+          sarvam: Boolean(settings.sarvamApiKey && settings.sarvamApiKey.trim().length > 0),
+        },
+        serverAvailability: serverProviderAvailability,
+      }),
+    [
+      settings.geminiApiKey,
+      settings.groqApiKey,
+      settings.nvidiaApiKey,
+      settings.cloudflareAccountId,
+      settings.cloudflareApiToken,
+      settings.openrouterApiKey,
+      settings.sarvamApiKey,
+      serverProviderAvailability,
+    ]
+  );
 
   // Sync active theme accent to root CSS variables
   useEffect(() => {
@@ -1264,6 +1316,7 @@ function AppContent() {
 
       const contentType = res.headers.get('content-type') || '';
       let fullAccumulated = '';
+      let fullThought = '';
       let reasoningChars = 0;
       let hasReasoningOnly = false;
       let detectedProcessSteps: ChatProcessStep[] = [];
@@ -1282,11 +1335,15 @@ function AppContent() {
 
       const flushActiveBubble = () => {
         lastStreamFlushAtRef.current = performance.now();
+        const safeStreamingContent = fullAccumulated
+          ? stripLeakedLeadingThought(stripReasoningTags(fullAccumulated), fullThought)
+          : fullAccumulated;
         setStreamingReply({
           sessionId: targetSessionId,
           message: {
             ...initialAiMessage,
-            content: fullAccumulated,
+            content: safeStreamingContent,
+            thought: fullThought.trim() || undefined,
             modelName: detectedModel,
             provider: detectedProvider || undefined,
             modelId: detectedModelId || undefined,
@@ -1382,8 +1439,22 @@ function AppContent() {
             detectedProcessSteps.push(incomingStep);
           }
           scheduleStreamUiFlush();
+        } else if (parsed.type === 'thought') {
+          const thoughtChunk = typeof parsed.text === 'string'
+            ? parsed.text
+            : typeof parsed.thought === 'string'
+            ? parsed.thought
+            : '';
+          if (thoughtChunk) {
+            fullThought += thoughtChunk;
+            reasoningChars = Math.max(reasoningChars, fullThought.length);
+            hasReasoningOnly = true;
+          }
+          if (parsed.model) detectedModel = parsed.model;
+          if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
+          scheduleStreamUiFlush();
+          return;
         } else if (parsed.type === 'thought_delta') {
-          // Raw internal reasoning is never stored or rendered client-side.
           if (typeof parsed.reasoningChars === 'number' && parsed.reasoningChars > 0) {
             reasoningChars = Math.max(reasoningChars, parsed.reasoningChars);
             hasReasoningOnly = true;
@@ -1391,6 +1462,7 @@ function AppContent() {
           if (parsed.model) detectedModel = parsed.model;
           if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
           scheduleStreamUiFlush();
+          return;
         } else if (parsed.type === 'device_bridge_command' || parsed.deviceBridgeCommand) {
           const cmd = parsed.command || parsed.deviceBridgeCommand || parsed.payload || parsed;
           applyDeviceBridgeCommands([cmd]);
@@ -1439,6 +1511,9 @@ function AppContent() {
           if (parsed.fallbackFrom) detectedFallbackFrom = parsed.fallbackFrom;
           if (parsed.fallbackReason) detectedFallbackReason = parsed.fallbackReason;
           if (Array.isArray(parsed.processSteps)) detectedProcessSteps = parsed.processSteps;
+          if (typeof parsed.thought === 'string' && parsed.thought.trim() && !fullThought.trim()) {
+            fullThought = parsed.thought.trim();
+          }
           if (typeof parsed.reasoningChars === 'number' && parsed.reasoningChars > 0) {
             reasoningChars = Math.max(reasoningChars, parsed.reasoningChars);
           }
@@ -1446,7 +1521,7 @@ function AppContent() {
             hasReasoningOnly = true;
           }
           if (fullAccumulated) {
-            fullAccumulated = stripReasoningTags(fullAccumulated);
+            fullAccumulated = stripLeakedLeadingThought(stripReasoningTags(fullAccumulated), fullThought);
           }
         }
       };
@@ -1514,6 +1589,9 @@ function AppContent() {
           if (data?.fallbackFrom) detectedFallbackFrom = data.fallbackFrom;
           if (data?.fallbackReason) detectedFallbackReason = data.fallbackReason;
           if (Array.isArray(data?.processSteps)) detectedProcessSteps = data.processSteps;
+          if (typeof data?.thought === 'string' && data.thought.trim()) {
+            fullThought = data.thought.trim();
+          }
           if (typeof data?.reasoningChars === 'number' && data.reasoningChars > 0) {
             reasoningChars = Math.max(reasoningChars, data.reasoningChars);
           }
@@ -1537,7 +1615,7 @@ function AppContent() {
       }
 
       if (fullAccumulated) {
-        fullAccumulated = stripReasoningTags(fullAccumulated);
+        fullAccumulated = stripLeakedLeadingThought(stripReasoningTags(fullAccumulated), fullThought);
       }
 
       if (!fullAccumulated.trim() && !detectedImageUrl) {
@@ -1551,6 +1629,7 @@ function AppContent() {
           {
             ...initialAiMessage,
             content: fullAccumulated,
+            thought: fullThought.trim() || undefined,
             modelName: detectedModel,
             provider: detectedProvider,
             modelId: detectedModelId,
@@ -2231,6 +2310,7 @@ function AppContent() {
           sessionTitle={currentSession.title}
           isCrossVerifyEnabled={isCrossVerifyEnabled}
           onToggleCrossVerify={() => setIsCrossVerifyEnabled((prev) => !prev)}
+          providerStatusContext={providerStatusContext}
         />
       )}
 
@@ -2283,6 +2363,7 @@ function AppContent() {
             onClearHistory={handleClearHistory}
             sessions={sessions}
             onImportVaultSessions={handleImportVaultSessions}
+            serverProviderAvailability={serverProviderAvailability}
           />
         )}
 
@@ -2468,6 +2549,7 @@ function AppContent() {
           if (currentScreen !== 'chat') setCurrentScreen('chat');
           window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
         }}
+        providerStatusContext={providerStatusContext}
         primaryModel={settings.primaryModel}
         thinkingLevel={settings.thinkingLevel}
         onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}

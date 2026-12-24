@@ -512,10 +512,10 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
     c1.flushSync();
 
     const backup = c1.exportBackup();
-    assert.ok(backup.checksum && backup.checksum.length === 64);
+    assert.ok(backup.checksum && /^v2:[a-f0-9]{64}$/.test(backup.checksum));
 
     // Tampered checksum must be rejected safely without losing current store
-    const tampered = { ...backup, checksum: '0'.repeat(64) };
+    const tampered = { ...backup, checksum: `v2:${'0'.repeat(64)}` };
     assert.throws(() => c1.restoreBackup(tampered, 'replace'), /checksum verification failed/i);
     assert.equal(col1.count(), 2);
 

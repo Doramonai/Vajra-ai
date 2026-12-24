@@ -6,7 +6,7 @@ export const UI_STRINGS = {
     appSubtitle: 'अल्ट्रा-पावरफुल स्वायत्त मल्टी-मॉडल एजेंट ओएस',
     badgeStatus: 'कोर ऑनलाइन',
     badgeEngine: 'ट्राइ-ब्रेन सिंथेसिस इंजन (Gemini + ChatGPT + Claude)',
-    searchGrounding: 'नेटिव टेलवी सर्च ग्राउंडिंग',
+    searchGrounding: 'नेटिव टैविली सर्च ग्राउंडिंग',
     thinkingLevel: 'डीप थिंकिंग मोड',
     inputPlaceholder: 'कोई भी जटिल समस्या, अनुसंधान, कोड या सवाल पूछें...',
     sendBtn: 'एजेंट निष्पादित करें',

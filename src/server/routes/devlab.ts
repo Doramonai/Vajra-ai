@@ -9,6 +9,7 @@
  */
 
 import express from 'express';
+import type { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { extractDevLabProjectFromOutput } from '../../lib/devlabParser.ts';
 import type { CloudflareCredentials } from '../../lib/cloudflareGateway.ts';
@@ -113,7 +114,7 @@ export interface DevLabRouterDeps {
   ) => Promise<{ isSafe: boolean; modelUsed?: string } | null>;
   callCloudflareChatModel: (
     model: string,
-    messages: Array<{ role: string; content: any }>,
+    messages: Array<{ role: string; content: unknown }>,
     creds: CloudflareCredentials,
     options?: {
       maxTokens?: number;
@@ -123,17 +124,17 @@ export interface DevLabRouterDeps {
       disableThinking?: boolean;
     }
   ) => Promise<Response>;
-  extractCloudflareTextFromJson: (j: any) => string;
-  getAiClient: (apiKey: string) => any;
+  extractCloudflareTextFromJson: (j: unknown) => string;
+  getAiClient: (customKey?: string) => GoogleGenAI;
   buildGeminiThinkingConfig: (
     model: string,
     requestedLevel?: string,
     includeThoughts?: boolean,
     allowHigh?: boolean
-  ) => any;
-  extractJsonObjectSafe: (rawText: string) => any | null;
+  ) => Record<string, unknown> | undefined;
+  extractJsonObjectSafe: (rawText: string) => Record<string, unknown> | null;
   stripThinkTags: (text: string) => string;
-  RELAXED_SAFETY_SETTINGS: any;
+  RELAXED_SAFETY_SETTINGS: unknown;
   CASCADE_MODELS: string[];
   GROQ_CHAT_MODELS: string[];
   NVIDIA_CHAT_MODELS: readonly string[];
@@ -151,7 +152,13 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
     deps.requireAuthMiddleware,
     async (req, res) => {
       const startTime = Date.now();
-      const requestId = String((req as any).requestId || (req as any).id || '');
+      const reqMeta = req as express.Request & {
+        requestId?: string;
+        id?: string;
+        user?: { uid?: string };
+        userId?: string;
+      };
+      const requestId = String(reqMeta.requestId || reqMeta.id || '');
       let idemStorageKey: string | undefined;
       let idemFingerprint: string | undefined;
       let idemOwnerId: string | undefined;
@@ -193,7 +200,7 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
 
         const rawIdemKey = extractIdempotencyKey(req);
         if (rawIdemKey) {
-          const userId = String((req as any).user?.uid || (req as any).userId || 'anonymous');
+          const userId = String(reqMeta.user?.uid || reqMeta.userId || 'anonymous');
           const idem = await acquireIdempotencyKey('devlab_build', userId, rawIdemKey, parsed.data);
           if (idem.action === 'conflict') {
             return res.status(409).json({
@@ -224,11 +231,11 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
           idemHeartbeat = setInterval(() => {
             void heartbeatIdempotencyKey(idemStorageKey, idemOwnerId, 90);
           }, 30_000);
-          if (typeof (idemHeartbeat as any).unref === 'function') {
-            (idemHeartbeat as any).unref();
+          if (typeof (idemHeartbeat as { unref?: () => void }).unref === 'function') {
+            (idemHeartbeat as { unref: () => void }).unref();
           }
           const origJson = res.json.bind(res);
-          res.json = ((payload: any) => {
+          res.json = ((payload: unknown) => {
             stopIdemHeartbeat();
             const keyToClose = idemStorageKey;
             const fpToClose = idemFingerprint;
@@ -304,7 +311,7 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
             cleanPrompt
           ) ||
           (Array.isArray(existingFiles) &&
-            existingFiles.some((f: any) => /\.(?:tsx|jsx)$/i.test(String(f?.path || ''))));
+            existingFiles.some((f) => /\.(?:tsx|jsx)$/i.test(String(f?.path || ''))));
 
         const targetSpec =
           target === 'mobile_apk'
@@ -339,7 +346,7 @@ REACT / SANDPACK MULTI-FILE RULES:
           Array.isArray(existingFiles) && existingFiles.length > 0
             ? `\nExisting files to refine/upgrade:\n${existingFiles
                 .slice(0, 8)
-                .map((f: any) => `--- ${f.path} ---\n${String(f.content || '').slice(0, action === 'build' ? 5000 : 12000)}`)
+                .map((f) => `--- ${f.path} ---\n${String(f.content || '').slice(0, action === 'build' ? 5000 : 12000)}`)
                 .join('\n')}`
             : '';
 
@@ -506,7 +513,7 @@ CRITICAL QUALITY RULES:
                   r = await callGroqOnce(8192);
                 }
                 if (r.ok) {
-                  const j: any = await r.json();
+                  const j = (await r.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
                   const content = j?.choices?.[0]?.message?.content;
                   if (content && String(content).trim()) {
                     const candidate = parseDevLabOutputSafely(String(content));
@@ -523,8 +530,8 @@ CRITICAL QUALITY RULES:
                 } else {
                   attemptLogs.push(`Groq ${m}: HTTP ${r.status}`);
                 }
-              } catch (e: any) {
-                attemptLogs.push(`Groq ${m}: ${String(e?.message || e).slice(0, 60)}`);
+              } catch (e: unknown) {
+                attemptLogs.push(`Groq ${m}: ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`);
               }
             }
           } else if (tier === 'nvidia' && resolvedNvidiaKey) {
@@ -562,7 +569,7 @@ CRITICAL QUALITY RULES:
                   r = await callNvidiaOnce(8192);
                 }
                 if (r.ok) {
-                  const j: any = await r.json();
+                  const j = (await r.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
                   const content = j?.choices?.[0]?.message?.content;
                   if (content && String(content).trim()) {
                     const candidate = parseDevLabOutputSafely(String(content));
@@ -579,8 +586,8 @@ CRITICAL QUALITY RULES:
                 } else {
                   attemptLogs.push(`NVIDIA ${m}: HTTP ${r.status}`);
                 }
-              } catch (e: any) {
-                attemptLogs.push(`NVIDIA ${m}: ${String(e?.message || e).slice(0, 60)}`);
+              } catch (e: unknown) {
+                attemptLogs.push(`NVIDIA ${m}: ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`);
               }
             }
           } else if (tier === 'gemini' && resolvedGeminiKey) {
@@ -600,7 +607,7 @@ CRITICAL QUALITY RULES:
                     : 'MEDIUM'
                   : 'LOW';
               const runGeminiBuild = async (level: string, ms: number) => {
-                const cfg: any = {
+                const cfg: Record<string, unknown> = {
                   systemInstruction: systemPrompt,
                   safetySettings: deps.RELAXED_SAFETY_SETTINGS,
                   maxOutputTokens: m === 'gemini-helium' ? 65536 : isFlagshipReasoning ? 32768 : 16384,
@@ -646,8 +653,8 @@ CRITICAL QUALITY RULES:
                 } else {
                   attemptLogs.push(`Gemini ${m}: ${rawOut ? 'unusable/truncated output' : 'empty response'}`);
                 }
-              } catch (e: any) {
-                attemptLogs.push(`Gemini ${m}: ${String(e?.message || e).slice(0, 80)}`);
+              } catch (e: unknown) {
+                attemptLogs.push(`Gemini ${m}: ${(e instanceof Error ? e.message : String(e)).slice(0, 80)}`);
               }
             }
           } else if (tier === 'cloudflare' && devlabCfCreds.accountId && devlabCfCreds.apiToken) {
@@ -670,7 +677,7 @@ CRITICAL QUALITY RULES:
                   }
                 );
                 if (r.ok) {
-                  const j: any = await r.json().catch(() => ({}));
+                  const j: unknown = await r.json().catch(() => ({}));
                   const content = deps.extractCloudflareTextFromJson(j);
                   if (content && content.trim()) {
                     const candidate = parseDevLabOutputSafely(content.trim());
@@ -685,8 +692,8 @@ CRITICAL QUALITY RULES:
                 } else {
                   attemptLogs.push(`Cloudflare ${m}: HTTP ${r.status}`);
                 }
-              } catch (e: any) {
-                attemptLogs.push(`Cloudflare ${m}: ${String(e?.message || e).slice(0, 60)}`);
+              } catch (e: unknown) {
+                attemptLogs.push(`Cloudflare ${m}: ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`);
               }
             }
           }
@@ -729,7 +736,7 @@ CRITICAL QUALITY RULES:
             let repairedRaw = '';
             if (providerUsed === 'Google Gemini' && resolvedGeminiKey) {
               const ai = deps.getAiClient(resolvedGeminiKey);
-              const cfg: any = {
+              const cfg: Record<string, unknown> = {
                 systemInstruction: systemPrompt,
                 safetySettings: deps.RELAXED_SAFETY_SETTINGS,
                 maxOutputTokens: modelUsed === 'gemini-helium' ? 32768 : 16384,
@@ -769,7 +776,7 @@ CRITICAL QUALITY RULES:
                   signal: repairCtrl.signal,
                 });
                 if (r.ok) {
-                  const j: any = await r.json();
+                  const j = (await r.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
                   repairedRaw = String(j?.choices?.[0]?.message?.content || '').trim();
                 }
               } finally {
@@ -797,7 +804,7 @@ CRITICAL QUALITY RULES:
                   signal: repairCtrl.signal,
                 });
                 if (r.ok) {
-                  const j: any = await r.json();
+                  const j = (await r.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
                   repairedRaw = String(j?.choices?.[0]?.message?.content || '').trim();
                 }
               } finally {
@@ -841,7 +848,7 @@ CRITICAL QUALITY RULES:
             autoRepaired,
           },
         });
-      } catch (err: any) {
+      } catch (err: unknown) {
         stopIdemHeartbeat();
         const keyToFail = idemStorageKey;
         idemStorageKey = undefined;
@@ -849,7 +856,7 @@ CRITICAL QUALITY RULES:
           await failIdempotencyKey(
             keyToFail,
             idemFingerprint,
-            err?.message || 'Dev Lab build error',
+            err instanceof Error ? err.message : 'Dev Lab build error',
             60,
             idemOwnerId
           );
@@ -871,12 +878,13 @@ CRITICAL QUALITY RULES:
     deps.requireAuthMiddleware,
     async (req, res) => {
       try {
+        const simReqMeta = req as express.Request & { requestId?: string; id?: string };
         const parsedReq = simulateCodeRequestSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
         if (!parsedReq.success) {
           return res.status(400).json({
             ok: false,
             status: 'error',
-            requestId: String((req as any).requestId || (req as any).id || ''),
+            requestId: String(simReqMeta.requestId || simReqMeta.id || ''),
             error: 'Valid non-empty code string is required.',
             details: parsedReq.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
           });
@@ -910,7 +918,7 @@ Code:
 ${code.slice(0, 8000)}
 \`\`\``;
 
-        let parsed: any = null;
+        let parsed: Record<string, unknown> | null = null;
         if (effectiveGeminiKey) {
           const ai = deps.getAiClient(effectiveGeminiKey);
           for (const mName of [
@@ -951,7 +959,7 @@ ${code.slice(0, 8000)}
               signal: AbortSignal.timeout(15000),
             });
             if (gRes.ok) {
-              const j: any = await gRes.json();
+              const j = (await gRes.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
               parsed = deps.extractJsonObjectSafe(deps.stripThinkTags(String(j?.choices?.[0]?.message?.content || '')));
             }
           } catch {
@@ -973,7 +981,7 @@ ${code.slice(0, 8000)}
               signal: AbortSignal.timeout(15000),
             });
             if (nvRes.ok) {
-              const j: any = await nvRes.json();
+              const j = (await nvRes.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
               parsed = deps.extractJsonObjectSafe(deps.stripThinkTags(String(j?.choices?.[0]?.message?.content || '')));
             }
           } catch {
@@ -989,6 +997,7 @@ ${code.slice(0, 8000)}
           });
         }
 
+        const securityScoreRaw = typeof parsed.securityScore === 'string' ? parsed.securityScore : '';
         return res.json({
           ok: true,
           output: String(parsed.output),
@@ -997,12 +1006,12 @@ ${code.slice(0, 8000)}
             parsed.complexity && typeof parsed.complexity === 'object'
               ? parsed.complexity
               : { time: 'Unknown', space: 'Unknown' },
-          securityScore: ['Safe', 'Warning', 'Critical'].includes(parsed.securityScore)
-            ? parsed.securityScore
+          securityScore: ['Safe', 'Warning', 'Critical'].includes(securityScoreRaw)
+            ? securityScoreRaw
             : 'Warning',
           analysis: typeof parsed.analysis === 'string' ? parsed.analysis : 'Trace analysis completed.',
         });
-      } catch (err: any) {
+      } catch (err: unknown) {
         return res.status(500).json({
           ok: false,
           status: 'error',

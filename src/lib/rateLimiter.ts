@@ -49,11 +49,11 @@ interface ManagedLimiterEntry {
 
 export interface RedisClientLike {
   status?: string;
-  on?: (event: string, listener: (...args: any[]) => void) => any;
-  connect?: () => Promise<any>;
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  connect?: () => Promise<unknown>;
   disconnect?: (reconnect?: boolean) => void;
-  quit?: () => Promise<any>;
-  [key: string]: any;
+  quit?: () => Promise<unknown>;
+  [key: string]: unknown;
 }
 
 export interface RateLimiterManagerOptions {
@@ -63,9 +63,9 @@ export interface RateLimiterManagerOptions {
   distributedDeployment?: boolean;
   failClosedOnOutage?: boolean;
   log?: {
-    info: (obj: Record<string, any>, msg: string) => void;
-    warn: (obj: Record<string, any>, msg: string) => void;
-    error: (obj: Record<string, any>, msg: string) => void;
+    info: (obj: Record<string, unknown>, msg: string) => void;
+    warn: (obj: Record<string, unknown>, msg: string) => void;
+    error: (obj: Record<string, unknown>, msg: string) => void;
   };
 }
 
@@ -115,7 +115,8 @@ function isStrictDistributedTighteningEnabled(): boolean {
 }
 
 function defaultRedisFactory(redisUrl: string): RedisClientLike {
-  return new (Redis as any)(redisUrl, {
+  const RedisCtor = Redis as unknown as new (url: string, opts: Record<string, unknown>) => RedisClientLike;
+  return new RedisCtor(redisUrl, {
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
     lazyConnect: false,
@@ -127,7 +128,8 @@ function defaultRedisFactory(redisUrl: string): RedisClientLike {
 }
 
 export function sanitizeRedisReason(err: unknown): string {
-  const raw = String((err as any)?.message || err || 'Redis connection unavailable').split(/\r?\n/)[0];
+  const rawMsg = err instanceof Error ? err.message : typeof (err as { message?: unknown })?.message === 'string' ? String((err as { message?: unknown }).message) : String(err || 'Redis connection unavailable');
+  const raw = rawMsg.split(/\r?\n/)[0];
   return raw
     .replace(/rediss?:\/\/[^@\s]+@/gi, 'redis://[REDACTED]@')
     .replace(/https?:\/\/[^@\s]+@/gi, 'https://[REDACTED]@')
@@ -475,11 +477,12 @@ export class RateLimiterManager {
             backend: 'redis',
             fallbackActive: false,
           };
-        } catch (err: any) {
-          if (err && typeof err.msBeforeNext === 'number') {
+        } catch (err: unknown) {
+          const msBeforeNextVal = (err as { msBeforeNext?: unknown } | null)?.msBeforeNext;
+          if (typeof msBeforeNextVal === 'number') {
             this.redisConnected = true;
             this.fallbackActive = false;
-            const msBeforeNext = Math.max(1000, err.msBeforeNext);
+            const msBeforeNext = Math.max(1000, msBeforeNextVal);
             return {
               allowed: false,
               limit: entry.points,
@@ -524,8 +527,9 @@ export class RateLimiterManager {
         fallbackActive: fallbackTriggered,
         ...(this.lastFallbackReason ? { fallbackReason: this.lastFallbackReason } : {}),
       };
-    } catch (memErr: any) {
-      const msBeforeNext = Math.max(1000, Number(memErr?.msBeforeNext) || 60_000);
+    } catch (memErr: unknown) {
+      const msBeforeNextVal = (memErr as { msBeforeNext?: unknown } | null)?.msBeforeNext;
+      const msBeforeNext = Math.max(1000, Number(msBeforeNextVal) || 60_000);
       return {
         allowed: false,
         limit: entry.points,
@@ -590,7 +594,10 @@ export async function consumeRateLimit(
   return defaultRateLimiterManager.consume(tier, key, customPoints);
 }
 
-export function applyRateLimitHeaders(res: any, result: RateLimitConsumeResult): void {
+export function applyRateLimitHeaders(
+  res: { setHeader?: (name: string, value: string) => unknown } | null | undefined,
+  result: RateLimitConsumeResult
+): void {
   if (!res || typeof res.setHeader !== 'function') return;
   res.setHeader('X-RateLimit-Limit', String(result.limit));
   res.setHeader('X-RateLimit-Remaining', String(result.remainingPoints));
@@ -804,7 +811,7 @@ interface IdempotencyRecord {
   status: 'in_flight' | 'completed';
   payloadHash: string;
   httpStatus?: number;
-  responseBody?: any;
+  responseBody?: unknown;
   expiresAt: number;
 }
 
@@ -828,7 +835,7 @@ export type AcquireIdempotencyResult =
   | { status: 'acquired'; scopeKey: string }
   | { status: 'conflict'; scopeKey: string; message: string }
   | { status: 'in_flight'; scopeKey: string }
-  | { status: 'replay'; scopeKey: string; entry: { statusCode: number; responseBody: any } };
+  | { status: 'replay'; scopeKey: string; entry: { statusCode: number; responseBody: unknown } };
 
 /**
  * @deprecated Legacy process-local in-memory idempotency helper retained only for
@@ -841,7 +848,7 @@ export function acquireIdempotencyKey(
         userId?: string;
         route?: string;
         key?: string;
-        body?: any;
+        body?: unknown;
         ttlMs?: number;
       }
     | string,
@@ -907,14 +914,14 @@ export function acquireIdempotencyKey(
 export function completeIdempotencyKey(
   scopeKeyOrFirst: string,
   idempotencyKeyOrStatus: string | number,
-  payloadHashOrBody?: any,
+  payloadHashOrBody?: unknown,
   httpStatusArg?: number,
-  responseBodyArg?: any,
+  responseBodyArg?: unknown,
   ttlMs = 5 * 60 * 1000
 ): void {
   let fullKey = scopeKeyOrFirst;
   let status = 200;
-  let body: any = null;
+  let body: unknown = null;
   let hash = '';
 
   if (typeof idempotencyKeyOrStatus === 'number') {

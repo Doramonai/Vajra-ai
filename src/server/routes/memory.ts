@@ -31,6 +31,25 @@ export interface MemoryRouterDeps {
   getAuthenticatedUserId: (req: express.Request) => string | null;
 }
 
+interface MemoryItemLike {
+  sessionId?: unknown;
+  tags?: unknown;
+  role?: unknown;
+  pinned?: unknown;
+  createdAt?: unknown;
+}
+
+interface MemorySearchPayload {
+  items?: MemoryItemLike[];
+  messages?: MemoryItemLike[];
+  summary?: string;
+}
+
+type RequestWithCorrelation = express.Request & {
+  requestId?: unknown;
+  id?: unknown;
+};
+
 export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
   const router = express.Router();
 
@@ -52,18 +71,18 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
       const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 100) : 20;
       const offset = Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0;
 
-      const result = await searchMemoryMessages(q, userId, {
+      const result = (await searchMemoryMessages(q, userId, {
         limit: Math.min(200, Math.max(100, limit + offset)),
         offset: 0,
         sessionId: sessionId || undefined,
-      });
-      const allItems = Array.isArray((result as any)?.items)
-        ? (result as any).items
-        : Array.isArray((result as any)?.messages)
-        ? (result as any).messages
+      })) as MemorySearchPayload | null | undefined;
+      const allItems = Array.isArray(result?.items)
+        ? result.items
+        : Array.isArray(result?.messages)
+        ? result.messages
         : [];
 
-      let filtered = allItems.filter((item: any) => {
+      let filtered = allItems.filter((item) => {
         if (!item) return false;
         if (sessionId && String(item.sessionId || '') !== sessionId) return false;
         if (tag) {
@@ -77,7 +96,7 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
       });
 
       // Keep pinned memories at the top of paginated results
-      filtered = filtered.sort((a: any, b: any) => {
+      filtered = filtered.sort((a, b) => {
         const pinDiff = Number(Boolean(b?.pinned)) - Number(Boolean(a?.pinned));
         if (pinDiff !== 0) return pinDiff;
         const tA = Date.parse(String(a?.createdAt || 0)) || 0;
@@ -97,9 +116,9 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
           offset,
           hasMore: offset + items.length < total,
         },
-        summary: (result as any)?.summary || '',
+        summary: result?.summary || '',
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       return res.status(500).json({
         ok: false,
         error: sanitizeErrorMessage(err, 'Failed to list memories'),
@@ -123,9 +142,10 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
       }
       const parsed = patchMemorySchema.safeParse(req.body);
       if (!parsed.success) {
+        const reqWithId = req as RequestWithCorrelation;
         return res.status(400).json({
           ok: false,
-          requestId: String((req as any).requestId || (req as any).id || ''),
+          requestId: String(reqWithId.requestId || reqWithId.id || ''),
           error: 'Invalid memory update payload',
           details: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
         });
@@ -147,7 +167,7 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
         return res.status(404).json({ ok: false, error: 'Memory record not found' });
       }
       return res.json({ ok: true, id, updated: true, collection: out.collection });
-    } catch (err: any) {
+    } catch (err: unknown) {
       return res.status(500).json({
         ok: false,
         error: sanitizeErrorMessage(err, 'Failed to update memory'),
@@ -184,7 +204,7 @@ export function createMemoryCrudRouter(deps: MemoryRouterDeps): express.Router {
         collection: out.collection,
         deletedCount: out.deletedCount ?? 1,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       return res.status(500).json({
         ok: false,
         error: sanitizeErrorMessage(err, 'Failed to delete memory'),

@@ -36,6 +36,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
   const [status, setStatus] = useState<any>(null);
   const [diagnosticsScan, setDiagnosticsScan] = useState<any>(null);
   const [healthSnapshot, setHealthSnapshot] = useState<any>(null);
+  const [providerDiagnostics, setProviderDiagnostics] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isFixing, setIsFixing] = useState(false);
   const [testComponent, setTestComponent] = useState('Google Workspace & API Gateway');
@@ -117,14 +118,16 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       const t0 = Date.now();
       const fbHeaders = await getFirebaseAuthHeaders();
       const customHeaders = { ...fbHeaders, ...getCustomKeyHeaders() };
-      const [statusRes, mgrRes, scanRes] = await Promise.all([
+      const [statusRes, mgrRes, scanRes, provDiagRes] = await Promise.all([
         fetch(apiUrl('/api/self-healing/status'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }),
         fetch(apiUrl('/api/health/manager'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
         fetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(20_000) }).catch(() => null),
+        fetch(apiUrl('/api/admin/providers/diagnostics'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
       ]);
       if (statusRes.status === 401 || statusRes.status === 403) {
         setAuthRequiredNotice('🔒 सेल्फ-हीलिंग व सिस्टम डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए सुरक्षित है। कृपया एडमिन खाते से साइन-इन करें।');
         setStatus(null);
+        setProviderDiagnostics(null);
         return;
       }
       if (!statusRes.ok) {
@@ -141,6 +144,10 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       if (scanRes && scanRes.ok) {
         const scanData = await scanRes.json();
         setDiagnosticsScan(scanData);
+      }
+      if (provDiagRes && provDiagRes.ok) {
+        const provDiagData = await provDiagRes.json();
+        setProviderDiagnostics(provDiagData);
       }
 
       setLatencyData((prev) => {
@@ -652,6 +659,82 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
                 </p>
               )}
             </div>
+          </div>
+
+          {/* Real Upstream Governor & Provider Diagnostics (P6) */}
+          <div className="p-5 rounded-2xl bg-[#0c0e14] border border-[#202330] space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-bold text-cyan-300 flex items-center gap-2">
+                <Zap className="w-4 h-4 text-cyan-400" />
+                <span>प्रोवाइडर व अपस्ट्रीम गवर्नर डायग्नोस्टिक्स (Real Counters)</span>
+              </span>
+              {providerDiagnostics?.governor && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                  Governor: {providerDiagnostics.governor.enabled ? 'ON' : 'OFF'}
+                </span>
+              )}
+            </div>
+            {providerDiagnostics?.apiKeysPresent && (
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(providerDiagnostics.apiKeysPresent).map(([name, present]) => (
+                  <span
+                    key={name}
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                      present
+                        ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {name}: {present ? 'KEY_SET' : 'MISSING'}
+                  </span>
+                ))}
+              </div>
+            )}
+            {Array.isArray(providerDiagnostics?.governor?.providers) &&
+            providerDiagnostics.governor.providers.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px] font-mono text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400">
+                      <th className="py-1.5 pr-3">Provider</th>
+                      <th className="py-1.5 pr-3">Sent</th>
+                      <th className="py-1.5 pr-3">Blocked</th>
+                      <th className="py-1.5 pr-3">429</th>
+                      <th className="py-1.5 pr-3">5xx</th>
+                      <th className="py-1.5 pr-3">Timeout</th>
+                      <th className="py-1.5 pr-3">Empty</th>
+                      <th className="py-1.5">TTFT p50/p95</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {providerDiagnostics.governor.providers.map((row: any) => {
+                      const blockedTotal = Object.values(row.blockedByReason || {}).reduce(
+                        (sum: number, v: any) => sum + (Number(v) || 0),
+                        0
+                      );
+                      return (
+                        <tr key={row.provider} className="border-b border-slate-900 text-slate-200">
+                          <td className="py-1.5 pr-3 text-cyan-300">{row.provider}</td>
+                          <td className="py-1.5 pr-3">{row.requestsSent}</td>
+                          <td className="py-1.5 pr-3 text-amber-300">{blockedTotal}</td>
+                          <td className="py-1.5 pr-3 text-rose-300">{row.status429}</td>
+                          <td className="py-1.5 pr-3 text-orange-300">{row.status5xx}</td>
+                          <td className="py-1.5 pr-3 text-amber-300">{row.timeouts}</td>
+                          <td className="py-1.5 pr-3 text-slate-300">{row.emptyOutputs}</td>
+                          <td className="py-1.5 text-slate-300">
+                            {row.ttftP50Ms ?? '-'} / {row.ttftP95Ms ?? '-'}ms
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-500 font-mono">
+                अभी कोई अपस्ट्रीम कॉल रिकॉर्ड नहीं हुई है। (वास्तविक ट्रैफ़िक के बाद काउंटर यहाँ दिखेंगे।)
+              </div>
+            )}
           </div>
 
           {/* Healing Reports & Patch Logs */}

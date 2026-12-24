@@ -304,7 +304,7 @@ test('v25-5. Kimi K3.1 Pro sends reasoning_effort=low on normal chat and strips 
     const groqSse = await resGroq.text();
     assert.ok(groqSse.includes('Groq recovered cleanly'), `Expected Groq recovery, got: ${groqSse}`);
     assert.equal(groqBodies[0].reasoning_effort, 'low');
-    assert.equal(groqBodies[0].include_reasoning, false);
+    assert.equal(groqBodies[0].include_reasoning, undefined);
     assert.equal(groqBodies[1].include_reasoning, undefined);
   } finally {
     globalThis.fetch = originalFetch;

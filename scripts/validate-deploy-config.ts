@@ -157,6 +157,21 @@ export function validateDeployConfig(
     push('warning', 'TRUST_PROXY', 'TRUST_PROXY is unset in production; verify reverse-proxy IP handling.');
   }
 
+  // Strict CORS origin allow-list in production (Group A2)
+  const allowedOrigins = String(env.ALLOWED_ORIGINS || '').trim();
+  const allowDefaultOrigins = String(env.ALLOW_DEFAULT_ORIGINS || '').trim().toLowerCase() === 'true';
+  if (!allowedOrigins && !allowDefaultOrigins) {
+    push(
+      isProd ? 'error' : 'warning',
+      'ALLOWED_ORIGINS',
+      'ALLOWED_ORIGINS is empty; production startup requires an explicit origin allow-list (or ALLOW_DEFAULT_ORIGINS=true).'
+    );
+  } else if (allowedOrigins) {
+    push('ok', 'ALLOWED_ORIGINS', 'Explicit CORS origin allow-list configured.');
+  } else {
+    push('warning', 'ALLOWED_ORIGINS', 'ALLOW_DEFAULT_ORIGINS=true enables wildcard origin defaults.');
+  }
+
   const hasError = findings.some((f) => f.level === 'error');
   return {
     ok: !hasError,

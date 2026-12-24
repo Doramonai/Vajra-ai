@@ -27,22 +27,24 @@ function safeJsonParse<T = unknown>(raw: unknown, fallback: T): T {
 }
 
 export function extractErrorTextFromPayload(
-  parsed: any,
+  parsed: unknown,
   options?: { allowMessageWhenEmpty?: boolean }
 ): string | undefined {
   if (!parsed || typeof parsed !== 'object') return undefined;
+  const obj = parsed as Record<string, unknown>;
 
-  const pickErr = (val: any): string | undefined => {
+  const pickErr = (val: unknown): string | undefined => {
     if (!val) return undefined;
     if (typeof val === 'string') {
       const t = val.trim();
       return t || undefined;
     }
     if (typeof val === 'object') {
+      const valObj = val as Record<string, unknown>;
       const candidate =
-        (typeof val.message === 'string' && val.message) ||
-        (typeof val.detail === 'string' && val.detail) ||
-        (typeof val.error === 'string' && val.error);
+        (typeof valObj.message === 'string' && valObj.message) ||
+        (typeof valObj.detail === 'string' && valObj.detail) ||
+        (typeof valObj.error === 'string' && valObj.error);
       if (candidate && candidate.trim()) return candidate.trim();
       try {
         const serialized = JSON.stringify(val);
@@ -55,20 +57,20 @@ export function extractErrorTextFromPayload(
   };
 
   const primary =
-    pickErr(parsed.error) ||
-    (typeof parsed.streamError === 'string' && parsed.streamError.trim() ? parsed.streamError.trim() : undefined) ||
-    (Array.isArray(parsed.errors) && parsed.errors.length > 0 ? pickErr(parsed.errors[0]) : undefined);
+    pickErr(obj.error) ||
+    (typeof obj.streamError === 'string' && obj.streamError.trim() ? obj.streamError.trim() : undefined) ||
+    (Array.isArray(obj.errors) && obj.errors.length > 0 ? pickErr(obj.errors[0]) : undefined);
   if (primary) return primary;
 
   if (options?.allowMessageWhenEmpty) {
     const hasText =
-      (typeof parsed.text === 'string' && parsed.text.trim().length > 0) ||
-      (typeof parsed.reply === 'string' && parsed.reply.trim().length > 0) ||
-      (typeof parsed.fullText === 'string' && parsed.fullText.trim().length > 0);
+      (typeof obj.text === 'string' && obj.text.trim().length > 0) ||
+      (typeof obj.reply === 'string' && obj.reply.trim().length > 0) ||
+      (typeof obj.fullText === 'string' && obj.fullText.trim().length > 0);
     if (!hasText) {
-      if (typeof parsed.detail === 'string' && parsed.detail.trim()) return parsed.detail.trim();
-      if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim();
-      if (typeof parsed.fallbackReason === 'string' && parsed.fallbackReason.trim()) return parsed.fallbackReason.trim();
+      if (typeof obj.detail === 'string' && obj.detail.trim()) return obj.detail.trim();
+      if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
+      if (typeof obj.fallbackReason === 'string' && obj.fallbackReason.trim()) return obj.fallbackReason.trim();
     }
   }
 
@@ -90,6 +92,13 @@ export function inspectOpenAiCompatHttp200Body(rawBody: string): OpenAiCompatHtt
     return { kind: 'html', error: 'Upstream returned HTML page on HTTP 200' };
   }
 
+  interface Http200JsonShape {
+    error?: { code?: unknown };
+    errors?: Array<{ code?: unknown }>;
+    code?: unknown;
+    choices?: unknown[];
+  }
+
   // Handle proxies or providers that strip text/event-stream content-type while sending SSE lines
   if (/^\s*data:/m.test(trimmed)) {
     const parser = new SSEParser();
@@ -99,7 +108,7 @@ export function inspectOpenAiCompatHttp200Body(rawBody: string): OpenAiCompatHtt
     let finishReason: string | undefined;
     for (const ev of events) {
       if (!ev.data || ev.data === '[DONE]') continue;
-      const chunkObj = safeJsonParse<any>(ev.data, null);
+      const chunkObj = safeJsonParse<Http200JsonShape | null>(ev.data, null);
       if (!chunkObj) continue;
       const errMsg = extractErrorTextFromPayload(chunkObj);
       if (errMsg && !aggText.trim()) {
@@ -116,7 +125,7 @@ export function inspectOpenAiCompatHttp200Body(rawBody: string): OpenAiCompatHtt
     }
   }
 
-  const parsed = safeJsonParse<any>(trimmed, null);
+  const parsed = safeJsonParse<Http200JsonShape | null>(trimmed, null);
   if (!parsed || typeof parsed !== 'object') {
     return { kind: 'non_json', error: 'Upstream returned non-JSON HTTP 200 body' };
   }
@@ -139,8 +148,8 @@ export function inspectOpenAiCompatHttp200Body(rawBody: string): OpenAiCompatHtt
 }
 
 export type NonSseChatFallbackResult =
-  | { kind: 'sse_events'; events: any[] }
-  | { kind: 'json'; data: any; errorMessage?: string }
+  | { kind: 'sse_events'; events: Array<Record<string, unknown>> }
+  | { kind: 'json'; data: Record<string, unknown> & { text: string }; errorMessage?: string }
   | { kind: 'plain_text'; data: { text: string } };
 
 export function parseNonSseChatResponse(
@@ -212,11 +221,11 @@ export function parseNonSseChatResponse(
 
   if (/^\s*data:/m.test(rawBody)) {
     const parser = new SSEParser();
-    const events: any[] = [];
+    const events: Array<Record<string, unknown>> = [];
     for (const ev of [...parser.push(rawBody), ...parser.finish()]) {
       const payloadStr = ev.data.trim();
       if (!payloadStr || payloadStr === '[DONE]') continue;
-      const parsed = safeJsonParse<any>(payloadStr, null);
+      const parsed = safeJsonParse<Record<string, unknown> | null>(payloadStr, null);
       if (parsed && typeof parsed === 'object') {
         events.push(parsed);
       }

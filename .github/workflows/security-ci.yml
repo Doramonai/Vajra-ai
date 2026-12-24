@@ -18,70 +18,62 @@ jobs:
       uses: actions/setup-node@v4
       with:
         node-version: '22.22.0'
+        cache: 'npm'
 
-    - name: Setup Bun (matches repo bun.lock)
-      uses: oven-sh/setup-bun@v2
-
-    - name: Install Dependencies (strict frozen lockfile)
-      run: |
-        if [ -f bun.lock ] || [ -f bun.lockb ]; then
-          bun install --frozen-lockfile
-        elif [ -f package-lock.json ]; then
-          npm ci
-        else
-          echo "::error::No lockfile found (expected bun.lock or package-lock.json)."
-          exit 1
-        fi
+    - name: Install Dependencies (strict npm ci)
+      run: npm ci
 
     - name: Typecheck (TypeScript)
       run: |
-        bun run typecheck
-        bun run typecheck:strict-scripts
+        npm run typecheck
+        npm run typecheck:strict-scripts
 
-    - name: Lint Check (Strict Enforcement)
-      run: bun run lint
+    - name: Lint Check (Strict Enforcement + Baseline)
+      run: npm run lint
 
     - name: Run Focused & Security Regression Test Suites
       run: |
-        bunx tsx --test tests/auditRoadmapFixes.test.ts
-        bunx tsx --test tests/chatEmptyResponseFix.test.ts
-        bunx tsx --test tests/multiInstanceRedis.test.ts
-        bunx tsx --test tests/selfHealingFaultInjection.test.ts
-        bunx tsx --test tests/evals/planningEval100.test.ts
-        bunx tsx --test tests/widgetPreviewHardening.test.ts
-        bunx tsx --test tests/sarvamBulbulTts.test.ts
-        bunx tsx --test tests/sandpackAndGame.test.ts
-        bunx tsx --test tests/androidBridgeHonesty.test.ts
-        bunx tsx --test tests/redTeamSecurity.test.ts
-        bunx tsx --test tests/securityRegressionOwasp.test.ts
-        bunx tsx --test tests/decisionAndAntigravity.test.ts
-        bunx tsx --test tests/supabaseAndRealThinking.test.ts
-        bunx tsx --test tests/supabaseBackendStorage.test.ts
-        bunx tsx --test tests/geminiHeliumAndReliability.test.ts
-        bunx tsx --test tests/priorityBugFixesRegression.test.ts
-        bunx tsx --test tests/masterRepair.test.ts
-        bunx tsx --test tests/sandpackAndRuntime.test.ts
-        bunx tsx --test tests/omniagentMasterOverhaul.test.ts
-        bunx tsx --test tests/phases10to18Regression.test.ts
-        bunx tsx --test tests/omniagentZip20MasterUpgrade.test.ts
-        bunx tsx --test tests/apkHtmlResponseAndRouting.test.ts
-        bunx tsx --test tests/emptyOutputReasoningFix.test.ts
-        bunx tsx --test tests/intentAndFixes.test.ts
-        bunx tsx --test tests/thinkingPrivacyAndCancellation.test.ts
-        bunx tsx --test tests/v25MasterFix.test.ts
-        bunx tsx --test tests/zip24ProductionReliability.test.ts
-        bunx tsx --test tests/deepBugHunterZip24.test.ts
-        bunx tsx --test tests/evals/agentArchitectureEval.test.ts
-        bunx tsx --test tests/chaosStressHunter.test.ts
+        npx tsx --test tests/auditRoadmapFixes.test.ts
+        npx tsx --test tests/chatEmptyResponseFix.test.ts
+        npx tsx --test tests/multiInstanceRedis.test.ts
+        npx tsx --test tests/selfHealingFaultInjection.test.ts
+        npx tsx --test tests/evals/planningEval100.test.ts
+        npx tsx --test tests/widgetPreviewHardening.test.ts
+        npx tsx --test tests/sarvamBulbulTts.test.ts
+        npx tsx --test tests/sandpackAndGame.test.ts
+        npx tsx --test tests/androidBridgeHonesty.test.ts
+        npx tsx --test tests/redTeamSecurity.test.ts
+        npx tsx --test tests/securityRegressionOwasp.test.ts
+        npx tsx --test tests/decisionAndAntigravity.test.ts
+        npx tsx --test tests/supabaseAndRealThinking.test.ts
+        npx tsx --test tests/supabaseBackendStorage.test.ts
+        npx tsx --test tests/geminiHeliumAndReliability.test.ts
+        npx tsx --test tests/priorityBugFixesRegression.test.ts
+        npx tsx --test tests/masterRepair.test.ts
+        npx tsx --test tests/sandpackAndRuntime.test.ts
+        npx tsx --test tests/omniagentMasterOverhaul.test.ts
+        npx tsx --test tests/phases10to18Regression.test.ts
+        npx tsx --test tests/omniagentZip20MasterUpgrade.test.ts
+        npx tsx --test tests/apkHtmlResponseAndRouting.test.ts
+        npx tsx --test tests/emptyOutputReasoningFix.test.ts
+        npx tsx --test tests/intentAndFixes.test.ts
+        npx tsx --test tests/thinkingPrivacyAndCancellation.test.ts
+        npx tsx --test tests/v25MasterFix.test.ts
+        npx tsx --test tests/zip24ProductionReliability.test.ts
+        npx tsx --test tests/deepBugHunterZip24.test.ts
+        npx tsx --test tests/evals/agentArchitectureEval.test.ts
+        npx tsx --test tests/chaosStressHunter.test.ts
+        npx tsx --test tests/groupPProviderReliability.test.ts
+        npx tsx --test tests/groupASecurityLeftovers.test.ts
 
     - name: Backup & Restore Drill & Deploy Config Validation
       run: |
-        bun run ops:backup-drill
-        bun run validate:deploy
+        npm run ops:backup-drill
+        npm run validate:deploy
 
     - name: Production Build & Bundle Size Summary
       run: |
-        bun run build
+        npm run build
         echo "=== JS Bundle Sizes (dist/assets) ==="
         ls -lhS dist/assets/*.js 2>/dev/null || true
 
@@ -91,21 +83,8 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITLEAKS_CONFIG: .gitleaks.toml
 
-    - name: High-Level Vulnerability Audit (Bun & npm lockfiles)
-      run: |
-        AUDIT_RAN=0
-        if [ -f bun.lock ] || [ -f bun.lockb ]; then
-          bun audit --audit-level=high
-          AUDIT_RAN=1
-        fi
-        if [ -f package-lock.json ]; then
-          npm audit --audit-level=high
-          AUDIT_RAN=1
-        fi
-        if [ "$AUDIT_RAN" -eq 0 ]; then
-          echo "::error::Neither bun.lock/bun.lockb nor package-lock.json found — cannot run security vulnerability audit."
-          exit 1
-        fi
+    - name: High-Level Vulnerability Audit (npm package-lock.json)
+      run: npm audit --audit-level=high
 
   live-pgvector-and-redis:
     runs-on: ubuntu-latest
@@ -140,12 +119,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22.22.0'
+          cache: 'npm'
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install Dependencies (strict frozen lockfile)
-        run: bun install --frozen-lockfile
+      - name: Install Dependencies (strict npm ci)
+        run: npm ci
 
       - name: Install postgresql-client (psql)
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
@@ -153,12 +130,12 @@ jobs:
       - name: Verify Live pgvector Migration, HNSW & RLS Isolation
         env:
           DATABASE_URL: postgres://postgres:postgres_ci_password@127.0.0.1:5432/omniagent_ci
-        run: bun run verify:live-pgvector -- --require-live
+        run: npm run verify:live-pgvector -- --require-live
 
       - name: Verify Live Redis Multi-Instance Locks, Replay Block & Failover
         env:
           REDIS_URL: redis://127.0.0.1:6379
-        run: bun run verify:live-redis -- --require-live
+        run: npm run verify:live-redis -- --require-live
 
   playwright-e2e:
     runs-on: ubuntu-latest
@@ -170,18 +147,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22.22.0'
+          cache: 'npm'
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install Dependencies (strict frozen lockfile)
-        run: bun install --frozen-lockfile
+      - name: Install Dependencies (strict npm ci)
+        run: npm ci
 
       - name: Install Playwright Chromium & OS Dependencies
         run: npx playwright install --with-deps chromium
 
       - name: Run Real Headless Chromium E2E Suite
-        run: bun run test:e2e
+        run: npm run test:e2e
 
       - name: Upload Playwright Artifacts on Failure
         if: failure()
@@ -190,4 +165,3 @@ jobs:
           name: playwright-e2e-artifacts
           path: test-results/playwright/
           if-no-files-found: ignore
-

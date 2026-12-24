@@ -6,10 +6,12 @@
  * Safe to import in both Node.js backend modules and browser-bundled modules.
  */
 
-const getNodeBuiltin = <T = any>(id: string): T | null => {
+const getNodeBuiltin = <T = unknown>(id: string): T | null => {
   if (typeof window !== 'undefined') return null;
   try {
-    const proc: any = typeof process !== 'undefined' ? process : null;
+    const proc = typeof process !== 'undefined'
+      ? (process as unknown as { getBuiltinModule?: (mod: string) => T | undefined })
+      : null;
     if (proc && typeof proc.getBuiltinModule === 'function') {
       return proc.getBuiltinModule(id) ?? null;
     }
@@ -19,13 +21,57 @@ const getNodeBuiltin = <T = any>(id: string): T | null => {
   return null;
 };
 
-const dns: any = getNodeBuiltin('node:dns/promises');
-const net: any = getNodeBuiltin('node:net');
-const pathMod: any = getNodeBuiltin('node:path');
-const cryptoMod: any = getNodeBuiltin('node:crypto');
-const httpMod: any = getNodeBuiltin('node:http');
-const httpsMod: any = getNodeBuiltin('node:https');
-const zlibMod: any = getNodeBuiltin('node:zlib');
+interface BuiltinDns {
+  lookup?: (hostname: string, opts: { all: boolean }) => Promise<Array<{ address: string; family?: number }>>;
+}
+interface BuiltinNet {
+  isIPv4?: (ip: string) => boolean;
+  isIPv6?: (ip: string) => boolean;
+  isIP?: (ip: string) => number;
+}
+interface BuiltinPath {
+  sep: string;
+  resolve: (...parts: string[]) => string;
+}
+interface BuiltinCrypto {
+  createHash: (alg: string) => { update: (data: string) => { digest: () => Uint8Array } };
+  timingSafeEqual: (a: Uint8Array, b: Uint8Array) => boolean;
+}
+interface BuiltinNodeResponse {
+  headers?: Record<string, string | string[] | undefined>;
+  statusCode?: number;
+  statusMessage?: string;
+  resume?: () => void;
+  destroy?: () => void;
+  on: (event: string, listener: (...args: unknown[]) => void) => void;
+  pipe: (dest: BuiltinTransformStream) => void;
+}
+interface BuiltinNodeRequest {
+  on: (event: string, listener: (err: unknown) => void) => void;
+  write: (chunk: Buffer) => void;
+  end: () => void;
+  destroy: (err?: unknown) => void;
+}
+interface BuiltinHttpModule {
+  request: (options: Record<string, unknown>, cb: (res: BuiltinNodeResponse) => void) => BuiltinNodeRequest;
+}
+interface BuiltinTransformStream {
+  on: (event: string, listener: (...args: unknown[]) => void) => void;
+  destroy: (err?: unknown) => void;
+}
+interface BuiltinZlib {
+  createGunzip: () => BuiltinTransformStream;
+  createInflate: () => BuiltinTransformStream;
+  createBrotliDecompress?: () => BuiltinTransformStream;
+}
+
+const dns = getNodeBuiltin<BuiltinDns>('node:dns/promises');
+const net = getNodeBuiltin<BuiltinNet>('node:net');
+const pathMod = getNodeBuiltin<BuiltinPath>('node:path');
+const cryptoMod = getNodeBuiltin<BuiltinCrypto>('node:crypto');
+const httpMod = getNodeBuiltin<BuiltinHttpModule>('node:http');
+const httpsMod = getNodeBuiltin<BuiltinHttpModule>('node:https');
+const zlibMod = getNodeBuiltin<BuiltinZlib>('node:zlib');
 const DEFAULT_GLOBAL_FETCH: typeof fetch | null =
   typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function' ? globalThis.fetch : null;
 
@@ -279,9 +325,10 @@ export async function assertSafePublicUrl(
     };
   }
 
+  const dnsLookup = dns?.lookup;
   const lookupFn =
     options.dnsLookupFn ||
-    (dns && typeof dns.lookup === 'function' ? (h: string) => dns.lookup(h, { all: true }) : null);
+    (typeof dnsLookup === 'function' ? (h: string) => dnsLookup(h, { all: true }) : null);
   if (!lookupFn) {
     if (options.allowDnsFailureForOfflineTest === true) {
       return initialCheck;
@@ -330,7 +377,7 @@ export async function assertSafePublicUrl(
         };
       }
       const fam: 4 | 6 =
-        entry && (entry as any).family === 6
+        entry && (entry as { family?: number }).family === 6
           ? 6
           : isIPv4Literal(addr)
           ? 4
@@ -368,8 +415,18 @@ export async function assertSafePublicUrl(
   }
 }
 
+type PinnedLookupCallback = (
+  err: Error | null,
+  address?: string | Array<{ address: string; family: 4 | 6 }>,
+  family?: 4 | 6
+) => void;
+
 export function createPinnedLookup(pinnedAddress: string, pinnedFamily: 4 | 6) {
-  return (_hostname: string, opts: any, cb?: any) => {
+  return (
+    _hostname: string,
+    opts: { all?: boolean } | PinnedLookupCallback,
+    cb?: PinnedLookupCallback
+  ) => {
     const callback = typeof opts === 'function' ? opts : cb;
     const lookupOpts = typeof opts === 'object' && opts !== null ? opts : {};
     if (typeof callback !== 'function') return;
@@ -391,8 +448,8 @@ export interface SafeFetchPublicUrlOptions extends AssertSafePublicUrlOptions {
   timeoutMs?: number;
   maxResponseBytes?: number;
   fetchImpl?: typeof fetch;
-  httpRequestImpl?: (options: any, cb: (res: any) => void) => any;
-  httpsRequestImpl?: (options: any, cb: (res: any) => void) => any;
+  httpRequestImpl?: BuiltinHttpModule['request'];
+  httpsRequestImpl?: BuiltinHttpModule['request'];
 }
 
 const DEFAULT_SAFE_FETCH_TIMEOUT_MS = 12000;
@@ -403,8 +460,11 @@ function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal | 
   const valid = signals.filter((s): s is AbortSignal => Boolean(s));
   if (valid.length === 0) return undefined;
   if (valid.length === 1) return valid[0];
-  if (typeof (AbortSignal as any).any === 'function') {
-    return (AbortSignal as any).any(valid);
+  const abortSignalCtor = AbortSignal as typeof AbortSignal & {
+    any?: (sigs: AbortSignal[]) => AbortSignal;
+  };
+  if (typeof abortSignalCtor.any === 'function') {
+    return abortSignalCtor.any(valid);
   }
   const ac = new AbortController();
   for (const sig of valid) {
@@ -549,7 +609,7 @@ async function executePinnedNodeRequest(
       return;
     }
 
-    const reqOptions: Record<string, any> = {
+    const reqOptions: Record<string, unknown> = {
       protocol: targetUrl.protocol,
       hostname: targetUrl.hostname,
       port: targetUrl.port ? Number(targetUrl.port) : isHttps ? 443 : 80,
@@ -562,7 +622,7 @@ async function executePinnedNodeRequest(
       ...(isHttps && !isAnyIpLiteral(targetUrl.hostname) ? { servername: targetUrl.hostname } : {}),
     };
 
-    const req = requestFn(reqOptions, (nodeRes: any) => {
+    const req = requestFn(reqOptions, (nodeRes: BuiltinNodeResponse) => {
       const cleanupAbort = () => {
         if (signal) {
           signal.removeEventListener('abort', onAbort);
@@ -580,10 +640,10 @@ async function executePinnedNodeRequest(
         }
       }
 
-      let sourceStream: any = nodeRes;
+      let sourceStream: { on: (event: string, listener: (...args: unknown[]) => void) => void; destroy?: () => void } = nodeRes;
       const contentEncoding = String(nodeRes.headers?.['content-encoding'] || '').toLowerCase().trim();
       if (zlibMod && contentEncoding && nodeRes.statusCode !== 204 && nodeRes.statusCode !== 304) {
-        let decompressor: any = null;
+        let decompressor: BuiltinTransformStream | null = null;
         if (contentEncoding === 'gzip' || contentEncoding === 'x-gzip') {
           decompressor = zlibMod.createGunzip();
         } else if (contentEncoding === 'deflate') {
@@ -594,7 +654,7 @@ async function executePinnedNodeRequest(
         if (decompressor) {
           resHeaders.delete('content-encoding');
           resHeaders.delete('content-length');
-          nodeRes.on('error', (err: any) => decompressor.destroy(err));
+          nodeRes.on('error', (err: unknown) => decompressor.destroy(err));
           nodeRes.pipe(decompressor);
           sourceStream = decompressor;
         }
@@ -622,8 +682,9 @@ async function executePinnedNodeRequest(
       let streamClosed = false;
       const webStream = new ReadableStream<Uint8Array>({
         start(controller) {
-          sourceStream.on('data', (chunk: Buffer | Uint8Array) => {
+          sourceStream.on('data', (rawChunk: unknown) => {
             if (streamClosed) return;
+            const chunk = rawChunk as Buffer | Uint8Array;
             try {
               controller.enqueue(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
             } catch {
@@ -641,7 +702,7 @@ async function executePinnedNodeRequest(
               }
             }
           });
-          sourceStream.on('error', (err: any) => {
+          sourceStream.on('error', (err: unknown) => {
             if (!streamClosed) {
               streamClosed = true;
               cleanupAbort();
@@ -687,7 +748,7 @@ async function executePinnedNodeRequest(
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    req.on('error', (err: any) => {
+    req.on('error', (err: unknown) => {
       if (signal) signal.removeEventListener('abort', onAbort);
       reject(err);
     });
@@ -827,26 +888,12 @@ export async function safeFetchPublicUrl(
           'proxy-authorization',
         ]);
 
-        const rawHeaders = activeFetchInit.headers as any;
-        if (Array.isArray(rawHeaders)) {
-          for (const [k, v] of rawHeaders) {
-            if (!SENSITIVE_HEADERS.has(String(k).toLowerCase())) {
-              strippedHeaders[k] = String(v);
-            }
+        const hdrView = new Headers(activeFetchInit.headers);
+        hdrView.forEach((value, key) => {
+          if (!SENSITIVE_HEADERS.has(key.toLowerCase())) {
+            strippedHeaders[key] = value;
           }
-        } else if (typeof rawHeaders.entries === 'function') {
-          for (const [k, v] of rawHeaders.entries()) {
-            if (!SENSITIVE_HEADERS.has(String(k).toLowerCase())) {
-              strippedHeaders[k] = String(v);
-            }
-          }
-        } else if (typeof rawHeaders === 'object' && rawHeaders !== null) {
-          for (const [k, v] of Object.entries(rawHeaders)) {
-            if (!SENSITIVE_HEADERS.has(String(k).toLowerCase()) && typeof v === 'string') {
-              strippedHeaders[k] = v;
-            }
-          }
-        }
+        });
         activeFetchInit = {
           ...activeFetchInit,
           headers: strippedHeaders,
@@ -1042,7 +1089,7 @@ export function stripPrototypePollutionKeys<T>(input: T, seen = new WeakSet<obje
     return input;
   }
 
-  const obj = input as Record<string, any>;
+  const obj = input as Record<string, unknown>;
   if (seen.has(obj)) return input;
   seen.add(obj);
 
@@ -1134,7 +1181,8 @@ export function extractRequestHost(
 export function isAllowedCorsOrigin(
   origin?: string | null,
   extraAllowedCsv?: string,
-  requestHost?: string | null
+  requestHost?: string | null,
+  options?: { nodeEnv?: string; allowDefaultOrigins?: boolean }
 ): boolean {
   if (!origin) return true; // same-origin / non-browser clients
   const trimmed = String(origin).trim();
@@ -1194,6 +1242,29 @@ export function isAllowedCorsOrigin(
   if (envOrigins.length > 0) {
     return envOrigins.includes(trimmed) || envOrigins.includes(parsedOrigin.origin);
   }
+
+  // Group A2: Outside development/test, drop wildcard defaults (*.run.app, *.web.app, *.firebaseapp.com,
+  // *.google.com, *.googleusercontent.com, etc.) unless ALLOW_DEFAULT_ORIGINS=true is explicitly set.
+  const effectiveNodeEnv = String(
+    options?.nodeEnv !== undefined
+      ? options.nodeEnv
+      : typeof process !== 'undefined'
+        ? process.env?.NODE_ENV || ''
+        : ''
+  )
+    .trim()
+    .toLowerCase();
+  const isDevOrTestEnv = !effectiveNodeEnv || effectiveNodeEnv === 'development' || effectiveNodeEnv === 'test';
+  const allowDefaultOrigins =
+    options?.allowDefaultOrigins !== undefined
+      ? options.allowDefaultOrigins
+      : typeof process !== 'undefined' &&
+        String(process.env?.ALLOW_DEFAULT_ORIGINS || '').trim().toLowerCase() === 'true';
+
+  if (!isDevOrTestEnv && !allowDefaultOrigins) {
+    return false;
+  }
+
   return DEFAULT_ALLOWED_ORIGIN_PATTERNS.some((rx) => rx.test(trimmed));
 }
 
@@ -1201,15 +1272,15 @@ export function isAllowedCorsOriginForRequest(
   origin?: string | null,
   headers?: Record<string, string | string[] | undefined> | null,
   extraAllowedCsv?: string,
-  options?: { trustProxy?: boolean }
+  options?: { trustProxy?: boolean; nodeEnv?: string; allowDefaultOrigins?: boolean }
 ): boolean {
-  if (isAllowedCorsOrigin(origin, extraAllowedCsv, extractRequestHost(headers, options))) {
+  if (isAllowedCorsOrigin(origin, extraAllowedCsv, extractRequestHost(headers, options), options)) {
     return true;
   }
   if (headers && headers['host']) {
     const rawHost = headers['host'];
     const hostVal = (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.split(',')[0].trim().toLowerCase();
-    if (hostVal && isAllowedCorsOrigin(origin, extraAllowedCsv, hostVal)) {
+    if (hostVal && isAllowedCorsOrigin(origin, extraAllowedCsv, hostVal, options)) {
       return true;
     }
   }
@@ -1339,11 +1410,15 @@ export function sanitizeAiOutboundLinks(markdownText: string): string {
 }
 
 export function sanitizeErrorMessage(err: unknown, fallback = 'Internal server error'): string {
+  const errMsg =
+    err && typeof err === 'object' && 'message' in err
+      ? (err as { message?: unknown }).message
+      : undefined;
   const raw =
     typeof err === 'string'
       ? err
-      : (err as any)?.message
-      ? String((err as any).message)
+      : errMsg
+      ? String(errMsg)
       : '';
   if (!raw) return fallback;
   const firstLine = raw.split(/\r?\n/)[0] || '';

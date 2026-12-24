@@ -427,7 +427,7 @@ describe('ZIP22 Production Hardening Regression Suite', () => {
       path.resolve(process.cwd(), '.github/workflows/deploy-canary.yml'),
       'utf8'
     );
-    assert.ok(workflow.includes('bun run lint'));
+    assert.ok(workflow.includes('npm run lint'));
     assert.ok(workflow.includes('tests/redTeamSecurity.test.ts'));
     assert.ok(workflow.includes('tests/zip22ProductionHardening.test.ts'));
 

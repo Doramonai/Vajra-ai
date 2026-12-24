@@ -50,6 +50,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
     signUpWithEmail,
     resetPassword,
     continueAsGuest,
+    isAuthAvailable,
+    authConfigMessage,
     firebaseAuthIssue,
     clearAuthIssue,
   } = useAppAuth();
@@ -93,6 +95,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   useEffect(() => {
     if (firebaseAuthIssue?.message) {
+      const lower = `${firebaseAuthIssue.code || ''} ${firebaseAuthIssue.message}`.toLowerCase();
+      if (lower.includes('argument-error')) {
+        return;
+      }
       setErrorMessage(firebaseAuthIssue.message);
       if (
         !isAndroidApk &&
@@ -246,9 +252,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {(!isAndroidApk || hasNativeGooglePlugin) ? (
         <button
           type="button"
-          disabled={isSubmitting}
+          disabled={isSubmitting || !isAuthAvailable}
           onClick={handleGoogleAuth}
-          className="w-full py-2.5 px-4 rounded-2xl bg-[#151821] hover:bg-[#1a1f2c] border border-[#262935] hover:border-slate-600 text-xs font-semibold text-white flex items-center justify-center gap-2.5 transition-all shadow-md active:scale-98 disabled:opacity-50 cursor-pointer"
+          className="w-full py-2.5 px-4 rounded-2xl bg-[#151821] hover:bg-[#1a1f2c] border border-[#262935] hover:border-slate-600 text-xs font-semibold text-white flex items-center justify-center gap-2.5 transition-all shadow-md active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24">
             <path
@@ -279,9 +285,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {!isAndroidApk && (
         <button
           type="button"
-          disabled={isSubmitting}
+          disabled={isSubmitting || !isAuthAvailable}
           onClick={handleGithubAuth}
-          className="w-full py-2.5 px-4 rounded-2xl bg-[#151821] hover:bg-[#1a1f2c] border border-[#262935] hover:border-slate-600 text-xs font-semibold text-white flex items-center justify-center gap-2.5 transition-all shadow-md active:scale-98 disabled:opacity-50 cursor-pointer"
+          className="w-full py-2.5 px-4 rounded-2xl bg-[#151821] hover:bg-[#1a1f2c] border border-[#262935] hover:border-slate-600 text-xs font-semibold text-white flex items-center justify-center gap-2.5 transition-all shadow-md active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           <Github className="w-4 h-4 text-slate-200" />
           <span>GitHub से साइन इन करें</span>
@@ -399,8 +405,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       <button
         type="submit"
-        disabled={isSubmitting}
-        className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition-all shadow-lg active:scale-98 disabled:opacity-50 cursor-pointer ${accentStyles.btn}`}
+        disabled={isSubmitting || !isAuthAvailable}
+        className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition-all shadow-lg active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${accentStyles.btn}`}
       >
         {isSubmitting ? (
           'प्रमाणित किया जा रहा है...'
@@ -472,6 +478,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
             >
               नया खाता (Sign Up)
             </button>
+          </div>
+        )}
+
+        {/* Calm Notice if Firebase Auth is not configured */}
+        {!isAuthAvailable && (
+          <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700/80 text-xs text-slate-200 flex items-start gap-2">
+            <ShieldCheck className="w-4 h-4 text-cyan-400 flex-shrink-0 mt-0.5" />
+            <span className="leading-relaxed">
+              {authConfigMessage || 'अभी लॉगिन सेवा कॉन्फ़िगर नहीं है — आप गेस्ट मोड में जारी रख सकते हैं'}
+            </span>
           </div>
         )}
 

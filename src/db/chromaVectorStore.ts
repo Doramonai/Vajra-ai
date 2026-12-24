@@ -128,7 +128,7 @@ export function classifyEmbedderModel(
   };
 }
 
-export interface ChromaVectorDocument<M = Record<string, any>> {
+export interface ChromaVectorDocument<M = Record<string, unknown>> {
   id: string;
   text: string;
   embedding: number[];
@@ -142,7 +142,7 @@ export interface ChromaVectorDocument<M = Record<string, any>> {
   updatedAt: string;
 }
 
-export interface ChromaQueryResult<M = Record<string, any>> {
+export interface ChromaQueryResult<M = Record<string, unknown>> {
   document: ChromaVectorDocument<M>;
   similarity: number; // 0.0 to 1.0 (hybrid cosine + BM25-lexical + recency relevance)
   vectorSimilarity: number; // pure cosine similarity (0 when incompatible/unavailable)
@@ -166,7 +166,7 @@ export interface ChromaBackupSnapshot {
       allowLocalFallback: boolean;
     }
   >;
-  collections: Record<string, ChromaVectorDocument<any>[]>;
+  collections: Record<string, ChromaVectorDocument<Record<string, unknown>>[]>;
 }
 
 export interface ChromaCollectionOptions {
@@ -197,7 +197,7 @@ function isDisallowedUserKey(uid?: unknown): boolean {
 
 export function extractDocumentUid(meta: unknown): string {
   if (!meta || typeof meta !== 'object') return '';
-  const m = meta as Record<string, any>;
+  const m = meta as Record<string, unknown>;
   const raw = typeof m.userId === 'string' ? m.userId : typeof m.uid === 'string' ? m.uid : '';
   const trimmed = raw.trim();
   if (isDisallowedUserKey(trimmed)) return '';
@@ -211,7 +211,7 @@ export interface SupabasePersistenceResult {
   reason?: string;
 }
 
-export interface DurableUpsertResult<M = Record<string, any>> {
+export interface DurableUpsertResult<M = Record<string, unknown>> {
   ok: boolean;
   mode: 'supabase' | 'local_fallback';
   error?: string;
@@ -366,9 +366,9 @@ function toSupabaseRowId(collectionName: string, docId: string): string {
   return cleanId;
 }
 
-export async function persistDocToSupabase(
+export async function persistDocToSupabase<M = Record<string, unknown>>(
   collectionName: string,
-  doc: ChromaVectorDocument<any>,
+  doc: ChromaVectorDocument<M>,
   uid: string,
   options: { requireDurable?: boolean } = {}
 ): Promise<SupabasePersistenceResult> {
@@ -450,15 +450,11 @@ export async function deleteDocFromSupabase(
   }
 
   const supabaseRowId = toSupabaseRowId(collectionName, id);
-  let query: any = client
+  const { error } = await client
     .from('vector_memories')
     .delete()
     .eq('id', supabaseRowId)
     .eq('uid', safeUid);
-  if (collectionName && typeof query.eq === 'function') {
-    query = query.eq('collection_name', collectionName);
-  }
-  const { error } = await query;
 
   if (error) {
     recordSupabaseFailure('delete', error.message, safeUid, collectionName);
@@ -516,37 +512,69 @@ export async function deleteUserDocsFromSupabase(
   };
 }
 
-function mapSupabaseRowToDocument<M>(row: any, col: ChromaCollection<M>): ChromaVectorDocument<M> | null {
-  if (!row || typeof row !== 'object' || !row.id) return null;
-  const text = typeof row.text === 'string' ? row.text : String(row.document?.text || '');
+interface SupabaseVectorMemoryRow {
+  id?: unknown;
+  uid?: unknown;
+  collection_name?: unknown;
+  text?: unknown;
+  document?: { text?: unknown } | null;
+  embedding?: unknown;
+  metadata?: Record<string, unknown> | null;
+  created_at?: unknown;
+  updated_at?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+function mapSupabaseRowToDocument<M>(row: unknown, col: ChromaCollection<M>): ChromaVectorDocument<M> | null {
+  if (!row || typeof row !== 'object') return null;
+  const r = row as SupabaseVectorMemoryRow;
+  if (!r.id) return null;
+  const text = typeof r.text === 'string' ? r.text : String(r.document?.text || '');
   let embedding: number[] = [];
-  if (Array.isArray(row.embedding)) {
-    embedding = row.embedding;
-  } else if (typeof row.embedding === 'string') {
+  if (Array.isArray(r.embedding)) {
+    embedding = r.embedding.filter((n): n is number => typeof n === 'number');
+  } else if (typeof r.embedding === 'string') {
     try {
-      const parsed = JSON.parse(row.embedding);
-      if (Array.isArray(parsed)) embedding = parsed;
+      const parsed: unknown = JSON.parse(r.embedding);
+      if (Array.isArray(parsed)) {
+        embedding = parsed.filter((n): n is number => typeof n === 'number');
+      }
     } catch {
       embedding = [];
     }
   }
 
+  const rowMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : undefined;
   const prov = classifyEmbedderModel(
-    row.metadata?.embeddingModel || col.embedderModel,
+    typeof rowMeta?.embeddingModel === 'string' ? rowMeta.embeddingModel : col.embedderModel,
     embedding.length || col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS
   );
-  const rawMeta = row.metadata && typeof row.metadata === 'object' ? { ...row.metadata } : {};
+  const rawMeta: Record<string, unknown> = rowMeta ? { ...rowMeta } : {};
   const restoredId =
     typeof rawMeta._chromaDocId === 'string' && rawMeta._chromaDocId.trim()
       ? rawMeta._chromaDocId.trim()
-      : String(row.id);
+      : String(r.id);
   delete rawMeta._chromaDocId;
 
-  const meta: any = {
+  const meta: Record<string, unknown> = {
     ...rawMeta,
-    userId: row.uid,
-    uid: row.uid,
+    userId: r.uid,
+    uid: r.uid,
   };
+
+  const createdAt =
+    typeof r.created_at === 'string'
+      ? r.created_at
+      : typeof r.createdAt === 'string'
+      ? r.createdAt
+      : new Date().toISOString();
+  const updatedAt =
+    typeof r.updated_at === 'string'
+      ? r.updated_at
+      : typeof r.updatedAt === 'string'
+      ? r.updatedAt
+      : new Date().toISOString();
 
   return {
     id: restoredId,
@@ -555,15 +583,18 @@ function mapSupabaseRowToDocument<M>(row: any, col: ChromaCollection<M>): Chroma
       embedding.length > 0
         ? embedding
         : generateEmbedding(text, col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS),
-    embeddingModel: row.metadata?.embeddingModel || prov.embeddingModel,
-    embeddingVersion: row.metadata?.embeddingVersion || prov.embeddingVersion,
-    embeddingKind: row.metadata?.embeddingKind || prov.embeddingKind,
+    embeddingModel: typeof rowMeta?.embeddingModel === 'string' ? rowMeta.embeddingModel : prov.embeddingModel,
+    embeddingVersion: typeof rowMeta?.embeddingVersion === 'string' ? rowMeta.embeddingVersion : prov.embeddingVersion,
+    embeddingKind:
+      rowMeta?.embeddingKind === 'lexical_hash_v2' || rowMeta?.embeddingKind === 'neural_dense'
+        ? rowMeta.embeddingKind
+        : prov.embeddingKind,
     embeddingDimensions:
       embedding.length > 0 ? embedding.length : col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS,
     dimensionMismatch: false,
     metadata: meta as M,
-    createdAt: row.created_at || row.createdAt || new Date().toISOString(),
-    updatedAt: row.updated_at || row.updatedAt || new Date().toISOString(),
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -703,12 +734,12 @@ function lexicalOverlapBoost(queryText: string, docText: string): number {
   return Math.min(1, baseRatio * (0.85 + 0.15 * docLenNorm));
 }
 
-function canonicalJsonValue(val: any): string {
+function canonicalJsonValue(val: unknown): string {
   if (val === null || val === undefined) return '';
   if (typeof val !== 'object') return JSON.stringify(val);
   if (Array.isArray(val)) return `[${val.map(canonicalJsonValue).join(',')}]`;
-  const keys = Object.keys(val).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonValue(val[k])}`).join(',')}}`;
+  const entries = Object.entries(val as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJsonValue(v)}`).join(',')}}`;
 }
 
 export function computeLegacySnapshotChecksum(payload: {
@@ -716,7 +747,7 @@ export function computeLegacySnapshotChecksum(payload: {
   vectorDimensions: number;
   totalVectors: number;
   collectionMeta?: ChromaBackupSnapshot['collectionMeta'];
-  collections: Record<string, ChromaVectorDocument<any>[]>;
+  collections: Record<string, ChromaVectorDocument<Record<string, unknown>>[]>;
 }): string {
   const hash = crypto.createHash('sha256');
   hash.update(String(payload.schemaVersion));
@@ -749,7 +780,7 @@ export function computeSnapshotChecksum(payload: {
   vectorDimensions: number;
   totalVectors: number;
   collectionMeta?: ChromaBackupSnapshot['collectionMeta'];
-  collections: Record<string, ChromaVectorDocument<any>[]>;
+  collections: Record<string, ChromaVectorDocument<Record<string, unknown>>[]>;
 }): string {
   const hash = crypto.createHash('sha256');
   hash.update('v2|');
@@ -788,18 +819,21 @@ export function computeSnapshotChecksum(payload: {
 }
 
 export function verifyBackupSnapshot(
-  snapshot: Partial<ChromaBackupSnapshot> & { collections?: Record<string, any[]> }
+  snapshot: Partial<ChromaBackupSnapshot> & { collections?: Record<string, unknown[]> }
 ): { valid: boolean; reason?: string; checksumVerified: boolean } {
   if (!snapshot || typeof snapshot !== 'object') {
     return { valid: false, reason: 'Invalid ChromaDB backup snapshot format', checksumVerified: false };
   }
-  const rawCollections = snapshot.collections && typeof snapshot.collections === 'object' ? snapshot.collections : (snapshot as any);
+  const rawCollections =
+    snapshot.collections && typeof snapshot.collections === 'object'
+      ? (snapshot.collections as Record<string, unknown>)
+      : (snapshot as Record<string, unknown>);
   if (!rawCollections || typeof rawCollections !== 'object' || Array.isArray(rawCollections)) {
     return { valid: false, reason: 'Missing collections map in backup snapshot', checksumVerified: false };
   }
 
   let docCount = 0;
-  const normalizedCols: Record<string, ChromaVectorDocument<any>[]> = {};
+  const normalizedCols: Record<string, ChromaVectorDocument<Record<string, unknown>>[]> = {};
   for (const [colName, docs] of Object.entries(rawCollections)) {
     if (
       colName === 'schemaVersion' ||
@@ -854,7 +888,7 @@ export function verifyBackupSnapshot(
 /**
  * Chroma-compatible Vector Collection with Strict Vector Dimension Safety & Secondary Indexes
  */
-export class ChromaCollection<M = Record<string, any>> {
+export class ChromaCollection<M = Record<string, unknown>> {
   public name: string;
   public expectedDimensions: number | null;
   public embedderModel: string;
@@ -910,7 +944,7 @@ export class ChromaCollection<M = Record<string, any>> {
   }
 
   private indexDocument(doc: ChromaVectorDocument<M>): void {
-    const meta: any = doc.metadata || {};
+    const meta = (doc.metadata || {}) as Record<string, unknown>;
     const uid = typeof meta.userId === 'string' && !isDisallowedUserKey(meta.userId)
       ? meta.userId.trim()
       : typeof meta.uid === 'string' && !isDisallowedUserKey(meta.uid)
@@ -953,7 +987,7 @@ export class ChromaCollection<M = Record<string, any>> {
   }
 
   private deindexDocument(doc: ChromaVectorDocument<M>): void {
-    const meta: any = doc.metadata || {};
+    const meta = (doc.metadata || {}) as Record<string, unknown>;
     const uid = typeof meta.userId === 'string' ? meta.userId.trim() : typeof meta.uid === 'string' ? meta.uid.trim() : '';
     if (uid) {
       const set = this.userIndex.get(uid);
@@ -1190,11 +1224,11 @@ export class ChromaCollection<M = Record<string, any>> {
     let doc: ChromaVectorDocument<M>;
     try {
       doc = this._upsertLocal(item);
-    } catch (localErr: any) {
+    } catch (localErr: unknown) {
       return {
         ok: false,
         mode: 'local_fallback',
-        error: localErr?.message || String(localErr),
+        error: localErr instanceof Error ? localErr.message : String(localErr),
       };
     }
 
@@ -1233,11 +1267,11 @@ export class ChromaCollection<M = Record<string, any>> {
         error: res.reason || 'Supabase persistence did not confirm durability.',
         doc,
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       return {
         ok: false,
         mode: 'local_fallback',
-        error: err?.message || String(err),
+        error: err instanceof Error ? err.message : String(err),
         doc,
       };
     }
@@ -1262,7 +1296,7 @@ export class ChromaCollection<M = Record<string, any>> {
     const docs: ChromaVectorDocument<M>[] = [];
     const succeededIds: string[] = [];
     const failedItems: Array<{ id: string; reason: string }> = [];
-    let supabaseConfigured = Boolean(getSupabaseAdmin());
+    const supabaseConfigured = Boolean(getSupabaseAdmin());
     let uidTargetCount = 0;
     let uidDurableCount = 0;
 
@@ -1271,10 +1305,10 @@ export class ChromaCollection<M = Record<string, any>> {
       try {
         doc = this._upsertLocal(item);
         docs.push(doc);
-      } catch (localErr: any) {
+      } catch (localErr: unknown) {
         failedItems.push({
           id: item.id,
-          reason: localErr?.message || String(localErr),
+          reason: localErr instanceof Error ? localErr.message : String(localErr),
         });
         continue;
       }
@@ -1295,10 +1329,10 @@ export class ChromaCollection<M = Record<string, any>> {
           } else {
             succeededIds.push(doc.id);
           }
-        } catch (supaErr: any) {
+        } catch (supaErr: unknown) {
           failedItems.push({
             id: doc.id,
-            reason: supaErr?.message || String(supaErr),
+            reason: supaErr instanceof Error ? supaErr.message : String(supaErr),
           });
         }
       } else {
@@ -1525,17 +1559,9 @@ export class ChromaCollection<M = Record<string, any>> {
       let from = 0;
       let hasMore = true;
       while (hasMore) {
-        let q: any = client.from('vector_memories').select('*');
-        if (safeUid) {
-          q = q.eq('uid', safeUid);
-        }
-        if (this.name && typeof q.eq === 'function') {
-          q = q.eq('collection_name', this.name);
-        }
-        if (typeof q.range === 'function') {
-          q = q.range(from, from + batchSize - 1);
-        }
-        const { data, error } = await q;
+        const baseSelect = client.from('vector_memories').select('*');
+        const scopedSelect = safeUid ? baseSelect.eq('uid', safeUid) : baseSelect;
+        const { data, error } = await scopedSelect;
         if (error) {
           recordSupabaseFailure('read', error.message, safeUid || undefined, this.name);
           console.error(
@@ -1552,8 +1578,13 @@ export class ChromaCollection<M = Record<string, any>> {
           for (const row of data) {
             const doc = mapSupabaseRowToDocument<M>(row, this);
             if (doc) {
+              const rowColName =
+                row && typeof row === 'object' && 'collection_name' in row
+                  ? String((row as { collection_name?: unknown }).collection_name || '')
+                  : '';
+              if (this.name && rowColName && rowColName !== this.name) continue;
               if (!safeUid && safeSid) {
-                const meta: any = doc.metadata || {};
+                const meta = (doc.metadata || {}) as Record<string, unknown>;
                 const docSid =
                   typeof meta.conversationId === 'string' && meta.conversationId.trim()
                     ? meta.conversationId.trim()
@@ -1567,17 +1598,13 @@ export class ChromaCollection<M = Record<string, any>> {
               }
             }
           }
-          if (data.length < batchSize || typeof q.range !== 'function') {
-            hasMore = false;
-          } else {
-            from += batchSize;
-          }
+          hasMore = false;
         } else {
           hasMore = false;
         }
       }
-    } catch (err: any) {
-      const msg = err?.message || String(err);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
       recordSupabaseFailure('read', msg, safeUid || undefined, this.name);
       console.error(
         `[ChromaDB Supabase] Error hydrating Supabase (${safeUid ? `user "${safeUid}"` : `session "${safeSid}"`}):`,
@@ -1785,7 +1812,7 @@ export class ChromaCollection<M = Record<string, any>> {
       const lexBoost = options.queryText ? lexicalOverlapBoost(options.queryText, doc.text) : 0;
       const ageHours = Math.max(0, (nowMs - new Date(doc.updatedAt).getTime()) / 3600000);
       const recencyBoost = Math.exp(-ageHours / 168) * 0.06;
-      const importanceRaw = Number((doc.metadata as any)?.importanceScore);
+      const importanceRaw = Number((doc.metadata as Record<string, unknown> | undefined)?.importanceScore);
       const importanceBoost = Number.isFinite(importanceRaw) ? Math.min(0.08, Math.max(0, importanceRaw * 0.04)) : 0;
 
       // Neural embeddings carry stronger semantic signal weight than lexical hash projections
@@ -2124,13 +2151,13 @@ export class ChromaCollection<M = Record<string, any>> {
  * Chroma Vector Database Persistent Client
  */
 export class ChromaClient {
-  private collections: Map<string, ChromaCollection<any>> = new Map();
+  private collections: Map<string, ChromaCollection<Record<string, unknown>>> = new Map();
   private saveTimeout: NodeJS.Timeout | null = null;
   private isWriting = false;
   private dirty = false;
   private writeSeq = 0;
   private writeQueue: Promise<void> = Promise.resolve();
-  private operationLocks: Map<string, Promise<any>> = new Map();
+  private operationLocks: Map<string, Promise<unknown>> = new Map();
   private activePath: string = PRIMARY_STORE_PATH;
   private readonly customStorePath?: string;
   private lastPersistedAt: string | null = null;
@@ -2179,11 +2206,11 @@ export class ChromaClient {
     }
   }
 
-  public getOrCreateCollection<M = Record<string, any>>(
+  public getOrCreateCollection<M = Record<string, unknown>>(
     name: string,
     options?: ChromaCollectionOptions
   ): ChromaCollection<M> {
-    let col = this.collections.get(name);
+    let col = this.collections.get(name) as ChromaCollection<M> | undefined;
     if (!col) {
       col = new ChromaCollection<M>(
         name,
@@ -2193,7 +2220,7 @@ export class ChromaClient {
         },
         options
       );
-      this.collections.set(name, col);
+      this.collections.set(name, col as unknown as ChromaCollection<Record<string, unknown>>);
     } else if (options) {
       if (options.embedderModel && col.embedderModel === 'external-dense') {
         const prov = classifyEmbedderModel(options.embedderModel, options.expectedDimensions || undefined);
@@ -2269,8 +2296,8 @@ export class ChromaClient {
           this.externalHttpError = null;
           return true;
         }
-      } catch (err: any) {
-        this.externalHttpError = err?.message || 'External Chroma server unreachable';
+      } catch (err: unknown) {
+        this.externalHttpError = err instanceof Error ? err.message : 'External Chroma server unreachable';
       }
     }
     this.externalHttpVerified = false;
@@ -2378,7 +2405,7 @@ export class ChromaClient {
   }
 
   private buildSnapshotEnvelope(): ChromaBackupSnapshot {
-    const collections: Record<string, ChromaVectorDocument<any>[]> = {};
+    const collections: Record<string, ChromaVectorDocument<Record<string, unknown>>[]> = {};
     const collectionMeta: ChromaBackupSnapshot['collectionMeta'] = {};
     this.collections.forEach((col, name) => {
       collections[name] = col.getAll().map((d) => ({
@@ -2427,7 +2454,7 @@ export class ChromaClient {
   }
 
   public restoreBackup(
-    snapshot: Partial<ChromaBackupSnapshot> & { collections?: Record<string, any[]> },
+    snapshot: Partial<ChromaBackupSnapshot> & { collections?: Record<string, unknown[]> },
     mode: 'merge' | 'replace' = 'merge'
   ): {
     restoredCollections: string[];
@@ -2441,7 +2468,11 @@ export class ChromaClient {
       throw new Error(validation.reason || 'Invalid ChromaDB backup snapshot format');
     }
 
-    const rawCollections = snapshot?.collections || (snapshot as any);
+    const rawCollections = (
+      snapshot?.collections && typeof snapshot.collections === 'object'
+        ? snapshot.collections
+        : snapshot
+    ) as Record<string, unknown>;
     // Always preserve an atomic pre-restore rollback snapshot & disk safety backup before mutating live collections
     const rollbackSnapshot = this.buildSnapshotEnvelope();
     const safetyBackupPath = mode === 'replace' ? this.writeSafetyBackupFile('pre-restore') : null;
@@ -2453,16 +2484,18 @@ export class ChromaClient {
     try {
       if (mode === 'replace') {
         const incomingColNames = new Set(
-          Object.keys(rawCollections).filter(
-            (k) =>
-              Array.isArray((rawCollections as any)[k]) &&
-              k !== 'schemaVersion' &&
-              k !== 'vectorDimensions' &&
-              k !== 'exportedAt' &&
-              k !== 'totalVectors' &&
-              k !== 'collectionMeta' &&
-              k !== 'checksum'
-          )
+          Object.entries(rawCollections)
+            .filter(
+              ([k, v]) =>
+                Array.isArray(v) &&
+                k !== 'schemaVersion' &&
+                k !== 'vectorDimensions' &&
+                k !== 'exportedAt' &&
+                k !== 'totalVectors' &&
+                k !== 'collectionMeta' &&
+                k !== 'checksum'
+            )
+            .map(([k]) => k)
         );
         for (const [existingName, existingCol] of Array.from(this.collections.entries())) {
           if (!incomingColNames.has(existingName)) {
@@ -2709,9 +2742,10 @@ export class ChromaClient {
           this.lastPersistedAt = envelope.exportedAt;
           this.totalWrites += 1;
           this.lastWriteError = null;
-        } catch (primaryErr: any) {
+        } catch (primaryErr: unknown) {
+          const primaryMsg = primaryErr instanceof Error ? primaryErr.message : 'Disk persistence failed';
           if (this.customStorePath) {
-            this.lastWriteError = primaryErr?.message || 'Disk persistence failed';
+            this.lastWriteError = primaryMsg;
           } else {
             try {
               this.atomicWriteFileSync(FALLBACK_STORE_PATH, serialized);
@@ -2719,8 +2753,9 @@ export class ChromaClient {
               this.lastPersistedAt = envelope.exportedAt;
               this.totalWrites += 1;
               this.lastWriteError = null;
-            } catch (fallbackErr: any) {
-              this.lastWriteError = fallbackErr?.message || primaryErr?.message || 'Disk persistence failed';
+            } catch (fallbackErr: unknown) {
+              this.lastWriteError =
+                fallbackErr instanceof Error ? fallbackErr.message : primaryMsg;
             }
           }
         }
@@ -2750,9 +2785,10 @@ export class ChromaClient {
           this.lastPersistedAt = envelope.exportedAt;
           this.totalWrites += 1;
           this.lastWriteError = null;
-        } catch (primaryErr: any) {
+        } catch (primaryErr: unknown) {
+          const primaryMsg = primaryErr instanceof Error ? primaryErr.message : 'Disk persistence failed';
           if (this.customStorePath) {
-            this.lastWriteError = primaryErr?.message || 'Disk persistence failed';
+            this.lastWriteError = primaryMsg;
           } else {
             try {
               await this.atomicWriteFileAsync(FALLBACK_STORE_PATH, serialized);
@@ -2760,8 +2796,9 @@ export class ChromaClient {
               this.lastPersistedAt = envelope.exportedAt;
               this.totalWrites += 1;
               this.lastWriteError = null;
-            } catch (fallbackErr: any) {
-              this.lastWriteError = fallbackErr?.message || primaryErr?.message || 'Disk persistence failed';
+            } catch (fallbackErr: unknown) {
+              this.lastWriteError =
+                fallbackErr instanceof Error ? fallbackErr.message : primaryMsg;
             }
           }
         }
@@ -2821,7 +2858,7 @@ export class ChromaClient {
     }
   }
 
-  public async persistVectorMemoryAsync<M = Record<string, any>>(
+  public async persistVectorMemoryAsync<M = Record<string, unknown>>(
     doc: ChromaVectorDocument<M>,
     collectionName = 'memories'
   ): Promise<boolean> {
@@ -2841,7 +2878,7 @@ export class ChromaClient {
     return true;
   }
 
-  public async upsertDurable<M = Record<string, any>>(
+  public async upsertDurable<M = Record<string, unknown>>(
     item: {
       id: string;
       text: string;
@@ -2856,7 +2893,7 @@ export class ChromaClient {
     return await col.upsertDurable(item);
   }
 
-  public async queryVectorMemoriesAsync<M = Record<string, any>>(options: {
+  public async queryVectorMemoriesAsync<M = Record<string, unknown>>(options: {
     uid: string;
     queryText?: string;
     queryEmbedding?: number[];
@@ -2875,7 +2912,7 @@ export class ChromaClient {
     });
   }
 
-  public async getVectorMemoriesByUserAsync<M = Record<string, any>>(
+  public async getVectorMemoriesByUserAsync<M = Record<string, unknown>>(
     uid: string,
     collectionName = 'memories'
   ): Promise<ChromaVectorDocument<M>[]> {
@@ -2915,26 +2952,18 @@ export class ChromaClient {
     const collectionsTouched = new Set<string>();
 
     while (true) {
-      let query: any = client.from('vector_memories').select('*');
-      if (typeof query.order === 'function') {
-        query = query.order('updated_at', { ascending: true });
-      }
-      const hasRange = typeof query.range === 'function';
-      if (hasRange) {
-        query = query.range(from, from + BATCH_SIZE - 1);
-      }
-
-      let data: any = null;
-      let error: any = null;
+      const query = client.from('vector_memories').select('*');
+      let data: unknown = null;
+      let error: { message: string } | null = null;
       try {
-        const res = await Promise.race([
+        const res = (await Promise.race([
           query,
-          new Promise((_, rej) => setTimeout(() => rej(new Error('Supabase hydration statement timeout (8000ms)')), 8000))
-        ]);
-        data = (res as any)?.data;
-        error = (res as any)?.error;
-      } catch (err: any) {
-        error = { message: err?.message || 'Query timed out or failed' };
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Supabase hydration statement timeout (8000ms)')), 8000)),
+        ])) as { data?: unknown; error?: { message: string } | null };
+        data = res?.data;
+        error = res?.error ?? null;
+      } catch (err: unknown) {
+        error = { message: err instanceof Error ? err.message : 'Query timed out or failed' };
       }
 
       if (error) {
@@ -2947,11 +2976,15 @@ export class ChromaClient {
         break;
       }
 
-      const grouped = new Map<string, any[]>();
+      const grouped = new Map<string, unknown[]>();
       for (const row of data) {
+        const colNameRaw =
+          row && typeof row === 'object' && 'collection_name' in row
+            ? (row as { collection_name?: unknown }).collection_name
+            : undefined;
         const colName =
-          typeof row?.collection_name === 'string' && row.collection_name.trim()
-            ? row.collection_name.trim()
+          typeof colNameRaw === 'string' && colNameRaw.trim()
+            ? colNameRaw.trim()
             : 'memories';
         let bucket = grouped.get(colName);
         if (!bucket) {
@@ -2972,7 +3005,7 @@ export class ChromaClient {
         }
       }
 
-      if (!hasRange || data.length < BATCH_SIZE) {
+      if (data.length < BATCH_SIZE) {
         break;
       }
       from += data.length;
@@ -2999,14 +3032,14 @@ export function getChromaClient(): ChromaClient {
 
 export const chromaDb = getChromaClient();
 
-export async function persistVectorMemory<M = Record<string, any>>(
+export async function persistVectorMemory<M = Record<string, unknown>>(
   doc: ChromaVectorDocument<M>,
   collectionName = 'memories'
 ): Promise<boolean> {
   return await chromaDb.persistVectorMemoryAsync(doc, collectionName);
 }
 
-export async function queryVectorMemories<M = Record<string, any>>(options: {
+export async function queryVectorMemories<M = Record<string, unknown>>(options: {
   uid: string;
   queryText?: string;
   queryEmbedding?: number[];
@@ -3019,7 +3052,7 @@ export async function queryVectorMemories<M = Record<string, any>>(options: {
   return await chromaDb.queryVectorMemoriesAsync(options);
 }
 
-export async function getVectorMemoriesByUser<M = Record<string, any>>(
+export async function getVectorMemoriesByUser<M = Record<string, unknown>>(
   uid: string,
   collectionName = 'memories'
 ): Promise<ChromaVectorDocument<M>[]> {
@@ -3041,7 +3074,7 @@ export async function deleteVectorMemoriesByUser(
   return await chromaDb.deleteVectorMemoriesByUserAsync(uid, collectionName);
 }
 
-export async function upsertDurable<M = Record<string, any>>(
+export async function upsertDurable<M = Record<string, unknown>>(
   item: {
     id: string;
     text: string;

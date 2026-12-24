@@ -236,6 +236,7 @@ describe('ZIP24 Production Reliability Regression Suite', () => {
       NODE_ENV: 'production',
       DISTRIBUTED_DEPLOYMENT: 'true',
       TRUST_PROXY: '1',
+      ALLOWED_ORIGINS: 'https://app.example.com',
       SETTINGS_ENCRYPTION_SECRET: sentinel,
       ADMIN_API_SECRET: sentinel,
       TOOL_CONFIRMATION_SECRET: sentinel,

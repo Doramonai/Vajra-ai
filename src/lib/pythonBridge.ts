@@ -1,9 +1,42 @@
-const getNodeBuiltin = <T = any>(id: string): T | null => {
+interface NodeChildProcessStreamLike {
+  on(event: 'error', listener: (err: Error) => void): void;
+  on(event: 'data', listener: (data: Uint8Array | string) => void): void;
+  write(chunk: string): boolean;
+  end(): void;
+}
+
+interface NodeChildProcessLike {
+  stdin?: NodeChildProcessStreamLike | null;
+  stdout?: NodeChildProcessStreamLike | null;
+  stderr?: NodeChildProcessStreamLike | null;
+  kill(signal?: string | number): boolean;
+  on(event: 'error', listener: (err: Error) => void): void;
+  on(event: 'close', listener: (code: number | null) => void): void;
+}
+
+interface NodeChildProcessModuleLike {
+  spawn?: (
+    command: string,
+    args: string[],
+    options: { stdio: ['pipe', 'pipe', 'pipe'] }
+  ) => NodeChildProcessLike;
+}
+
+interface NodePathModuleLike {
+  resolve: (...segments: string[]) => string;
+}
+
+type NodeProcessWithBuiltin = NodeJS.Process & {
+  getBuiltinModule?: <M = unknown>(id: string) => M | undefined;
+};
+
+const getNodeBuiltin = <T = unknown>(id: string): T | null => {
   if (typeof window !== 'undefined') return null;
   try {
-    const proc: any = typeof process !== 'undefined' ? process : null;
+    const proc: NodeProcessWithBuiltin | null =
+      typeof process !== 'undefined' ? (process as NodeProcessWithBuiltin) : null;
     if (proc && typeof proc.getBuiltinModule === 'function') {
-      return proc.getBuiltinModule(id) ?? null;
+      return proc.getBuiltinModule<T>(id) ?? null;
     }
   } catch {
     // Non-Node runtimes (e.g., Vite browser bundle)
@@ -22,9 +55,9 @@ const DEFAULT_PYTHON_TIMEOUT_MS = 15_000; // 15s
 export async function runPythonGroundingPayload(
   payload: Record<string, unknown>,
   options: { timeoutMs?: number } = {}
-): Promise<any> {
-  const spawn: any = getNodeBuiltin('node:child_process')?.spawn ?? null;
-  const pathMod: any = getNodeBuiltin('node:path') ?? null;
+): Promise<Record<string, unknown>> {
+  const spawn = getNodeBuiltin<NodeChildProcessModuleLike>('node:child_process')?.spawn ?? null;
+  const pathMod = getNodeBuiltin<NodePathModuleLike>('node:path') ?? null;
   if (typeof spawn !== 'function' || !pathMod || typeof process === 'undefined') {
     throw new Error('Python runtime unavailable in this environment');
   }
@@ -33,11 +66,12 @@ export async function runPythonGroundingPayload(
   const timeoutMs = options.timeoutMs ?? DEFAULT_PYTHON_TIMEOUT_MS;
 
   return new Promise((resolve, reject) => {
-    let pythonProcess: any;
+    let pythonProcess: NodeChildProcessLike;
     try {
       pythonProcess = spawn('python3', [pythonScript], { stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch (spawnErr: any) {
-      reject(new Error(`Failed to spawn Python process: ${spawnErr?.message || spawnErr}`));
+    } catch (spawnErr: unknown) {
+      const msg = spawnErr instanceof Error ? spawnErr.message : String(spawnErr);
+      reject(new Error(`Failed to spawn Python process: ${msg}`));
       return;
     }
 
@@ -60,7 +94,7 @@ export async function runPythonGroundingPayload(
       failAndKill(new Error(`Python validator timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
-    pythonProcess.on('error', (err: any) => {
+    pythonProcess.on('error', (err: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -68,7 +102,7 @@ export async function runPythonGroundingPayload(
     });
 
     if (pythonProcess.stdin) {
-      pythonProcess.stdin.on('error', (stdinErr: any) => {
+      pythonProcess.stdin.on('error', (stdinErr: Error) => {
         // Prevent unhandled EPIPE if python3 exits before stdin finishes writing
         failAndKill(new Error(`Python stdin error: ${stdinErr?.message || stdinErr}`));
       });
@@ -83,9 +117,9 @@ export async function runPythonGroundingPayload(
       }
     }
 
-    pythonProcess.stdout?.on('data', (data: any) => {
+    pythonProcess.stdout?.on('data', (data: Uint8Array | string) => {
       if (outputOverflowed) return;
-      const chunk = data.toString();
+      const chunk = typeof data === 'string' ? data : Buffer.from(data).toString('utf8');
       if (output.length + chunk.length > MAX_PYTHON_BUFFER_CHARS) {
         outputOverflowed = true;
         failAndKill(new Error(`Python validator stdout exceeded ${MAX_PYTHON_BUFFER_CHARS} bytes`));
@@ -94,9 +128,10 @@ export async function runPythonGroundingPayload(
       output += chunk;
     });
 
-    pythonProcess.stderr?.on('data', (data: any) => {
+    pythonProcess.stderr?.on('data', (data: Uint8Array | string) => {
       if (error.length < MAX_PYTHON_BUFFER_CHARS) {
-        error += data.toString().slice(0, MAX_PYTHON_BUFFER_CHARS - error.length);
+        const chunk = typeof data === 'string' ? data : Buffer.from(data).toString('utf8');
+        error += chunk.slice(0, MAX_PYTHON_BUFFER_CHARS - error.length);
       }
     });
 
@@ -109,7 +144,7 @@ export async function runPythonGroundingPayload(
         reject(new Error(error.trim() || `Python script exited with code ${code}`));
       } else {
         try {
-          resolve(JSON.parse(output.trim()));
+          resolve(JSON.parse(output.trim()) as Record<string, unknown>);
         } catch {
           reject(new Error('Failed to parse Python response'));
         }
@@ -120,8 +155,8 @@ export async function runPythonGroundingPayload(
 
 export async function runPythonValidator(
   command: string,
-  params: any = {},
+  params: Record<string, unknown> = {},
   options: { timeoutMs?: number } = {}
-): Promise<any> {
+): Promise<Record<string, unknown>> {
   return runPythonGroundingPayload({ command, params }, options);
 }

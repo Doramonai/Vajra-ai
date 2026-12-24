@@ -25,10 +25,22 @@ export type PingStateKind =
   | 'connection_failed'
   | 'server_error';
 
+export type CredentialSourceKind = 'server' | 'custom' | 'none';
+
 export interface ProviderCredentialState {
   configured: boolean;
+  source?: CredentialSourceKind;
   pingStatus?: PingStateKind;
   latencyMs?: number;
+}
+
+export interface ServerProviderAvailabilityMap {
+  gemini?: boolean;
+  groq?: boolean;
+  nvidia?: boolean;
+  cloudflare?: boolean;
+  openrouter?: boolean;
+  sarvam?: boolean;
 }
 
 export interface DiagnosticModelStatusEntry {
@@ -56,12 +68,13 @@ export interface ResolvedModelSelectorStatus {
   badgeLabel: string;
   subLabel: string;
   credentialsConfigured: boolean;
+  credentialSource: CredentialSourceKind;
   healthVerified: boolean;
   temporarilyUnavailable: boolean;
   badgeClassName: string;
 }
 
-const PROVIDER_KEYS: SelectorProviderKey[] = [
+export const SELECTOR_PROVIDER_KEYS: SelectorProviderKey[] = [
   'gemini',
   'groq',
   'nvidia',
@@ -69,6 +82,51 @@ const PROVIDER_KEYS: SelectorProviderKey[] = [
   'openrouter',
   'sarvam',
 ];
+
+const PROVIDER_KEYS = SELECTOR_PROVIDER_KEYS;
+
+export function getVisibleSelectableModels(models: SelectableModelItem[]): SelectableModelItem[] {
+  return models.filter((m) => !m.backgroundOnly && m.userSelectableInChat !== false);
+}
+
+export function buildUnifiedProviderStatusContext(params: {
+  serverAvailability?: ServerProviderAvailabilityMap | null;
+  customKeys?: Partial<Record<SelectorProviderKey, boolean>>;
+  pingStates?: Partial<Record<SelectorProviderKey, { status?: PingStateKind; latencyMs?: number }>>;
+  diagnosticModels?: DiagnosticModelStatusEntry[];
+  healthManagerProviders?: Partial<Record<SelectorProviderKey, HealthManagerProviderEntry>>;
+}): ModelSelectorStatusContext {
+  const providers = {} as Record<SelectorProviderKey, ProviderCredentialState>;
+  for (const key of PROVIDER_KEYS) {
+    const hasCustom = Boolean(params.customKeys?.[key]);
+    const hasServer = Boolean(params.serverAvailability?.[key]);
+    const source: CredentialSourceKind = hasCustom ? 'custom' : hasServer ? 'server' : 'none';
+    providers[key] = {
+      configured: hasCustom || hasServer,
+      source,
+      pingStatus: params.pingStates?.[key]?.status ?? 'idle',
+      latencyMs: params.pingStates?.[key]?.latencyMs,
+    };
+  }
+  return {
+    providers,
+    diagnosticModels: params.diagnosticModels,
+    healthManagerProviders: params.healthManagerProviders,
+  };
+}
+
+export function getHeaderConnectionStatus(
+  ctx?: ModelSelectorStatusContext
+): { isOnline: boolean; label: string } {
+  if (!ctx) {
+    return { isOnline: false, label: 'कॉन्फ़िग लंबित' };
+  }
+  const anyConfigured = PROVIDER_KEYS.some((k) => ctx.providers[k]?.configured);
+  if (anyConfigured) {
+    return { isOnline: true, label: 'ऑनलाइन' };
+  }
+  return { isOnline: false, label: 'कॉन्फ़िग लंबित' };
+}
 
 function isFailurePingStatus(status?: PingStateKind): boolean {
   return (
@@ -86,7 +144,10 @@ export function resolveSelectableModelStatus(
   ctx: ModelSelectorStatusContext
 ): ResolvedModelSelectorStatus {
   if (model.tier === 'hybrid') {
+    const anyCustom = PROVIDER_KEYS.some((k) => ctx.providers[k]?.source === 'custom');
+    const anyServer = PROVIDER_KEYS.some((k) => ctx.providers[k]?.source === 'server');
     const anyConfigured = PROVIDER_KEYS.some((k) => ctx.providers[k]?.configured);
+    const derivedSource: CredentialSourceKind = anyCustom ? 'custom' : anyServer ? 'server' : anyConfigured ? 'server' : 'none';
     const anyVerified = PROVIDER_KEYS.some((k) => {
       const p = ctx.providers[k];
       const hm = ctx.healthManagerProviders?.[k];
@@ -101,17 +162,24 @@ export function resolveSelectableModelStatus(
         badgeLabel: 'Health Verified',
         subLabel: 'Listed · Auto-cascade has verified provider health',
         credentialsConfigured: true,
+        credentialSource: derivedSource,
         healthVerified: true,
         temporarilyUnavailable: false,
         badgeClassName: 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40',
       };
     }
     if (anyConfigured) {
+      const badgeLabel =
+        derivedSource === 'custom' ? 'Custom Key Set' : 'Server Key Active';
       return {
         kind: 'configured',
-        badgeLabel: 'Credentials Configured',
-        subLabel: 'Listed · Keys configured (run health check to verify live)',
+        badgeLabel,
+        subLabel:
+          derivedSource === 'custom'
+            ? 'Listed · Custom API key saved (run health check to verify live)'
+            : 'Listed · Backend server key active',
         credentialsConfigured: true,
+        credentialSource: derivedSource,
         healthVerified: false,
         temporarilyUnavailable: false,
         badgeClassName: 'bg-sky-950/70 text-sky-300 border-sky-500/40',
@@ -119,21 +187,23 @@ export function resolveSelectableModelStatus(
     }
     return {
       kind: 'unavailable',
-      badgeLabel: 'Temporarily Unavailable',
+      badgeLabel: 'Not Configured',
       subLabel: 'Listed · No provider credentials configured',
       credentialsConfigured: false,
+      credentialSource: 'none',
       healthVerified: false,
       temporarilyUnavailable: true,
-      badgeClassName: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
+      badgeClassName: 'bg-slate-900 text-slate-300 border-slate-700',
     };
   }
 
   const providerKey = model.tier as SelectorProviderKey;
-  const prov = ctx.providers[providerKey] || { configured: false, pingStatus: 'idle' };
+  const prov = ctx.providers[providerKey] || { configured: false, source: 'none', pingStatus: 'idle' };
   const hm = ctx.healthManagerProviders?.[providerKey];
   const diag = ctx.diagnosticModels?.find((d) => d.id === model.id);
 
   const credentialsConfigured = Boolean(prov.configured);
+  const credentialSource: CredentialSourceKind = prov.source ?? (credentialsConfigured ? 'server' : 'none');
 
   if (model.gated || diag?.status === 'gated') {
     return {
@@ -141,22 +211,24 @@ export function resolveSelectableModelStatus(
       badgeLabel: 'Gated Access',
       subLabel: 'Listed · Requires provider access approval form',
       credentialsConfigured,
+      credentialSource,
       healthVerified: false,
       temporarilyUnavailable: true,
       badgeClassName: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
     };
   }
 
-  // 1. Missing credentials -> Listed, Not Configured / Temporarily Unavailable
+  // 1. Missing credentials -> Listed, Not Configured
   if (!credentialsConfigured || prov.pingStatus === 'not_configured') {
     return {
       kind: 'unavailable',
       badgeLabel: 'Not Configured',
-      subLabel: 'Listed · Temporarily unavailable until provider credentials are configured',
+      subLabel: 'Listed · Set an API key or enable server key to use this model',
       credentialsConfigured: false,
+      credentialSource: 'none',
       healthVerified: false,
       temporarilyUnavailable: true,
-      badgeClassName: 'bg-slate-900 text-slate-400 border-slate-700',
+      badgeClassName: 'bg-slate-900 text-slate-300 border-slate-700',
     };
   }
 
@@ -167,6 +239,7 @@ export function resolveSelectableModelStatus(
       badgeLabel: diag.status === 'deprecated' ? 'Deprecated' : 'Temporarily Unavailable',
       subLabel: `Listed · Health check reported ${diag.status}`,
       credentialsConfigured: true,
+      credentialSource,
       healthVerified: false,
       temporarilyUnavailable: true,
       badgeClassName: 'bg-rose-950/60 text-rose-300 border-rose-500/40',
@@ -187,6 +260,7 @@ export function resolveSelectableModelStatus(
       badgeLabel: 'Temporarily Unavailable',
       subLabel: `Listed · ${failureDetail}`,
       credentialsConfigured: true,
+      credentialSource,
       healthVerified: false,
       temporarilyUnavailable: true,
       badgeClassName: 'bg-rose-950/60 text-rose-300 border-rose-500/40',
@@ -204,6 +278,7 @@ export function resolveSelectableModelStatus(
       badgeLabel: 'Temporarily Unavailable',
       subLabel: `Listed · Provider ${hm.quotaStatus && hm.quotaStatus !== 'ok' ? hm.quotaStatus : hm.connectivity}`,
       credentialsConfigured: true,
+      credentialSource,
       healthVerified: false,
       temporarilyUnavailable: true,
       badgeClassName: 'bg-amber-950/60 text-amber-300 border-amber-500/40',
@@ -227,21 +302,29 @@ export function resolveSelectableModelStatus(
       badgeLabel: typeof latency === 'number' ? `Health Verified · ${latency}ms` : 'Health Verified',
       subLabel: 'Listed · Credentials configured · Health check passed',
       credentialsConfigured: true,
+      credentialSource,
       healthVerified: true,
       temporarilyUnavailable: false,
       badgeClassName: 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40',
     };
   }
 
-  // 4. Credentials configured, but NOT yet health-verified (never claim live/active without check)
+  // 4. Credentials configured, distinguish Server Key Active vs Custom Key Set
   return {
     kind: 'configured',
-    badgeLabel: 'Credentials Configured',
-    subLabel: 'Listed · Key present (health check not yet verified)',
+    badgeLabel: credentialSource === 'custom' ? 'Custom Key Set' : 'Server Key Active',
+    subLabel:
+      credentialSource === 'custom'
+        ? 'Listed · Custom key saved (run health check to verify live)'
+        : 'Listed · Backend environment key active',
     credentialsConfigured: true,
+    credentialSource,
     healthVerified: false,
     temporarilyUnavailable: false,
-    badgeClassName: 'bg-sky-950/70 text-sky-300 border-sky-500/40',
+    badgeClassName:
+      credentialSource === 'custom'
+        ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/35'
+        : 'bg-sky-950/70 text-sky-300 border-sky-500/40',
   };
 }
 
@@ -253,12 +336,15 @@ export function summarizeSelectorStatuses(
   verified: number;
   configured: number;
   unavailable: number;
+  byProvider: Record<string, number>;
 } {
   let verified = 0;
   let configured = 0;
   let unavailable = 0;
+  const byProvider: Record<string, number> = {};
 
   for (const m of models) {
+    byProvider[m.tier] = (byProvider[m.tier] || 0) + 1;
     const st = resolveSelectableModelStatus(m, ctx);
     if (st.kind === 'verified') verified++;
     else if (st.kind === 'configured') configured++;
@@ -270,5 +356,6 @@ export function summarizeSelectorStatuses(
     verified,
     configured,
     unavailable,
+    byProvider,
   };
 }

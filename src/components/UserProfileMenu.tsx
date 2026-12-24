@@ -145,7 +145,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
               <KeyRound className="w-3.5 h-3.5 text-blue-400" />
               <span>{user.provider === 'guest' ? 'Google / ईमेल से साइन इन करें' : 'खाता बदलें व सुरक्षा'}</span>
             </div>
-            <span className="text-[10px] text-slate-500">{user.provider === 'guest' ? 'लॉगिन' : 'देखें'}</span>
+            <span className="text-[10px] text-slate-300 font-semibold">{user.provider === 'guest' ? 'लॉगिन' : 'देखें'}</span>
           </button>
 
           {/* Sign Out Button */}
@@ -157,7 +157,11 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
             className="w-full p-2 rounded-xl hover:bg-rose-950/40 text-rose-300 hover:text-rose-200 border border-transparent hover:border-rose-500/30 text-xs flex items-center gap-2 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>सुरक्षित लॉग आउट (Sign Out)</span>
+            <span>
+              {user.provider === 'guest'
+                ? 'अतिथि सत्र बंद करें (Exit Guest Mode)'
+                : 'सुरक्षित लॉग आउट (Sign Out)'}
+            </span>
           </button>
         </div>
       )}

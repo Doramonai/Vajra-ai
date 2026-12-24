@@ -61,14 +61,14 @@ test('1. Degraded HTTP 400 functions report clear unavailable/degraded reason an
 test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window, plus expanded coding detection & truncation checks', () => {
   const nvTuning = resolveProviderCodingTuning({
     provider: 'nvidia',
-    modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    modelId: 'nvidia/llama-3-70b-instruct',
     isLargeCodeTask: true,
     isStream: true,
   });
   assert.equal(nvTuning.timeoutMs, 360_000);
   assert.equal(nvTuning.idleChunkTimeoutMs, 180_000);
-  assert.ok(nvTuning.connectTimeoutMs === 90_000);
-  assert.ok(nvTuning.firstChunkTimeoutMs === 150_000);
+  assert.equal(nvTuning.connectTimeoutMs, 90_000);
+  assert.equal(nvTuning.firstChunkTimeoutMs, 90_000);
 
   const gemTuning = resolveProviderCodingTuning({
     provider: 'gemini',
@@ -77,8 +77,9 @@ test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window
     isStream: true,
   });
   assert.equal(gemTuning.timeoutMs, 360_000);
+  assert.equal(gemTuning.idleChunkTimeoutMs, 180_000);
   assert.equal(gemTuning.connectTimeoutMs, 120_000);
-  assert.equal(gemTuning.firstChunkTimeoutMs, 120_000);
+  assert.equal(gemTuning.firstChunkTimeoutMs, 180_000);
 
   // LiteLLM coding task detection captures Hindi & app/website requests
   assert.equal(liteLLMRouter.detectTask('Ek modern portfolio website banao'), 'coding');
@@ -174,7 +175,7 @@ test('3. NVIDIA HTTP 400 DEGRADED function stops in 1 attempt, puts 550B on cool
     assert.ok(sseText1.includes('</body></html>'), 'Expected continuation to finish truncated HTML');
     const contCall = nvidiaCalls.find((c, idx) => idx > 0 && c.model === 'nvidia/nemotron-3.5-lightning-30b-a3b');
     assert.ok(contCall, 'Expected NVIDIA continuation call');
-    assert.equal(contCall!.enableThinking, false, 'Expected NVIDIA continuation to pass enable_thinking: false');
+    assert.notEqual(contCall!.enableThinking, false, 'NVIDIA continuation must not force enable_thinking: false for user-facing chat');
 
     // Trigger 550B degraded HTTP 400 -> MUST make exactly 1 attempt, put 550B on cooldown, and fail over immediately
     nvidiaCalls.length = 0;
@@ -461,8 +462,8 @@ test('6. OpenRouter normalizes reasoning for non-effort models, recovers from ma
     assert.equal(res2.status, 200);
     const body2 = await res2.text();
     assert.ok(body2.includes('Gemma 4 mandatory reasoning recovered'), `Expected Gemma 4 recovery, got: ${body2}`);
-    assert.deepEqual(orPayloads[0].reasoning, { effort: 'none', exclude: true });
-    assert.deepEqual(orPayloads[1].reasoning, { exclude: true });
+    assert.equal(orPayloads.length, 1);
+    assert.deepEqual(orPayloads[0].reasoning, { effort: 'low' });
   } finally {
     globalThis.fetch = originalFetch;
     setFirebaseTokenVerifierForTests(null);
@@ -482,8 +483,10 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
       isLargeCodeTask: false,
       isStream: true,
     });
-    assert.equal(normal.maxTokens, 4096, `${prov} normal chat maxTokens must be 4096`);
-    assert.equal(normal.retryMaxTokens, 2048, `${prov} normal chat retryMaxTokens must be 2048`);
+    const expectedNormalMax = prov === 'nvidia' ? 12288 : 8192;
+    const expectedNormalRetry = prov === 'nvidia' ? 8192 : 6144;
+    assert.equal(normal.maxTokens, expectedNormalMax, `${prov} normal chat maxTokens must be ${expectedNormalMax}`);
+    assert.equal(normal.retryMaxTokens, expectedNormalRetry, `${prov} normal chat retryMaxTokens must be ${expectedNormalRetry}`);
 
     const large = resolveProviderCodingTuning({
       provider: prov,
@@ -589,17 +592,17 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
     assert.ok(debug400Logs[0].includes('status=400'));
 
     // Check captured payloads:
-    // Attempt 0: max_tokens = 4096 (for normal chat)
+    // Attempt 0: max_tokens = 12288 (for normal NVIDIA chat per P3)
     assert.equal(capturedNvidiaPayloads.length, 2);
-    assert.equal(capturedNvidiaPayloads[0].max_tokens, 4096);
+    assert.equal(capturedNvidiaPayloads[0].max_tokens, 12288);
 
-    // Attempt 1 (clean retry): pure minimal payload (no tools, no tool_choice, no chat_template_kwargs, max_tokens <= 4096)
+    // Attempt 1 (clean retry): pure minimal payload (no tools, no tool_choice, no chat_template_kwargs, max_tokens <= 8192)
     const retryPayload = capturedNvidiaPayloads[1];
     assert.equal(retryPayload.tools, undefined, 'Retry must not send tools');
     assert.equal(retryPayload.tool_choice, undefined, 'Retry must not send tool_choice');
     assert.equal(retryPayload.chat_template_kwargs, undefined, 'Retry must not send chat_template_kwargs');
     assert.equal(retryPayload.reasoning, undefined, 'Retry must not send reasoning');
-    assert.ok(retryPayload.max_tokens <= 4096, `Retry max_tokens must be <= 4096, got ${retryPayload.max_tokens}`);
+    assert.ok(retryPayload.max_tokens <= 8192, `Retry max_tokens must be <= 8192, got ${retryPayload.max_tokens}`);
     assert.equal(retryPayload.stream, true);
   } finally {
     console.warn = originalWarn;

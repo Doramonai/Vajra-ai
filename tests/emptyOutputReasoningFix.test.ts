@@ -43,9 +43,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(nvStandard.maxTokens, 4096);
-  assert.equal(nvStandard.retryMaxTokens, 2048);
-  assert.equal(nvStandard.timeoutMs, 360_000);
+  assert.equal(nvStandard.maxTokens, 12288);
+  assert.equal(nvStandard.retryMaxTokens, 8192);
+  assert.equal(nvStandard.timeoutMs, 120_000);
 
   for (const heavyModel of [
     'nvidia/nemotron-3-ultra-550b-a55b',
@@ -58,9 +58,9 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
       isLargeCodeTask: false,
       isStream: true,
     });
-    assert.equal(nvHeavy.maxTokens, 4096);
-    assert.equal(nvHeavy.retryMaxTokens, 2048);
-    assert.equal(nvHeavy.timeoutMs, 360_000, `Expected 360_000ms timeout for ${heavyModel}`);
+    assert.equal(nvHeavy.maxTokens, 12288);
+    assert.equal(nvHeavy.retryMaxTokens, 8192);
+    assert.equal(nvHeavy.timeoutMs, 120_000, `Expected 120_000ms per-model hard cap for ${heavyModel}`);
   }
 
   // OpenRouter non-large
@@ -70,8 +70,8 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(orCasual.maxTokens, 4096);
-  assert.equal(orCasual.retryMaxTokens, 2048);
+  assert.equal(orCasual.maxTokens, 8192);
+  assert.equal(orCasual.retryMaxTokens, 6144);
 
   // Cloudflare non-large
   const cfCasual = resolveProviderCodingTuning({
@@ -80,8 +80,8 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
     isLargeCodeTask: false,
     isStream: false,
   });
-  assert.equal(cfCasual.maxTokens, 4096);
-  assert.equal(cfCasual.retryMaxTokens, 2048);
+  assert.equal(cfCasual.maxTokens, 8192);
+  assert.equal(cfCasual.retryMaxTokens, 6144);
 
   // Gemini Helium + 4-Hydrogen & non-deep casual budget preserved
   const geminiTierModels = AVAILABLE_MODELS.filter((m) => m.tier === 'gemini' && !m.backgroundOnly).map((m) => m.id);
@@ -103,15 +103,15 @@ test('1. Tuning & Token Budgets: NVIDIA/OpenRouter/Cloudflare non-large budgets 
   });
   assert.equal(gemDeep.maxTokens, 65536);
 
-  // Sarvam untouched
+  // Sarvam restored v22 non-large budget
   const svCasual = resolveProviderCodingTuning({
     provider: 'sarvam',
     modelId: 'sarvam-m',
     isLargeCodeTask: false,
     isStream: false,
   });
-  assert.equal(svCasual.maxTokens, 4096);
-  assert.equal(svCasual.retryMaxTokens, 2048);
+  assert.equal(svCasual.maxTokens, 8192);
+  assert.equal(svCasual.retryMaxTokens, 6144);
 });
 
 test('2. Cloudflare Workers AI applies chat_template_kwargs to all reasoning models and strips ONLY rejected fields on 400/422', async () => {
@@ -339,10 +339,11 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(nvNsJson.model, 'nvidia/nemotron-3-ultra-550b-a55b');
     assert.equal(nvNsJson.text, 'NVIDIA same-model length recovery answer');
     assert.equal(nvNonStreamPayloads.length, 3);
-    assert.deepEqual(nvNonStreamPayloads[0].chat_template_kwargs, { enable_thinking: false });
-    assert.deepEqual(nvNonStreamPayloads[1].chat_template_kwargs, { enable_thinking: false });
+    assert.equal(nvNonStreamPayloads[0].chat_template_kwargs, undefined);
+    assert.equal(nvNonStreamPayloads[0].reasoning_effort, 'low');
+    assert.equal(nvNonStreamPayloads[1].chat_template_kwargs, undefined);
     assert.equal(nvNonStreamPayloads[1].tools, undefined);
-    assert.deepEqual(nvNonStreamPayloads[2].chat_template_kwargs, { enable_thinking: false });
+    assert.equal(nvNonStreamPayloads[2].chat_template_kwargs, undefined);
     assert.equal(nvNonStreamPayloads[2].tools, undefined);
     assert.ok(nvNonStreamPayloads[2].max_tokens >= 8192);
 
@@ -403,8 +404,9 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(nvDoneEvent.model, 'nvidia/nemotron-3-ultra-550b-a55b');
     assert.equal(nvDoneEvent.fullText, 'Stream length recovery answer from Nemotron 550B');
     assert.equal(nvStreamPayloads.length, 2);
-    assert.deepEqual(nvStreamPayloads[0].chat_template_kwargs, { enable_thinking: false });
-    assert.deepEqual(nvStreamPayloads[1].chat_template_kwargs, { enable_thinking: false });
+    assert.equal(nvStreamPayloads[0].chat_template_kwargs, undefined);
+    assert.equal(nvStreamPayloads[0].reasoning_effort, 'low');
+    assert.equal(nvStreamPayloads[1].chat_template_kwargs, undefined);
     assert.equal(nvStreamPayloads[1].stream, false);
     assert.equal(nvStreamPayloads[1].tools, undefined);
     assert.ok(nvStreamPayloads[1].max_tokens >= 8192);
@@ -466,12 +468,12 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(orDone.model, 'z-ai/glm-5.3:free');
     assert.equal(orDone.fullText, 'OpenRouter GLM answer');
     assert.equal(orPayloads.length, 2);
-    // Attempt 0 (!allowReasoning because short casual chat) MUST send reasoning: { effort: 'none', exclude: true }
-    assert.deepEqual(orPayloads[0].reasoning, { effort: 'none', exclude: true });
-    assert.equal(orPayloads[0].max_tokens, 4096);
-    // Attempt 1 (cleanAttempt === 1 / useMinimal) strips non-standard reasoning and caps max_tokens <= 4096
+    // Attempt 0 (!allowReasoning because short casual chat) uses lightweight reasoning: { effort: 'low' } (never excludes thoughts)
+    assert.deepEqual(orPayloads[0].reasoning, { effort: 'low' });
+    assert.equal(orPayloads[0].max_tokens, 8192);
+    // Attempt 1 (cleanAttempt === 1 / useMinimal) strips non-standard reasoning and uses P3 retryMaxTokens (6144)
     assert.equal(orPayloads[1].reasoning, undefined);
-    assert.ok(orPayloads[1].max_tokens <= 4096, `Expected retry max_tokens <= 4096, got ${orPayloads[1].max_tokens}`);
+    assert.ok(orPayloads[1].max_tokens <= 6144, `Expected retry max_tokens <= 6144, got ${orPayloads[1].max_tokens}`);
 
     // Verify [EmptyOutputGuard] logged attempt 0's empty visible output with token/reasoning/finish_reason diagnostics
     assert.ok(emptyGuardLogs.length >= 1, 'Expected [EmptyOutputGuard] log when OpenRouter stream attempt 0 returned empty visible text');
@@ -558,11 +560,11 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     const orNsJson: any = await orNsRes.json();
     assert.equal(orNsJson.text, 'OpenRouter non-stream answer');
     assert.equal(orNsPayloads.length, 3);
-    assert.deepEqual(orNsPayloads[0].reasoning, { effort: 'none', exclude: true });
-    assert.deepEqual(orNsPayloads[1].reasoning, { effort: 'none', exclude: true });
+    assert.deepEqual(orNsPayloads[0].reasoning, { effort: 'low' });
+    assert.deepEqual(orNsPayloads[1].reasoning, { effort: 'low' });
     assert.equal(orNsPayloads[1].tools, undefined);
     assert.equal(orNsPayloads[2].reasoning, undefined);
-    assert.ok(orNsPayloads[2].max_tokens <= 4096);
+    assert.ok(orNsPayloads[2].max_tokens <= 6144);
   } finally {
     (logger as any).warn = originalWarn;
     globalThis.fetch = originalFetch;

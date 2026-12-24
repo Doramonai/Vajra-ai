@@ -588,8 +588,8 @@ export async function transcribeNvidiaRivaAsr(
         console.info(`[NVIDIA ASR] Transcribed cleanly via ${asr.id} (${asr.name})`);
         return { text: cleanText, engine: `${asr.name} (${asr.id})` };
       }
-    } catch (err: any) {
-      console.warn(`[NVIDIA ASR] ${asr.id} error: ${err?.message || err}`);
+    } catch (err: unknown) {
+      console.warn(`[NVIDIA ASR] ${asr.id} error: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return null;
@@ -648,7 +648,7 @@ export async function enhanceImagePromptWithNvidia(
         signal: AbortSignal.timeout(6000),
       });
       if (!res.ok) continue;
-      const j: any = await res.json();
+      const j = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
       const msgObj = j?.choices?.[0]?.message || {};
       const contentText = String(msgObj.content || '')
         .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
@@ -699,7 +699,11 @@ export async function generateNvidiaFluxImage(
         console.warn(`[NVIDIA Flux] ${flux.id} HTTP ${res.status}: ${errBody.slice(0, 160)}`);
         continue;
       }
-      const data: any = await res.json();
+      const data = (await res.json()) as {
+        artifacts?: Array<{ base64?: string; finishReason?: string }>;
+        image?: string;
+        data?: Array<{ b64_json?: string }>;
+      };
       const b64 = data?.artifacts?.[0]?.base64 || data?.image || data?.data?.[0]?.b64_json;
       if (typeof b64 === 'string' && b64.length > 16000) {
         const mime = data?.artifacts?.[0]?.finishReason ? 'image/jpeg' : 'image/png';
@@ -709,8 +713,8 @@ export async function generateNvidiaFluxImage(
           modelId: flux.id,
         };
       }
-    } catch (err: any) {
-      console.warn(`[NVIDIA Flux] ${flux.id} failed: ${err?.message || 'timeout/network'}`);
+    } catch (err: unknown) {
+      console.warn(`[NVIDIA Flux] ${flux.id} failed: ${err instanceof Error ? err.message : 'timeout/network'}`);
     }
   }
   return null;
@@ -741,7 +745,9 @@ export async function extractNvidiaOcrContext(
         signal: AbortSignal.timeout(3800),
       });
       if (!res.ok) continue;
-      const json: any = await res.json();
+      const json = (await res.json()) as {
+        data?: Array<{ text_detections?: Array<{ text_prediction?: { text?: string }; text?: string }>; text_prediction?: { text?: string }; text?: string }>;
+      };
       const lines: string[] = [];
       const detections = json?.data?.[0]?.text_detections || json?.data || [];
       if (Array.isArray(detections)) {
@@ -843,7 +849,11 @@ export async function editNvidiaFluxKontextImage(
         continue;
       }
 
-      const data: any = await res.json();
+      const data = (await res.json()) as {
+        artifacts?: Array<{ base64?: string; finishReason?: string }>;
+        image?: string;
+        data?: Array<{ b64_json?: string }>;
+      };
       const b64 = data?.artifacts?.[0]?.base64 || data?.image || data?.data?.[0]?.b64_json;
       if (typeof b64 === 'string' && b64.length > 200) {
         const mime = data?.artifacts?.[0]?.finishReason ? 'image/jpeg' : 'image/png';
@@ -860,8 +870,8 @@ export async function editNvidiaFluxKontextImage(
       const emptyErr = `NVIDIA ${editModel.id} returned empty image payload`;
       console.error(`[NVIDIA Image Edit Error] ${emptyErr}`);
       errors.push(emptyErr);
-    } catch (err: any) {
-      const netErr = `NVIDIA ${editModel.id} error: ${err?.message || 'network/timeout failure'}`;
+    } catch (err: unknown) {
+      const netErr = `NVIDIA ${editModel.id} error: ${err instanceof Error ? err.message : 'network/timeout failure'}`;
       console.error(`[NVIDIA Image Edit Error] ${netErr}`);
       errors.push(netErr);
     }
@@ -950,13 +960,13 @@ export async function embedWithNvidiaNim(
         failures.push(`${embModel.id}: HTTP ${res.status} ${errBody.slice(0, 100)}`);
         continue;
       }
-      const data: any = await res.json();
+      const data = (await res.json()) as { data?: Array<{ index?: number; embedding?: unknown }> };
       const sorted = Array.isArray(data?.data)
-        ? [...data.data].sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0))
+        ? [...data.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
         : [];
       const vectors = sorted
-        .map((item: any) => item?.embedding)
-        .filter((v: any) => Array.isArray(v) && v.length > 0);
+        .map((item) => item?.embedding)
+        .filter((v): v is number[] => Array.isArray(v) && v.length > 0);
       if (vectors.length === texts.length) {
         const dims = vectors[0].length;
         const latencyMs = Date.now() - t0;
@@ -964,9 +974,9 @@ export async function embedWithNvidiaNim(
         return { vectors, modelId: embModel.id, dimensions: dims, latencyMs };
       }
       failures.push(`${embModel.id}: incomplete vector count (${vectors.length}/${texts.length})`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       markCooldown(nvidiaEmbedCooldownUntil, embModel.id);
-      failures.push(`${embModel.id}: ${err?.message || err}`);
+      failures.push(`${embModel.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   if (failures.length > 0) {
@@ -1016,11 +1026,11 @@ export async function rerankWithNvidiaNim(
         failures.push(`${rerankModel.id}: HTTP ${res.status} ${errBody.slice(0, 100)}`);
         continue;
       }
-      const data: any = await res.json();
+      const data = (await res.json()) as { rankings?: Array<{ index?: unknown; logit?: unknown }> };
       const rawRankings = Array.isArray(data?.rankings) ? data.rankings : [];
       if (rawRankings.length > 0) {
         const rankings = rawRankings
-          .map((r: any) => {
+          .map((r) => {
             const logit = typeof r.logit === 'number' ? r.logit : 0;
             const score = 1 / (1 + Math.exp(-logit));
             return {
@@ -1029,8 +1039,8 @@ export async function rerankWithNvidiaNim(
               score: Number(score.toFixed(4)),
             };
           })
-          .filter((r: any) => Number.isInteger(r.index) && r.index >= 0 && r.index < passages.length)
-          .sort((a: any, b: any) => b.logit - a.logit);
+          .filter((r) => Number.isInteger(r.index) && r.index >= 0 && r.index < passages.length)
+          .sort((a, b) => b.logit - a.logit);
         if (rankings.length > 0) {
           const latencyMs = Date.now() - t0;
           console.info(
@@ -1040,9 +1050,9 @@ export async function rerankWithNvidiaNim(
         }
       }
       failures.push(`${rerankModel.id}: empty rankings`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       markCooldown(nvidiaRerankCooldownUntil, rerankModel.id);
-      failures.push(`${rerankModel.id}: ${err?.message || err}`);
+      failures.push(`${rerankModel.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   if (failures.length > 0) {
@@ -1074,7 +1084,7 @@ export async function inspectPromptWithNvidiaSafetyGuard(
       signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;
-    const data: any = await res.json();
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
     const raw = String(data?.choices?.[0]?.message?.content || '').trim();
     const lower = raw.toLowerCase();
     const isUnsafe = lower.includes('"unsafe"') || lower.includes(': unsafe') || /\bunsafe\b/.test(lower);

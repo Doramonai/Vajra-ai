@@ -5,6 +5,7 @@ import { ThemeAccent, AppScreen, ChatSession, MITRA_VOICE_PROFILES, SARVAM_VOICE
 import { CONSUMER_ENGINE_TIERS, resolveConsumerEngineTier } from '../lib/consumerEngineTiers';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { useDebounce } from '../hooks/useDebounce';
+import { useAppAuth } from '../context/AuthContext';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -147,6 +148,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onExportMarkdown,
   onExportHtml,
 }) => {
+  const { user } = useAppAuth();
+  const isGuestMode = !user || user.provider === 'guest';
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -205,12 +208,12 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
     const hasKey = (k: string) => Boolean(customKeys[k] && String(customKeys[k]).trim().length > 0);
     return {
       providers: {
-        gemini: { configured: hasKey('geminiApiKey') || true, pingStatus: 'idle' },
-        groq: { configured: hasKey('groqApiKey') || true, pingStatus: 'idle' },
-        nvidia: { configured: hasKey('nvidiaApiKey'), pingStatus: 'idle' },
-        cloudflare: { configured: hasKey('cloudflareApiToken'), pingStatus: 'idle' },
-        openrouter: { configured: hasKey('openrouterApiKey'), pingStatus: 'idle' },
-        sarvam: { configured: hasKey('sarvamApiKey'), pingStatus: 'idle' },
+        gemini: { configured: hasKey('geminiApiKey'), source: hasKey('geminiApiKey') ? 'custom' : 'none', pingStatus: 'idle' },
+        groq: { configured: hasKey('groqApiKey'), source: hasKey('groqApiKey') ? 'custom' : 'none', pingStatus: 'idle' },
+        nvidia: { configured: hasKey('nvidiaApiKey'), source: hasKey('nvidiaApiKey') ? 'custom' : 'none', pingStatus: 'idle' },
+        cloudflare: { configured: hasKey('cloudflareApiToken') && hasKey('cloudflareAccountId'), source: (hasKey('cloudflareApiToken') && hasKey('cloudflareAccountId')) ? 'custom' : 'none', pingStatus: 'idle' },
+        openrouter: { configured: hasKey('openrouterApiKey'), source: hasKey('openrouterApiKey') ? 'custom' : 'none', pingStatus: 'idle' },
+        sarvam: { configured: hasKey('sarvamApiKey'), source: hasKey('sarvamApiKey') ? 'custom' : 'none', pingStatus: 'idle' },
       },
     };
   }, [providerStatusContext]);
@@ -446,7 +449,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               </span>
             </div>
 
-            <div className="space-y-1 max-h-48 overflow-y-auto custom-scrollbar">
+            <div className="space-y-1">
               {filteredSessions.length === 0 ? (
                 <div className="text-center py-4 text-slate-500 text-xs italic space-y-1">
                   <div>{searchQuery ? `"${searchQuery}" से कोई बातचीत नहीं मिली` : 'कोई पुरानी बातचीत नहीं'}</div>
@@ -619,16 +622,18 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                         <Cpu className="w-3.5 h-3.5 text-cyan-400" />
                         <span>AI मॉडल व इंजन सेलेक्टर (All Models)</span>
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onNavigate('settings');
-                          onClose();
-                        }}
-                        className="text-[9px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
-                      >
-                        कुंजी सेटिंग्स
-                      </button>
+                      {!isGuestMode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNavigate('settings');
+                            onClose();
+                          }}
+                          className="text-[10px] text-cyan-400 hover:text-cyan-300 cursor-pointer shrink-0"
+                        >
+                          कुंजी सेटिंग्स
+                        </button>
+                      )}
                     </div>
 
                     {/* View Mode Toggle: All Catalog vs Featured Tiers */}
@@ -726,24 +731,25 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                         </div>
 
                         {/* Category Filter Tabs */}
-                        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 custom-scrollbar text-[10px]">
+                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
                           {(
                             [
-                              { id: 'all', label: 'सभी (All)' },
-                              { id: 'chat', label: 'चैट (Chat)' },
-                              { id: 'reasoning', label: 'तर्क (Reasoning)' },
-                              { id: 'coding', label: 'कोडिंग (Code)' },
-                              { id: 'system', label: 'इमेजिनेशन (Image/System)' },
+                              { id: 'all', label: 'सभी' },
+                              { id: 'chat', label: 'चैट' },
+                              { id: 'reasoning', label: 'तर्क' },
+                              { id: 'coding', label: 'कोडिंग' },
+                              { id: 'system', label: 'इमेज/सिस्टम' },
                             ] as const
                           ).map((tab) => (
                             <button
                               key={tab.id}
                               type="button"
+                              title={tab.label}
                               onClick={() => setModelCategoryTab(tab.id)}
-                              className={`px-2 py-1 rounded-lg shrink-0 font-medium transition-colors cursor-pointer ${
+                              className={`px-2 py-1 rounded-lg shrink-0 font-medium transition-colors cursor-pointer whitespace-nowrap ${
                                 modelCategoryTab === tab.id
                                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold'
-                                  : 'text-slate-400 hover:text-slate-200 bg-[#131620] border border-[#222634]'
+                                  : 'text-slate-300 hover:text-white bg-[#131620] border border-[#222634]'
                               }`}
                             >
                               {tab.label}
@@ -782,8 +788,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           </div>
                         )}
 
-                        {/* Models Scrollable List */}
-                        <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5 custom-scrollbar">
+                        {/* Models List — single smooth drawer scroll container (no nested double scrollbar) */}
+                        <div className="space-y-1.5 pr-0.5">
                           {/* 1. Selectable Models (Chat, Reasoning, Coding) */}
                           {filteredChatModels.map((m) => {
                             const isSelected =
@@ -796,6 +802,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                               <button
                                 key={m.id}
                                 type="button"
+                                title={`${m.name} — ${m.desc}`}
                                 onClick={() => {
                                   if (onSelectEngineTier) {
                                     onSelectEngineTier({
@@ -806,30 +813,30 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                     onModelChange(m.id);
                                   }
                                 }}
-                                className={`w-full p-2 rounded-xl border text-left transition-all flex flex-col gap-1 cursor-pointer ${
+                                className={`w-full p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1.5 cursor-pointer ${
                                   isSelected
                                     ? 'bg-cyan-950/70 border-cyan-500/60 text-cyan-100 shadow-sm'
                                     : 'bg-[#131620] border-[#262935] text-slate-300 hover:border-slate-500 hover:bg-[#181b26]'
                                 }`}
                               >
-                                <div className="flex items-start justify-between gap-1.5">
+                                <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="text-[11px] font-bold leading-tight truncate">
+                                      <span className="text-[11px] font-bold leading-snug break-words">
                                         {m.name}
                                       </span>
                                       {m.supportsVision && (
-                                        <span className="text-[9px] px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-500/30 font-mono">
-                                          Vision 👁️
+                                        <span className="text-[9px] px-1 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-500/30 font-mono shrink-0">
+                                          Vision
                                         </span>
                                       )}
                                       {m.modelOrigin === 'sarvam-native' && (
-                                        <span className="text-[9px] px-1 py-0.2 rounded bg-orange-950 text-orange-300 border border-orange-500/30 font-mono">
-                                          Indic Native
+                                        <span className="text-[9px] px-1 py-0.5 rounded bg-orange-950 text-orange-300 border border-orange-500/30 font-mono shrink-0">
+                                          Indic
                                         </span>
                                       )}
                                     </div>
-                                    <div className="text-[9px] text-slate-400 line-clamp-1 mt-0.5">
+                                    <div className="text-[10px] text-slate-400 leading-snug line-clamp-2 mt-0.5">
                                       {m.desc}
                                     </div>
                                   </div>

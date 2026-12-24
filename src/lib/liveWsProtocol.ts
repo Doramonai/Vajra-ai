@@ -78,6 +78,7 @@ export type ValidatedLiveWsMessage =
       data: string;
       mimeType: string;
       approxBytes: number;
+      proactiveVision?: boolean;
     }
   | {
       type: 'text';
@@ -253,6 +254,12 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
           ? chunk.mimeType.trim()
           : 'image/jpeg';
 
+      const proactiveVision = Boolean(
+        msg.proactiveVision ||
+          (msg.realtimeInput && (msg.realtimeInput as Record<string, unknown>).proactiveVision) ||
+          chunk.proactiveVision
+      );
+
       const padding = cleanData.endsWith('==') ? 2 : cleanData.endsWith('=') ? 1 : 0;
       const approxBytes = Math.max(0, Math.floor((cleanData.length * 3) / 4) - padding);
 
@@ -263,6 +270,7 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
           data: cleanData,
           mimeType,
           approxBytes,
+          proactiveVision,
         },
       };
     }
@@ -284,6 +292,8 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
         ? msg.mimeType.trim()
         : 'image/jpeg';
 
+    const proactiveVision = Boolean(msg.proactiveVision);
+
     const padding = cleanData.endsWith('==') ? 2 : cleanData.endsWith('=') ? 1 : 0;
     const approxBytes = Math.max(0, Math.floor((cleanData.length * 3) / 4) - padding);
 
@@ -294,6 +304,7 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
         data: cleanData,
         mimeType,
         approxBytes,
+        proactiveVision,
       },
     };
   }

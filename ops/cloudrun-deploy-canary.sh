@@ -5,7 +5,13 @@ set -euo pipefail
 PROJECT_ID="${GCP_PROJECT_ID:?Set GCP_PROJECT_ID}"
 REGION="${GCP_REGION:-asia-south1}"
 SERVICE="${CLOUD_RUN_SERVICE:-omniagent}"
-IMAGE="${CONTAINER_IMAGE:?Set CONTAINER_IMAGE}"
+IMAGE="${CONTAINER_IMAGE:-}"
+BUILD_TAG="${IMAGE_TAG:-$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
+if [[ -z "${IMAGE}" ]]; then
+  IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/omniagent/server:${BUILD_TAG}"
+  echo "[Build] CONTAINER_IMAGE unset; building repository Dockerfile into ${IMAGE}..."
+  gcloud builds submit --project="${PROJECT_ID}" --tag "${IMAGE}" .
+fi
 CANARY_PERCENT="${CANARY_PERCENT:-10}"
 PROMOTE_TO_100="${PROMOTE_TO_100:-false}"
 PROBE_RETRIES="${PROBE_RETRIES:-6}"

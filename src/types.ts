@@ -297,6 +297,7 @@ export interface MobileChatMessage {
   personaUsed?: PersonaMode;
   artifacts?: InChatArtifact[];
   thinkingLevel?: string;
+  thought?: string;
   processSteps?: ChatProcessStep[];
   crossVerify?: CrossVerifyConsensus;
 }

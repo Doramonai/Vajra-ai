@@ -24,12 +24,17 @@ import { SSEParser } from '../src/lib/sseParser.ts';
 const repoRoot = process.cwd();
 
 describe('Thinking privacy enforcement across backend, storage, and UI', () => {
-  it('server.ts never emits thought_delta SSE events or thoughtSummary response fields', () => {
+  it('server.ts routes thoughts through dedicated type:thought SSE channel and never promotes them into visible text', () => {
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
     assert.equal(
       /type:\s*['"]thought_delta['"]/.test(serverSrc),
       false,
-      'server.ts must not emit SSE thought_delta events'
+      'server.ts must not emit legacy SSE thought_delta events'
+    );
+    assert.equal(
+      /type:\s*['"]thought['"]/.test(serverSrc),
+      true,
+      'server.ts must emit thoughts through the dedicated type:thought SSE channel'
     );
     assert.equal(
       /accumulatedText\s*=\s*accumulatedThought/.test(serverSrc),
@@ -37,19 +42,19 @@ describe('Thinking privacy enforcement across backend, storage, and UI', () => {
       'server.ts must never promote accumulatedThought into visible accumulatedText'
     );
     assert.equal(
-      /const\s+includeGemThoughts\s*=\s*false\s*;/.test(serverSrc),
+      /const\s+includeGemThoughts\s*=\s*!isVoiceCall\s*&&\s*useThinking\s*;/.test(serverSrc),
       true,
-      'server.ts must keep includeGemThoughts disabled for chat calls'
+      'server.ts must enable includeGemThoughts for non-voice thinking chat calls'
     );
     const responseThoughtSummaryMatches = serverSrc.match(/thoughtSummary:\s*accumulatedThought\s*\|\|\s*undefined/g) || [];
     assert.equal(
       responseThoughtSummaryMatches.length,
       0,
-      'server.ts must not include thoughtSummary in SSE/JSON response payloads'
+      'server.ts must not include raw thoughtSummary in SSE/JSON response payloads'
     );
   });
 
-  it('UI and client types do not store, render, or copy raw thoughtSummary or agentThoughts', () => {
+  it('UI keeps thought channel strictly inside collapsible Thoughts tab without legacy thoughtSummary or agentThoughts', () => {
     const processStepsSrc = fs.readFileSync(path.join(repoRoot, 'src/components/ProcessStepsIndicator.tsx'), 'utf8');
     const chatViewSrc = fs.readFileSync(path.join(repoRoot, 'src/components/ChatView.tsx'), 'utf8');
     const devLabSrc = fs.readFileSync(path.join(repoRoot, 'src/components/DevelopmentLab.tsx'), 'utf8');
@@ -57,11 +62,13 @@ describe('Thinking privacy enforcement across backend, storage, and UI', () => {
     const appSrc = fs.readFileSync(path.join(repoRoot, 'src/App.tsx'), 'utf8');
 
     assert.equal(processStepsSrc.includes('thoughtSummary'), false);
-    assert.equal(processStepsSrc.includes('handleCopyThoughts'), false);
-    assert.equal(processStepsSrc.includes('>Thoughts<'), false);
+    assert.equal(processStepsSrc.includes('>Thoughts<'), true);
+    assert.equal(processStepsSrc.includes('role="tabpanel"'), true);
     assert.equal(chatViewSrc.includes('thoughtSummary'), false);
+    assert.equal(chatViewSrc.includes('thought={msg.thought}'), true);
     assert.equal(devLabSrc.includes('agentThoughts'), false);
     assert.equal(typesSrc.includes('thoughtSummary'), false);
+    assert.equal(typesSrc.includes('thought?: string;'), true);
     assert.equal(appSrc.includes('accumulatedThought'), false);
     assert.equal(appSrc.includes('thoughtSummary'), false);
   });

@@ -7,6 +7,11 @@
  */
 
 import { resolveFluxDimensions } from './nvidiaGateway.ts';
+import { governedFetch, isPayloadClassStatus } from './upstreamGovernor.ts';
+import {
+  isModelCapabilityUnsupportedSync,
+  markModelCapabilityUnsupported,
+} from './providerCapabilities.ts';
 
 export interface CloudflareCredentials {
   accountId: string;
@@ -85,13 +90,13 @@ export function extractCloudflareErrorMessage(rawBody: string): string {
   const trimmed = (rawBody || '').trim();
   if (!trimmed) return '';
   try {
-    const parsed: any = JSON.parse(trimmed);
-    const cfMsg =
-      parsed?.errors?.[0]?.message ||
-      parsed?.error?.message ||
-      (typeof parsed?.error === 'string' ? parsed.error : '') ||
-      parsed?.message ||
-      '';
+    const parsed = JSON.parse(trimmed) as {
+      errors?: Array<{ message?: unknown }>;
+      error?: string | { message?: unknown };
+      message?: unknown;
+    };
+    const errMsg = typeof parsed?.error === 'string' ? parsed.error : parsed?.error?.message;
+    const cfMsg = parsed?.errors?.[0]?.message || errMsg || parsed?.message || '';
     if (cfMsg) return String(cfMsg).replace(/\s+/g, ' ').trim().slice(0, 160);
   } catch {
     // non-JSON response body
@@ -311,7 +316,10 @@ async function parseCloudflareImageResponse(res: Response): Promise<string | nul
   const rawText = await res.text().catch(() => '');
   if (!rawText) return null;
   try {
-    const data: any = JSON.parse(rawText);
+    const data = JSON.parse(rawText) as {
+      result?: { image?: unknown; data?: Array<{ b64_json?: unknown }> };
+      image?: unknown;
+    };
     const b64 = data?.result?.image || data?.image || data?.result?.data?.[0]?.b64_json;
     if (typeof b64 === 'string' && b64.length > 200) {
       if (b64.startsWith('data:image/')) return b64;
@@ -347,7 +355,7 @@ export async function generateCloudflareImage(
   for (const cfModel of CLOUDFLARE_TEXT_TO_IMAGE_MODELS) {
     try {
       const url = buildCloudflareAiUrl(creds.accountId, cfModel.id);
-      const payload: Record<string, any> = cfModel.buildPayload(finalPrompt, aspectRatio);
+      const payload: Record<string, unknown> = cfModel.buildPayload(finalPrompt, aspectRatio);
       let fetchInit: RequestInit;
 
       if (cfModel.transport === 'multipart') {
@@ -427,8 +435,8 @@ export async function generateCloudflareImage(
         };
       }
       errors.push(`${cfModel.id} returned empty image payload`);
-    } catch (err: any) {
-      const msg = `${cfModel.id} error: ${err?.message || 'network/timeout failure'}`;
+    } catch (err: unknown) {
+      const msg = `${cfModel.id} error: ${err instanceof Error ? err.message : 'network/timeout failure'}`;
       console.warn(`[Cloudflare Image Gen] ${msg}`);
       errors.push(msg);
     }
@@ -561,8 +569,8 @@ export async function editCloudflareImage(
       const emptyErr = `Cloudflare ${editModel.id} returned empty image payload`;
       console.error(`[Cloudflare Image Edit Error] ${emptyErr}`);
       errors.push(emptyErr);
-    } catch (err: any) {
-      const netErr = `Cloudflare ${editModel.id} error: ${err?.message || 'network/timeout failure'}`;
+    } catch (err: unknown) {
+      const netErr = `Cloudflare ${editModel.id} error: ${err instanceof Error ? err.message : 'network/timeout failure'}`;
       console.error(`[Cloudflare Image Edit Error] ${netErr}`);
       errors.push(netErr);
     }
@@ -581,8 +589,21 @@ export function stripThinkTags(text: string): string {
     .trim();
 }
 
-export function extractCloudflareTextFromJson(data: any): string {
-  const result = data?.result ?? data;
+interface CfResponseShape {
+  result?: CfResponseShape;
+  answer?: unknown;
+  response?: unknown;
+  reasoning_content?: unknown;
+  choices?: Array<{
+    text?: unknown;
+    message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown };
+    delta?: { content?: unknown };
+  }>;
+}
+
+export function extractCloudflareTextFromJson(data: unknown): string {
+  const root = (data && typeof data === 'object' ? data : {}) as CfResponseShape;
+  const result = (root.result && typeof root.result === 'object' ? root.result : root) as CfResponseShape;
   if (typeof result?.answer === 'string' && result.answer.trim()) {
     const cleaned = stripThinkTags(result.answer);
     if (cleaned) return cleaned;
@@ -591,16 +612,24 @@ export function extractCloudflareTextFromJson(data: any): string {
     const cleaned = stripThinkTags(result.response);
     if (cleaned) return cleaned;
   }
-  const msg = result?.choices?.[0]?.message ?? result?.choices?.[0]?.delta;
-  const choiceContent = msg?.content ?? (typeof result?.choices?.[0]?.text === 'string' ? result.choices[0].text : undefined);
+  const firstChoice = result?.choices?.[0];
+  const msg = firstChoice?.message ?? firstChoice?.delta;
+  const choiceContent = msg?.content ?? (typeof firstChoice?.text === 'string' ? firstChoice.text : undefined);
   let visible = '';
   if (typeof choiceContent === 'string') {
     visible = stripThinkTags(choiceContent);
   } else if (Array.isArray(choiceContent)) {
     visible = stripThinkTags(
       choiceContent
-        .filter((part: any) => !part?.type || !['thinking', 'reasoning'].includes(String(part.type).toLowerCase()))
-        .map((part: any) => (typeof part === 'string' ? part : part?.text || part?.output_text || part?.content || ''))
+        .filter((part: unknown) => {
+          const p = part && typeof part === 'object' ? (part as { type?: unknown }) : null;
+          return !p?.type || !['thinking', 'reasoning'].includes(String(p.type).toLowerCase());
+        })
+        .map((part: unknown) => {
+          if (typeof part === 'string') return part;
+          const p = part && typeof part === 'object' ? (part as { text?: unknown; output_text?: unknown; content?: unknown }) : null;
+          return String(p?.text || p?.output_text || p?.content || '');
+        })
         .join('')
     );
   }
@@ -609,13 +638,14 @@ export function extractCloudflareTextFromJson(data: any): string {
   return '';
 }
 
-export function inspectCloudflareJsonOutput(data: any): {
+export function inspectCloudflareJsonOutput(data: unknown): {
   text: string;
   reasoning: string;
   reasoningOnly: boolean;
 } {
   const text = extractCloudflareTextFromJson(data);
-  const result = data?.result ?? data;
+  const root = (data && typeof data === 'object' ? data : {}) as CfResponseShape;
+  const result = (root.result && typeof root.result === 'object' ? root.result : root) as CfResponseShape;
   const msg = result?.choices?.[0]?.message;
   const rawReasoning =
     typeof msg?.reasoning_content === 'string'
@@ -638,8 +668,9 @@ export function inspectCloudflareJsonOutput(data: any): {
 function buildCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   if (!externalSignal) return timeoutSignal;
-  if (typeof (AbortSignal as any).any === 'function') {
-    return (AbortSignal as any).any([externalSignal, timeoutSignal]);
+  const abortAny = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  if (typeof abortAny === 'function') {
+    return abortAny([externalSignal, timeoutSignal]);
   }
   const ac = new AbortController();
   if (externalSignal.aborted) {
@@ -699,8 +730,8 @@ export function getCloudflareModelMaxOutputCap(modelId?: string): number {
 
 export function clampCloudflareMaxTokens(
   requestedMaxTokens: number | undefined,
-  messages: Array<{ role: string; content: any }>,
-  tools?: any[],
+  messages: Array<{ role: string; content: unknown }>,
+  tools?: unknown[],
   modelId?: string
 ): number {
   const safeRequested =
@@ -725,22 +756,22 @@ export function clampCloudflareMaxTokens(
 
 export async function callCloudflareChatModel(
   modelId: string,
-  messages: Array<{ role: string; content: any }>,
+  messages: Array<{ role: string; content: unknown }>,
   creds: CloudflareCredentials,
   options: {
     maxTokens?: number;
     temperature?: number;
     timeoutMs?: number;
     stream?: boolean;
-    tools?: any[];
-    toolChoice?: any;
-    extraParams?: Record<string, any>;
+    tools?: unknown[];
+    toolChoice?: unknown;
+    extraParams?: Record<string, unknown>;
     disableThinking?: boolean;
     pureMinimal?: boolean;
     signal?: AbortSignal;
   } = {}
 ): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? 480_000;
+  const timeoutMs = options.timeoutMs ?? 120_000;
 
   // Dedicated Moondream 3.1 native Workers AI schema adapter ({ task: 'query', image, question })
   if (modelId === '@cf/moondream/moondream3.1-9B-A2B') {
@@ -763,20 +794,24 @@ export async function callCloudflareChatModel(
       }
     }
     const moondreamUrl = buildCloudflareAiUrl(creds.accountId, modelId);
-    return fetch(moondreamUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${creds.apiToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
+    return governedFetch(
+      moondreamUrl,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(
+          imageData
+            ? { task: 'query', image: imageData, question: questionText, reasoning: false }
+            : { prompt: questionText, max_tokens: options.maxTokens ?? 1024, reasoning: false }
+        ),
+        signal: buildCombinedSignal(timeoutMs, options.signal),
       },
-      body: JSON.stringify(
-        imageData
-          ? { task: 'query', image: imageData, question: questionText, reasoning: false }
-          : { prompt: questionText, max_tokens: options.maxTokens ?? 1024, reasoning: false }
-      ),
-      signal: buildCombinedSignal(timeoutMs, options.signal),
-    });
+      { provider: 'cloudflare', model: modelId, callerSignal: options.signal }
+    );
   }
 
   const url = buildCloudflareOpenAiChatUrl(creds.accountId);
@@ -791,17 +826,22 @@ export async function callCloudflareChatModel(
   const acceptHeader = stream ? 'text/event-stream, application/json' : 'application/json';
 
   const fetchWithPhaseTimeout = async (targetUrl: string, bodyObj: Record<string, any>, reqTimeoutMs: number): Promise<Response> => {
+    const cfMeta = { provider: 'cloudflare' as const, model: modelId, callerSignal: options.signal };
     if (!stream) {
-      return fetch(targetUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${creds.apiToken}`,
-          'Content-Type': 'application/json',
-          Accept: acceptHeader,
+      return governedFetch(
+        targetUrl,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken}`,
+            'Content-Type': 'application/json',
+            Accept: acceptHeader,
+          },
+          body: JSON.stringify(bodyObj),
+          signal: buildCombinedSignal(reqTimeoutMs, options.signal),
         },
-        body: JSON.stringify(bodyObj),
-        signal: buildCombinedSignal(reqTimeoutMs, options.signal),
-      });
+        cfMeta
+      );
     }
     // For SSE streaming, enforce reqTimeoutMs only until HTTP response headers arrive;
     // chunk reading enforces its own per-chunk idle timer so long generations never die to wall-clock kills.
@@ -819,16 +859,20 @@ export async function callCloudflareChatModel(
       }
     }
     try {
-      return await fetch(targetUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${creds.apiToken}`,
-          'Content-Type': 'application/json',
-          Accept: acceptHeader,
+      return await governedFetch(
+        targetUrl,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken}`,
+            'Content-Type': 'application/json',
+            Accept: acceptHeader,
+          },
+          body: JSON.stringify(bodyObj),
+          signal: connectCtrl.signal,
         },
-        body: JSON.stringify(bodyObj),
-        signal: connectCtrl.signal,
-      });
+        cfMeta
+      );
     } finally {
       clearTimeout(connectTimer);
       options.signal?.removeEventListener('abort', onExtAbort);
@@ -845,13 +889,20 @@ export async function callCloudflareChatModel(
     if (typeof options.temperature === 'number') {
       fullPayload.temperature = options.temperature;
     }
-    if (Array.isArray(options.tools) && options.tools.length > 0) {
+    if (
+      Array.isArray(options.tools) &&
+      options.tools.length > 0 &&
+      !isModelCapabilityUnsupportedSync('cloudflare', modelId, 'tools_unsupported')
+    ) {
       fullPayload.tools = options.tools;
       fullPayload.tool_choice = options.toolChoice ?? 'auto';
     }
     const isCloudflareHarmonyModel = /gpt-oss/i.test(modelId);
     const isCloudflareReasoningModel = /qwen|glm|gemma-4|deepseek|nemotron/i.test(modelId);
-    if (options.disableThinking) {
+    if (
+      options.disableThinking &&
+      !isModelCapabilityUnsupportedSync('cloudflare', modelId, 'reasoning_param_unsupported')
+    ) {
       if (isCloudflareHarmonyModel) {
         // Harmony models (gpt-oss-20b / gpt-oss-120b) reject reasoning_effort='none' with HTTP 400
         fullPayload.reasoning_effort = 'low';
@@ -918,7 +969,7 @@ export async function callCloudflareChatModel(
       payloadObj.temperature !== undefined
     );
 
-  if ((res.status === 400 || res.status === 422) && hasOptionalPayloadFields(fullPayload) && !options.signal?.aborted) {
+  if (isPayloadClassStatus(res.status) && res.status !== 404 && hasOptionalPayloadFields(fullPayload) && !options.signal?.aborted) {
     const peekErr = await res.clone().text().catch(() => '');
     const isTokenLimitError = /max_tokens|max.?completion|token.?limit|exceeds?\s+(?:model|context)?\s*limit/i.test(peekErr);
     if (!isTokenLimitError && !isCloudflareNonRecoverableError(res.status, peekErr)) {
@@ -936,18 +987,22 @@ export async function callCloudflareChatModel(
         if (mentionsTools) {
           delete retryPayload.tools;
           delete retryPayload.tool_choice;
+          void markModelCapabilityUnsupported('cloudflare', modelId, 'tools_unsupported', peekErr.slice(0, 120));
         }
         if (mentionsTemp) {
           delete retryPayload.temperature;
         }
         if (mentionsReasoningEffort) {
           delete retryPayload.reasoning_effort;
+          void markModelCapabilityUnsupported('cloudflare', modelId, 'reasoning_param_unsupported', peekErr.slice(0, 120));
         }
         if (mentionsChatTemplate) {
           delete retryPayload.chat_template_kwargs;
+          void markModelCapabilityUnsupported('cloudflare', modelId, 'reasoning_param_unsupported', peekErr.slice(0, 120));
         }
         if (mentionsThinking) {
           delete retryPayload.thinking;
+          void markModelCapabilityUnsupported('cloudflare', modelId, 'reasoning_param_unsupported', peekErr.slice(0, 120));
         }
       } else {
         // Generic 400/422: drop tools/temperature first and keep thinking suppression unless no tools/temp were present
@@ -1023,7 +1078,10 @@ export async function embedWithCloudflare(
         }
         continue;
       }
-      const data: any = await res.json().catch(() => null);
+      const data = (await res.json().catch(() => null)) as {
+        result?: { data?: unknown; embeddings?: unknown };
+        data?: unknown;
+      } | null;
       const rawVectors = data?.result?.data ?? data?.data ?? data?.result?.embeddings;
       if (Array.isArray(rawVectors) && rawVectors.length === slicedInputs.length && Array.isArray(rawVectors[0])) {
         const dims = rawVectors[0].length;
@@ -1032,8 +1090,8 @@ export async function embedWithCloudflare(
           return { vectors: rawVectors as number[][], modelId, dimensions: dims };
         }
       }
-    } catch (err: any) {
-      console.warn(`[Cloudflare Embed] ${modelId} failed: ${err?.message || err}`);
+    } catch (err: unknown) {
+      console.warn(`[Cloudflare Embed] ${modelId} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return null;
@@ -1071,14 +1129,20 @@ export async function rerankWithCloudflare(
         }
         continue;
       }
-      const data: any = await res.json().catch(() => null);
+      const data = (await res.json().catch(() => null)) as {
+        result?: { response?: unknown; rankings?: unknown };
+        response?: unknown;
+      } | null;
       const rawList = data?.result?.response ?? data?.result?.rankings ?? data?.response;
       if (Array.isArray(rawList) && rawList.length > 0) {
         const rankings = rawList
-          .map((item: any, fallbackIdx: number) => ({
-            index: typeof item?.id === 'number' ? item.id : typeof item?.index === 'number' ? item.index : fallbackIdx,
-            score: typeof item?.score === 'number' ? item.score : 0,
-          }))
+          .map((item: unknown, fallbackIdx: number) => {
+            const rec = (item && typeof item === 'object' ? item : {}) as { id?: unknown; index?: unknown; score?: unknown };
+            return {
+              index: typeof rec.id === 'number' ? rec.id : typeof rec.index === 'number' ? rec.index : fallbackIdx,
+              score: typeof rec.score === 'number' ? rec.score : 0,
+            };
+          })
           .filter((r) => r.index >= 0 && r.index < passages.length)
           .sort((a, b) => b.score - a.score);
         if (rankings.length > 0) {
@@ -1086,8 +1150,8 @@ export async function rerankWithCloudflare(
           return { rankings, modelId };
         }
       }
-    } catch (err: any) {
-      console.warn(`[Cloudflare Rerank] ${modelId} failed: ${err?.message || err}`);
+    } catch (err: unknown) {
+      console.warn(`[Cloudflare Rerank] ${modelId} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return null;
@@ -1148,7 +1212,7 @@ export async function transcribeWithCloudflare(
         continue;
       }
 
-      const data: any = await res.json().catch(() => null);
+      const data = (await res.json().catch(() => null)) as { result?: { text?: unknown }; text?: unknown } | null;
       const text = String(data?.result?.text ?? data?.text ?? '').trim();
       if (text) {
         return {
@@ -1157,8 +1221,8 @@ export async function transcribeWithCloudflare(
           engine: `Cloudflare STT (${modelId})`,
         };
       }
-    } catch (err: any) {
-      console.warn(`[Cloudflare STT] ${modelId} failed: ${err?.message || err}`);
+    } catch (err: unknown) {
+      console.warn(`[Cloudflare STT] ${modelId} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return null;
@@ -1219,7 +1283,7 @@ export async function synthesizeCloudflareTts(
           };
         }
       } else {
-        const data: any = await res.json().catch(() => null);
+        const data = (await res.json().catch(() => null)) as { result?: { audio?: unknown }; audio?: unknown } | null;
         const b64 = data?.result?.audio ?? data?.audio;
         if (typeof b64 === 'string' && b64.length > 100) {
           return {
@@ -1230,8 +1294,8 @@ export async function synthesizeCloudflareTts(
           };
         }
       }
-    } catch (err: any) {
-      console.warn(`[Cloudflare TTS] ${modelId} failed: ${err?.message || err}`);
+    } catch (err: unknown) {
+      console.warn(`[Cloudflare TTS] ${modelId} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return null;
@@ -1267,7 +1331,7 @@ export async function inspectPromptWithCloudflareGuard(
         }
         continue;
       }
-      const data: any = await res.json().catch(() => null);
+      const data = (await res.json().catch(() => null)) as CfResponseShape | null;
       const raw = extractCloudflareTextFromJson(data) || String(data?.result?.response || '');
       const upper = raw.toUpperCase();
       const isUnsafe = upper.startsWith('UNSAFE') || /\bUNSAFE\b/.test(upper);
@@ -1277,8 +1341,8 @@ export async function inspectPromptWithCloudflareGuard(
         details: raw.slice(0, 200) || 'SAFE',
         latencyMs: Date.now() - t0,
       };
-    } catch (err: any) {
-      console.warn(`[Cloudflare Guard] ${modelId} failed: ${err?.message || err}`);
+    } catch (err: unknown) {
+      console.warn(`[Cloudflare Guard] ${modelId} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return null;

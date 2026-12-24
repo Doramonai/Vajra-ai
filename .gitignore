@@ -17,3 +17,5 @@ coverage/
 test-results/
 *.tmp-*
 .tmp.*
+.aistudio/
+.gmp_cache/

@@ -410,20 +410,23 @@ describe('OmniAgent ZIP 20 Master Upgrade Regression Suite', () => {
     assert.equal(replayOnB.valid, false, 'Replay across instance B must be blocked');
   });
 
-  it('P0-5: CI/CD workflows & Dockerfile enforce frozen bun.lock, Node >=22.18, health probes, and rollback', () => {
+  it('P0-5: CI/CD workflows & Dockerfile enforce npm ci (package-lock.json), Node >=22.18, health probes, and rollback', () => {
     const deployYml = fs.readFileSync(path.join(process.cwd(), '.github/workflows/deploy-canary.yml'), 'utf8');
     const securityYml = fs.readFileSync(path.join(process.cwd(), '.github/workflows/security-ci.yml'), 'utf8');
     const canarySh = fs.readFileSync(path.join(process.cwd(), 'ops/cloudrun-deploy-canary.sh'), 'utf8');
     const dockerfile = fs.readFileSync(path.join(process.cwd(), 'Dockerfile'), 'utf8');
 
-    assert.match(deployYml, /bun install --frozen-lockfile/);
-    assert.doesNotMatch(deployYml, /npm ci/);
-    assert.match(securityYml, /bun install --frozen-lockfile/);
+    assert.match(deployYml, /\bnpm ci\b/);
+    assert.doesNotMatch(deployYml, /bun install --frozen-lockfile/);
+    assert.match(securityYml, /\bnpm ci\b/);
     assert.doesNotMatch(securityYml, /\|\|\s*npm install --legacy-peer-deps/);
     assert.match(canarySh, /rollback\(\)/);
     assert.match(canarySh, /--to-revisions=/);
     assert.match(canarySh, /probe_endpoint/);
-    assert.match(dockerfile, /bun install --frozen-lockfile/);
+    assert.match(dockerfile, /npm ci --omit=dev/);
+    assert.match(dockerfile, /FROM node:22-slim/);
+    assert.match(dockerfile, /USER node/);
+    assert.match(dockerfile, /HEALTHCHECK[\s\S]*\/livez/);
   });
 
   it('Preview & Validator: artifact IDs are deterministic & content-aware, and validator catches mismatched delimiters', () => {

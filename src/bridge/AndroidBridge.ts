@@ -22,6 +22,25 @@ export interface AndroidDeviceState {
   fps: number;
 }
 
+export interface AndroidBridgeCommandPayload {
+  action?: string;
+  state?: boolean;
+  target?: unknown;
+  facingMode?: 'user' | 'environment';
+  width?: number;
+  height?: number;
+  streamType?: AndroidDeviceState['streamType'];
+  videoElement?: HTMLVideoElement;
+  time?: string;
+  label?: string;
+  id?: string;
+  eventType?: string;
+  latencyMs?: number;
+  bufferQueueSize?: number;
+  sampleRate?: number;
+  timestamp?: number;
+}
+
 export interface AndroidBridgeCommand {
   action:
     | 'TOGGLE_FLASHLIGHT'
@@ -42,7 +61,7 @@ export interface AndroidBridgeCommand {
     | 'TOGGLE_WIFI'
     | 'TOGGLE_BLUETOOTH'
     | 'TOGGLE_POWER_SAVER';
-  payload?: any;
+  payload?: unknown;
 }
 
 export interface AndroidBridgeResponse {
@@ -50,7 +69,26 @@ export interface AndroidBridgeResponse {
   message: string;
   unsupported?: boolean;
   mode?: 'hardware' | 'in_app_only' | 'unsupported';
-  data?: any;
+  data?: unknown;
+}
+
+interface BatteryManagerLike {
+  level: number;
+  charging: boolean;
+  addEventListener: (event: 'levelchange' | 'chargingchange', listener: () => void) => void;
+}
+
+type NavigatorWithBattery = Navigator & {
+  getBattery?: () => Promise<BatteryManagerLike>;
+};
+
+interface TorchCapabilities extends MediaTrackCapabilities {
+  torch?: boolean;
+}
+
+interface TorchCapableTrack {
+  getCapabilities?: () => TorchCapabilities;
+  applyConstraints: (constraints: MediaTrackConstraints & { advanced?: Array<{ torch?: boolean }> }) => Promise<void>;
 }
 
 class AndroidBridgeManager {
@@ -83,9 +121,10 @@ class AndroidBridgeManager {
 
   private initBatterySync() {
     if (typeof navigator !== 'undefined' && 'getBattery' in navigator) {
-      (navigator as any)
-        .getBattery()
-        .then((battery: any) => {
+      const nav = navigator as NavigatorWithBattery;
+      nav
+        .getBattery?.()
+        .then((battery) => {
           const update = () => {
             this.state.batteryLevel = Math.round(battery.level * 100);
             this.state.isCharging = Boolean(battery.charging);
@@ -166,9 +205,9 @@ class AndroidBridgeManager {
           if (!this.activeTorchStream) return;
           try {
             const tr = this.activeTorchStream.getVideoTracks()[0];
-            const caps = (tr as any)?.getCapabilities?.();
-            if (tr && caps && caps.torch) {
-              await (tr as any).applyConstraints({ advanced: [{ torch: false }] });
+            const caps = tr?.getCapabilities?.() as { torch?: boolean } | undefined;
+            if (tr && caps?.torch) {
+              await tr.applyConstraints({ advanced: [{ torch: false } as MediaTrackConstraintSet] });
             }
           } catch {
             // ignore cleanup errors
@@ -189,9 +228,9 @@ class AndroidBridgeManager {
           const track = this.activeCameraStream.getVideoTracks()[0];
           if (track) {
             try {
-              const caps = (track as any).getCapabilities?.();
-              if (caps && caps.torch) {
-                await (track as any).applyConstraints({ advanced: [{ torch: target }] });
+              const caps = track.getCapabilities?.() as { torch?: boolean } | undefined;
+              if (caps?.torch) {
+                await track.applyConstraints({ advanced: [{ torch: target } as MediaTrackConstraintSet] });
                 hardwareApplied = true;
               }
             } catch {
@@ -214,9 +253,9 @@ class AndroidBridgeManager {
               });
             }
             const track = this.activeTorchStream?.getVideoTracks?.()[0];
-            const caps = (track as any)?.getCapabilities?.();
-            if (track && caps && caps.torch) {
-              await (track as any).applyConstraints({ advanced: [{ torch: true }] });
+            const caps = track?.getCapabilities?.() as { torch?: boolean } | undefined;
+            if (track && caps?.torch) {
+              await track.applyConstraints({ advanced: [{ torch: true } as MediaTrackConstraintSet] });
               hardwareApplied = true;
             } else {
               await stopTorchStream();
@@ -297,8 +336,11 @@ class AndroidBridgeManager {
           this.notifyListeners();
 
           return { success: true, mode: 'hardware', message: 'Camera stream opened successfully', data: stream };
-        } catch (err: any) {
-          return { success: false, message: err?.message || 'Camera permission denied or unavailable' };
+        } catch (err: unknown) {
+          return {
+            success: false,
+            message: err instanceof Error ? err.message : 'Camera permission denied or unavailable',
+          };
         }
       }
 
@@ -350,8 +392,11 @@ class AndroidBridgeManager {
             message: 'Frame captured successfully',
             data: { dataUrl, width: targetW, height: targetH },
           };
-        } catch (captureErr: any) {
-          return { success: false, message: captureErr?.message || 'Frame capture failed' };
+        } catch (captureErr: unknown) {
+          return {
+            success: false,
+            message: captureErr instanceof Error ? captureErr.message : 'Frame capture failed',
+          };
         }
       }
 
@@ -387,8 +432,10 @@ class AndroidBridgeManager {
         const id = cmd.payload?.id;
         try {
           const raw = localStorage.getItem('tattva_device_alarms');
-          let list = raw ? JSON.parse(raw) : [];
-          list = list.filter((a: any) => a.id !== id);
+          const parsed: unknown = raw ? JSON.parse(raw) : [];
+          const list = Array.isArray(parsed)
+            ? parsed.filter((a) => !a || typeof a !== 'object' || (a as { id?: unknown }).id !== id)
+            : [];
           localStorage.setItem('tattva_device_alarms', JSON.stringify(list));
           window.dispatchEvent(new CustomEvent('tattva:update_alarms', { detail: list }));
         } catch {}

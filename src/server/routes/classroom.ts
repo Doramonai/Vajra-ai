@@ -229,8 +229,8 @@ export function createClassroomRouter(deps: ClassroomRouterDeps): express.Router
       });
       if (!response.ok) return await handleClassroomProxyError(response, res);
       return await sendClassroomJson(response, res);
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courses fetch failed') });
+    } catch (err: unknown) {
+      return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courses fetch failed') });
     }
   });
 
@@ -267,8 +267,8 @@ export function createClassroomRouter(deps: ClassroomRouterDeps): express.Router
       });
       if (!response.ok) return await handleClassroomProxyError(response, res);
       return await sendClassroomJson(response, res);
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courseWork fetch failed') });
+    } catch (err: unknown) {
+      return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom courseWork fetch failed') });
     }
   });
 
@@ -305,8 +305,8 @@ export function createClassroomRouter(deps: ClassroomRouterDeps): express.Router
       });
       if (!response.ok) return await handleClassroomProxyError(response, res);
       return await sendClassroomJson(response, res);
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom announcements fetch failed') });
+    } catch (err: unknown) {
+      return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Classroom announcements fetch failed') });
     }
   });
 

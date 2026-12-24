@@ -1,0 +1,702 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Upstream Request Governor (Group P1 / P2 / P6)
+ * - Zero external dependencies; erasable TypeScript so `node server.ts` runs natively.
+ * - Per-request scope via AsyncLocalStorage (`enterUpstreamContext(requestId, fn)`).
+ * - Enforces caps on OpenRouter, NVIDIA, Cloudflare, and Gemini ONLY.
+ * - Groq and Sarvam are NEVER governed (blocked calls never apply to them).
+ * - Honors `UPSTREAM_GOVERNOR=off` to bypass governance.
+ * - Records real per-provider/model diagnostics counters (never fake/simulated values).
+ */
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
+
+export type GovernedProvider = 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini' | 'groq' | 'sarvam';
+
+export type GovernorBlockReason =
+  | 'distinct_models_cap'
+  | 'attempts_per_model_cap'
+  | 'model_cooldown'
+  | 'provider_cooldown'
+  | 'rpm_budget';
+
+export const GOVERNOR_MAX_DISTINCT_MODELS = 3;
+export const GOVERNOR_MAX_ATTEMPTS_PER_MODEL = 3;
+export const GOVERNOR_DEFAULT_429_COOLDOWN_MS = 15_000;
+export const GOVERNOR_DEFAULT_5XX_TIMEOUT_COOLDOWN_MS = 8_000;
+export const GOVERNOR_MAX_COOLDOWN_MS = 45_000;
+export const GOVERNOR_PROVIDER_COOLDOWN_TRIGGER_MODELS = 3;
+export const GOVERNOR_PROVIDER_COOLDOWN_WINDOW_MS = 15_000;
+export const GOVERNOR_RPM_WINDOW_MS = 60_000;
+
+export function isPayloadClassStatus(status: number): boolean {
+  return status === 400 || status === 404 || status === 413 || status === 422;
+}
+
+export function isGovernorDisabled(): boolean {
+  return String(process.env.UPSTREAM_GOVERNOR || '').trim().toLowerCase() === 'off';
+}
+
+export function isGovernedProvider(provider: string | undefined | null): provider is 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini' {
+  const p = String(provider || '').trim().toLowerCase();
+  return p === 'openrouter' || p === 'nvidia' || p === 'cloudflare' || p === 'gemini';
+}
+
+function getEnvRpmLimit(envKey: string, fallback: number): number {
+  const raw = Number(process.env[envKey]);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return fallback;
+}
+
+export function getProviderRpmLimit(provider: string, model: string): number | null {
+  const p = provider.toLowerCase();
+  const m = model.toLowerCase();
+  if (p === 'openrouter' && (m.endsWith(':free') || m === 'openrouter/free')) {
+    return getEnvRpmLimit('GOVERNOR_OPENROUTER_FREE_RPM', 15);
+  }
+  if (p === 'nvidia') {
+    return getEnvRpmLimit('GOVERNOR_NVIDIA_RPM', 30);
+  }
+  return null;
+}
+
+export function deriveAccountKey(authHeader?: string | null): string {
+  const raw = String(authHeader || '').trim();
+  if (!raw) return 'default';
+  const normalized = raw.replace(/^Bearer\s+/i, '').trim();
+  if (!normalized) return 'default';
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 12);
+}
+
+export function parseRetryAfterMs(headers?: Headers | Record<string, string | string[] | undefined> | null): number | null {
+  if (!headers) return null;
+  let raw: string | undefined;
+  if (typeof (headers as Headers).get === 'function') {
+    raw = (headers as Headers).get('retry-after') ?? undefined;
+  } else {
+    const rec = headers as Record<string, string | string[] | undefined>;
+    const key = Object.keys(rec).find((k) => k.toLowerCase() === 'retry-after');
+    const val = key ? rec[key] : undefined;
+    raw = Array.isArray(val) ? val[0] : val;
+  }
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const asSeconds = Number(trimmed);
+  if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+    return Math.min(GOVERNOR_MAX_COOLDOWN_MS, Math.round(asSeconds * 1000));
+  }
+  const asDate = Date.parse(trimmed);
+  if (Number.isFinite(asDate)) {
+    const delta = asDate - Date.now();
+    if (delta <= 0) return 0;
+    return Math.min(GOVERNOR_MAX_COOLDOWN_MS, delta);
+  }
+  return null;
+}
+
+interface UpstreamRequestContext {
+  requestId: string;
+  distinctModelsByAccount: Map<string, Set<string>>;
+  attemptsByModelKey: Map<string, number>;
+}
+
+const requestStorage = new AsyncLocalStorage<UpstreamRequestContext>();
+
+export function enterUpstreamContext<T>(requestId: string, fn: () => T): T {
+  const ctx: UpstreamRequestContext = {
+    requestId: requestId || 'unknown',
+    distinctModelsByAccount: new Map(),
+    attemptsByModelKey: new Map(),
+  };
+  return requestStorage.run(ctx, fn);
+}
+
+export function getUpstreamContext(): UpstreamRequestContext | undefined {
+  return requestStorage.getStore();
+}
+
+interface CooldownEntry {
+  until: number;
+  reason: string;
+}
+
+interface Model429Event {
+  model: string;
+  ts: number;
+}
+
+interface ModelMetricsBucket {
+  provider: string;
+  model: string;
+  requestsSent: number;
+  okCount: number;
+  status429: number;
+  status5xx: number;
+  timeouts: number;
+  emptyOutputs: number;
+  blockedByReason: Record<GovernorBlockReason, number>;
+  ttftSamplesMs: number[];
+}
+
+const MAX_TTFT_SAMPLES = 200;
+
+const modelCooldowns = new Map<string, CooldownEntry>();
+const providerCooldowns = new Map<string, CooldownEntry>();
+const providerRecent429Models = new Map<string, Model429Event[]>();
+const rpmWindows = new Map<string, number[]>();
+const metricsByModel = new Map<string, ModelMetricsBucket>();
+const fallbackReasonHistogram = new Map<string, number>();
+
+function getOrCreateMetrics(provider: string, model: string): ModelMetricsBucket {
+  const p = provider.toLowerCase() || 'unknown';
+  const m = model || 'unknown';
+  const key = `${p}::${m}`;
+  let bucket = metricsByModel.get(key);
+  if (!bucket) {
+    bucket = {
+      provider: p,
+      model: m,
+      requestsSent: 0,
+      okCount: 0,
+      status429: 0,
+      status5xx: 0,
+      timeouts: 0,
+      emptyOutputs: 0,
+      blockedByReason: {
+        distinct_models_cap: 0,
+        attempts_per_model_cap: 0,
+        model_cooldown: 0,
+        provider_cooldown: 0,
+        rpm_budget: 0,
+      },
+      ttftSamplesMs: [],
+    };
+    metricsByModel.set(key, bucket);
+  }
+  return bucket;
+}
+
+export function recordUpstreamTtft(provider: string, model: string, ttftMs: number): void {
+  if (!Number.isFinite(ttftMs) || ttftMs < 0) return;
+  const bucket = getOrCreateMetrics(provider, model);
+  bucket.ttftSamplesMs.push(Math.round(ttftMs));
+  if (bucket.ttftSamplesMs.length > MAX_TTFT_SAMPLES) {
+    bucket.ttftSamplesMs.shift();
+  }
+}
+
+export function recordUpstreamEmptyOutput(provider: string, model: string): void {
+  const bucket = getOrCreateMetrics(provider, model);
+  bucket.emptyOutputs += 1;
+}
+
+export function recordUpstreamFallbackReason(reason: string): void {
+  const clean = String(reason || '').trim().slice(0, 120);
+  if (!clean) return;
+  fallbackReasonHistogram.set(clean, (fallbackReasonHistogram.get(clean) || 0) + 1);
+}
+
+function computePercentile(values: number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+function detectProviderFromUrl(urlStr: string): GovernedProvider | null {
+  const u = urlStr.toLowerCase();
+  if (u.includes('openrouter.ai')) return 'openrouter';
+  if (u.includes('integrate.api.nvidia.com')) return 'nvidia';
+  if (u.includes('api.cloudflare.com')) return 'cloudflare';
+  if (u.includes('generativelanguage.googleapis.com')) return 'gemini';
+  if (u.includes('api.groq.com')) return 'groq';
+  if (u.includes('api.sarvam.ai')) return 'sarvam';
+  return null;
+}
+
+function extractModelFromInit(init?: RequestInit, urlStr?: string): string {
+  if (init?.body && typeof init.body === 'string') {
+    try {
+      const parsed = JSON.parse(init.body) as { model?: unknown };
+      if (typeof parsed?.model === 'string' && parsed.model.trim()) {
+        return parsed.model.trim();
+      }
+    } catch {
+      // ignore non-JSON bodies
+    }
+  }
+  if (urlStr) {
+    const match = urlStr.match(/\/models\/([^:?/]+(?::[^:?/]+)?)/i);
+    if (match?.[1]) return match[1];
+  }
+  return 'unknown';
+}
+
+function extractAuthHeader(headers?: HeadersInit): string | undefined {
+  if (!headers) return undefined;
+  if (headers instanceof Headers) {
+    return headers.get('authorization') ?? headers.get('Authorization') ?? undefined;
+  }
+  if (Array.isArray(headers)) {
+    const entry = headers.find(([k]) => k.toLowerCase() === 'authorization');
+    return entry?.[1];
+  }
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === 'authorization');
+  return key ? headers[key] : undefined;
+}
+
+function pruneRpmWindow(key: string, now: number): number[] {
+  const arr = rpmWindows.get(key);
+  if (!arr) return [];
+  const cutoff = now - GOVERNOR_RPM_WINDOW_MS;
+  const fresh = arr.filter((t) => t > cutoff);
+  rpmWindows.set(key, fresh);
+  return fresh;
+}
+
+function isClientDisconnectError(err: unknown, callerSignal?: AbortSignal): boolean {
+  if (callerSignal?.aborted) {
+    const reasonMsg = String((callerSignal as AbortSignal & { reason?: unknown }).reason || '');
+    if (/deadline/i.test(reasonMsg)) return false;
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /client disconnect/i.test(msg);
+}
+
+function checkAndAcquireSlot(
+  provider: 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini',
+  model: string,
+  accountKey: string
+): { allowed: true } | { allowed: false; reason: GovernorBlockReason; retryAfterMs: number; message: string } {
+  const now = Date.now();
+  const providerAcctKey = `${provider}::${accountKey}`;
+  const modelKey = `${provider}::${accountKey}::${model}`;
+
+  // 1. Provider-wide cooldown check
+  const pCool = providerCooldowns.get(providerAcctKey);
+  if (pCool && pCool.until > now) {
+    return {
+      allowed: false,
+      reason: 'provider_cooldown',
+      retryAfterMs: pCool.until - now,
+      message: `Upstream governor: ${provider} provider-wide cooldown active (${pCool.reason})`,
+    };
+  }
+  if (pCool && pCool.until <= now) {
+    providerCooldowns.delete(providerAcctKey);
+  }
+
+  // 2. Per-model cooldown check
+  const mCool = modelCooldowns.get(modelKey);
+  if (mCool && mCool.until > now) {
+    return {
+      allowed: false,
+      reason: 'model_cooldown',
+      retryAfterMs: mCool.until - now,
+      message: `Upstream governor: ${provider}/${model} cooldown active (${mCool.reason})`,
+    };
+  }
+  if (mCool && mCool.until <= now) {
+    modelCooldowns.delete(modelKey);
+  }
+
+  // 3. Per-request caps via AsyncLocalStorage
+  const ctx = requestStorage.getStore();
+  if (ctx) {
+    let distinctSet = ctx.distinctModelsByAccount.get(providerAcctKey);
+    if (!distinctSet) {
+      distinctSet = new Set();
+      ctx.distinctModelsByAccount.set(providerAcctKey, distinctSet);
+    }
+    if (!distinctSet.has(model) && distinctSet.size >= GOVERNOR_MAX_DISTINCT_MODELS) {
+      return {
+        allowed: false,
+        reason: 'distinct_models_cap',
+        retryAfterMs: 1_000,
+        message: `Upstream governor: max ${GOVERNOR_MAX_DISTINCT_MODELS} distinct models per request reached for ${provider}`,
+      };
+    }
+    const priorAttempts = ctx.attemptsByModelKey.get(modelKey) || 0;
+    if (priorAttempts >= GOVERNOR_MAX_ATTEMPTS_PER_MODEL) {
+      return {
+        allowed: false,
+        reason: 'attempts_per_model_cap',
+        retryAfterMs: 1_000,
+        message: `Upstream governor: max ${GOVERNOR_MAX_ATTEMPTS_PER_MODEL} attempts reached for ${provider}/${model}`,
+      };
+    }
+  }
+
+  // 4. Sliding-window RPM budget
+  const rpmLimit = getProviderRpmLimit(provider, model);
+  if (rpmLimit !== null) {
+    const rpmKey = provider === 'openrouter' ? `${providerAcctKey}::free` : providerAcctKey;
+    const fresh = pruneRpmWindow(rpmKey, now);
+    if (fresh.length >= rpmLimit) {
+      const oldest = fresh[0];
+      const retryAfterMs = Math.min(GOVERNOR_MAX_COOLDOWN_MS, Math.max(1_000, oldest + GOVERNOR_RPM_WINDOW_MS - now));
+      return {
+        allowed: false,
+        reason: 'rpm_budget',
+        retryAfterMs,
+        message: `Upstream governor: RPM budget (${rpmLimit}/min) reached for ${provider}`,
+      };
+    }
+    fresh.push(now);
+    rpmWindows.set(rpmKey, fresh);
+  }
+
+  // Commit per-request slot
+  if (ctx) {
+    let distinctSet = ctx.distinctModelsByAccount.get(providerAcctKey);
+    if (!distinctSet) {
+      distinctSet = new Set();
+      ctx.distinctModelsByAccount.set(providerAcctKey, distinctSet);
+    }
+    distinctSet.add(model);
+    ctx.attemptsByModelKey.set(modelKey, (ctx.attemptsByModelKey.get(modelKey) || 0) + 1);
+  }
+
+  return { allowed: true };
+}
+
+function recordFailureCooldown(
+  provider: 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini',
+  model: string,
+  accountKey: string,
+  kind: '429' | '5xx' | 'timeout',
+  retryAfterMs?: number | null
+): void {
+  const now = Date.now();
+  const providerAcctKey = `${provider}::${accountKey}`;
+  const modelKey = `${provider}::${accountKey}::${model}`;
+  const baseMs = kind === '429' ? GOVERNOR_DEFAULT_429_COOLDOWN_MS : GOVERNOR_DEFAULT_5XX_TIMEOUT_COOLDOWN_MS;
+  const effectiveMs = Math.min(
+    GOVERNOR_MAX_COOLDOWN_MS,
+    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? retryAfterMs
+      : baseMs
+  );
+  modelCooldowns.set(modelKey, {
+    until: now + effectiveMs,
+    reason: kind === '429' ? 'HTTP 429' : kind === '5xx' ? 'HTTP 5xx' : 'timeout',
+  });
+
+  if (kind === '429') {
+    const cutoff = now - GOVERNOR_PROVIDER_COOLDOWN_WINDOW_MS;
+    const recent = (providerRecent429Models.get(providerAcctKey) || []).filter((e) => e.ts > cutoff);
+    recent.push({ model, ts: now });
+    providerRecent429Models.set(providerAcctKey, recent);
+    const distinctModels = new Set(recent.map((e) => e.model));
+    if (distinctModels.size >= GOVERNOR_PROVIDER_COOLDOWN_TRIGGER_MODELS) {
+      providerCooldowns.set(providerAcctKey, {
+        until: now + effectiveMs,
+        reason: `${distinctModels.size} distinct models returned 429 within ${GOVERNOR_PROVIDER_COOLDOWN_WINDOW_MS / 1000}s`,
+      });
+    }
+  }
+}
+
+export function buildSynthetic429Response(reason: GovernorBlockReason, retryAfterMs: number, message: string): Response {
+  const retryAfterSec = Math.max(1, Math.ceil(retryAfterMs / 1000));
+  return new Response(
+    JSON.stringify({
+      error: {
+        message,
+        type: 'upstream_governor_blocked',
+        code: 429,
+        governorReason: reason,
+        retryAfterMs,
+      },
+    }),
+    {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json',
+        'Retry-After': String(retryAfterSec),
+        'x-upstream-governor': reason,
+      },
+    }
+  );
+}
+
+export interface GovernedFetchMeta {
+  provider?: GovernedProvider;
+  model?: string;
+  accountKey?: string;
+  callerSignal?: AbortSignal;
+}
+
+export async function governedFetch(
+  url: string | URL,
+  init?: RequestInit,
+  meta?: GovernedFetchMeta
+): Promise<Response> {
+  const urlStr = typeof url === 'string' ? url : url.toString();
+  const provider = meta?.provider ?? detectProviderFromUrl(urlStr);
+  const model = meta?.model ?? extractModelFromInit(init, urlStr);
+  const bucket = provider ? getOrCreateMetrics(provider, model) : null;
+
+  if (!provider || !isGovernedProvider(provider) || isGovernorDisabled()) {
+    const startMs = Date.now();
+    try {
+      if (bucket) bucket.requestsSent += 1;
+      const res = await fetch(url, init);
+      if (bucket) {
+        if (res.status === 429) bucket.status429 += 1;
+        else if (res.status >= 500) bucket.status5xx += 1;
+        else if (res.ok) {
+          bucket.okCount += 1;
+          recordUpstreamTtft(provider || 'unknown', model, Date.now() - startMs);
+        }
+      }
+      return res;
+    } catch (err) {
+      if (bucket && !isClientDisconnectError(err, meta?.callerSignal)) {
+        bucket.timeouts += 1;
+      }
+      throw err;
+    }
+  }
+
+  const accountKey = meta?.accountKey ?? deriveAccountKey(extractAuthHeader(init?.headers));
+  const decision = checkAndAcquireSlot(provider, model, accountKey);
+  if (!decision.allowed) {
+    if (bucket) bucket.blockedByReason[decision.reason] += 1;
+    return buildSynthetic429Response(decision.reason, decision.retryAfterMs, decision.message);
+  }
+
+  const startMs = Date.now();
+  if (bucket) bucket.requestsSent += 1;
+  try {
+    const res = await fetch(url, init);
+    const retryAfterMs = parseRetryAfterMs(res.headers);
+    if (res.status === 429) {
+      if (bucket) bucket.status429 += 1;
+      recordFailureCooldown(provider, model, accountKey, '429', retryAfterMs);
+    } else if (res.status >= 500) {
+      if (bucket) bucket.status5xx += 1;
+      recordFailureCooldown(provider, model, accountKey, '5xx', retryAfterMs);
+    } else if (res.ok && bucket) {
+      bucket.okCount += 1;
+      recordUpstreamTtft(provider, model, Date.now() - startMs);
+    }
+    return res;
+  } catch (err) {
+    if (!isClientDisconnectError(err, meta?.callerSignal)) {
+      if (bucket) bucket.timeouts += 1;
+      recordFailureCooldown(provider, model, accountKey, 'timeout', null);
+    }
+    throw err;
+  }
+}
+
+export class UpstreamGovernorError extends Error {
+  readonly status = 429;
+  readonly code = 429;
+  readonly governorReason: GovernorBlockReason;
+  readonly retryAfterMs: number;
+
+  constructor(reason: GovernorBlockReason, retryAfterMs: number, message: string) {
+    super(message);
+    this.name = 'UpstreamGovernorError';
+    this.governorReason = reason;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function extractErrorStatus(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const anyErr = err as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
+  const candidate = Number(anyErr.status ?? anyErr.statusCode ?? anyErr.code);
+  if (Number.isFinite(candidate) && candidate >= 400 && candidate <= 599) return candidate;
+  const msg = String(anyErr.message || '');
+  if (/\b429\b|RESOURCE_EXHAUSTED|RATE_LIMIT/i.test(msg)) return 429;
+  if (/\b503\b|\b502\b|\b504\b|\b500\b|UNAVAILABLE|OVERLOADED/i.test(msg)) return 503;
+  return null;
+}
+
+export interface GovernedCallMeta {
+  accountKey?: string;
+  callerSignal?: AbortSignal;
+}
+
+export async function governedCall<T>(
+  provider: GovernedProvider,
+  model: string,
+  fn: () => Promise<T>,
+  meta?: GovernedCallMeta
+): Promise<T> {
+  const bucket = getOrCreateMetrics(provider, model);
+
+  if (!isGovernedProvider(provider) || isGovernorDisabled()) {
+    const startMs = Date.now();
+    bucket.requestsSent += 1;
+    try {
+      const result = await fn();
+      bucket.okCount += 1;
+      recordUpstreamTtft(provider, model, Date.now() - startMs);
+      return result;
+    } catch (err) {
+      const status = extractErrorStatus(err);
+      if (status === 429) bucket.status429 += 1;
+      else if (status && status >= 500) bucket.status5xx += 1;
+      else if (!isClientDisconnectError(err, meta?.callerSignal)) bucket.timeouts += 1;
+      throw err;
+    }
+  }
+
+  const accountKey = meta?.accountKey ?? 'default';
+  const decision = checkAndAcquireSlot(provider, model, accountKey);
+  if (!decision.allowed) {
+    bucket.blockedByReason[decision.reason] += 1;
+    throw new UpstreamGovernorError(decision.reason, decision.retryAfterMs, decision.message);
+  }
+
+  const startMs = Date.now();
+  bucket.requestsSent += 1;
+  try {
+    const result = await fn();
+    bucket.okCount += 1;
+    recordUpstreamTtft(provider, model, Date.now() - startMs);
+    return result;
+  } catch (err) {
+    if (!isClientDisconnectError(err, meta?.callerSignal)) {
+      const status = extractErrorStatus(err);
+      const errRetryMs =
+        err && typeof err === 'object' && 'retryAfterMs' in err
+          ? Number((err as { retryAfterMs?: unknown }).retryAfterMs)
+          : null;
+      const validRetryMs = Number.isFinite(errRetryMs) && (errRetryMs as number) > 0 ? (errRetryMs as number) : null;
+      if (status === 429) {
+        bucket.status429 += 1;
+        recordFailureCooldown(provider, model, accountKey, '429', validRetryMs);
+      } else if (status && status >= 500) {
+        bucket.status5xx += 1;
+        recordFailureCooldown(provider, model, accountKey, '5xx', validRetryMs);
+      } else if (/timeout|timed\s*out|abort|etimedout|econnreset/i.test(err instanceof Error ? err.message : String(err || ''))) {
+        bucket.timeouts += 1;
+        recordFailureCooldown(provider, model, accountKey, 'timeout', null);
+      }
+    }
+    throw err;
+  }
+}
+
+export function getGovernorDiagnostics() {
+  const now = Date.now();
+  const models = Array.from(metricsByModel.values()).map((b) => ({
+    provider: b.provider,
+    model: b.model,
+    requestsSent: b.requestsSent,
+    okCount: b.okCount,
+    status429: b.status429,
+    status5xx: b.status5xx,
+    timeouts: b.timeouts,
+    emptyOutputs: b.emptyOutputs,
+    blockedByReason: { ...b.blockedByReason },
+    ttftP50Ms: computePercentile(b.ttftSamplesMs, 50),
+    ttftP95Ms: computePercentile(b.ttftSamplesMs, 95),
+  }));
+
+  const byProvider: Record<
+    string,
+    {
+      requestsSent: number;
+      okCount: number;
+      status429: number;
+      status5xx: number;
+      timeouts: number;
+      emptyOutputs: number;
+      blockedByReason: Record<GovernorBlockReason, number>;
+      ttftSamples: number[];
+    }
+  > = {};
+
+  for (const b of metricsByModel.values()) {
+    if (!byProvider[b.provider]) {
+      byProvider[b.provider] = {
+        requestsSent: 0,
+        okCount: 0,
+        status429: 0,
+        status5xx: 0,
+        timeouts: 0,
+        emptyOutputs: 0,
+        blockedByReason: {
+          distinct_models_cap: 0,
+          attempts_per_model_cap: 0,
+          model_cooldown: 0,
+          provider_cooldown: 0,
+          rpm_budget: 0,
+        },
+        ttftSamples: [],
+      };
+    }
+    const agg = byProvider[b.provider];
+    agg.requestsSent += b.requestsSent;
+    agg.okCount += b.okCount;
+    agg.status429 += b.status429;
+    agg.status5xx += b.status5xx;
+    agg.timeouts += b.timeouts;
+    agg.emptyOutputs += b.emptyOutputs;
+    agg.blockedByReason.distinct_models_cap += b.blockedByReason.distinct_models_cap;
+    agg.blockedByReason.attempts_per_model_cap += b.blockedByReason.attempts_per_model_cap;
+    agg.blockedByReason.model_cooldown += b.blockedByReason.model_cooldown;
+    agg.blockedByReason.provider_cooldown += b.blockedByReason.provider_cooldown;
+    agg.blockedByReason.rpm_budget += b.blockedByReason.rpm_budget;
+    agg.ttftSamples.push(...b.ttftSamplesMs);
+  }
+
+  const providers = Object.entries(byProvider).map(([provider, agg]) => ({
+    provider,
+    requestsSent: agg.requestsSent,
+    okCount: agg.okCount,
+    status429: agg.status429,
+    status5xx: agg.status5xx,
+    timeouts: agg.timeouts,
+    emptyOutputs: agg.emptyOutputs,
+    blockedByReason: agg.blockedByReason,
+    ttftP50Ms: computePercentile(agg.ttftSamples, 50),
+    ttftP95Ms: computePercentile(agg.ttftSamples, 95),
+  }));
+
+  const activeModelCooldowns = Array.from(modelCooldowns.entries())
+    .filter(([, entry]) => entry.until > now)
+    .map(([key, entry]) => ({ key, remainingMs: entry.until - now, reason: entry.reason }));
+
+  const activeProviderCooldowns = Array.from(providerCooldowns.entries())
+    .filter(([, entry]) => entry.until > now)
+    .map(([key, entry]) => ({ key, remainingMs: entry.until - now, reason: entry.reason }));
+
+  return {
+    enabled: !isGovernorDisabled(),
+    limits: {
+      maxDistinctModelsPerRequest: GOVERNOR_MAX_DISTINCT_MODELS,
+      maxAttemptsPerModelPerRequest: GOVERNOR_MAX_ATTEMPTS_PER_MODEL,
+      default429CooldownMs: GOVERNOR_DEFAULT_429_COOLDOWN_MS,
+      default5xxTimeoutCooldownMs: GOVERNOR_DEFAULT_5XX_TIMEOUT_COOLDOWN_MS,
+      maxCooldownMs: GOVERNOR_MAX_COOLDOWN_MS,
+      openRouterFreeRpm: getEnvRpmLimit('GOVERNOR_OPENROUTER_FREE_RPM', 15),
+      nvidiaRpm: getEnvRpmLimit('GOVERNOR_NVIDIA_RPM', 30),
+    },
+    providers,
+    models,
+    fallbackReasonHistogram: Object.fromEntries(fallbackReasonHistogram.entries()),
+    activeModelCooldowns,
+    activeProviderCooldowns,
+  };
+}
+
+export function resetGovernorForTests(): void {
+  modelCooldowns.clear();
+  providerCooldowns.clear();
+  providerRecent429Models.clear();
+  rpmWindows.clear();
+  metricsByModel.clear();
+  fallbackReasonHistogram.clear();
+}

@@ -20,6 +20,9 @@ import {
   auth,
   googleAuthProvider,
   db,
+  isFirebaseAuthReady,
+  firebaseConfigError,
+  FIREBASE_UNCONFIGURED_MESSAGE,
   getFirebaseAuthHeaders,
   mapFirebaseAuthError,
   TATTVA_FIREBASE_AUTH_STATE_EVENT,
@@ -95,6 +98,8 @@ interface AuthContextType {
   isLoading: boolean;
   persistenceChecked: boolean;
   isAuthenticated: boolean;
+  isAuthAvailable: boolean;
+  authConfigMessage: string | null;
   firebaseAuthIssue: FirebaseAuthIssueState | null;
   refreshAuthSession: (forceRefresh?: boolean) => Promise<string | null>;
   clearAuthIssue: () => void;
@@ -210,6 +215,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         window.removeEventListener(TATTVA_FIREBASE_AUTH_STATE_EVENT, handleAuthIssue);
       };
     }
+    return undefined;
   }, []);
 
   // Clean up legacy tokens, verify Firestore connection, and attach Firebase ID Token to /api/* calls
@@ -222,6 +228,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     async function testConnection() {
+      if (!db || !isFirebaseAuthReady) return;
       try {
         await getDocFromServer(doc(db, 'test', 'connection'));
       } catch (error) {
@@ -366,6 +373,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, 3500);
 
     const resolveRedirectAndPersistence = async () => {
+      if (!isFirebaseAuthReady || !auth) {
+        if (isMounted) setPersistenceChecked(true);
+        return;
+      }
       try {
         const timeoutPromise = new Promise<null>((resolve) => {
           redirectTimeoutId = setTimeout(() => resolve(null), REDIRECT_RESULT_TIMEOUT_MS);
@@ -373,7 +384,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const redirectPromise = getRedirectResult(auth)
           .catch((err) => {
             const mapped = mapFirebaseAuthError(err);
-            if (!mapped.isCancelled && isMounted) {
+            // Never surface a raw auth/argument-error banner on initial page load
+            if (!mapped.isCancelled && mapped.code !== 'auth/argument-error' && isMounted) {
               setFirebaseAuthIssue({
                 code: mapped.code,
                 message: mapped.message,
@@ -413,6 +425,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // 2. Keep live Firebase ID token refreshed for authenticated backend API requests
   useEffect(() => {
+    if (!isFirebaseAuthReady || !auth) return;
     const unsubscribe = onIdTokenChanged(auth, async (fbUser: FirebaseUser | null) => {
       if (fbUser) {
         try {
@@ -431,6 +444,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // 3. Listen for Firebase Auth state changes (including cross-account Gmail switching)
   useEffect(() => {
+    if (!isFirebaseAuthReady || !auth) {
+      setIsLoading(false);
+      setPersistenceChecked(true);
+      return;
+    }
     const unsubscribe = onAuthStateChanged(auth, async (fbUser: FirebaseUser | null) => {
       if (fbUser) {
         const prevUid = prevFirebaseUidRef.current;
@@ -534,6 +552,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Native Capacitor Google Sign-In bridge (avoids hanging WebView redirects)
   const signInWithNativeCapacitorGoogle = async (): Promise<AppUser> => {
+    if (!auth) {
+      throw new Error(FIREBASE_UNCONFIGURED_MESSAGE);
+    }
     const nativeSignIn = getNativeGoogleSignInFn();
     if (!nativeSignIn) {
       const missingErr = createNativePluginMissingError();
@@ -584,6 +605,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Google OAuth Sign In via Built-In Firebase Auth (with Account Picker enabled)
   const signInWithGoogle = async (): Promise<AppUser> => {
+    if (!auth) {
+      throw new Error(FIREBASE_UNCONFIGURED_MESSAGE);
+    }
     setIsLoading(true);
     try {
       if (isCapacitorOrAndroidWebView()) {
@@ -631,6 +655,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Redirect fallback for iframes or mobile browsers blocking popups
   const signInWithGoogleRedirect = async (): Promise<void> => {
+    if (!auth) {
+      throw new Error(FIREBASE_UNCONFIGURED_MESSAGE);
+    }
     setIsLoading(true);
     try {
       if (isCapacitorOrAndroidWebView()) {
@@ -652,6 +679,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // GitHub OAuth Sign In via Built-In Firebase Auth
   const signInWithGithub = async (): Promise<AppUser> => {
+    if (!auth) {
+      throw new Error(FIREBASE_UNCONFIGURED_MESSAGE);
+    }
     setIsLoading(true);
     try {
       if (isCapacitorOrAndroidWebView()) {
@@ -696,6 +726,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Email & Password Sign In
   const signInWithEmail = async (email: string, pass: string): Promise<AppUser> => {
+    if (!auth) {
+      throw new Error(FIREBASE_UNCONFIGURED_MESSAGE);
+    }
     setIsLoading(true);
     try {
       const prevUid = auth.currentUser?.uid || null;
@@ -731,6 +764,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Email & Password Sign Up (also sends email verification link best-effort)
   const signUpWithEmail = async (email: string, pass: string, name?: string): Promise<AppUser> => {
+    if (!auth) {
+      throw new Error(FIREBASE_UNCONFIGURED_MESSAGE);
+    }
     setIsLoading(true);
     try {
       const prevUid = auth.currentUser?.uid || null;
@@ -770,6 +806,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Password Reset
   const resetPassword = async (email: string): Promise<void> => {
+    if (!auth) {
+      throw new Error(FIREBASE_UNCONFIGURED_MESSAGE);
+    }
     try {
       await sendPasswordResetEmail(auth, email.trim());
     } catch (err) {
@@ -779,7 +818,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Resend Email Verification
   const resendVerificationEmail = async (): Promise<void> => {
-    const fbUser = auth.currentUser;
+    const fbUser = auth?.currentUser;
     if (!fbUser) {
       throw new Error('कोई सक्रिय उपयोगकर्ता लॉगिन नहीं है।');
     }
@@ -792,7 +831,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Update Display Name
   const refreshProfileName = async (name: string): Promise<void> => {
-    const fbUser = auth.currentUser;
+    const fbUser = auth?.currentUser;
     const clean = name.trim();
     if (!fbUser || !clean) return;
     await updateProfile(fbUser, { displayName: clean });
@@ -813,7 +852,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signOut = async () => {
     setIsLoading(true);
     try {
-      await firebaseSignOut(auth).catch(() => {});
+      if (auth) {
+        await firebaseSignOut(auth).catch(() => {});
+      }
       prevFirebaseUidRef.current = null;
       setIdToken(null);
       setUser(null);
@@ -845,6 +886,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         persistenceChecked,
         isAuthenticated: Boolean(user),
+        isAuthAvailable: isFirebaseAuthReady,
+        authConfigMessage: isFirebaseAuthReady ? null : (firebaseConfigError || FIREBASE_UNCONFIGURED_MESSAGE),
         firebaseAuthIssue,
         refreshAuthSession,
         clearAuthIssue,

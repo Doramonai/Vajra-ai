@@ -22,6 +22,7 @@ export interface ProcessStepsIndicatorProps {
   isStreaming?: boolean;
   hasFinalText: boolean;
   thinkingLevel?: string;
+  thought?: string;
 }
 
 const getStepPhaseIcon = (phase: ChatProcessStep['phase']) => {
@@ -56,12 +57,16 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   steps,
   isStreaming = false,
   hasFinalText,
+  thought,
 }) => {
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const [activeTab, setActiveTab] = useState<'activity' | 'thoughts'>('activity');
   const panelId = useId();
 
   const safeSteps = steps ?? [];
-  const shouldRender = Boolean(isStreaming || safeSteps.length > 0);
+  const trimmedThought = typeof thought === 'string' ? thought.trim() : '';
+  const hasThought = trimmedThought.length > 0;
+  const shouldRender = Boolean(isStreaming || safeSteps.length > 0 || hasThought);
 
   const startTimeRef = useRef<number>(Date.now());
   const durationSecRef = useRef<number | null>(null);
@@ -89,6 +94,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
       durationSecRef.current = Math.max(liveElapsed, fromSteps, 1);
       setElapsedSeconds(durationSecRef.current);
     }
+    return undefined;
   }, [isStreaming, hasFinalText, totalLatencyMs]);
 
   if (!shouldRender) return null;
@@ -128,9 +134,15 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
           </>
         ) : (
           <>
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400/90 group-hover:text-cyan-400 shrink-0" aria-hidden="true" />
+            {hasThought ? (
+              <Brain className="w-3.5 h-3.5 text-violet-400/90 group-hover:text-violet-300 shrink-0" aria-hidden="true" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400/90 group-hover:text-cyan-400 shrink-0" aria-hidden="true" />
+            )}
             <span className="font-medium">
-              Worked through {safeSteps.length} {safeSteps.length === 1 ? 'step' : 'steps'} • {durationSec}s
+              {hasThought && safeSteps.length === 0
+                ? `Thoughts • ${durationSec}s`
+                : `Worked through ${safeSteps.length} ${safeSteps.length === 1 ? 'step' : 'steps'}${hasThought ? ' + Thoughts' : ''} • ${durationSec}s`}
             </span>
           </>
         )}
@@ -150,16 +162,53 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
           className="mt-2 rounded-2xl border border-[#232734] bg-[#0c0e14] p-3 shadow-xl transition-all"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[#1b1f2b] pb-2 mb-2.5">
-            <div className="flex items-center gap-1.5 px-1 text-xs font-semibold text-cyan-300">
-              <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Activity</span>
-              {safeSteps.length > 0 && (
-                <span className="text-[10px] font-mono text-slate-400">({safeSteps.length})</span>
+            <div className="flex items-center gap-1" role="tablist" aria-label="Execution details">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'activity' || !hasThought}
+                onClick={() => setActiveTab('activity')}
+                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'activity' || !hasThought
+                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Activity</span>
+                {safeSteps.length > 0 && (
+                  <span className="text-[10px] font-mono text-slate-400">({safeSteps.length})</span>
+                )}
+              </button>
+
+              {hasThought && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'thoughts'}
+                  onClick={() => setActiveTab('thoughts')}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'thoughts'
+                      ? 'bg-violet-500/20 text-violet-200 border border-violet-500/40'
+                      : 'text-slate-400 hover:text-violet-200 border border-transparent'
+                  }`}
+                >
+                  <Brain className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Thoughts</span>
+                </button>
               )}
             </div>
           </div>
 
-          {safeSteps.length > 0 ? (
+          {hasThought && activeTab === 'thoughts' ? (
+            <div
+              role="tabpanel"
+              aria-label="Thoughts"
+              className="max-h-60 overflow-y-auto custom-scrollbar rounded-xl bg-[#080a0f] border border-violet-500/20 p-3 text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap font-mono break-words"
+            >
+              {trimmedThought}
+            </div>
+          ) : safeSteps.length > 0 ? (
             <ol className="space-y-0 relative">
               {safeSteps.map((step, index) => {
                 const isLast = index === safeSteps.length - 1;

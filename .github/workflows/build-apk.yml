@@ -18,11 +18,7 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
+          cache: 'npm'
 
       - name: Setup Java 21 (for Android Gradle)
         uses: actions/setup-java@v5
@@ -61,8 +57,8 @@ jobs:
             echo "Verified JSON health endpoint at ${BASE_CLEAN}/healthz"
           fi
 
-      - name: Install dependencies (frozen bun.lock)
-        run: bun install --frozen-lockfile
+      - name: Install dependencies (strict npm ci)
+        run: npm ci
 
       - name: Build web frontend (dist/)
         env:
@@ -70,13 +66,33 @@ jobs:
           VITE_TURNSTILE_SITE_KEY: ${{ secrets.VITE_TURNSTILE_SITE_KEY }}
         run: npm run build
 
-      - name: Install Capacitor & create Android project
+      - name: Install pinned Capacitor packages & create Android project
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          CAP_CORE_VERSION: '9.2.1'
+          CAP_ANDROID_VERSION: '9.2.1'
+          CAP_CLI_VERSION: '9.2.1'
+          CAP_FIREBASE_AUTH_VERSION: '9.0.0'
         run: |
-          npm install --no-save @capacitor/core @capacitor/android @capacitor/cli --legacy-peer-deps
+          CAP_DIR="${RUNNER_TEMP}/capacitor-tools"
+          mkdir -p "${CAP_DIR}"
+          cat > "${CAP_DIR}/package.json" <<EOF
+          {
+            "name": "omniagent-capacitor-tools",
+            "private": true,
+            "dependencies": {
+              "@capacitor/core": "${CAP_CORE_VERSION}",
+              "@capacitor/android": "${CAP_ANDROID_VERSION}",
+              "@capacitor/cli": "${CAP_CLI_VERSION}"
+            }
+          }
+          EOF
           if [[ -n "${GOOGLE_SERVICES_JSON:-}" ]]; then
-            npm install --no-save @capacitor-firebase/authentication --legacy-peer-deps
+            node -e "const fs=require('fs'),p='${CAP_DIR}/package.json',d=JSON.parse(fs.readFileSync(p,'utf8'));d.dependencies['@capacitor-firebase/authentication']='${CAP_FIREBASE_AUTH_VERSION}';fs.writeFileSync(p,JSON.stringify(d,null,2));"
+          fi
+          npm install --prefix "${CAP_DIR}" --save-exact --no-audit --no-fund
+          export NODE_PATH="${CAP_DIR}/node_modules"
+          if [[ -n "${GOOGLE_SERVICES_JSON:-}" ]]; then
             cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.tattva.omniagent",
@@ -107,7 +123,7 @@ jobs:
           }
           EOF
           fi
-          npx cap add android
+          "${CAP_DIR}/node_modules/.bin/cap" add android
           if [[ -n "${GOOGLE_SERVICES_JSON:-}" ]]; then
             if echo "${GOOGLE_SERVICES_JSON}" | grep -q '"project_info"'; then
               printf '%s' "${GOOGLE_SERVICES_JSON}" > android/app/google-services.json
@@ -116,7 +132,7 @@ jobs:
             fi
             echo "Configured android/app/google-services.json for native Google Sign-In."
           fi
-          npx cap sync android
+          "${CAP_DIR}/node_modules/.bin/cap" sync android
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml || (echo "::error::Missing INTERNET permission in AndroidManifest.xml" && exit 1)
 
       - name: Build Debug APK

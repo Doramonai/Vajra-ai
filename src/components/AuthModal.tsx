@@ -81,7 +81,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setErrorMessage(firebaseAuthIssue?.message || null);
+    const issueMsg = firebaseAuthIssue?.message || '';
+    const isArgError =
+      firebaseAuthIssue?.code === 'auth/argument-error' ||
+      issueMsg.toLowerCase().includes('argument-error');
+    setErrorMessage(isArgError ? null : (issueMsg || null));
     setSuccessMessage(null);
     setEditingName(user?.displayName || '');
     setWorkspaceSession(getWorkspaceSessionInfo());

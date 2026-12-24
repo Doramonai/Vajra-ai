@@ -6,6 +6,7 @@ import { InChatArtifactWidget, TATTVA_QUIZ_FEEDBACK_EVENT, QuizFeedbackEventDeta
 import { detectInChatArtifacts } from '../utils/artifactDetector';
 import { AVAILABLE_MODELS } from '../lib/models';
 import { getConsumerEngineDisplayLabel } from '../lib/consumerEngineTiers';
+import { getHeaderConnectionStatus, type ModelSelectorStatusContext } from '../lib/modelSelectorStatus';
 import {
   STT_LANGUAGE_OPTIONS,
   getSttLanguageDisplayLabel,
@@ -69,6 +70,8 @@ import {
   Edit3,
   Rocket,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CheckCircle2,
   XCircle,
   GraduationCap,
@@ -275,7 +278,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           </div>
 
           {/* Action Row: Timestamp, Quick Copy, Quick Retry, and 3-Dots Menu */}
-          <div className="flex items-center gap-1 px-1 text-[10px] text-slate-500 font-mono relative">
+          <div className="flex items-center gap-1 px-1 text-[10px] text-slate-400 font-mono relative">
             <span className="tabular-nums mr-0.5">{msg.timestamp}</span>
 
             <button
@@ -471,6 +474,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             isStreaming={msg.isStreaming}
             hasFinalText={Boolean(cleanedText || renderedImg)}
             thinkingLevel={msg.thinkingLevel}
+            thought={msg.thought}
           />
 
           {/* Message Content with PrismJS Syntax Highlighting */}
@@ -617,15 +621,15 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           )}
 
           {/* AI Response Footer Actions */}
-          <div className="mt-3 pt-2 border-t border-[#222634] flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+          <div className="mt-3 pt-2 border-t border-[#222634] flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
             <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
                 onClick={() => onSpeak(msg.id, msg.content)}
-                className={`min-h-[38px] sm:min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
+                className={`min-h-[36px] min-w-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg transition-all cursor-pointer ${
                   isSpeaking
                     ? 'text-cyan-300 bg-cyan-950/90 border border-cyan-500/60 shadow-md shadow-cyan-500/20'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
                 }`}
                 title={isSpeaking ? 'आवाज़ बंद करें' : 'आवाज़ में सुनें'}
                 aria-label={isSpeaking ? 'Stop speaking message' : 'Speak message'}
@@ -637,12 +641,12 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                       <span className="w-0.5 bg-violet-400 rounded-full animate-[bounce_0.6s_infinite_300ms] h-3" />
                       <span className="w-0.5 bg-cyan-400 rounded-full animate-[bounce_0.6s_infinite_200ms] h-2.5" />
                     </div>
-                    <span className="text-[10px] font-bold text-cyan-300">सुन रहे हैं...</span>
+                    <span className="hidden sm:inline text-[10px] font-bold text-cyan-300">सुन रहे हैं...</span>
                   </>
                 ) : (
                   <>
-                    <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <span className="text-[10px] font-medium">सुने</span>
+                    <Volume2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span className="hidden sm:inline text-[10px] font-medium">सुने</span>
                   </>
                 )}
               </button>
@@ -650,14 +654,20 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               <button
                 type="button"
                 onClick={() => onCopy(msg.id, msg.content)}
-                className="min-w-[36px] min-h-[38px] sm:min-h-[36px] flex items-center justify-center p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer"
                 title="Copy message"
                 aria-label="Copy message"
               >
                 {isCopied ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="hidden sm:inline text-[10px] font-medium text-emerald-300">Copied</span>
+                  </>
                 ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline text-[10px] font-medium">Copy</span>
+                  </>
                 )}
               </button>
 
@@ -665,28 +675,28 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 type="button"
                 onClick={() => onExportPdf(msg.id, msg.content)}
                 disabled={isDownloadingPdf}
-                className="min-w-[36px] min-h-[38px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-300 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
                 title="PDF दस्तावेज़ डाउनलोड करें (Download as PDF)"
                 aria-label="Download PDF"
               >
-                <FileDown className={`w-3.5 h-3.5 ${isDownloadingPdf ? 'animate-bounce text-cyan-400' : ''}`} />
-                <span className="text-[10px] font-medium hidden xs:inline">PDF</span>
+                <FileDown className={`w-3.5 h-3.5 shrink-0 ${isDownloadingPdf ? 'animate-bounce text-cyan-400' : ''}`} />
+                <span className="hidden sm:inline text-[10px] font-medium">PDF</span>
               </button>
 
               {onRetryMessage && (
                 <button
                   type="button"
                   onClick={() => onRetryMessage(msg.id)}
-                  className="min-w-[36px] min-h-[38px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-300 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
                   title="उत्तर पुनः जनरेट करें (Regenerate)"
                   aria-label="Regenerate response"
                 >
-                  <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
-                  <span className="text-[10px] font-medium hidden xs:inline">पुनः</span>
+                  <RotateCcw className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="hidden sm:inline text-[10px] font-medium">पुनः</span>
                 </button>
               )}
 
-              <div ref={reactionPickerRef} className="relative flex flex-wrap items-center gap-0.5 ml-0.5 pl-1 border-l border-slate-800/80">
+              <div ref={reactionPickerRef} className="relative flex flex-wrap items-center gap-0.5 sm:ml-0.5 sm:pl-1.5 sm:border-l sm:border-slate-800/80">
                 {(() => {
                   const quickSet = QUICK_REACTION_EMOJIS.slice(0, 5);
                   const visibleEmojis =
@@ -772,7 +782,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
         </div>
       )}
 
-      <span className="text-[9px] text-slate-600 px-1 tabular-nums">{msg.timestamp}</span>
+      <span className="text-[10px] text-slate-400 px-1 tabular-nums">{msg.timestamp}</span>
     </div>
   );
 });
@@ -826,6 +836,7 @@ interface ChatViewProps {
   sessionTitle?: string;
   isCrossVerifyEnabled?: boolean;
   onToggleCrossVerify?: () => void;
+  providerStatusContext?: ModelSelectorStatusContext;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -871,14 +882,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   sessionTitle = 'OmniAgent Chat',
   isCrossVerifyEnabled: isCrossVerifyEnabledProp,
   onToggleCrossVerify,
+  providerStatusContext,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const quickPromptsScrollRef = useRef<HTMLDivElement>(null);
   const [inputText, setInputText] = useState('');
   const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>(() => loadPromptTemplates());
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [localCrossVerifyEnabled, setLocalCrossVerifyEnabled] = useState(false);
   const isCrossVerifyEnabled = isCrossVerifyEnabledProp ?? localCrossVerifyEnabled;
   const activeEngineLabel = getConsumerEngineDisplayLabel(primaryModel, thinkingLevel);
+  const headerConnStatus = getHeaderConnectionStatus(providerStatusContext);
   // Keep local setter reference unused-free when prop controls state
   void onToggleCrossVerify;
   void setLocalCrossVerifyEnabled;
@@ -2479,8 +2493,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {brand.fullName}
               </h1>
               <div className="hidden xs:flex items-center gap-1.5">
-                <span className="text-[10px] text-slate-400 font-medium truncate">
-                  ऑनलाइन · {activeEngineLabel}
+                <span className="text-[10px] text-slate-300 font-medium truncate">
+                  {headerConnStatus.label} · {activeEngineLabel}
                 </span>
               </div>
             </div>
@@ -2845,36 +2859,59 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Quick Starter Chips & Editable Prompt Templates (ONLY shown before first user message) */}
           {messages.length <= 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pr-6 no-scrollbar scroll-fade-x text-[11px]">
-              {customTemplates.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => onSendMessage(tpl.prompt)}
-                  title={tpl.prompt}
-                  className="min-h-[36px] px-3 py-1.5 rounded-full bg-cyan-950/50 border border-cyan-500/35 hover:border-cyan-400 text-cyan-100 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
-                >
-                  ⚡ {tpl.label}
-                </button>
-              ))}
-              {QUICK_PROMPTS.map((qp, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    if ((qp as any).isGeoWeather) {
-                      onOpenGeoWeather?.();
-                    } else if ((qp as any).isImage) {
-                      onGenerateImage(qp.prompt);
-                    } else {
-                      onSendMessage(qp.prompt);
-                    }
-                  }}
-                  className="min-h-[36px] px-3 py-1.5 rounded-full bg-[#131620] border border-[#252938] hover:border-slate-500 text-slate-300 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
-                >
-                  {qp.label}
-                </button>
-              ))}
+            <div className="relative group/chips">
+              <button
+                type="button"
+                aria-label="Scroll prompt suggestions left"
+                onClick={() => quickPromptsScrollRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+                className="hidden sm:flex opacity-0 group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute left-0 top-1/2 -translate-y-1/2 z-10 w-7 h-7 items-center justify-center rounded-full bg-[#111318]/95 border border-[#2d3345] text-slate-200 hover:text-white shadow-lg cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <div
+                ref={quickPromptsScrollRef}
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pr-10 no-scrollbar scroll-smooth text-[11px] [mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)]"
+              >
+                {customTemplates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => onSendMessage(tpl.prompt)}
+                    title={tpl.prompt}
+                    className="min-h-[36px] px-3 py-1.5 rounded-full bg-cyan-950/50 border border-cyan-500/35 hover:border-cyan-400 text-cyan-100 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
+                  >
+                    ⚡ {tpl.label}
+                  </button>
+                ))}
+                {QUICK_PROMPTS.map((qp, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      if ((qp as any).isGeoWeather) {
+                        onOpenGeoWeather?.();
+                      } else if ((qp as any).isImage) {
+                        onGenerateImage(qp.prompt);
+                      } else {
+                        onSendMessage(qp.prompt);
+                      }
+                    }}
+                    className="min-h-[36px] px-3 py-1.5 rounded-full bg-[#131620] border border-[#252938] hover:border-slate-500 text-slate-300 hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
+                  >
+                    {qp.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                aria-label="Scroll prompt suggestions right"
+                onClick={() => quickPromptsScrollRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+                className="hidden sm:flex opacity-0 group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute right-0 top-1/2 -translate-y-1/2 z-10 w-7 h-7 items-center justify-center rounded-full bg-[#111318]/95 border border-[#2d3345] text-slate-200 hover:text-white shadow-lg cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
             </div>
           )}
 
@@ -3471,7 +3508,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ? 'फ़ाइल के बारे में पूछें...'
                   : 'कुछ भी पूछें...'
               }
-              className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[15px] text-slate-100 placeholder-slate-500 resize-none focus:outline-none min-h-[44px] max-h-40 py-2.5 px-1 leading-normal"
+              className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[15px] text-slate-100 placeholder-slate-400 resize-none focus:outline-none min-h-[44px] max-h-40 py-2.5 px-1 leading-normal"
             />
 
             {/* Right Controls: Mic + Circular Send/Stop */}

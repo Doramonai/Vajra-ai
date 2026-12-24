@@ -413,6 +413,8 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
     const prevEncSecret = process.env.SETTINGS_ENCRYPTION_SECRET;
     const prevAdminSecret = process.env.ADMIN_API_SECRET;
     const prevNodeTestContext = process.env.NODE_TEST_CONTEXT;
+    const prevAllowedOrigins = process.env.ALLOWED_ORIGINS;
+    const prevAllowDefaultOrigins = process.env.ALLOW_DEFAULT_ORIGINS;
 
     const strongEnc = 'prod-strong-enc-secret-alpha-9876543210';
     const strongAdmin = 'prod-strong-admin-secret-beta-1234567890';
@@ -420,6 +422,8 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
     try {
       // 1. Production without SETTINGS_ENCRYPTION_SECRET must fail validation & startup (even outside NODE_TEST_CONTEXT)
       process.env.NODE_ENV = 'production';
+      process.env.ALLOWED_ORIGINS = 'https://app.example.com';
+      delete process.env.ALLOW_DEFAULT_ORIGINS;
       delete process.env.STRICT_CONFIG_VALIDATION;
       delete process.env.SETTINGS_ENCRYPTION_SECRET;
       process.env.ADMIN_API_SECRET = strongAdmin;
@@ -505,6 +509,10 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
       else process.env.ADMIN_API_SECRET = prevAdminSecret;
       if (prevNodeTestContext === undefined) delete process.env.NODE_TEST_CONTEXT;
       else process.env.NODE_TEST_CONTEXT = prevNodeTestContext;
+      if (prevAllowedOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
+      else process.env.ALLOWED_ORIGINS = prevAllowedOrigins;
+      if (prevAllowDefaultOrigins === undefined) delete process.env.ALLOW_DEFAULT_ORIGINS;
+      else process.env.ALLOW_DEFAULT_ORIGINS = prevAllowDefaultOrigins;
     }
   });
 

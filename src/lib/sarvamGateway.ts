@@ -143,8 +143,11 @@ export async function fetchSarvamServedModels(
         error: `Sarvam /v2/models HTTP ${res.status}: ${errTxt.slice(0, 120)}`,
       };
     }
-    const payload: any = await res.json().catch(() => ({}));
-    const rawList: any[] = Array.isArray(payload?.data)
+    const payload = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ id?: unknown; model?: unknown; owned_by?: unknown }>;
+      models?: Array<{ id?: unknown; model?: unknown; owned_by?: unknown }>;
+    };
+    const rawList = Array.isArray(payload?.data)
       ? payload.data
       : Array.isArray(payload?.models)
       ? payload.models
@@ -178,14 +181,14 @@ export async function fetchSarvamServedModels(
       hostedOpenWeightModels: models.filter((m) => m.origin === 'hosted-open-weight').map((m) => m.id),
       statusCode: 200,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       ok: false,
       endpoint: SARVAM_MODELS_ENDPOINT,
       models: [],
       nativeModels: [],
       hostedOpenWeightModels: [],
-      error: err?.message || 'Failed to fetch Sarvam served model list',
+      error: err instanceof Error ? err.message : 'Failed to fetch Sarvam served model list',
     };
   }
 }
@@ -467,10 +470,17 @@ export function resolveSarvamTtsParams(
   };
 }
 
+export interface SarvamChatContentPart {
+  type?: string;
+  text?: string;
+  image_url?: string | { url?: string; detail?: string };
+  [key: string]: unknown;
+}
+
 export async function callSarvamChatCompletion(params: {
   sarvamKey: string;
   model?: string;
-  messages: Array<{ role: string; content: any }>;
+  messages: Array<{ role: string; content: string | SarvamChatContentPart[] | null }>;
   stream?: boolean;
   temperature?: number;
   maxTokens?: number;
@@ -487,7 +497,7 @@ export async function callSarvamChatCompletion(params: {
   const hasImagePayload = params.messages.some(
     (m) =>
       Array.isArray(m?.content) &&
-      m.content.some((part: any) => part?.type === 'image_url' || Boolean(part?.image_url))
+      m.content.some((part) => part?.type === 'image_url' || Boolean(part?.image_url))
   );
   if (hasImagePayload && !modelMeta.supportsVision) {
     throw new Error(
@@ -498,7 +508,7 @@ export async function callSarvamChatCompletion(params: {
     params.messages.map(async (msg) => {
       if (!Array.isArray(msg?.content)) return msg;
       const convertedParts = await Promise.all(
-        msg.content.map(async (part: any) => {
+        msg.content.map(async (part): Promise<SarvamChatContentPart> => {
           const isImg = part?.type === 'image_url' || Boolean(part?.image_url);
           if (!isImg) return part;
           const rawUrl = typeof part.image_url === 'string' ? part.image_url : String(part.image_url?.url || '').trim();
@@ -605,7 +615,11 @@ export async function transcribeWithSarvamStt(
       });
 
       if (res.ok) {
-        const data: any = await res.json().catch(() => ({}));
+        const data = (await res.json().catch(() => ({}))) as {
+          transcript?: unknown;
+          text?: unknown;
+          language_code?: unknown;
+        };
         const transcript = String(data?.transcript || data?.text || '').trim();
         if (transcript) {
           return {
@@ -685,7 +699,7 @@ export async function synthesizeWithSarvamBulbulTts(
       return { ok: false as const, status: res.status, errText };
     }
 
-    const data: any = await res.json().catch(() => ({}));
+    const data = (await res.json().catch(() => ({}))) as { audios?: unknown[] };
     const audioBase64 =
       Array.isArray(data?.audios) && typeof data.audios[0] === 'string'
         ? data.audios[0].trim()

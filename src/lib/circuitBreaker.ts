@@ -52,7 +52,15 @@ interface InternalCircuitEntry {
   totalTrippedCount: number;
   consecutiveTrips: number;
   lastError: string | null;
-  opossumBreaker: CircuitBreaker<[() => Promise<any>], any> | null;
+  opossumBreaker: CircuitBreaker<[() => Promise<unknown>], unknown> | null;
+}
+
+function extractBreakerErrMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message?: unknown }).message || '');
+  }
+  return String(err || '');
 }
 
 export function isCircuitTripWorthyFailure(statusCode?: number, error?: unknown): boolean {
@@ -67,7 +75,7 @@ export function isCircuitTripWorthyFailure(statusCode?: number, error?: unknown)
       return false;
     }
   }
-  const msg = String((error as any)?.message || error || '').toLowerCase();
+  const msg = extractBreakerErrMessage(error).toLowerCase();
   if (!msg) return true;
   if (
     msg.includes('429') ||
@@ -147,9 +155,9 @@ export class ProviderCircuitBreaker {
     return Math.max(this.cooldownMs, Math.min(this.maxCooldownMs, Math.round(jittered)));
   }
 
-  private createOpossumBreaker(providerKey: string): CircuitBreaker<[() => Promise<any>], any> {
-    return new CircuitBreaker<[() => Promise<any>], any>(
-      async (fn: () => Promise<any>) => fn(),
+  private createOpossumBreaker(providerKey: string): CircuitBreaker<[() => Promise<unknown>], unknown> {
+    return new CircuitBreaker<[() => Promise<unknown>], unknown>(
+      async (fn: () => Promise<unknown>) => fn(),
       {
         name: `ai-tier:${providerKey}`,
         timeout: this.timeoutMs,
@@ -158,8 +166,9 @@ export class ProviderCircuitBreaker {
         resetTimeout: Math.max(this.cooldownMs, 15_000),
         rollingCountTimeout: this.failureWindowMs,
         rollingCountBuckets: 5,
-        errorFilter: (err: any) => {
-          const status = typeof err?.status === 'number' ? err.status : undefined;
+        errorFilter: (err: unknown) => {
+          const typedErr = err && typeof err === 'object' ? (err as { status?: unknown }) : null;
+          const status = typeof typedErr?.status === 'number' ? typedErr.status : undefined;
           return !isCircuitTripWorthyFailure(status, err);
         },
       }
@@ -224,7 +233,10 @@ export class ProviderCircuitBreaker {
     const breaker = entry.opossumBreaker!;
 
     if (!this.canAttempt(provider, now)) {
-      const err: any = new Error(`Circuit breaker OPEN for provider "${provider}"`);
+      const err = new Error(`Circuit breaker OPEN for provider "${provider}"`) as Error & {
+        code?: string;
+        status?: number;
+      };
       err.code = 'EOPENBREAKER';
       err.status = 503;
       throw err;
@@ -242,10 +254,11 @@ export class ProviderCircuitBreaker {
       settled = true;
       this.recordSuccess(provider);
       return result as T;
-    } catch (err: any) {
+    } catch (err: unknown) {
       settled = true;
-      const status = typeof err?.status === 'number' ? err.status : undefined;
-      if (err?.code === 'EOPENBREAKER') {
+      const typedErr = err && typeof err === 'object' ? (err as { status?: unknown; code?: unknown }) : null;
+      const status = typeof typedErr?.status === 'number' ? typedErr.status : undefined;
+      if (typedErr?.code === 'EOPENBREAKER') {
         if (startedInHalfOpen) {
           entry.halfOpenProbesInFlight = Math.max(0, entry.halfOpenProbesInFlight - 1);
         }
@@ -330,8 +343,8 @@ export class ProviderCircuitBreaker {
     }
 
     const isAuthError = statusCode === 401 || statusCode === 403;
-    const errMessage = String(
-      (errObj as any)?.message || errObj || (statusCode ? `HTTP ${statusCode}` : 'Provider failure')
+    const errMessage = (
+      extractBreakerErrMessage(errObj) || (statusCode ? `HTTP ${statusCode}` : 'Provider failure')
     ).slice(0, 200);
     entry.lastError = errMessage;
 
@@ -471,7 +484,7 @@ export function safeJsonParse<T = unknown>(raw: unknown, fallback: T): T {
  * Safely extracts and parses a JSON object from potentially noisy LLM output
  * (markdown fences, <think> tags, trailing prose).
  */
-export function safeExtractJsonObject<T = Record<string, any>>(raw: unknown, fallback: T): T {
+export function safeExtractJsonObject<T = Record<string, unknown>>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw.trim()) {
     return fallback;
   }

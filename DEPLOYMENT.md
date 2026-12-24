@@ -56,7 +56,7 @@ Run twice to generate distinct values for `SETTINGS_ENCRYPTION_SECRET` and `ADMI
 ## 2. Fail-Closed Startup & Key Rotation Safety
 
 - **Production Startup Guard (`validateProductionStartupConfig`)**:
-  When `NODE_ENV=production` (or `STRICT_CONFIG_VALIDATION=true`), server startup will fail closed if `SETTINGS_ENCRYPTION_SECRET` or `ADMIN_API_SECRET` is unset, a placeholder string, or shorter than 16 characters.
+  When `NODE_ENV=production` (or `STRICT_CONFIG_VALIDATION=true`), server startup will fail closed if `SETTINGS_ENCRYPTION_SECRET` or `ADMIN_API_SECRET` is unset, a placeholder string, or shorter than 16 characters. When `NODE_ENV=production`, startup also fails closed if `ALLOWED_ORIGINS` is empty unless `ALLOW_DEFAULT_ORIGINS=true` is explicitly set; wildcard origin defaults (`*.run.app`, `*.web.app`, `*.firebaseapp.com`, `*.google.com`, `*.googleusercontent.com`) are disabled outside development unless `ALLOW_DEFAULT_ORIGINS=true`.
 - **Persistent Settings Storage (`USER_PROVIDER_SETTINGS_PATH`)**:
   Per-user BYOK provider credentials are encrypted at rest with AES-256-GCM keyed by `SETTINGS_ENCRYPTION_SECRET`. Point `USER_PROVIDER_SETTINGS_PATH` and `CHROMA_PERSIST_PATH` to durable persistent storage so container restarts do not lose encrypted user settings or vector memories.
 - **Key Rotation Warning**:
@@ -125,7 +125,36 @@ Public `VITE_FIREBASE_API_KEY` values identify the Firebase project in client bu
 
 ## 7. Package Manager, Secret Manager & 10% Canary Rollout (P6 / P8)
 
-- **Authoritative Lockfile**: CI (`.github/workflows/security-ci.yml`) and `Dockerfile` install from `bun.lock` (`bun install --frozen-lockfile`). Keep `package-lock.json` only if needed for npm-based tooling, and run `bun audit --audit-level=high` before releases.
-- **Canary Rollout**: Use `ops/cloudrun-deploy-canary.sh` (or trigger `.github/workflows/deploy-canary.yml`) to deploy a tagged `canary` revision bound to Google Cloud Secret Manager (`--set-secrets`/`--update-secrets`) with `CLOUD_RUN_TIMEOUT_SEC=540` (matching `server.requestTimeout = 540_000`), probe `/livez` + `/healthz` + `/readyz`, and shift 10% traffic before full promotion.
+- **Authoritative Lockfile**: `package-lock.json` is the single authoritative lockfile (`bun.lock` removed). CI (`.github/workflows/security-ci.yml`, `.github/workflows/deploy-canary.yml`, `.github/workflows/build-apk.yml`) and `Dockerfile` all install with `npm ci` (`npm ci --omit=dev` in the production container stage). Run `npm audit --audit-level=high` before releases.
+- **Canary Rollout**: Use `ops/cloudrun-deploy-canary.sh` (builds the repository `Dockerfile` if `CONTAINER_IMAGE` is unset, or deploys the image built by `.github/workflows/deploy-canary.yml`) to deploy a tagged `canary` revision bound to Google Cloud Secret Manager (`--update-secrets`) with `CLOUD_RUN_TIMEOUT_SEC=540` (above `server.requestTimeout = 190_000` and `DEFAULT_CHAT_REQUEST_DEADLINE_MS = 170_000`), probe `/livez` + `/healthz` + `/readyz`, and shift 10% traffic before full promotion.
 - **Operational Runbooks**: See `docs/PRODUCTION_RUNBOOK.md` for incident playbooks, alert triage, rollback commands, and threat model.
+
+---
+
+## 8. Upstream Governor & Timeout Hierarchy (Group P1 / P4)
+
+To prevent request amplification, proxy HTML 504 pages, and stuck provider failovers, OmniAgent enforces the following bounded timeout hierarchy:
+
+| Layer | Default | Env Var Override |
+|---|---|---|
+| Provider connect timeout | `20_000 ms` (20s) | — |
+| First chunk timeout (standard) | `45_000 ms` (45s) | — |
+| First chunk timeout (reasoning models) | `90_000 ms` (90s) | — |
+| Stream idle chunk timeout (standard) | `30_000 ms` (30s) | — |
+| Stream idle chunk timeout (reasoning models) | `60_000 ms` (60s) | — |
+| Per-model hard cap | `120_000 ms` (120s) | — |
+| Per-tier budget | `150_000 ms` (150s) | — |
+| Overall `/api/chat` request deadline | `170_000 ms` (170s) | `MAX_CHAT_REQUEST_DEADLINE_MS` (must stay below platform proxy limit) |
+| Node HTTP `server.requestTimeout` | `190_000 ms` (190s) | — |
+| SSE keepalive comment heartbeat | Every `15_000 ms` (`: keepalive`) | — |
+
+### Upstream Governor Controls (`src/lib/upstreamGovernor.ts`)
+
+- `UPSTREAM_GOVERNOR=off` — disables request caps and cooldowns on governed providers (`openrouter`, `nvidia`, `cloudflare`, `gemini`). `groq` and `sarvam` are never governed.
+- `GOVERNOR_OPENROUTER_FREE_RPM=15` — sliding-window RPM budget for OpenRouter `:free` models per account key.
+- `GOVERNOR_NVIDIA_RPM=30` — sliding-window RPM budget for NVIDIA NIM models per account key.
+- Per-request caps: max `3` distinct models per provider account and max `3` attempts per model per request.
+- Diagnostics endpoint (admin only): `GET /api/admin/providers/diagnostics`.
+- Real-key smoke test: `npx tsx scripts/provider-smoke.ts`.
+
 

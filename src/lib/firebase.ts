@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, type FirebaseApp, type FirebaseOptions } from 'firebase/app';
 import {
   getAuth,
   initializeAuth,
   indexedDBLocalPersistence,
   browserLocalPersistence,
   inMemoryPersistence,
+  browserPopupRedirectResolver,
   GoogleAuthProvider,
   type Auth,
 } from 'firebase/auth';
@@ -23,19 +24,90 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import { isCapacitorOrAndroidWebView } from './apiBase';
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const FIREBASE_UNCONFIGURED_MESSAGE =
+  'अभी लॉगिन सेवा कॉन्फ़िगर नहीं है — आप गेस्ट मोड में जारी रख सकते हैं (Login service is not configured yet — you can continue in Guest Mode).';
 
-function createAuthInstance(): Auth {
+function isPlaceholderConfigValue(val: unknown): boolean {
+  if (typeof val !== 'string') return true;
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower === 'undefined' ||
+    lower === 'null' ||
+    lower === 'none' ||
+    lower.includes('placeholder') ||
+    lower.includes('your_') ||
+    lower.includes('your-') ||
+    lower.includes('changeme') ||
+    lower.includes('remixed-project-id') ||
+    lower.endsWith('_here') ||
+    /^<[^>]+>$/.test(trimmed)
+  );
+}
+
+export interface FirebaseConfigValidationResult {
+  valid: boolean;
+  missingFields: string[];
+  reason: string | null;
+}
+
+export function validateFirebaseConfig(cfg: Partial<FirebaseOptions> | null | undefined): FirebaseConfigValidationResult {
+  if (!cfg || typeof cfg !== 'object') {
+    return {
+      valid: false,
+      missingFields: ['apiKey', 'authDomain', 'projectId', 'appId'],
+      reason: FIREBASE_UNCONFIGURED_MESSAGE,
+    };
+  }
+  const requiredFields: Array<keyof FirebaseOptions> = ['apiKey', 'authDomain', 'projectId', 'appId'];
+  const missingFields = requiredFields.filter((key) => isPlaceholderConfigValue(cfg[key]));
+  if (missingFields.length > 0) {
+    return {
+      valid: false,
+      missingFields,
+      reason: FIREBASE_UNCONFIGURED_MESSAGE,
+    };
+  }
+  return { valid: true, missingFields: [], reason: null };
+}
+
+const configValidation = validateFirebaseConfig(firebaseConfig as FirebaseOptions);
+export const isFirebaseConfigured: boolean = configValidation.valid;
+export const firebaseConfigError: string | null = configValidation.reason;
+
+function createAppInstance(): FirebaseApp | null {
+  if (!isFirebaseConfigured) return null;
   try {
-    return initializeAuth(app, {
-      persistence: [indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence],
-    });
+    return getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
   } catch {
-    return getAuth(app);
+    return null;
   }
 }
 
-export const auth = createAuthInstance();
+const app = createAppInstance();
+
+export function createSafeAuthInstance(firebaseApp: FirebaseApp | null): Auth | null {
+  if (!firebaseApp) return null;
+  try {
+    // CRITICAL: Always supply browserPopupRedirectResolver when using initializeAuth
+    // with explicit persistence so getRedirectResult / signInWithPopup / signInWithRedirect
+    // never throw Firebase: Error (auth/argument-error).
+    return initializeAuth(firebaseApp, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence],
+      ...(typeof window !== 'undefined' ? { popupRedirectResolver: browserPopupRedirectResolver } : {}),
+    });
+  } catch {
+    try {
+      return getAuth(firebaseApp);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export const auth = createSafeAuthInstance(app) as Auth;
+export const isFirebaseAuthReady: boolean = Boolean(isFirebaseConfigured && auth);
 export const googleAuthProvider = new GoogleAuthProvider();
 // Keep public app sign-in strictly limited to basic identity scopes (profile + email).
 // Google Workspace restricted scopes are requested separately in src/lib/googleDocs.ts.
@@ -48,7 +120,8 @@ googleAuthProvider.setCustomParameters({
 
 const customDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 
-function createFirestoreInstance(): Firestore {
+function createFirestoreInstance(): Firestore | null {
+  if (!app) return null;
   try {
     const cacheSettings = {
       localCache: persistentLocalCache({
@@ -60,11 +133,15 @@ function createFirestoreInstance(): Firestore {
       ? initializeFirestore(app, cacheSettings, customDatabaseId)
       : initializeFirestore(app, cacheSettings);
   } catch {
-    return customDatabaseId ? getFirestore(app, customDatabaseId) : getFirestore(app);
+    try {
+      return customDatabaseId ? getFirestore(app, customDatabaseId) : getFirestore(app);
+    } catch {
+      return null;
+    }
   }
 }
 
-export const db = createFirestoreInstance();
+export const db = createFirestoreInstance() as Firestore;
 
 export const TATTVA_FIREBASE_AUTH_STATE_EVENT = 'tattva:firebase-auth-state';
 
@@ -264,6 +341,16 @@ export function mapFirebaseAuthError(err: unknown): MappedFirebaseAuthError {
     };
   }
 
+  if (code === 'auth/argument-error' || lower.includes('argument-error')) {
+    return {
+      code: 'auth/argument-error',
+      message: FIREBASE_UNCONFIGURED_MESSAGE,
+      isCancelled: false,
+      isPopupBlocked: false,
+      isUnauthorizedDomain: false,
+    };
+  }
+
   return {
     code: code || 'auth/unknown',
     message: rawMsg || 'प्रमाणीकरण में अप्रत्याशित त्रुटि हुई। कृपया पुनः प्रयास करें।',
@@ -331,7 +418,7 @@ export async function getFirebaseAuthHeaders(
   options: { forceRefresh?: boolean } = {}
 ): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
-  const currentUser = auth.currentUser;
+  const currentUser = auth?.currentUser;
   if (!currentUser) {
     return headers;
   }
@@ -415,7 +502,7 @@ export async function authenticatedFetch(
     return res;
   }
 
-  const canRefresh = Boolean(auth.currentUser) && errPayload?.tokenRefreshable !== false;
+  const canRefresh = Boolean(auth?.currentUser) && errPayload?.tokenRefreshable !== false;
   if (canRefresh) {
     const refreshedHeaders = await buildHeaders(true);
     if (refreshedHeaders.has('Authorization')) {

@@ -26,6 +26,7 @@ import {
   Maximize2,
   Globe,
   ExternalLink,
+  Eye,
 } from 'lucide-react';
 import { ThemeAccent, MITRA_VOICE_PROFILES } from '../types';
 import { upsertDeviceAlarm, saveHardwareState } from '../lib/androidBridge';
@@ -64,6 +65,20 @@ import {
 } from '../lib/liveTools';
 
 import { apiUrl } from '../lib/apiBase';
+import { SSEParser } from '../lib/sseParser';
+
+const HYBRID_SILENCE_SEND_MS = 1200;
+
+function sanitizeTextForSpokenTts(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_~#>|•]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export type GeminiLiveVoice = AllowedLiveVoice;
 
@@ -284,6 +299,77 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   } | null>(null);
   const [liveToolSources, setLiveToolSources] = useState<Array<{ title: string; url: string }>>([]);
 
+  const [proactiveVisionEnabled, setProactiveVisionEnabled] = useState<boolean>(false);
+  const proactiveVisionEnabledRef = useRef<boolean>(false);
+  proactiveVisionEnabledRef.current = proactiveVisionEnabled;
+  const lastProactiveSentRef = useRef<number>(0);
+  const proactiveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastProactiveThumbRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!proactiveVisionEnabled || visionSource !== 'camera' || callPhase !== 'connected') {
+      if (proactiveIntervalRef.current) {
+        clearInterval(proactiveIntervalRef.current);
+        proactiveIntervalRef.current = null;
+      }
+      return;
+    }
+
+    proactiveIntervalRef.current = setInterval(() => {
+      if (!proactiveVisionEnabledRef.current || visionSource !== 'camera' || callPhase !== 'connected') {
+        return;
+      }
+      if (aiSpeakingRef.current || isMutedRef.current || isHybridTurnBusyRef.current) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastProactiveSentRef.current < 10000) {
+        return;
+      }
+
+      const snapshotBase64 = liveVisionRef.current?.captureSnapshotBase64?.();
+      if (!snapshotBase64) {
+        return;
+      }
+
+      const thumb = snapshotBase64.slice(0, 120);
+      if (lastProactiveThumbRef.current === thumb) {
+        return;
+      }
+      lastProactiveThumbRef.current = thumb;
+      lastProactiveSentRef.current = now;
+
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && setupCompleteRef.current) {
+        try {
+          const cleanBase64 = snapshotBase64.replace(/^data:image\/[a-z]+;base64,/, '');
+          ws.send(
+            JSON.stringify({
+              realtimeInput: {
+                mediaChunks: [
+                  {
+                    mimeType: 'image/jpeg',
+                    data: cleanBase64,
+                  },
+                ],
+              },
+              proactiveVision: true,
+            })
+          );
+        } catch {
+          // ignore
+        }
+      }
+    }, 2500);
+
+    return () => {
+      if (proactiveIntervalRef.current) {
+        clearInterval(proactiveIntervalRef.current);
+        proactiveIntervalRef.current = null;
+      }
+    };
+  }, [proactiveVisionEnabled, visionSource, callPhase]);
+
   const pipWindowRef = useRef<Window | null>(null);
   const toolActivityClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -293,9 +379,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const liveVisionRef = useRef<LiveVisionHandle | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const hybridAudioRef = useRef<HTMLAudioElement | null>(null);
+  const hybridAbortRef = useRef<AbortController | null>(null);
+  const hybridSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hybridPendingTranscriptRef = useRef<string>('');
+  const hybridTtsEpochRef = useRef<number>(0);
   const speechRecRef = useRef<any>(null);
   const transportModeRef = useRef<'gemini_live_ws' | 'hybrid_voice_live'>('gemini_live_ws');
   const isHybridTurnBusyRef = useRef<boolean>(false);
+  const [isHybridThinking, setIsHybridThinking] = useState<boolean>(false);
   const acousticModeRef = useRef<AcousticFidelityMode>('voice-focus');
   const isMutedRef = useRef<boolean>(false);
   const setupCompleteRef = useRef<boolean>(false);
@@ -506,17 +597,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     }
   }, [brand.fullName]);
 
-  const stopHybridSpeechAndAudio = useCallback(() => {
-    if (speechRecRef.current) {
+  const interruptHybridPlayback = useCallback(() => {
+    hybridTtsEpochRef.current += 1;
+    if (hybridAbortRef.current) {
       try {
-        speechRecRef.current.onend = null;
-        speechRecRef.current.onerror = null;
-        speechRecRef.current.onresult = null;
-        speechRecRef.current.stop();
+        hybridAbortRef.current.abort();
       } catch {
         // ignore
       }
-      speechRecRef.current = null;
+      hybridAbortRef.current = null;
     }
     if (hybridAudioRef.current) {
       try {
@@ -534,8 +623,31 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         // ignore
       }
     }
+    aiSpeakingRef.current = false;
+    setIsAiSpeaking(false);
     isHybridTurnBusyRef.current = false;
+    setIsHybridThinking(false);
   }, []);
+
+  const stopHybridSpeechAndAudio = useCallback(() => {
+    if (hybridSilenceTimerRef.current) {
+      clearTimeout(hybridSilenceTimerRef.current);
+      hybridSilenceTimerRef.current = null;
+    }
+    hybridPendingTranscriptRef.current = '';
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.onend = null;
+        speechRecRef.current.onerror = null;
+        speechRecRef.current.onresult = null;
+        speechRecRef.current.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+    }
+    interruptHybridPlayback();
+  }, [interruptHybridPlayback]);
 
   const cleanupSession = useCallback(
     async (saveMemory = false) => {
@@ -572,6 +684,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         previewAudioRef.current = null;
         setPreviewingVoice(null);
       }
+
+      setProactiveVisionEnabled(false);
+      proactiveVisionEnabledRef.current = false;
+      if (proactiveIntervalRef.current) {
+        clearInterval(proactiveIntervalRef.current);
+        proactiveIntervalRef.current = null;
+      }
+      lastProactiveThumbRef.current = null;
 
       stopVideoFeed();
 
@@ -1280,14 +1400,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     [appendOrMergeTranscript, customGeminiKey, ensureAudioPipeline, executeBrowserPhoneQuickAction]
   );
 
-  const speakHybridReply = useCallback(async (textToSpeak: string, voiceId: GeminiLiveVoice) => {
-    const cleanSpeech = textToSpeak
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/[*_`#>|]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 750);
+  const speakHybridReply = useCallback(async (textToSpeak: string, voiceId: GeminiLiveVoice, epoch?: number) => {
+    const cleanSpeech = sanitizeTextForSpokenTts(textToSpeak).slice(0, 750);
     if (!cleanSpeech) return;
+    if (typeof epoch === 'number' && epoch !== hybridTtsEpochRef.current) return;
+    if (intentionalCloseRef.current) return;
 
     aiSpeakingRef.current = true;
     setIsAiSpeaking(true);
@@ -1303,8 +1420,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         },
         body: JSON.stringify({ text: cleanSpeech, voice: voiceId }),
       });
+      if (typeof epoch === 'number' && epoch !== hybridTtsEpochRef.current) return;
       const ttsData = await res.json();
       if (ttsData?.ok && ttsData?.audioBase64 && !intentionalCloseRef.current) {
+        if (typeof epoch === 'number' && epoch !== hybridTtsEpochRef.current) return;
         if (hybridAudioRef.current) {
           try {
             hybridAudioRef.current.pause();
@@ -1323,13 +1442,17 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         if (hybridAudioRef.current === audio) {
           hybridAudioRef.current = null;
         }
-        aiSpeakingRef.current = false;
-        setIsAiSpeaking(false);
+        if (typeof epoch !== 'number' || epoch === hybridTtsEpochRef.current) {
+          aiSpeakingRef.current = false;
+          setIsAiSpeaking(false);
+        }
         return;
       }
     } catch {
       // fall through cleanly to Web Speech Synthesis
     }
+
+    if (typeof epoch === 'number' && epoch !== hybridTtsEpochRef.current) return;
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window && !intentionalCloseRef.current) {
       await new Promise<void>((resolve) => {
@@ -1337,7 +1460,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(cleanSpeech);
           utter.lang = /[\u0900-\u097F]/.test(cleanSpeech) ? 'hi-IN' : 'en-US';
-          utter.rate = 1.02;
+          utter.rate = 1.04;
           utter.onend = () => resolve();
           utter.onerror = () => resolve();
           window.speechSynthesis.speak(utter);
@@ -1347,23 +1470,45 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       });
     }
 
-    aiSpeakingRef.current = false;
-    setIsAiSpeaking(false);
+    if (typeof epoch !== 'number' || epoch === hybridTtsEpochRef.current) {
+      aiSpeakingRef.current = false;
+      setIsAiSpeaking(false);
+    }
   }, [customGeminiKey]);
 
   const sendHybridLiveTurn = useCallback(async (userText: string) => {
     const trimmed = userText.trim();
-    if (!trimmed || isHybridTurnBusyRef.current || intentionalCloseRef.current) return;
+    if (!trimmed || intentionalCloseRef.current) return;
 
+    // Barge-in: cleanly stop any in-progress reply before sending the new turn
+    if (isHybridTurnBusyRef.current || aiSpeakingRef.current) {
+      interruptHybridPlayback();
+    }
+
+    const turnEpoch = hybridTtsEpochRef.current;
+    const abortCtrl = new AbortController();
+    hybridAbortRef.current = abortCtrl;
     isHybridTurnBusyRef.current = true;
+    setIsHybridThinking(true);
     appendOrMergeTranscript('user', trimmed, false);
-    setStatusMessage(`🧠 ${brand.shortName} सोच रहे हैं व लाइव डेटा/मेमोरी जांच रहे हैं...`);
+    setStatusMessage(`🧠 ${brand.shortName} सोच रहे हैं...`);
 
     const visionSnapshot = liveVisionRef.current?.captureSnapshotBase64?.() || undefined;
     const historyPayload = transcriptRef.current.slice(-16).map((m) => ({
       role: m.role === 'user' ? 'user' : 'model',
       content: m.text,
     }));
+
+    let sentenceQueueChain: Promise<void> = Promise.resolve();
+    const enqueueSentence = (sentence: string) => {
+      const cleaned = sanitizeTextForSpokenTts(sentence);
+      if (!cleaned) return;
+      sentenceQueueChain = sentenceQueueChain.then(() => {
+        if (turnEpoch !== hybridTtsEpochRef.current || intentionalCloseRef.current) return;
+        setIsHybridThinking(false);
+        return speakHybridReply(cleaned, selectedVoiceRef.current, turnEpoch);
+      });
+    };
 
     try {
       const authHeaders = await getFirebaseAuthHeaders();
@@ -1376,44 +1521,117 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             ? { 'x-gemini-api-key': toSafeCredentialHeader(customGeminiKey) }
             : {}),
         },
-        signal: AbortSignal.timeout(40_000),
+        signal: abortCtrl.signal,
         body: JSON.stringify({
           prompt: trimmed,
           sessionId: callSessionIdRef.current,
           history: historyPayload,
           image: visionSnapshot,
-          stream: false,
+          stream: true,
           isVoiceCall: true,
           preferredLanguage: preferredLanguage || 'auto',
           appName: brand.fullName,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (Array.isArray(data?.phoneQuickActions)) {
-        for (const pqa of data.phoneQuickActions) {
-          void executeBrowserPhoneQuickAction(pqa);
+
+      const contentType = res.headers.get('content-type') || '';
+      let fullReply = '';
+      let speechBuffer = '';
+      let providerLabel = 'Auto Smart';
+
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        const parser = new SSEParser();
+
+        const processEvents = (events: ReturnType<SSEParser['push']>) => {
+          for (const ev of events) {
+            const raw = ev.data.trim();
+            if (!raw || raw === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(raw);
+              if (parsed.type === 'thought' || parsed.type === 'thought_delta' || parsed.type === 'process_step') continue;
+              if (parsed.provider) providerLabel = parsed.provider;
+              if (Array.isArray(parsed.phoneQuickActions)) {
+                for (const pqa of parsed.phoneQuickActions) void executeBrowserPhoneQuickAction(pqa);
+              }
+              if (Array.isArray(parsed.deviceBridgeCommands)) {
+                for (const cmd of parsed.deviceBridgeCommands) void executeLiveDeviceBridgeCommand(cmd);
+              }
+              const delta = typeof parsed.text === 'string' ? parsed.text : '';
+              if (delta) {
+                fullReply += delta;
+                speechBuffer += delta;
+                setStatusMessage(`${brand.liveName} • ${providerLabel}`);
+                // Flush complete sentences as they stream so audio begins fast
+                const match = speechBuffer.match(/^([\s\S]*?[.!?।\n]+)\s*/);
+                if (match && match[1].trim().length >= 16) {
+                  enqueueSentence(match[1]);
+                  speechBuffer = speechBuffer.slice(match[0].length);
+                }
+              }
+              if (parsed.done && typeof parsed.fullText === 'string' && !fullReply.trim()) {
+                fullReply = parsed.fullText;
+                speechBuffer = parsed.fullText;
+              }
+            } catch {
+              // ignore partial JSON fragments
+            }
+          }
+        };
+
+        while (true) {
+          if (turnEpoch !== hybridTtsEpochRef.current || intentionalCloseRef.current) break;
+          const { done, value } = await reader.read();
+          if (done) {
+            processEvents(parser.finish());
+            break;
+          }
+          const chunk = decoder.decode(value, { stream: true });
+          if (chunk) processEvents(parser.push(chunk));
         }
-      }
-      if (Array.isArray(data?.deviceBridgeCommands)) {
-        for (const cmd of data.deviceBridgeCommands) {
-          void executeLiveDeviceBridgeCommand(cmd);
-        }
-      }
-      const replyText = String(data?.text || data?.reply || data?.error || '').trim();
-      if (replyText) {
-        appendOrMergeTranscript('assistant', replyText, false);
-        setStatusMessage(`${brand.liveName} सक्रिय है • ${data?.provider || 'NVIDIA NIM'} + Live Vision`);
-        await speakHybridReply(replyText, selectedVoiceRef.current);
       } else {
-        setStatusMessage(`${brand.liveName} सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
+        const data = await res.json().catch(() => ({}));
+        if (data?.provider) providerLabel = data.provider;
+        if (Array.isArray(data?.phoneQuickActions)) {
+          for (const pqa of data.phoneQuickActions) void executeBrowserPhoneQuickAction(pqa);
+        }
+        if (Array.isArray(data?.deviceBridgeCommands)) {
+          for (const cmd of data.deviceBridgeCommands) void executeLiveDeviceBridgeCommand(cmd);
+        }
+        fullReply = String(data?.text || data?.reply || data?.error || '').trim();
+        speechBuffer = fullReply;
       }
+
+      if (turnEpoch !== hybridTtsEpochRef.current || intentionalCloseRef.current) return;
+
+      const finalVisible = fullReply.trim();
+      if (finalVisible) {
+        appendOrMergeTranscript('assistant', finalVisible, false);
+        setStatusMessage(`${brand.liveName} सक्रिय • ${providerLabel}`);
+      }
+      if (speechBuffer.trim()) {
+        enqueueSentence(speechBuffer);
+      }
+      await sentenceQueueChain;
     } catch (err: any) {
-      appendOrMergeTranscript('system', err?.message || 'संपर्क में समस्या आई, कृपया पुनः बोलें।', false);
-      setStatusMessage(`${brand.liveName} सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
+      if (err?.name !== 'AbortError' && turnEpoch === hybridTtsEpochRef.current && !intentionalCloseRef.current) {
+        appendOrMergeTranscript('system', err?.message || 'संपर्क में समस्या आई, कृपया पुनः बोलें।', false);
+        setStatusMessage(`${brand.liveName} सक्रिय • आवाज़: ${selectedVoiceRef.current}`);
+      }
     } finally {
-      isHybridTurnBusyRef.current = false;
+      if (turnEpoch === hybridTtsEpochRef.current) {
+        isHybridTurnBusyRef.current = false;
+        setIsHybridThinking(false);
+        if (hybridAbortRef.current === abortCtrl) {
+          hybridAbortRef.current = null;
+        }
+        if (!intentionalCloseRef.current && !isMutedRef.current) {
+          setStatusMessage(`${brand.liveName} • सुन रहे हैं...`);
+        }
+      }
     }
-  }, [brand.fullName, brand.liveName, appendOrMergeTranscript, customGeminiKey, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, preferredLanguage, speakHybridReply]);
+  }, [brand.fullName, brand.liveName, brand.shortName, appendOrMergeTranscript, customGeminiKey, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, interruptHybridPlayback, preferredLanguage, speakHybridReply]);
 
   const startHybridSpeechRecognition = useCallback(() => {
     if (typeof window === 'undefined' || intentionalCloseRef.current || isMutedRef.current) return;
@@ -1432,23 +1650,45 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     try {
       const rec = new SpeechRecCtor();
       rec.continuous = true;
-      rec.interimResults = false;
+      rec.interimResults = true;
       rec.lang = preferredLanguage === 'en' ? 'en-IN' : 'hi-IN';
 
       rec.onresult = (event: any) => {
-        if (intentionalCloseRef.current || isMutedRef.current || aiSpeakingRef.current || isHybridTurnBusyRef.current) {
-          return;
-        }
+        if (intentionalCloseRef.current || isMutedRef.current) return;
         let finalText = '';
+        let interimText = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = String(event.results[i][0]?.transcript || '');
           if (event.results[i]?.isFinal) {
-            finalText += ' ' + String(event.results[i][0]?.transcript || '');
+            finalText += ' ' + piece;
+          } else {
+            interimText += ' ' + piece;
           }
         }
-        const cleaned = finalText.replace(/\s+/g, ' ').trim();
-        if (cleaned) {
-          void sendHybridLiveTurn(cleaned);
+        const combined = `${finalText} ${interimText}`.replace(/\s+/g, ' ').trim();
+        if (!combined) return;
+
+        // Instant barge-in: if user starts talking while AI is speaking, pause TTS and listen
+        if (aiSpeakingRef.current && combined.length >= 3) {
+          interruptHybridPlayback();
         }
+
+        if (finalText.trim()) {
+          hybridPendingTranscriptRef.current = `${hybridPendingTranscriptRef.current} ${finalText}`.replace(/\s+/g, ' ').trim();
+        } else {
+          setStatusMessage(`🎙️ "${combined.slice(-60)}"`);
+        }
+
+        if (hybridSilenceTimerRef.current) {
+          clearTimeout(hybridSilenceTimerRef.current);
+        }
+        hybridSilenceTimerRef.current = setTimeout(() => {
+          const toSend = (hybridPendingTranscriptRef.current || combined).trim();
+          hybridPendingTranscriptRef.current = '';
+          if (toSend && !intentionalCloseRef.current && !isMutedRef.current) {
+            void sendHybridLiveTurn(toSend);
+          }
+        }, HYBRID_SILENCE_SEND_MS);
       };
 
       rec.onerror = () => {
@@ -1469,7 +1709,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 // ignore already started
               }
             }
-          }, 320);
+          }, 260);
         }
       };
 
@@ -1478,7 +1718,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     } catch {
       // ignore if speech recognition is restricted
     }
-  }, [preferredLanguage, sendHybridLiveTurn]);
+  }, [interruptHybridPlayback, preferredLanguage, sendHybridLiveTurn]);
 
   const startHybridVoiceLiveMode = useCallback(
     async (voiceToUse: GeminiLiveVoice) => {
@@ -2025,10 +2265,12 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       : callPhase === 'error'
       ? 'कनेक्शन रुका हुआ है'
       : isAiSpeaking
-      ? `${brand.shortName} बोल रहे हैं...`
+      ? `Speaking · ${brand.shortName} बोल रहे हैं...`
+      : isHybridThinking
+      ? 'Thinking · सोच रहे हैं...'
       : isMuted
-      ? 'माइक म्यूट है'
-      : 'सुन रहे हैं...';
+      ? 'Paused · माइक म्यूट है'
+      : 'Listening · सुन रहे हैं...';
 
   const handleExitMiniPip = useCallback(() => {
     if (pipWindowRef.current) {

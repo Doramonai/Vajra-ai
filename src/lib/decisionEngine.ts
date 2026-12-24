@@ -52,7 +52,7 @@ export interface BackgroundComplexityDecision {
 /**
  * Extracts a JSON object from raw LLM text, stripping think tags, markdown code blocks, and leading/trailing whitespace.
  */
-function extractJsonObjectFromText<T = any>(rawText: string): T | null {
+function extractJsonObjectFromText<T = Record<string, unknown>>(rawText: string): T | null {
   if (!rawText || typeof rawText !== 'string') return null;
   const clean = rawText
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -74,22 +74,30 @@ function extractJsonObjectFromText<T = any>(rawText: string): T | null {
   }
 }
 
-function isStructuredDecisionQuestionMap(obj: unknown): obj is Record<string, Record<string, any>> {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-  const entries = Object.entries(obj as Record<string, any>);
-  if (entries.length === 0) return false;
-  return entries.every(
-    ([, val]) =>
-      Boolean(val) &&
-      typeof val === 'object' &&
-      !Array.isArray(val) &&
-      (val.type === 'noul' || val.type === 'choice' || val.type === 'score') &&
-      typeof val.instructions === 'string' &&
-      val.instructions.trim().length > 0
-  );
+interface DecisionQuestionSpec {
+  type: 'noul' | 'choice' | 'score';
+  instructions: string;
+  [key: string]: unknown;
 }
 
-function buildGeminiDecisionQuestions(questions: string | Record<string, any>): Record<string, any> | null {
+function isStructuredDecisionQuestionMap(obj: unknown): obj is Record<string, DecisionQuestionSpec> {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  const entries = Object.entries(obj as Record<string, unknown>);
+  if (entries.length === 0) return false;
+  return entries.every(([, val]) => {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+    const spec = val as { type?: unknown; instructions?: unknown };
+    return (
+      (spec.type === 'noul' || spec.type === 'choice' || spec.type === 'score') &&
+      typeof spec.instructions === 'string' &&
+      spec.instructions.trim().length > 0
+    );
+  });
+}
+
+function buildGeminiDecisionQuestions(
+  questions: string | Record<string, unknown>
+): Record<string, DecisionQuestionSpec> | null {
   if (isStructuredDecisionQuestionMap(questions)) {
     return questions;
   }
@@ -97,7 +105,7 @@ function buildGeminiDecisionQuestions(questions: string | Record<string, any>): 
     const trimmed = questions.trim();
     if (!trimmed) return null;
     try {
-      const parsed = JSON.parse(trimmed);
+      const parsed: unknown = JSON.parse(trimmed);
       if (isStructuredDecisionQuestionMap(parsed)) {
         return parsed;
       }
@@ -124,6 +132,13 @@ function buildGeminiDecisionQuestions(questions: string | Record<string, any>): 
   return null;
 }
 
+export interface BackgroundDecisionStateObject {
+  text?: string;
+  prompt?: string;
+  images?: Array<string | { data?: string; mimeType?: string }>;
+  [key: string]: unknown;
+}
+
 /**
  * Unified background decision runner with strict 1500ms timeout budget.
  * Priority order:
@@ -132,9 +147,9 @@ function buildGeminiDecisionQuestions(questions: string | Record<string, any>): 
  * 3) Fallback 2: Fast JSON classification via Groq (openai/gpt-oss-20b) or Gemini (gemini-3.5-flash-lite)
  * 4) Final Fallback: Clean null return if all fail or time out
  */
-export async function runBackgroundDecision<T = any>(
-  state: any,
-  questions: string | Record<string, any>,
+export async function runBackgroundDecision<T = Record<string, unknown>>(
+  state: string | BackgroundDecisionStateObject,
+  questions: string | Record<string, unknown>,
   keys?: BackgroundDecisionKeys,
   timeoutMs: number = 1500
 ): Promise<T | null> {
@@ -166,7 +181,7 @@ export async function runBackgroundDecision<T = any>(
     }
     if (Array.isArray(state.images)) {
       imageParts = state.images
-        .map((img: any) => {
+        .map((img) => {
           if (typeof img === 'string') {
             const m = img.match(/^data:(image\/[a-zA-Z+-]+);base64,(.+)$/);
             if (m) return { mimeType: m[1], data: m[2] };
@@ -177,7 +192,7 @@ export async function runBackgroundDecision<T = any>(
           }
           return null;
         })
-        .filter(Boolean) as Array<{ mimeType: string; data: string }>;
+        .filter((part): part is { mimeType: string; data: string } => Boolean(part));
     }
   }
 
@@ -215,7 +230,7 @@ export async function runBackgroundDecision<T = any>(
     const geminiQuestions = buildGeminiDecisionQuestions(questions);
     if (geminiQuestions) {
       const result = await executeWithRemainingBudget(async (signal) => {
-        const bodyPayload: any = {
+        const bodyPayload: Record<string, unknown> = {
           model: GEMINI_DECISION_MODEL,
           input: imageParts.length > 0 ? { text: stateText, images: imageParts } : stateText,
           questions: geminiQuestions,
@@ -231,7 +246,7 @@ export async function runBackgroundDecision<T = any>(
           signal,
         });
         if (!resp.ok) return null;
-        const data: any = await resp.json().catch(() => null);
+        const data = (await resp.json().catch(() => null)) as { answers?: unknown } | null;
         if (data?.answers && typeof data.answers === 'object' && Object.keys(data.answers).length > 0) {
           return data.answers as T;
         }
@@ -282,13 +297,17 @@ export async function runBackgroundDecision<T = any>(
             signal,
           });
           if (!retryResp.ok) return null;
-          const retryData: any = await retryResp.json().catch(() => null);
+          const retryData = (await retryResp.json().catch(() => null)) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          } | null;
           const raw = retryData?.choices?.[0]?.message?.content || '';
           return extractJsonObjectFromText<T>(raw);
         }
         return null;
       }
-      const data: any = await resp.json().catch(() => null);
+      const data = (await resp.json().catch(() => null)) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      } | null;
       const raw = data?.choices?.[0]?.message?.content || '';
       return extractJsonObjectFromText<T>(raw);
     });
@@ -317,7 +336,9 @@ export async function runBackgroundDecision<T = any>(
         signal,
       });
       if (!resp.ok) return null;
-      const data: any = await resp.json().catch(() => null);
+      const data = (await resp.json().catch(() => null)) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      } | null;
       const raw = data?.choices?.[0]?.message?.content || '';
       return extractJsonObjectFromText<T>(raw);
     });
@@ -343,7 +364,9 @@ export async function runBackgroundDecision<T = any>(
         signal,
       });
       if (!resp.ok) return null;
-      const data: any = await resp.json().catch(() => null);
+      const data = (await resp.json().catch(() => null)) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      } | null;
       const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       return extractJsonObjectFromText<T>(raw);
     });

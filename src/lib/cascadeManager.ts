@@ -109,7 +109,7 @@ export async function routeAutoHybridCascadeAsync(
       const timer = setTimeout(() => controller.abort(), 3500);
       const doFetch =
         typeof window !== 'undefined'
-          ? (await import('./firebase')).authenticatedFetch
+          ? (await import('./firebase.ts')).authenticatedFetch
           : fetch;
       const res = await doFetch(apiUrl('/api/classify-intent'), {
         method: 'POST',

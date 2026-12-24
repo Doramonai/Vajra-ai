@@ -392,7 +392,7 @@ export class HybridRuntimeStore implements RuntimeStore {
         this.lastError = sanitizeRedisReason(err);
       });
       this.redisClient = client;
-    } catch (err: any) {
+    } catch (err: unknown) {
       this.lastError = sanitizeRedisReason(err);
       this.redisClient = null;
       this.redisReady = false;
@@ -407,12 +407,13 @@ export class HybridRuntimeStore implements RuntimeStore {
     const delayMs = computeBackoffWithJitterMs(this.redisRecoveryAttempts);
     this.redisRecoveryAttempts = Math.min(this.redisRecoveryAttempts + 1, 10);
     this.nextRedisRecoveryAt = now + delayMs;
-    if (typeof (this.redisClient as any).connect === 'function') {
-      const status = (this.redisClient as any).status;
+    const client = this.redisClient;
+    if (typeof client.connect === 'function') {
+      const status = client.status;
       if (status === 'end' || status === 'wait' || status === 'close') {
-        void (this.redisClient as any).connect().catch((err: any) => {
+        void client.connect().catch((err: unknown) => {
           this.redisReady = false;
-          this.lastError = err?.message || 'Redis reconnect failed';
+          this.lastError = err instanceof Error ? err.message : 'Redis reconnect failed';
         });
       }
     }
@@ -455,9 +456,9 @@ export class HybridRuntimeStore implements RuntimeStore {
         const parsed = JSON.parse(raw) as T;
         this.l1.set(namespaced, parsed, 60);
         return parsed;
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis GET failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis GET failed';
       }
     }
 
@@ -491,10 +492,10 @@ export class HybridRuntimeStore implements RuntimeStore {
         }
         this.supabaseHealthy = false;
         this.lastError = error.message || 'Supabase runtime store GET failed';
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
-        this.lastError = err?.message || 'Supabase runtime store GET failed';
+        this.lastError = err instanceof Error ? err.message : 'Supabase runtime store GET failed';
       }
     }
 
@@ -535,9 +536,9 @@ export class HybridRuntimeStore implements RuntimeStore {
           backend: 'redis',
           durability: 'distributed_redis',
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis SET failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis SET failed';
       }
     }
 
@@ -565,10 +566,10 @@ export class HybridRuntimeStore implements RuntimeStore {
         }
         this.supabaseHealthy = false;
         this.lastError = error.message || 'Supabase runtime store SET failed';
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
-        this.lastError = err?.message || 'Supabase runtime store SET failed';
+        this.lastError = err instanceof Error ? err.message : 'Supabase runtime store SET failed';
       }
     }
 
@@ -634,9 +635,9 @@ export class HybridRuntimeStore implements RuntimeStore {
           durability: 'distributed_redis',
           existing,
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis SET NX failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis SET NX failed';
       }
     }
 
@@ -664,7 +665,7 @@ export class HybridRuntimeStore implements RuntimeStore {
             durability: 'distributed_supabase',
           };
         }
-        const code = String((error as any)?.code || '');
+        const code = String((error as { code?: unknown }).code || '');
         const msg = String(error.message || '');
         const isUniqueViolation = code === '23505' || /duplicate key|already exists|unique constraint/i.test(msg);
         if (isUniqueViolation) {
@@ -707,10 +708,10 @@ export class HybridRuntimeStore implements RuntimeStore {
         }
         this.supabaseHealthy = false;
         this.lastError = msg || 'Supabase SET NX insert failed';
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
-        this.lastError = err?.message || 'Supabase SET NX insert failed';
+        this.lastError = err instanceof Error ? err.message : 'Supabase SET NX insert failed';
       }
     }
 
@@ -774,9 +775,9 @@ export class HybridRuntimeStore implements RuntimeStore {
           return { swapped: true, durability: 'distributed_redis', backend: 'redis' };
         }
         return { swapped: false, durability: 'distributed_redis', backend: 'redis' };
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis CAS failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis CAS failed';
       }
     }
 
@@ -837,10 +838,10 @@ export class HybridRuntimeStore implements RuntimeStore {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
         this.lastError = selErr.message;
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
-        this.lastError = err?.message || 'Supabase CAS failed';
+        this.lastError = err instanceof Error ? err.message : 'Supabase CAS failed';
       }
     }
 
@@ -864,9 +865,9 @@ export class HybridRuntimeStore implements RuntimeStore {
       try {
         await this.redisClient.del(namespaced);
         return;
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis DEL failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis DEL failed';
       }
     }
 
@@ -881,10 +882,10 @@ export class HybridRuntimeStore implements RuntimeStore {
           this.supabaseHealthy = false;
           this.lastError = error.message;
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
-        this.lastError = err?.message || 'Supabase runtime store DEL failed';
+        this.lastError = err instanceof Error ? err.message : 'Supabase runtime store DEL failed';
       }
     }
   }
@@ -909,9 +910,9 @@ export class HybridRuntimeStore implements RuntimeStore {
           return true;
         }
         return false;
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis compare-and-del failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis compare-and-del failed';
       }
     }
 
@@ -968,10 +969,10 @@ export class HybridRuntimeStore implements RuntimeStore {
         this.supabaseHealthy = true;
         this.l1.delete(namespaced);
         return false;
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
-        this.lastError = err?.message || 'Supabase compare-and-del failed';
+        this.lastError = err instanceof Error ? err.message : 'Supabase compare-and-del failed';
         return false;
       }
     }
@@ -1002,9 +1003,9 @@ export class HybridRuntimeStore implements RuntimeStore {
         this.l1.set(namespaced, nextVal, safeTtl);
         this.lastWriteDurability = 'distributed_redis';
         return nextVal;
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis INCRBY failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis INCRBY failed';
       }
     }
 
@@ -1044,9 +1045,9 @@ export class HybridRuntimeStore implements RuntimeStore {
           }
           this.redisReady = true;
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.redisReady = false;
-        this.lastError = err?.message || 'Redis PING failed';
+        this.lastError = err instanceof Error ? err.message : 'Redis PING failed';
       }
     }
 
@@ -1061,10 +1062,10 @@ export class HybridRuntimeStore implements RuntimeStore {
           this.supabaseHealthy = false;
           this.lastError = error.message;
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.supabaseChecked = true;
         this.supabaseHealthy = false;
-        this.lastError = err?.message || 'Supabase health probe failed';
+        this.lastError = err instanceof Error ? err.message : 'Supabase health probe failed';
       }
     }
 

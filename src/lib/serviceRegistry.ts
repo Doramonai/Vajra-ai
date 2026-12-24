@@ -100,7 +100,7 @@ export const serviceRegistry = new ServiceRegistryManager();
 serviceRegistry.register('FirebaseCore', async () => {
   try {
     // Non-blocking initialization check for Firebase Auth & Firestore
-    const { auth, db } = await import('./firebase');
+    const { auth, db } = await import('./firebase.ts');
     return Boolean(auth || db);
   } catch (err: any) {
     console.warn('[ServiceRegistry] FirebaseCore init notice:', err?.message);
@@ -120,7 +120,7 @@ serviceRegistry.register('ChromaVectorRag', async () => {
 
 serviceRegistry.register('GoogleWorkspaceOAuth', async () => {
   try {
-    const { getAccessToken } = await import('./googleDocs');
+    const { getAccessToken } = await import('./googleDocs.ts');
     const token = await getAccessToken();
     return true; // Namespace isolated
   } catch (err: any) {
@@ -131,7 +131,7 @@ serviceRegistry.register('GoogleWorkspaceOAuth', async () => {
 
 serviceRegistry.register('AndroidDeviceBridge', async () => {
   try {
-    await import('../bridge/AndroidBridge');
+    await import('../bridge/AndroidBridge.ts');
     // Device bridge ready (no localStorage refresh tokens)
     return true;
   } catch (err: any) {
@@ -167,7 +167,7 @@ function setupGlobalErrorListener() {
           errLower.includes('unauthorized') ||
           errLower.includes('id token')
         ) {
-          const { auth } = await import('./firebase');
+          const { auth } = await import('./firebase.ts');
           if (auth?.currentUser) {
             try {
               const freshToken = await auth.currentUser.getIdToken(true);

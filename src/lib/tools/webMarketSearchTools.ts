@@ -1,0 +1,1518 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { safeFetchPublicUrl } from '../securityShield.ts';
+import { executeWikipediaTool } from './geoWeatherTools.ts';
+
+export interface NewsArticleRecord {
+  title: string;
+  snippet: string;
+  url: string;
+  link: string;
+  source: string;
+  date: string;
+  pubDate: string;
+  engine: 'duckduckgo' | 'google_news_rss' | 'bing_news_rss' | 'tavily' | 'market' | 'web';
+}
+
+export interface WebSearchResult {
+  status: 'success' | 'error';
+  query: string;
+  results: Array<{ title: string; snippet: string; url: string; source?: string; date?: string; pubDate?: string }>;
+  verifiedArticles?: NewsArticleRecord[];
+  currentDate?: string;
+  source: string;
+  error?: string;
+}
+
+export function getRuntimeCurrentDateString(now: Date = new Date()): string {
+  return now.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+function extractSourceDomain(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    return 'Web Source';
+  }
+}
+
+export function isWithinLast24Hours(rawDateStr?: string | null, nowMs: number = Date.now()): boolean {
+  if (!rawDateStr || typeof rawDateStr !== 'string') return false;
+  const trimmed = rawDateStr.trim();
+  if (!trimmed) return false;
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return false;
+  const maxAgeMs = 24 * 60 * 60 * 1000;
+  const maxFutureSkewMs = 6 * 60 * 60 * 1000;
+  return nowMs - parsedMs <= maxAgeMs && parsedMs - nowMs <= maxFutureSkewMs;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return (input || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function unwrapDuckDuckGoUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  let candidate = rawUrl.trim();
+  if (candidate.startsWith('//')) candidate = `https:${candidate}`;
+  if (candidate.startsWith('/l/?') || candidate.includes('duckduckgo.com/l/?')) {
+    try {
+      const full = candidate.startsWith('http') ? candidate : `https://duckduckgo.com${candidate}`;
+      const u = new URL(full);
+      const uddg = u.searchParams.get('uddg');
+      if (uddg) return decodeURIComponent(uddg);
+    } catch {
+      // fall through
+    }
+  }
+  return candidate;
+}
+
+function parseDuckDuckGoHtmlResults(html: string): NewsArticleRecord[] {
+  const results: NewsArticleRecord[] = [];
+  if (!html || /anomaly|g-recaptcha|bots use/i.test(html)) return results;
+
+  const linkRegex = /<a[^>]*class=["'][^"']*result__a[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const snippetRegex = /<(?:a|div|span)[^>]*class=["'][^"']*result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div|span)>/gi;
+  const timestampRegex = /<(?:span|div)[^>]*class=["'][^"']*result__timestamp[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div)>/gi;
+
+  const links: Array<{ url: string; title: string; idx: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = linkRegex.exec(html)) !== null && links.length < 10) {
+    const url = unwrapDuckDuckGoUrl(decodeHtmlEntities(m[1]));
+    const title = decodeHtmlEntities(m[2]);
+    if (url && title && url.startsWith('http') && !url.includes('duckduckgo.com/y.js')) {
+      links.push({ url, title, idx: m.index });
+    }
+  }
+
+  const snippets: Array<{ snippet: string; idx: number }> = [];
+  while ((m = snippetRegex.exec(html)) !== null) {
+    const snippet = decodeHtmlEntities(m[1]);
+    if (snippet) snippets.push({ snippet, idx: m.index });
+  }
+
+  const timestamps: Array<{ date: string; idx: number }> = [];
+  while ((m = timestampRegex.exec(html)) !== null) {
+    const date = decodeHtmlEntities(m[1]);
+    if (date) timestamps.push({ date, idx: m.index });
+  }
+
+  const fallbackRecentIso = new Date().toISOString();
+  for (let i = 0; i < links.length && results.length < 8; i++) {
+    const l = links.at(i);
+    if (!l) continue;
+    const nextIdx = links.at(i + 1)?.idx ?? html.length;
+    const matchedSnippet = snippets.find((s) => s.idx > l.idx && s.idx < nextIdx)?.snippet || '';
+    const matchedDate = timestamps.find((t) => t.idx > l.idx && t.idx < nextIdx)?.date || fallbackRecentIso;
+    const source = extractSourceDomain(l.url);
+    results.push({
+      title: l.title,
+      snippet: matchedSnippet || l.title,
+      url: l.url,
+      link: l.url,
+      source,
+      date: matchedDate,
+      pubDate: matchedDate,
+      engine: 'duckduckgo',
+    });
+  }
+
+  return results;
+}
+
+function parseDuckDuckGoLiteResults(html: string): NewsArticleRecord[] {
+  const results: NewsArticleRecord[] = [];
+  if (!html || /anomaly|g-recaptcha/i.test(html)) return results;
+
+  const linkRegex = /<a[^>]*class=["'][^"']*result-link[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const snippetRegex = /<td[^>]*class=["'][^"']*result-snippet[^"']*["'][^>]*>([\s\S]*?)<\/td>/gi;
+
+  const links: Array<{ url: string; title: string; idx: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = linkRegex.exec(html)) !== null && links.length < 10) {
+    const url = unwrapDuckDuckGoUrl(decodeHtmlEntities(m[1]));
+    const title = decodeHtmlEntities(m[2]);
+    if (url && title && url.startsWith('http') && !url.includes('duckduckgo.com/y.js')) {
+      links.push({ url, title, idx: m.index });
+    }
+  }
+
+  const snippets: Array<{ snippet: string; idx: number }> = [];
+  while ((m = snippetRegex.exec(html)) !== null) {
+    const snippet = decodeHtmlEntities(m[1]);
+    if (snippet) snippets.push({ snippet, idx: m.index });
+  }
+
+  const fallbackRecentIso = new Date().toISOString();
+  for (let i = 0; i < links.length && results.length < 6; i++) {
+    const l = links.at(i);
+    if (!l) continue;
+    const nextIdx = links.at(i + 1)?.idx ?? html.length;
+    const matchedSnippet = snippets.find((s) => s.idx > l.idx && s.idx < nextIdx)?.snippet || '';
+    const source = extractSourceDomain(l.url);
+    results.push({
+      title: l.title,
+      snippet: matchedSnippet || l.title,
+      url: l.url,
+      link: l.url,
+      source,
+      date: fallbackRecentIso,
+      pubDate: fallbackRecentIso,
+      engine: 'duckduckgo',
+    });
+  }
+
+  return results;
+}
+
+export function parseGoogleNewsRss(
+  xml: string,
+  options: { strict24h?: boolean; nowMs?: number } = {}
+): NewsArticleRecord[] {
+  const strict24h = options.strict24h !== false;
+  const nowMs = options.nowMs ?? Date.now();
+  const results: NewsArticleRecord[] = [];
+  if (!xml || !xml.includes('<item>')) return results;
+
+  const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRegex.exec(xml)) !== null && results.length < 10) {
+    const block = m[1];
+    const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '';
+    const rawLink = block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '';
+    const rawDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || '';
+    const rawSource = block.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] || '';
+    const rawDesc = block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || '';
+
+    const title = decodeHtmlEntities(rawTitle.replace(/<!\[CDATA\[|\]\]>/g, ''));
+    const url = decodeHtmlEntities(rawLink.replace(/<!\[CDATA\[|\]\]>/g, '')).trim();
+    const dateStr = decodeHtmlEntities(rawDate.replace(/<!\[CDATA\[|\]\]>/g, '')).trim();
+    const sourceStr = decodeHtmlEntities(rawSource.replace(/<!\[CDATA\[|\]\]>/g, '')).trim() || extractSourceDomain(url);
+    const descStr = decodeHtmlEntities(rawDesc.replace(/<!\[CDATA\[|\]\]>/g, ''));
+
+    if (!title || !url.startsWith('http')) continue;
+    if (strict24h && !isWithinLast24Hours(dateStr, nowMs)) {
+      continue;
+    }
+
+    results.push({
+      title,
+      snippet: descStr && descStr.length > 20 ? descStr.slice(0, 320) : `${sourceStr} [${dateStr || 'Today'}]: ${title}`,
+      url,
+      link: url,
+      source: sourceStr,
+      date: dateStr,
+      pubDate: dateStr,
+      engine: 'google_news_rss',
+    });
+  }
+  return results;
+}
+
+export function parseBingRssResults(
+  xml: string,
+  query: string,
+  options: { strict24h?: boolean; nowMs?: number } = {}
+): NewsArticleRecord[] {
+  const strict24h = options.strict24h === true;
+  const nowMs = options.nowMs ?? Date.now();
+  const results: NewsArticleRecord[] = [];
+  if (!xml || !xml.includes('<item>')) return results;
+  const queryTerms = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !/^(?:what|who|when|where|today|current|latest|news|headlines|india|world|2025|2026|2027)$/i.test(w));
+
+  const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRegex.exec(xml)) !== null && results.length < 8) {
+    const block = m[1];
+    const title = decodeHtmlEntities((block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, ''));
+    const url = decodeHtmlEntities((block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, '')).trim();
+    const snippet = decodeHtmlEntities((block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, ''));
+    const dateStr = decodeHtmlEntities((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, '')).trim();
+    const sourceStr =
+      decodeHtmlEntities((block.match(/<(?:News:Source|source)[^>]*>([\s\S]*?)<\/(?:News:Source|source)>/i)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, '')).trim() ||
+      extractSourceDomain(url);
+
+    if (!title || !url.startsWith('http')) continue;
+    if (strict24h && !isWithinLast24Hours(dateStr, nowMs)) {
+      continue;
+    }
+
+    const combined = `${title} ${snippet}`.toLowerCase();
+    if (queryTerms.length > 0 && !queryTerms.some((t) => combined.includes(t))) continue;
+
+    results.push({
+      title,
+      snippet: snippet || title,
+      url,
+      link: url,
+      source: sourceStr,
+      date: dateStr,
+      pubDate: dateStr,
+      engine: 'bing_news_rss',
+    });
+  }
+  return results;
+}
+
+export function isConsumerEdibleOilQuery(query: string): boolean {
+  const q = (query || '').trim();
+  if (!q) return false;
+  if (/\b(?:crude|brent|wti|opec|barrel|mcx)\b|कच्चा\s*तेल|क्रूड/i.test(q)) {
+    return false;
+  }
+  return /\b(?:fortune|saffola|dhara|sundrop|patanjali|emami|figaro|borges|mustard|sarso|sarson|soyabean|soybean|sunflower|groundnut|peanut|coconut|olive|sesame|til|rice\s*bran|palm\s*oil|castor|almond|amla|hair\s*oil|cooking\s*oil|edible\s*oil|refined\s*oil|parachute|indulekha|navratna|bajaj\s*almond)\b|फॉर्च्यून|सफोला|धारा|सरसों|रिफाइंड|मूंगफली|नारियल|तिल|खाना|खाने\s*का\s*तेल|बालों\s*का\s*तेल/i.test(
+    q
+  );
+}
+
+const HINDI_SEARCH_GLOSSARY: Array<[RegExp, string]> = [
+  [/फॉर्च्यून/g, 'Fortune'],
+  [/सफोला/g, 'Saffola'],
+  [/धारा/g, 'Dhara'],
+  [/पतंजलि/g, 'Patanjali'],
+  [/अमूल/g, 'Amul'],
+  [/टाटा/g, 'Tata'],
+  [/डाबर/g, 'Dabur'],
+  [/आशीर्वाद/g, 'Aashirvaad'],
+  [/मैगी/g, 'Maggi'],
+  [/पारले/g, 'Parle'],
+  [/बिटानिया|ब्रिटानिया/g, 'Britannia'],
+  [/हल्दीराम/g, 'Haldiram'],
+  [/सैमसंग/g, 'Samsung'],
+  [/आईफोन|आइफोन/g, 'iPhone'],
+  [/पैरासिटामोल/g, 'Paracetamol'],
+  [/डोलो/g, 'Dolo'],
+  [/सरसों/g, 'mustard'],
+  [/रिफाइंड/g, 'refined'],
+  [/सोयाबीन/g, 'soyabean'],
+  [/सूरजमुखी/g, 'sunflower'],
+  [/मूंगफली/g, 'groundnut'],
+  [/नारियल/g, 'coconut'],
+  [/तेल/g, 'oil'],
+  [/घी/g, 'ghee'],
+  [/दूध/g, 'milk'],
+  [/मक्खन|बटर/g, 'butter'],
+  [/नमक/g, 'salt'],
+  [/चीनी|शक्कर/g, 'sugar'],
+  [/चावल/g, 'rice'],
+  [/आटा/g, 'atta flour'],
+  [/दाल/g, 'dal'],
+  [/चाय/g, 'tea'],
+  [/कॉफी/g, 'coffee'],
+  [/दवाई|दवा|गोली/g, 'medicine tablet'],
+  [/किताब|पुस्तक/g, 'book'],
+  [/मोबाइल|फ़ोन|फोन/g, 'mobile phone'],
+  [/बाइक/g, 'bike'],
+  [/कार/g, 'car'],
+  [/पेट्रोल/g, 'petrol'],
+  [/डीजल|डीज़ल/g, 'diesel'],
+  [/सिलेंडर/g, 'lpg gas cylinder'],
+  [/लीटर/g, 'litre'],
+  [/किलो|किग्रा/g, 'kg'],
+  [/ग्राम/g, 'gram'],
+  [/प्राइस|कीमत|दाम|भाव|रेट|कितने|कितना|मोल/g, 'price'],
+  [/रुपये|रुपए|रुपया/g, 'INR'],
+  [/भारत|इंडिया/g, 'India'],
+  [/आज/g, 'today'],
+  [/ताज़ा|ताजा|लेटेस्ट/g, 'latest'],
+  [/खबरें|खबर|समाचार/g, 'news'],
+  [/रिव्यू/g, 'review'],
+  [/फीचर्स|स्पेसिफिकेशन/g, 'specifications'],
+  [/(?:^|\s)(?:का|की|के|को|में|से|पर|है|हैं|था|थी|थे|क्या|कौन|कहाँ|कहां|कब|कैसे|बताओ|बताइए|बताएं|दो|दीजिए|अभी|वाला|वाली|वाले)(?=\s|$|[?।!])/g, ' '],
+];
+
+const DEVANAGARI_CONSONANTS = new Map<string, string>([
+  ['क', 'k'], ['ख़', 'kh'], ['ख', 'kh'], ['ग़', 'g'], ['ग', 'g'], ['घ', 'gh'], ['ङ', 'n'],
+  ['च', 'ch'], ['छ', 'chh'], ['ज़', 'z'], ['ज', 'j'], ['झ', 'jh'], ['ञ', 'n'],
+  ['ट', 't'], ['ठ', 'th'], ['ड', 'd'], ['ड़', 'r'], ['ढ', 'dh'], ['ढ़', 'rh'], ['ण', 'n'],
+  ['त', 't'], ['थ', 'th'], ['द', 'd'], ['ध', 'dh'], ['न', 'n'],
+  ['प', 'p'], ['फ़', 'f'], ['फ', 'ph'], ['ब', 'b'], ['भ', 'bh'], ['म', 'm'],
+  ['य', 'y'], ['र', 'r'], ['ल', 'l'], ['व', 'v'], ['श', 'sh'], ['ष', 'sh'], ['स', 's'], ['ह', 'h'],
+]);
+
+const DEVANAGARI_VOWELS = new Map<string, string>([
+  ['अ', 'a'], ['आ', 'aa'], ['इ', 'i'], ['ई', 'ee'], ['उ', 'u'], ['ऊ', 'oo'], ['ऋ', 'ri'],
+  ['ए', 'e'], ['ऐ', 'ai'], ['ओ', 'o'], ['औ', 'au'], ['ऑ', 'o'],
+]);
+
+const DEVANAGARI_MATRAS = new Map<string, string>([
+  ['ा', 'a'], ['ि', 'i'], ['ी', 'ee'], ['ु', 'u'], ['ू', 'oo'], ['ृ', 'ri'],
+  ['े', 'e'], ['ै', 'ai'], ['ो', 'o'], ['ौ', 'au'], ['ॉ', 'o'], ['ं', 'n'], ['ँ', 'n'], ['ः', 'h'],
+]);
+
+export function transliterateDevanagariToLatin(input: string): string {
+  let out = '';
+  const chars = Array.from(input);
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars.at(i) || '';
+    const next = chars.at(i + 1) || '';
+    if (ch === '्' || ch === '़') continue;
+    const vowel = DEVANAGARI_VOWELS.get(ch);
+    if (vowel) {
+      out += vowel;
+      continue;
+    }
+    const matra = DEVANAGARI_MATRAS.get(ch);
+    if (matra) {
+      out += matra;
+      continue;
+    }
+    const nuktaBase = next === '़' ? DEVANAGARI_CONSONANTS.get(ch + next) : undefined;
+    if (nuktaBase) {
+      const after = chars.at(i + 2) || '';
+      out += nuktaBase;
+      if (after !== '्' && !DEVANAGARI_MATRAS.has(after)) {
+        out += after && /[\u0900-\u097F]/.test(after) ? 'a' : '';
+      }
+      i++;
+      continue;
+    }
+    const consonant = DEVANAGARI_CONSONANTS.get(ch);
+    if (consonant) {
+      out += consonant;
+      if (next !== '्' && !DEVANAGARI_MATRAS.has(next)) {
+        out += next && /[\u0900-\u097F]/.test(next) ? 'a' : '';
+      }
+      continue;
+    }
+    if (/[\u0966-\u096F]/.test(ch)) {
+      out += String(ch.charCodeAt(0) - 0x0966);
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function normalizeLiveSearchQuery(rawQuery: string): {
+  searchQuery: string;
+  wasTranslated: boolean;
+  isPriceOrProductQuery: boolean;
+} {
+  const original = (rawQuery || '').trim();
+  const isPriceOrProductQuery =
+    /\b(?:price|cost|mrp|rate|buy|rs|inr|rupees|specs|review|pack|litre|liter|ml|kg|gm|gram|tablet|medicine|mobile|phone|laptop|oil|ghee|atta|rice|salt|sugar|butter|milk|petrol|diesel|lpg|cylinder|ticket|plan|recharge|kimat|daam|kitne|kitna)\b|प्राइस|कीमत|दाम|भाव|रेट|कितने|कितना|रुपये|रुपए/i.test(
+      original
+    );
+
+  if (!/[\u0900-\u097F]/.test(original)) {
+    const hinglishFixed = original
+      .replace(/\b(?:kitne\s+ka\s+hai|kitna\s+ka\s+hai|kitne\s+ki\s+hai|kya\s+kimat\s+hai|kya\s+daam\s+hai|kimat|daam|bhav)\b/gi, 'price')
+      .replace(/\b(?:batao|bataiye|hai|hain|ka|ki|ke)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const needsIndia = isPriceOrProductQuery && !/\b(?:india|inr|rs|flipkart|amazon|bigbasket|usd)\b/i.test(hinglishFixed);
+    return {
+      searchQuery: needsIndia ? `${hinglishFixed} India` : hinglishFixed || original,
+      wasTranslated: hinglishFixed !== original,
+      isPriceOrProductQuery,
+    };
+  }
+
+  let normalized = original;
+  for (const [pattern, replacement] of HINDI_SEARCH_GLOSSARY) {
+    normalized = normalized.replace(pattern, ` ${replacement} `);
+  }
+  normalized = transliterateDevanagariToLatin(normalized)
+    .replace(/[?।!,]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (isPriceOrProductQuery && !/\bindia\b/i.test(normalized)) {
+    normalized = `${normalized} India`;
+  }
+  return {
+    searchQuery: normalized || original,
+    wasTranslated: true,
+    isPriceOrProductQuery,
+  };
+}
+
+function extractProductQueryTerms(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(
+      (t) =>
+        t.length >= 2 &&
+        !/^(?:price|cost|mrp|rate|india|inr|rs|today|latest|online|buy|best|for|the|and|with|per|litre|liter|pack|1l|1kg|in|of|to|tablet|tablets|capsule|capsules|syrup|medicine|oil|salt|milk|ghee|mobile|phone)$/.test(
+          t
+        )
+    );
+}
+
+async function fetchFlipkartLiveProductListings(
+  searchQuery: string,
+  headers: Record<string, string>
+): Promise<NewsArticleRecord[]> {
+  const results: NewsArticleRecord[] = [];
+  const cleanSearch = searchQuery
+    .replace(/\b(?:price|cost|mrp|rate|india|inr|rs|today|online|buy)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanSearch || cleanSearch.length < 3) return results;
+
+  try {
+    const fkRes = await safeFetchPublicUrl(
+      `https://www.flipkart.com/search?q=${encodeURIComponent(cleanSearch)}`,
+      { headers },
+      { timeoutMs: 4000 }
+    );
+    if (!fkRes.ok) return results;
+    const html = await fkRes.text();
+    const blocks = html.split(/data-id="[^"]+"/g).slice(1, 10);
+    const terms = extractProductQueryTerms(cleanSearch);
+    const primaryBrandTerm = terms[0] || '';
+    const nowIso = new Date().toISOString();
+
+    for (const block of blocks) {
+      const titleMatch =
+        block.match(/title="([^"]{6,140})"/) ||
+        block.match(/alt="([^"]{6,140})"/) ||
+        block.match(/class="[^"]*(?:wjcEIp|KzDlHZ|IRpwTa)[^"]*"[^>]*>([^<]{6,140})</);
+      const priceMatch = block.match(/₹\s?([1-9][0-9,]{0,6})/);
+      const hrefMatch = block.match(/href="(\/[^"]+\/p\/[^"]+)"/);
+      if (!titleMatch?.[1] || !priceMatch?.[1]) continue;
+
+      const title = decodeHtmlEntities(titleMatch[1]);
+      const priceStr = `₹${priceMatch[1]}`;
+      const lowerTitle = title.toLowerCase();
+      if (primaryBrandTerm && !lowerTitle.includes(primaryBrandTerm)) {
+        continue;
+      }
+      if (terms.length > 1 && !terms.slice(1).some((t) => lowerTitle.includes(t)) && !lowerTitle.includes(primaryBrandTerm)) {
+        continue;
+      }
+
+      const visibleText = decodeHtmlEntities(block.replace(/<svg[\s\S]*?<\/svg>/gi, ' '));
+      const mrpMatch = visibleText.match(/([0-9]{1,2}%\s?off)/i);
+      const packInfo = visibleText.match(/\b(\d[\d.]{0,6}\s?(?:ml|l|litre|liter|g|gm|kg|pack|tablets|tablet|capsules|capsule))\b/i)?.[1];
+      const fullUrl = hrefMatch?.[1]
+        ? `https://www.flipkart.com${hrefMatch[1].split('&srno=')[0]}`
+        : `https://www.flipkart.com/search?q=${encodeURIComponent(cleanSearch)}`;
+
+      const snippetParts = [
+        `Live Flipkart Price: ${priceStr}`,
+        packInfo ? `Pack/Size: ${packInfo}` : '',
+        mrpMatch?.[1] ? `Discount: ${mrpMatch[1]}` : '',
+      ].filter(Boolean);
+
+      results.push({
+        title: `${title} — ${priceStr} (Flipkart)`,
+        snippet: snippetParts.join(' | '),
+        url: fullUrl,
+        link: fullUrl,
+        source: 'flipkart.com',
+        date: nowIso,
+        pubDate: nowIso,
+        engine: 'web',
+      });
+      if (results.length >= 4) break;
+    }
+  } catch {
+    // non-fatal retail fallback
+  }
+  return results;
+}
+
+async function enrichLiveSearchUrlsWithPageData(
+  articles: NewsArticleRecord[],
+  queryTerms: string[],
+  headers: Record<string, string>
+): Promise<void> {
+  const candidates = articles
+    .filter(
+      (a) =>
+        a.url &&
+        /^https?:\/\//i.test(a.url) &&
+        !/(?:youtube\.com|youtu\.be|play\.google\.com|apps\.apple\.com|finance\.yahoo\.com\/commodities|flipkart\.com)/i.test(
+          a.url
+        ) &&
+        !/(?:₹|Rs\.?\s?\d|INR\s?\d|\$\s?\d)/i.test(a.snippet)
+    )
+    .slice(0, 2);
+
+  if (candidates.length === 0) return;
+
+  await Promise.allSettled(
+    candidates.map(async (article) => {
+      try {
+        const res = await safeFetchPublicUrl(article.url, { headers }, { timeoutMs: 2800 });
+        if (!res.ok) return;
+        const ctype = res.headers.get('content-type') || '';
+        if (!ctype.includes('html') && !ctype.includes('text')) return;
+        const rawHtml = (await res.text()).slice(0, 180000);
+
+        const extractedBits: string[] = [];
+        const ldBlocks = [...rawHtml.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+        for (const ld of ldBlocks.slice(0, 3)) {
+          const priceHits = [...ld[1].matchAll(/"price":\s?"?([0-9.]{1,14})"?/g)]
+            .filter((m) => {
+              const s = m[1];
+              return s.length > 0 && !s.startsWith('.') && !s.endsWith('.') && s.indexOf('.') === s.lastIndexOf('.');
+            })
+            .slice(0, 3);
+          const currency = ld[1].match(/"priceCurrency":\s?"([A-Z]{3})"/)?.[1] || 'INR';
+          if (priceHits.length > 0) {
+            const sym = currency === 'USD' ? '$' : currency === 'INR' ? '₹' : `${currency} `;
+            extractedBits.push(
+              `Verified Price: ${priceHits.map((p) => `${sym}${p[1]}`).join(', ')}`
+            );
+            break;
+          }
+        }
+
+        const plain = rawHtml
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ');
+        const priceMatches = [...plain.matchAll(/(?:₹|Rs\.?|INR)\s?[1-9][0-9,.]{0,10}/gi)];
+        const priceContextMatches = priceMatches
+          .map((m) => {
+            const idx = m.index ?? 0;
+            const snippetSlice = plain.slice(Math.max(0, idx - 65), idx + m[0].length + 65);
+            return decodeHtmlEntities(snippetSlice);
+          })
+          .filter((s) => {
+            if (s.length < 10 || s.length > 200) return false;
+            const low = s.toLowerCase();
+            return queryTerms.length === 0 || queryTerms.some((t) => low.includes(t));
+          });
+
+        if (priceContextMatches.length > 0) {
+          extractedBits.push(priceContextMatches.slice(0, 2).join(' • '));
+        }
+
+        if (extractedBits.length > 0) {
+          article.snippet = `${extractedBits.join(' | ')} — ${article.snippet}`.slice(0, 420);
+        }
+      } catch {
+        // ignore page fetch timeout/blocks cleanly
+      }
+    })
+  );
+}
+
+interface YahooChartResponse {
+  chart?: {
+    result?: Array<{
+      meta?: {
+        regularMarketPrice?: number;
+        chartPreviousClose?: number;
+        currency?: string;
+        shortName?: string;
+        symbol?: string;
+      };
+    }>;
+  };
+}
+
+interface CoinGeckoPriceEntry {
+  usd?: number;
+  inr?: number;
+  usd_24h_change?: number;
+}
+
+/**
+ * Free Keyless Live Commodity, Precious Metals, Crypto & Market Price Lookup
+ */
+export async function executeLiveMarketAndCommodityTool(params: {
+  query: string;
+}): Promise<{
+  status: 'success' | 'error';
+  query: string;
+  summaryLines: string[];
+  headlines: NewsArticleRecord[];
+  source: string;
+  data?: Record<string, unknown>;
+}> {
+  const query = (params.query || '').trim();
+  const lower = query.toLowerCase();
+  const headers = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    Accept: 'application/json,application/xml,text/xml,*/*;q=0.8',
+  };
+
+  const summaryLines: string[] = [];
+  const headlines: NewsArticleRecord[] = [];
+  const dataOut: Record<string, unknown> = {};
+
+  const wantsGold = /\b(?:gold|sona|24k|22k|xau|bullion)\b|सोना|सोने|गोल्ड/i.test(query);
+  const wantsSilver = /\b(?:silver|chandi|xag)\b|चांदी|चाँदी/i.test(query);
+  const isConsumerOil = isConsumerEdibleOilQuery(query);
+  const wantsOil =
+    !isConsumerOil &&
+    (/\b(?:crude|brent|wti|opec|mcx\s*oil|petrol|diesel)\b|कच्चा\s*तेल|क्रूड/i.test(query) ||
+      (/\b(?:oil)\b|तेल/i.test(query) && !isConsumerOil));
+  const wantsIndiaMarket = /\b(?:nifty|sensex|bse|nse|indian stock|share market)\b|निफ्टी|सेंसेक्स/i.test(query);
+  const wantsCrypto = /\b(?:bitcoin|btc|ethereum|eth|solana|sol|crypto|doge|dogecoin|xrp)\b|बिटकॉइन|क्रिप्टो/i.test(query);
+
+  const fetchYahooSymbol = async (symbol: string): Promise<{ price: number; prevClose?: number; currency?: string; name?: string } | null> => {
+    try {
+      const r = await safeFetchPublicUrl(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=2d`,
+        { headers },
+        { timeoutMs: 4500 }
+      );
+      if (!r.ok) return null;
+      const j = (await r.json()) as YahooChartResponse;
+      const meta = j?.chart?.result?.[0]?.meta;
+      if (typeof meta?.regularMarketPrice === 'number') {
+        return {
+          price: meta.regularMarketPrice,
+          prevClose: typeof meta.chartPreviousClose === 'number' ? meta.chartPreviousClose : undefined,
+          currency: meta.currency,
+          name: meta.shortName || meta.symbol,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  const tasks: Promise<void>[] = [];
+
+  if (wantsGold || wantsSilver) {
+    tasks.push((async () => {
+      const [goldQuote, silverQuote, fxQuote, paxGoldRes] = await Promise.all([
+        wantsGold ? fetchYahooSymbol('GC=F') : Promise.resolve(null),
+        wantsSilver ? fetchYahooSymbol('SI=F') : Promise.resolve(null),
+        fetchYahooSymbol('INR=X'),
+        wantsGold
+          ? safeFetchPublicUrl(
+              'https://api.coingecko.com/api/v3/simple/price?ids=pax-gold,tether-gold&vs_currencies=usd,inr',
+              {},
+              { timeoutMs: 4500 }
+            ).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      let usdInr = fxQuote?.price;
+      if (!usdInr) {
+        try {
+          const frank = (await safeFetchPublicUrl(
+            'https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR',
+            {},
+            { timeoutMs: 4000 }
+          ).then((r) => (r.ok ? r.json() : null))) as { rates?: { INR?: number } } | null;
+          if (typeof frank?.rates?.INR === 'number') usdInr = frank.rates.INR;
+        } catch {
+          // ignore
+        }
+      }
+
+      if (goldQuote && usdInr) {
+        const spot24k10g = Math.round((goldQuote.price / 31.1034768) * 10 * usdInr);
+        const estIndiaRetail24k10g = Math.round(spot24k10g * 1.095);
+        const estIndiaRetail22k10g = Math.round(estIndiaRetail24k10g * (22 / 24));
+        dataOut.goldUsdPerOz = goldQuote.price;
+        dataOut.usdInr = usdInr;
+        dataOut.spot24k10gInr = spot24k10g;
+        dataOut.estIndiaRetail24k10gInr = estIndiaRetail24k10g;
+        dataOut.estIndiaRetail22k10gInr = estIndiaRetail22k10g;
+        summaryLines.push(
+          `COMEX Live Gold Futures (GC=F): $${goldQuote.price.toFixed(2)} USD / troy oz (USD/INR = ₹${usdInr.toFixed(2)})`
+        );
+        summaryLines.push(
+          `International 24K Gold Spot Equivalent: ₹${spot24k10g.toLocaleString('en-IN')} per 10 grams`
+        );
+        summaryLines.push(
+          `Indicative Indian Retail Market (~duty & 3% GST incl.): 24K ≈ ₹${estIndiaRetail24k10g.toLocaleString('en-IN')} / 10g | 22K ≈ ₹${estIndiaRetail22k10g.toLocaleString('en-IN')} / 10g`
+        );
+      }
+      const paxTyped = paxGoldRes as Record<string, { usd?: number; inr?: number }> | null;
+      const paxGold = paxTyped?.['pax-gold'];
+      if (paxGold?.inr) {
+        const paxInr10g = Math.round((paxGold.inr / 31.1034768) * 10);
+        summaryLines.push(
+          `CoinGecko Tokenized Gold (PAXG): $${paxGold.usd} USD/oz (Spot eq. ₹${paxInr10g.toLocaleString('en-IN')} / 10g)`
+        );
+      }
+      if (silverQuote && usdInr) {
+        const silver1kgInr = Math.round((silverQuote.price / 31.1034768) * 1000 * usdInr);
+        const estSilverIndia1kg = Math.round(silver1kgInr * 1.095);
+        dataOut.silverUsdPerOz = silverQuote.price;
+        summaryLines.push(
+          `COMEX Live Silver Futures (SI=F): $${silverQuote.price.toFixed(2)} USD / oz | Intl Spot ₹${silver1kgInr.toLocaleString('en-IN')}/kg | Est. India Retail ~₹${estSilverIndia1kg.toLocaleString('en-IN')}/kg`
+        );
+      }
+    })());
+
+    tasks.push((async () => {
+      try {
+        const gnRes = await safeFetchPublicUrl(
+          `https://news.google.com/rss/search?q=${encodeURIComponent(query + ' India 24K 22K')}&hl=en-IN&gl=IN&ceid=IN:en`,
+          { headers },
+          { timeoutMs: 5000 }
+        );
+        if (gnRes.ok) {
+          const xml = await gnRes.text();
+          for (const item of parseGoogleNewsRss(xml, { strict24h: true }).slice(0, 4)) {
+            headlines.push(item);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })());
+  }
+
+  if (wantsOil) {
+    tasks.push((async () => {
+      const brent = await fetchYahooSymbol('BZ=F');
+      const wti = await fetchYahooSymbol('CL=F');
+      if (brent) summaryLines.push(`Brent Crude Oil Futures (BZ=F): $${brent.price.toFixed(2)} USD/barrel`);
+      if (wti) summaryLines.push(`WTI Crude Oil Futures (CL=F): $${wti.price.toFixed(2)} USD/barrel`);
+    })());
+  }
+
+  if (wantsIndiaMarket || /\b(?:s&p|nasdaq|dow|stock market)\b/i.test(lower)) {
+    tasks.push((async () => {
+      const [nifty, sensex, sp500] = await Promise.all([
+        fetchYahooSymbol('^NSEI'),
+        fetchYahooSymbol('^BSESN'),
+        fetchYahooSymbol('^GSPC'),
+      ]);
+      if (nifty) summaryLines.push(`NIFTY 50 (^NSEI): ${nifty.price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
+      if (sensex) summaryLines.push(`BSE SENSEX (^BSESN): ${sensex.price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
+      if (sp500) summaryLines.push(`S&P 500 (^GSPC): ${sp500.price.toLocaleString('en-US', { maximumFractionDigits: 2 })}`);
+    })());
+  }
+
+  if (wantsCrypto) {
+    tasks.push((async () => {
+      try {
+        const r = await safeFetchPublicUrl(
+          'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,ripple,dogecoin&vs_currencies=usd,inr&include_24hr_change=true',
+          {},
+          { timeoutMs: 4500 }
+        );
+        if (r.ok) {
+          const cg = (await r.json()) as Record<string, CoinGeckoPriceEntry>;
+          for (const [coin, vals] of Object.entries(cg || {})) {
+            if (vals?.usd) {
+              const chg = typeof vals.usd_24h_change === 'number' ? ` (${vals.usd_24h_change >= 0 ? '+' : ''}${vals.usd_24h_change.toFixed(2)}% 24h)` : '';
+              summaryLines.push(
+                `${coin.toUpperCase()}: $${Number(vals.usd).toLocaleString('en-US')} USD | ₹${Number(vals.inr || 0).toLocaleString('en-IN')} INR${chg}`
+              );
+            }
+          }
+          dataOut.crypto = cg;
+        }
+      } catch {
+        // ignore
+      }
+    })());
+  }
+
+  await Promise.allSettled(tasks);
+
+  return {
+    status: summaryLines.length > 0 || headlines.length > 0 ? 'success' : 'error',
+    query,
+    summaryLines,
+    headlines,
+    source: 'Yahoo Finance Live Charts + CoinGecko + Frankfurter ECB + 24h Verified RSS (100% Free Keyless)',
+    data: dataOut,
+  };
+}
+
+let ddgCaptchaCooldownUntil = 0;
+
+export function resetDuckDuckGoCaptchaCooldownForTests(): void {
+  ddgCaptchaCooldownUntil = 0;
+}
+
+interface TavilySearchResponse {
+  answer?: string;
+  results?: Array<{ url?: string; title?: string; content?: string; published_date?: string }>;
+}
+
+interface DuckDuckGoInstantAnswerResponse {
+  Heading?: string;
+  AbstractText?: string;
+  AbstractURL?: string;
+  AbstractSource?: string;
+}
+
+/**
+ * Fetch real-time live web search & breaking news results
+ */
+export async function executeDuckDuckGoSearchTool(params: {
+  query: string;
+  allowTavily?: boolean;
+  strictNews24h?: boolean;
+}): Promise<
+  WebSearchResult & {
+    freeNewsFeedsActive?: boolean;
+    freeRssFallbackActive?: boolean;
+    ddgCaptchaBlocked?: boolean;
+    tavilyEnabled?: boolean;
+    tavilyExecuted?: boolean;
+    isNewsQuery?: boolean;
+  }
+> {
+  const query = (params.query || '').trim();
+  const allowTavily = params.allowTavily === true;
+  const currentDate = getRuntimeCurrentDateString();
+
+  if (!query) {
+    return {
+      status: 'error',
+      query: '',
+      results: [],
+      verifiedArticles: [],
+      currentDate,
+      source: 'duckduckgo',
+      error: 'Query is required',
+      freeNewsFeedsActive: true,
+      ddgCaptchaBlocked: false,
+      tavilyEnabled: Boolean(allowTavily),
+      tavilyExecuted: false,
+    };
+  }
+
+  const isNewsQuery =
+    params.strictNews24h === true ||
+    /\b(?:news|headline|headlines|breaking|current\s*affairs|latest|today|recent|live|score|match|cricket|ipl|world\s*cup|election|tech\s*news|sports|updates?|aaj\s*ki|taaza|khabar|samachar)\b|समाचार|खबरें|खबर|ताज़ा|आज\s*की|क्रिकेट|मैच|अपडेट/i.test(
+      query
+    );
+
+  const browserHeaders = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-IN,en-US;q=0.9,hi;q=0.8',
+  };
+
+  try {
+    const verifiedArticles: NewsArticleRecord[] = [];
+    const seenUrls = new Set<string>();
+    const pushUnique = (item: NewsArticleRecord) => {
+      if (!item.url || seenUrls.has(item.url)) return;
+      seenUrls.add(item.url);
+      verifiedArticles.push(item);
+    };
+
+    let ddgCaptchaBlocked = Date.now() < ddgCaptchaCooldownUntil;
+    let tavilyExecuted = false;
+
+    const normalized = normalizeLiveSearchQuery(query);
+    const effectiveSearchQuery = normalized.searchQuery;
+    const isPriceOrProductQuery = normalized.isPriceOrProductQuery;
+
+    const isConsumerOil = isConsumerEdibleOilQuery(query) || isConsumerEdibleOilQuery(effectiveSearchQuery);
+    const isMarketQuery =
+      !isConsumerOil &&
+      /\b(?:gold|silver|sona|chandi|24k|22k|bitcoin|btc|ethereum|eth|solana|crypto|nifty|sensex|crude|brent|wti)\b|सोना|चांदी|बिटकॉइन|निफ्टी|सेंसेक्स|कच्चा\s*तेल|क्रूड/i.test(
+        `${query} ${effectiveSearchQuery}`
+      );
+    if (isMarketQuery) {
+      const marketData = await executeLiveMarketAndCommodityTool({ query: effectiveSearchQuery }).catch(() => null);
+      if (marketData && marketData.status === 'success') {
+        if (marketData.summaryLines.length > 0) {
+          const nowIso = new Date().toISOString();
+          pushUnique({
+            title: `Live Market & Commodity Data (${query})`,
+            snippet: marketData.summaryLines.join(' | '),
+            url: 'https://finance.yahoo.com/commodities',
+            link: 'https://finance.yahoo.com/commodities',
+            source: 'Yahoo Finance / CoinGecko',
+            date: nowIso,
+            pubDate: nowIso,
+            engine: 'market',
+          });
+        }
+        for (const hl of marketData.headlines.slice(0, 3)) {
+          pushUnique(hl);
+        }
+      }
+    }
+
+    if (allowTavily) {
+      const tavilyKey = typeof process !== 'undefined' ? (process.env?.TAVILY_API_KEY || '').trim() : '';
+      if (tavilyKey.length > 5) {
+        try {
+          const tvRes = await safeFetchPublicUrl(
+            'https://api.tavily.com/search',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                api_key: tavilyKey,
+                query: query.slice(0, 350),
+                search_depth: 'basic',
+                topic: isNewsQuery ? 'news' : 'general',
+                ...(isNewsQuery ? { days: 1 } : {}),
+                include_answer: true,
+                max_results: 6,
+              }),
+            },
+            { timeoutMs: 7000 }
+          );
+          if (tvRes.ok) {
+            tavilyExecuted = true;
+            const tvData = (await tvRes.json()) as TavilySearchResponse;
+            if (Array.isArray(tvData?.results)) {
+              for (const r of tvData.results) {
+                const pubDateStr = typeof r?.published_date === 'string' ? r.published_date : '';
+                if (isNewsQuery && pubDateStr && !isWithinLast24Hours(pubDateStr)) {
+                  continue;
+                }
+                if (r?.url && r?.title) {
+                  pushUnique({
+                    title: r.title,
+                    snippet: (r.content || tvData.answer || r.title).slice(0, 350),
+                    url: r.url,
+                    link: r.url,
+                    source: extractSourceDomain(r.url),
+                    date: pubDateStr || currentDate,
+                    pubDate: pubDateStr || currentDate,
+                    engine: 'tavily',
+                  });
+                }
+              }
+            }
+          }
+        } catch {
+          // continue cleanly to background stack
+        }
+      }
+    }
+
+    const ddgParams = new URLSearchParams({
+      q: effectiveSearchQuery,
+      ...(isNewsQuery ? { df: 'd', ia: 'news', iar: 'news' } : {}),
+    });
+
+    const htmlPromise = !ddgCaptchaBlocked
+      ? safeFetchPublicUrl(
+          `https://html.duckduckgo.com/html/?${ddgParams.toString()}`,
+          { headers: browserHeaders },
+          { timeoutMs: 6500 }
+        )
+      : Promise.resolve(null);
+
+    const liteParallelPromise = safeFetchPublicUrl(
+      `https://lite.duckduckgo.com/lite/?${ddgParams.toString()}`,
+      { headers: browserHeaders },
+      { timeoutMs: 5500 }
+    ).catch(() => null);
+
+    const flipkartPromise =
+      isPriceOrProductQuery && !isNewsQuery && !isMarketQuery
+        ? fetchFlipkartLiveProductListings(effectiveSearchQuery, browserHeaders)
+        : Promise.resolve([] as NewsArticleRecord[]);
+
+    const newsRssPromise = isNewsQuery
+      ? Promise.allSettled([
+          safeFetchPublicUrl(
+            `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
+            { headers: browserHeaders },
+            { timeoutMs: 6000 }
+          ),
+          safeFetchPublicUrl(
+            `https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en`,
+            { headers: browserHeaders },
+            { timeoutMs: 5500 }
+          ),
+          safeFetchPublicUrl(
+            `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
+            { headers: browserHeaders },
+            { timeoutMs: 5500 }
+          ),
+        ])
+      : Promise.resolve([]);
+
+    const iaPromise = !isNewsQuery
+      ? safeFetchPublicUrl(
+          `https://api.duckduckgo.com/?q=${encodeURIComponent(effectiveSearchQuery)}&format=json&no_html=1&skip_disambig=1`,
+          {},
+          { timeoutMs: 4000 }
+        )
+      : Promise.resolve(null);
+
+    const [htmlOutcome, liteOutcome, flipkartOutcome, newsRssOutcomes, iaOutcome] = await Promise.allSettled([
+      htmlPromise,
+      liteParallelPromise,
+      flipkartPromise,
+      newsRssPromise,
+      iaPromise,
+    ]);
+
+    if (flipkartOutcome.status === 'fulfilled' && Array.isArray(flipkartOutcome.value)) {
+      for (const fkItem of flipkartOutcome.value) {
+        pushUnique(fkItem);
+      }
+    }
+
+    if (newsRssOutcomes.status === 'fulfilled' && Array.isArray(newsRssOutcomes.value)) {
+      const [gnQueryRes, gnTopRes, bingNewsRes] = newsRssOutcomes.value;
+      const gnQueryXml = gnQueryRes?.status === 'fulfilled' && gnQueryRes.value.ok ? await gnQueryRes.value.text().catch(() => '') : '';
+      const gnTopXml = gnTopRes?.status === 'fulfilled' && gnTopRes.value.ok ? await gnTopRes.value.text().catch(() => '') : '';
+      const bingNewsXml = bingNewsRes?.status === 'fulfilled' && bingNewsRes.value.ok ? await bingNewsRes.value.text().catch(() => '') : '';
+
+      if (gnQueryXml) {
+        for (const item of parseGoogleNewsRss(gnQueryXml, { strict24h: true })) pushUnique(item);
+      }
+      if (gnTopXml && verifiedArticles.length < 8) {
+        for (const item of parseGoogleNewsRss(gnTopXml, { strict24h: true })) pushUnique(item);
+      }
+      if (bingNewsXml) {
+        for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { strict24h: true })) pushUnique(item);
+      }
+      if (verifiedArticles.length === 0) {
+        if (gnQueryXml) {
+          for (const item of parseGoogleNewsRss(gnQueryXml, { strict24h: false })) pushUnique(item);
+        }
+        if (gnTopXml && verifiedArticles.length < 6) {
+          for (const item of parseGoogleNewsRss(gnTopXml, { strict24h: false })) pushUnique(item);
+        }
+        if (bingNewsXml && verifiedArticles.length < 6) {
+          for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { strict24h: false })) pushUnique(item);
+        }
+      }
+    }
+
+    if (htmlOutcome.status === 'fulfilled' && htmlOutcome.value) {
+      const htmlRes = htmlOutcome.value;
+      const htmlText = await htmlRes.text().catch(() => '');
+      if (htmlRes.status === 202 || /anomaly|g-recaptcha|bots use/i.test(htmlText)) {
+        ddgCaptchaBlocked = true;
+        ddgCaptchaCooldownUntil = Date.now() + 20000;
+      } else if (htmlRes.ok) {
+        const organic = parseDuckDuckGoHtmlResults(htmlText);
+        for (const item of organic) pushUnique(item);
+      }
+    }
+
+    if (liteOutcome.status === 'fulfilled' && liteOutcome.value) {
+      const liteRes = liteOutcome.value;
+      const liteHtml = await liteRes.text().catch(() => '');
+      if (liteRes.ok && !/anomaly|g-recaptcha|bots use/i.test(liteHtml)) {
+        for (const item of parseDuckDuckGoLiteResults(liteHtml)) pushUnique(item);
+      }
+    }
+
+    if (!isNewsQuery && iaOutcome.status === 'fulfilled' && iaOutcome.value && iaOutcome.value.ok) {
+      try {
+        const data = (await iaOutcome.value.json()) as DuckDuckGoInstantAnswerResponse;
+        if (data?.AbstractText) {
+          pushUnique({
+            title: data.Heading || query,
+            snippet: data.AbstractText,
+            url: data.AbstractURL || `https://duckduckgo.com/?q=${encodeURIComponent(effectiveSearchQuery)}`,
+            link: data.AbstractURL || `https://duckduckgo.com/?q=${encodeURIComponent(effectiveSearchQuery)}`,
+            source: data.AbstractSource || 'DuckDuckGo Instant Answer',
+            date: currentDate,
+            pubDate: currentDate,
+            engine: 'web',
+          });
+        }
+      } catch {
+        // ignore JSON parse issues
+      }
+    }
+
+    if (!isNewsQuery && verifiedArticles.length < 3) {
+      const [bnOutcome, gnOutcome, bingOutcome] = await Promise.allSettled([
+        safeFetchPublicUrl(
+          `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
+          { headers: browserHeaders },
+          { timeoutMs: 5500 }
+        ),
+        safeFetchPublicUrl(
+          `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
+          { headers: browserHeaders },
+          { timeoutMs: 6000 }
+        ),
+        safeFetchPublicUrl(
+          `https://www.bing.com/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
+          { headers: browserHeaders },
+          { timeoutMs: 5500 }
+        ),
+      ]);
+
+      if (bnOutcome.status === 'fulfilled' && bnOutcome.value.ok) {
+        const xml = await bnOutcome.value.text().catch(() => '');
+        if (xml) {
+          for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: true })) pushUnique(item);
+        }
+      }
+      if (verifiedArticles.length < 5 && gnOutcome.status === 'fulfilled' && gnOutcome.value.ok) {
+        const xml = await gnOutcome.value.text().catch(() => '');
+        if (xml) {
+          for (const item of parseGoogleNewsRss(xml, { strict24h: isPriceOrProductQuery ? false : true })) pushUnique(item);
+          if (verifiedArticles.length === 0) {
+            for (const item of parseGoogleNewsRss(xml, { strict24h: false })) pushUnique(item);
+          }
+        }
+      }
+      if (verifiedArticles.length < 5 && bingOutcome.status === 'fulfilled' && bingOutcome.value.ok) {
+        const xml = await bingOutcome.value.text().catch(() => '');
+        if (xml) {
+          for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: false })) pushUnique(item);
+        }
+      }
+    }
+
+    if (isPriceOrProductQuery && verifiedArticles.length > 0) {
+      const hasEnoughPrices =
+        verifiedArticles.filter((a) => /(?:₹|Rs\.?\s?\d|INR\s?\d|\$\s?\d)/i.test(`${a.title} ${a.snippet}`)).length >= 2;
+      if (!hasEnoughPrices) {
+        await enrichLiveSearchUrlsWithPageData(
+          verifiedArticles,
+          extractProductQueryTerms(effectiveSearchQuery),
+          browserHeaders
+        );
+      }
+    }
+
+    const isFreshNewsOrPriceQuery =
+      isNewsQuery ||
+      isPriceOrProductQuery ||
+      /\b(?:price|rate|election|weather|aaj|taaza|khabar)\b/i.test(effectiveSearchQuery);
+    if (!isFreshNewsOrPriceQuery && verifiedArticles.length === 0) {
+      const wikiFallback = await executeWikipediaTool({ query: effectiveSearchQuery }).catch(() => null);
+      if (wikiFallback && wikiFallback.status === 'success' && wikiFallback.extract) {
+        const wikiUrl = wikiFallback.url || `https://en.wikipedia.org/wiki/${encodeURIComponent(wikiFallback.title)}`;
+        pushUnique({
+          title: `${wikiFallback.title} (Wikipedia Background)`,
+          snippet: wikiFallback.extract,
+          url: wikiUrl,
+          link: wikiUrl,
+          source: 'Wikipedia',
+          date: 'Background Context',
+          pubDate: 'Background Context',
+          engine: 'web',
+        });
+      }
+    }
+
+    const finalArticles = verifiedArticles.slice(0, 10);
+    const sourceLabel = tavilyExecuted
+      ? 'Tavily News/Web (User Enabled) + DuckDuckGo (df=d) + 24h Google News RSS'
+      : ddgCaptchaBlocked
+      ? 'Google News RSS (24h Verified) + Bing News RSS (Free Keyless — 0 Tavily Credits)'
+      : 'DuckDuckGo (24h df=d) + Google News RSS (24h Verified) (Free Keyless — 0 Tavily Credits)';
+
+    return {
+      status: 'success',
+      query,
+      results: finalArticles.slice(0, 8).map((a) => ({
+        title: a.title,
+        snippet: a.snippet,
+        url: a.url,
+        source: a.source,
+        date: a.date,
+        pubDate: a.pubDate,
+      })),
+      verifiedArticles: finalArticles,
+      currentDate,
+      source: sourceLabel,
+      freeNewsFeedsActive: true,
+      freeRssFallbackActive: ddgCaptchaBlocked,
+      ddgCaptchaBlocked,
+      tavilyEnabled: Boolean(allowTavily),
+      tavilyExecuted,
+      isNewsQuery,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Web search failed';
+    return {
+      status: 'error',
+      query,
+      results: [],
+      verifiedArticles: [],
+      currentDate,
+      source: 'duckduckgo',
+      error: msg,
+      freeNewsFeedsActive: true,
+      ddgCaptchaBlocked: false,
+      tavilyEnabled: Boolean(allowTavily),
+      tavilyExecuted: false,
+      isNewsQuery,
+    };
+  }
+}
+
+/**
+ * Deterministic safe math expression parser & evaluator (zero eval/new Function).
+ */
+function evaluateSafeMathAst(normalized: string): number {
+  type Token =
+    | { type: 'num'; value: number }
+    | { type: 'ident'; value: string }
+    | { type: 'op'; value: string }
+    | { type: 'paren'; value: '(' | ')' }
+    | { type: 'comma' };
+
+  const tokens: Token[] = [];
+  let i = 0;
+  const s = normalized;
+  const len = s.length;
+
+  while (i < len) {
+    const ch = s.charAt(i);
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (/[0-9.]/.test(ch)) {
+      let numStr = '';
+      let sawDot = false;
+      while (i < len && (/[0-9]/.test(s.charAt(i)) || (s.charAt(i) === '.' && !sawDot))) {
+        if (s.charAt(i) === '.') sawDot = true;
+        numStr += s.charAt(i++);
+      }
+      if (i < len && (s.charAt(i) === 'e' || s.charAt(i) === 'E')) {
+        numStr += s.charAt(i++);
+        if (i < len && (s.charAt(i) === '+' || s.charAt(i) === '-')) numStr += s.charAt(i++);
+        let expDigits = '';
+        while (i < len && /[0-9]/.test(s.charAt(i))) expDigits += s.charAt(i++);
+        if (!expDigits) throw new Error('Invalid scientific notation');
+        numStr += expDigits;
+      }
+      const parsed = Number(numStr);
+      if (!Number.isFinite(parsed)) throw new Error(`Invalid number literal: ${numStr}`);
+      tokens.push({ type: 'num', value: parsed });
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      let ident = '';
+      while (i < len && /[a-zA-Z0-9_]/.test(s.charAt(i))) ident += s.charAt(i++);
+      tokens.push({ type: 'ident', value: ident });
+      continue;
+    }
+    if (ch === '(' || ch === ')') {
+      tokens.push({ type: 'paren', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ type: 'comma' });
+      i++;
+      continue;
+    }
+    if (ch === '*' && s.charAt(i + 1) === '*') {
+      tokens.push({ type: 'op', value: '**' });
+      i += 2;
+      continue;
+    }
+    if ('+-*/%'.includes(ch)) {
+      tokens.push({ type: 'op', value: ch });
+      i++;
+      continue;
+    }
+    throw new Error(`Unsupported token '${ch}' in math expression`);
+  }
+
+  let pos = 0;
+  let depth = 0;
+  const peek = (): Token | undefined => tokens.at(pos);
+  const consume = (): Token | undefined => tokens.at(pos++);
+
+  const MATH_CONSTANTS = new Map<string, number>([
+    ['PI', Math.PI],
+    ['pi', Math.PI],
+    ['E', Math.E],
+    ['e', Math.E],
+  ]);
+
+  const MATH_FUNCTIONS = new Map<string, (...args: number[]) => number>([
+    ['sqrt', (x) => Math.sqrt(x)],
+    ['abs', (x) => Math.abs(x)],
+    ['round', (x) => Math.round(x)],
+    ['floor', (x) => Math.floor(x)],
+    ['ceil', (x) => Math.ceil(x)],
+    ['min', (...xs) => {
+      if (xs.length === 0) throw new Error('min() expects at least 1 argument');
+      return Math.min(...xs);
+    }],
+    ['max', (...xs) => {
+      if (xs.length === 0) throw new Error('max() expects at least 1 argument');
+      return Math.max(...xs);
+    }],
+    ['pow', (a, b) => Math.pow(a, b)],
+    ['sin', (x) => Math.sin(x)],
+    ['cos', (x) => Math.cos(x)],
+    ['tan', (x) => Math.tan(x)],
+    ['log10', (x) => Math.log10(x)],
+    ['log2', (x) => Math.log2(x)],
+    ['log', (x) => Math.log(x)],
+    ['ln', (x) => Math.log(x)],
+  ]);
+
+  const peekOp = (): string | null => {
+    const t = peek();
+    return t?.type === 'op' ? t.value : null;
+  };
+
+  const parseAddSub = (): number => {
+    let left = parseMulDiv();
+    while (peekOp() === '+' || peekOp() === '-') {
+      const op = (consume() as { type: 'op'; value: string }).value;
+      const right = parseMulDiv();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseMulDiv = (): number => {
+    let left = parsePower();
+    while (peekOp() === '*' || peekOp() === '/' || peekOp() === '%') {
+      const op = (consume() as { type: 'op'; value: string }).value;
+      const right = parsePower();
+      if (op === '*') left *= right;
+      else if (op === '/') left /= right;
+      else left %= right;
+    }
+    return left;
+  };
+
+  const parsePower = (): number => {
+    const base = parseUnary();
+    if (peekOp() === '**') {
+      consume();
+      const exp = parsePower();
+      return Math.pow(base, exp);
+    }
+    return base;
+  };
+
+  const parseUnary = (): number => {
+    if (peekOp() === '+' || peekOp() === '-') {
+      const op = (consume() as { type: 'op'; value: string }).value;
+      const operand = parseUnary();
+      return op === '-' ? -operand : operand;
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): number => {
+    if (++depth > 256) throw new Error('Math expression nesting exceeds safe depth');
+    try {
+      const tok = peek();
+      if (!tok) throw new Error('Unexpected end of expression');
+      if (tok.type === 'num') {
+        consume();
+        return tok.value;
+      }
+      if (tok.type === 'paren' && tok.value === '(') {
+        consume();
+        const val = parseAddSub();
+        const closing = peek();
+        if (!closing || closing.type !== 'paren' || closing.value !== ')') {
+          throw new Error('Mismatched parentheses');
+        }
+        consume();
+        return val;
+      }
+      if (tok.type === 'ident') {
+        consume();
+        const name = tok.value;
+        const nextTok = peek();
+        if (nextTok?.type === 'paren' && nextTok.value === '(') {
+          const fn = MATH_FUNCTIONS.get(name.toLowerCase());
+          if (!fn) throw new Error(`Unsupported math function: ${name}`);
+          consume();
+          const args: number[] = [];
+          const afterOpen = peek();
+          if (!(afterOpen?.type === 'paren' && afterOpen.value === ')')) {
+            args.push(parseAddSub());
+            while (peek()?.type === 'comma') {
+              consume();
+              args.push(parseAddSub());
+            }
+          }
+          const closing = peek();
+          if (!closing || closing.type !== 'paren' || closing.value !== ')') {
+            throw new Error(`Expected closing ')' after ${name}(...)`);
+          }
+          consume();
+          return fn(...args);
+        }
+        const constVal = MATH_CONSTANTS.get(name);
+        if (constVal !== undefined) {
+          return constVal;
+        }
+        throw new Error(`Unknown identifier: ${name}`);
+      }
+      throw new Error('Unexpected token in math expression');
+    } finally {
+      depth--;
+    }
+  };
+
+  const result = parseAddSub();
+  if (pos < tokens.length) {
+    throw new Error('Unexpected trailing tokens in math expression');
+  }
+  return result;
+}
+
+export function executeCalculateMathTool(rawExpr: string): {
+  status: 'success' | 'error';
+  expression: string;
+  result?: number | string;
+  numericResult?: number;
+  formatted?: string;
+  error?: string;
+} {
+  const input = String(rawExpr || '').trim();
+  if (!input) {
+    return { status: 'error', expression: '', error: 'Empty math expression' };
+  }
+  try {
+    let normalized = input.replace(/(\d),(?=\d{3}(?:\b|\.))/g, '$1');
+    while (/(\d),(\d{2,3}\b)/.test(normalized)) {
+      normalized = normalized.replace(/(\d),(\d{2,3}\b)/g, '$1$2');
+    }
+    normalized = normalized
+      .replace(/[×✕]/g, '*')
+      .replace(/[÷]/g, '/')
+      .replace(/\^/g, '**')
+      .replace(/(\d[\d.]*)\s?%\s?of\s(\d[\d.]*)/gi, '(($1/100)*$2)')
+      .replace(/(\d[\d.]*)\s?%/g, '($1/100)');
+
+    const val = evaluateSafeMathAst(normalized);
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      return { status: 'error', expression: input, error: 'Expression evaluated to non-finite result' };
+    }
+    const rounded = Number.isInteger(val) ? val : Number(val.toPrecision(12));
+    return {
+      status: 'success',
+      expression: input,
+      result: rounded,
+      numericResult: rounded,
+      formatted: rounded.toLocaleString('en-IN', { maximumFractionDigits: 8 }),
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Invalid math expression';
+    return { status: 'error', expression: input, error: msg };
+  }
+}
