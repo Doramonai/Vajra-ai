@@ -2224,22 +2224,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <RefreshCw className={`w-3 h-3 ${isLoadingHealth ? 'animate-spin' : ''}`} />
                   <span>Sync</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleChromaDownload('snapshot')}
-                  disabled={chromaDownloadStatus.kind !== null}
-                  className="min-h-[38px] px-2.5 py-1 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-[11px] text-cyan-300 hover:bg-cyan-900 flex items-center gap-1 font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                  title="Download full ChromaDB backup snapshot"
-                >
-                  {chromaDownloadStatus.kind === 'snapshot' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Download className="w-3 h-3" />
-                  )}
-                  <span>Backup JSON</span>
-                </button>
                 {user && user.provider !== 'guest' && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => handleChromaDownload('snapshot')}
+                      disabled={chromaDownloadStatus.kind !== null}
+                      className="min-h-[38px] px-2.5 py-1 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-[11px] text-cyan-300 hover:bg-cyan-900 flex items-center gap-1 font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      title="Download full ChromaDB backup snapshot"
+                    >
+                      {chromaDownloadStatus.kind === 'snapshot' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3" />
+                      )}
+                      <span>SyncBackup JSON</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleChromaDownload('primary')}
