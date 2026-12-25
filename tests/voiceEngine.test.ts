@@ -52,28 +52,30 @@ test('splitTextForSpeechChunks groups short sentences up to maxChars and breaks 
 test('getPreferredVoice and setPreferredVoice normalize voices and emit VOICE_CHANGED_EVENT', () => {
   const store = new Map<string, string>();
   const dispatched: string[] = [];
+  type GlobalWithMocks = { window?: unknown; CustomEvent?: unknown };
+  const globals = globalThis as unknown as GlobalWithMocks;
 
-  const prevWindow = (globalThis as any).window;
-  (globalThis as any).window = {
+  const prevWindow = globals.window;
+  globals.window = {
     localStorage: {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => {
         store.set(k, v);
       },
     },
-    dispatchEvent: (ev: any) => {
-      if (ev?.type === VOICE_CHANGED_EVENT) {
-        dispatched.push(ev.detail?.voice);
+    dispatchEvent: (ev: { type?: string; detail?: { voice?: string } }) => {
+      if (ev?.type === VOICE_CHANGED_EVENT && ev.detail?.voice) {
+        dispatched.push(ev.detail.voice);
       }
       return true;
     },
   };
-  (globalThis as any).CustomEvent =
-    (globalThis as any).CustomEvent ||
+  globals.CustomEvent =
+    globals.CustomEvent ||
     class {
       type: string;
-      detail: any;
-      constructor(type: string, init?: any) {
+      detail: Record<string, unknown> | undefined;
+      constructor(type: string, init?: { detail?: Record<string, unknown> }) {
         this.type = type;
         this.detail = init?.detail;
       }
@@ -87,19 +89,21 @@ test('getPreferredVoice and setPreferredVoice normalize voices and emit VOICE_CH
     assert.equal(getPreferredVoice(), 'Sulafat');
     assert.deepEqual(dispatched, ['Sulafat']);
   } finally {
-    (globalThis as any).window = prevWindow;
+    globals.window = prevWindow;
   }
 });
 
 test('speakTextSequence calls /api/tts with the chosen Gemini HD voice instead of robotic browser TTS', async () => {
-  const fetchedCalls: Array<{ url: string; body: any }> = [];
+  const fetchedCalls: Array<{ url: string; body: { voice?: string; text?: string } | null }> = [];
   const createdAudioSrcs: string[] = [];
+  type GlobalWithMocks = { window?: unknown; Audio?: unknown };
+  const globals = globalThis as unknown as GlobalWithMocks;
 
-  const prevWindow = (globalThis as any).window;
+  const prevWindow = globals.window;
   const prevFetch = globalThis.fetch;
-  const prevAudio = (globalThis as any).Audio;
+  const prevAudio = globals.Audio;
 
-  (globalThis as any).window = {
+  globals.window = {
     localStorage: {
       getItem: () => 'Puck',
       setItem: () => {},
@@ -107,10 +111,10 @@ test('speakTextSequence calls /api/tts with the chosen Gemini HD voice instead o
     dispatchEvent: () => true,
   };
 
-  globalThis.fetch = (async (url: any, init?: any) => {
+  globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
     fetchedCalls.push({
       url: String(url),
-      body: init?.body ? JSON.parse(String(init.body)) : null,
+      body: init?.body ? (JSON.parse(String(init.body)) as { voice?: string; text?: string }) : null,
     });
     return {
       ok: true,
@@ -120,10 +124,10 @@ test('speakTextSequence calls /api/tts with the chosen Gemini HD voice instead o
         mimeType: 'audio/wav',
         voice: 'Sulafat',
       }),
-    } as any;
-  }) as any;
+    } as unknown as Response;
+  }) as typeof fetch;
 
-  (globalThis as any).Audio = class {
+  globals.Audio = class {
     src: string;
     playbackRate = 1;
     onended: (() => void) | null = null;
@@ -150,15 +154,15 @@ test('speakTextSequence calls /api/tts with the chosen Gemini HD voice instead o
     });
     stopSpeech();
   } finally {
-    (globalThis as any).window = prevWindow;
+    globals.window = prevWindow;
     globalThis.fetch = prevFetch;
-    (globalThis as any).Audio = prevAudio;
+    globals.Audio = prevAudio;
   }
 
   assert.equal(fetchedCalls.length, 1);
   assert.equal(fetchedCalls[0].url, '/api/tts');
-  assert.equal(fetchedCalls[0].body.voice, 'Sulafat');
-  assert.ok(!fetchedCalls[0].body.text.includes('**'));
+  assert.equal(fetchedCalls[0].body?.voice, 'Sulafat');
+  assert.ok(!fetchedCalls[0].body?.text?.includes('**'));
   assert.equal(createdAudioSrcs.length, 1);
   assert.equal(ended, true);
 });

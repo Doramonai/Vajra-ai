@@ -752,12 +752,16 @@ function resolveCurrencyCode(raw: string): string | undefined {
   return CURRENCY_TOKEN_MAP.get(raw.toUpperCase()) || CURRENCY_TOKEN_MAP.get(raw);
 }
 
-const CURRENCY_NAMES_GROUP =
-  '(?:USD|EUR|GBP|INR|JPY|AED|SAR|PKR|BDT|NPR|CAD|AUD|CHF|SGD|CNY|NZD|HKD|KRW|THB|SEK|NOK|DKK|PLN|TRY|BRL|MXN|ZAR|dollars?|rupees?|rupaye|rupiye|rupiya|euros?|pounds?|yen|yuan|dirhams?|riyals?|taka|डॉलर|रुपये|रुपया|रुपए|यूरो|पाउंड|येन|दिरहम|रियाल)';
+const CURRENCY_ASCII_CODES =
+  'USD|EUR|GBP|INR|JPY|AED|SAR|PKR|BDT|NPR|CAD|AUD|CHF|SGD|CNY|NZD|HKD|KRW|THB|SEK|NOK|DKK|PLN|TRY|BRL|MXN|ZAR|dollars?|rupees?|rupaye|rupiye|rupiya|euros?|pounds?|yen|yuan|dirhams?|riyals?|taka';
+const CURRENCY_INDIC_NAMES = 'डॉलर|रुपये|रुपया|रुपए|यूरो|पाउंड|येन|दिरहम|रियाल';
+const CURRENCY_NAMES_GROUP = `(?:\\b(?:${CURRENCY_ASCII_CODES})\\b|(?:${CURRENCY_INDIC_NAMES}))`;
 const CURRENCY_PAIR_REGEX = new RegExp(
   `(?:(\\d+(?:[.,]\\d+)?)\\s*)?(${CURRENCY_NAMES_GROUP})\\s*(?:to|in|into|kitne|में|का|से|कितने)\\s*(${CURRENCY_NAMES_GROUP})`,
   'i'
 );
+const CURRENCY_AMOUNT_SINGLE_REGEX = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*(${CURRENCY_NAMES_GROUP})`, 'i');
+const CURRENCY_EXPLICIT_INTENT_REGEX = /\b(?:rate|rates|convert|conversion|price|exchange|forex|currency|value|worth|kitne|kitna|bhav|daam|kimat)\b|दर|रेट|कन्वर्ट|बदल|कितने|कितना|भाव|कीमत|दाम|विनिमय|करेंसी/i;
 const CURRENCY_SINGLE_REGEX = new RegExp(`(?:(\\d+(?:[.,]\\d+)?)\\s*)?(${CURRENCY_NAMES_GROUP})`, 'i');
 
 export function parseCurrencyPrompt(prompt: string): { amount: number; from: string; to?: string } | null {
@@ -775,14 +779,27 @@ export function parseCurrencyPrompt(prompt: string): { amount: number; from: str
     };
   }
 
-  const singleMatch = prompt.match(CURRENCY_SINGLE_REGEX);
-  if (singleMatch) {
-    const rawAmt = singleMatch[1] ? Number(singleMatch[1].replace(/,/g, '')) : 1;
-    const fromCode = resolveCurrencyCode(singleMatch[2]) || 'USD';
+  // Single currency match requires either an explicit numeric amount OR explicit exchange/rate/conversion intent
+  const amountSingleMatch = prompt.match(CURRENCY_AMOUNT_SINGLE_REGEX);
+  if (amountSingleMatch && CURRENCY_EXPLICIT_INTENT_REGEX.test(prompt)) {
+    const rawAmt = Number(amountSingleMatch[1].replace(/,/g, ''));
+    const fromCode = resolveCurrencyCode(amountSingleMatch[2]) || 'USD';
     return {
       amount: Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : 1,
       from: fromCode,
     };
+  }
+
+  if (CURRENCY_EXPLICIT_INTENT_REGEX.test(prompt)) {
+    const singleMatch = prompt.match(CURRENCY_SINGLE_REGEX);
+    if (singleMatch) {
+      const rawAmt = singleMatch[1] ? Number(singleMatch[1].replace(/,/g, '')) : 1;
+      const fromCode = resolveCurrencyCode(singleMatch[2]) || 'USD';
+      return {
+        amount: Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : 1,
+        from: fromCode,
+      };
+    }
   }
 
   if (/\b(?:currency|exchange\s*rate|forex|करेंसी|मुद्रा\s*विनिमय|एक्सचेंज\s*रेट)\b/i.test(prompt)) {

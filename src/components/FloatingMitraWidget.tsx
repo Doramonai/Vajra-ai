@@ -25,6 +25,7 @@ interface FloatingMitraWidgetProps {
   messages: MobileChatMessage[];
   onOpenMitraLive: () => void;
   onSendMessage: (text: string) => Promise<void>;
+  dockMode?: 'fixed' | 'stage';
 }
 
 export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
@@ -33,6 +34,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
   messages,
   onOpenMitraLive,
   onSendMessage,
+  dockMode = 'fixed',
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
   const [isOpen, setIsOpen] = useState(false);
@@ -178,7 +180,11 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       {!isOpen && (
         <div
           data-testid="floating-mitra-trigger"
-          className="fixed bottom-[calc(env(safe-area-inset-bottom)+12.25rem)] right-3 sm:right-5 z-30 pointer-events-auto"
+          className={
+            dockMode === 'stage'
+              ? 'absolute bottom-3 right-3 sm:right-5 z-30 pointer-events-auto'
+              : 'fixed bottom-[calc(env(safe-area-inset-bottom)+18.5rem)] sm:bottom-[calc(env(safe-area-inset-bottom)+12.25rem)] right-3 sm:right-5 z-30 pointer-events-auto'
+          }
         >
           <button
             type="button"

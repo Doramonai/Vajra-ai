@@ -347,6 +347,7 @@ export interface AppSettings {
   appName: 'तत्व AI' | 'मित्र AI' | 'वज्र AI' | string;
   thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
   preferredLanguage?: string;
+  uiLanguage?: import('./i18n/types').UiLanguageCode;
   sttLanguage?: string;
   userName?: string;
   userEmail?: string;

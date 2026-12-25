@@ -19,6 +19,79 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveContainedPath } from '../lib/securityShield.ts';
 import { getSupabaseAdmin, type SupabaseClient } from '../lib/supabaseAdmin.ts';
+import {
+  CHROMA_VECTOR_DIMENSIONS,
+  CHROMA_SCHEMA_VERSION,
+  BASELINE_EMBEDDER_MODEL,
+  BASELINE_EMBEDDER_VERSION,
+  classifyEmbedderModel,
+  isDisallowedUserKey,
+  extractDocumentUid,
+  type EmbeddingKind,
+  type EmbeddingProvenance,
+  type ChromaVectorDocument,
+  type ChromaQueryResult,
+  type ChromaBackupSnapshot,
+  type ChromaCollectionOptions,
+  type SupabasePersistenceResult,
+  type DurableUpsertResult,
+} from './chromaVectorTypes.ts';
+import {
+  tokenizeText,
+  generateEmbedding,
+  cosineSimilarity,
+  isFiniteVector,
+  isValidVector,
+  lexicalOverlapBoost,
+  canonicalJsonValue,
+  computeLegacySnapshotChecksum,
+  computeSnapshotChecksum,
+  verifyBackupSnapshot,
+  computeReciprocalRankFusion,
+  deduplicateByContentHash,
+} from './chromaVectorUtils.ts';
+import {
+  supabaseTelemetryState,
+  recordSupabaseSuccess,
+  recordSupabaseFailure,
+  getSupabasePersistenceHealth,
+  resetSupabaseTelemetryForTests,
+  toSupabaseRowId,
+  persistDocToSupabase,
+  deleteDocFromSupabase,
+  deleteUserDocsFromSupabase,
+  mapSupabaseRowToDocument,
+} from './chromaSupabaseSync.ts';
+
+export {
+  CHROMA_VECTOR_DIMENSIONS,
+  CHROMA_SCHEMA_VERSION,
+  BASELINE_EMBEDDER_MODEL,
+  BASELINE_EMBEDDER_VERSION,
+  classifyEmbedderModel,
+  extractDocumentUid,
+  tokenizeText,
+  generateEmbedding,
+  cosineSimilarity,
+  computeLegacySnapshotChecksum,
+  computeSnapshotChecksum,
+  verifyBackupSnapshot,
+  computeReciprocalRankFusion,
+  deduplicateByContentHash,
+  getSupabasePersistenceHealth,
+  resetSupabaseTelemetryForTests,
+  persistDocToSupabase,
+  deleteDocFromSupabase,
+  deleteUserDocsFromSupabase,
+  type EmbeddingKind,
+  type EmbeddingProvenance,
+  type ChromaVectorDocument,
+  type ChromaQueryResult,
+  type ChromaBackupSnapshot,
+  type ChromaCollectionOptions,
+  type SupabasePersistenceResult,
+  type DurableUpsertResult,
+};
 
 function getAllowedStoreRoots(): string[] {
   const roots = [process.cwd(), '/tmp', os.tmpdir()];
@@ -78,812 +151,7 @@ export function resolveSafePrimaryStorePath(
 
 const PRIMARY_STORE_PATH = resolveSafePrimaryStorePath();
 const FALLBACK_STORE_PATH = '/tmp/mitra-chroma-vector-store.json';
-export const CHROMA_VECTOR_DIMENSIONS = 128;
-export const CHROMA_SCHEMA_VERSION = 3;
-export const BASELINE_EMBEDDER_MODEL = 'chroma-hybrid-128d-v2';
-export const BASELINE_EMBEDDER_VERSION = 'v2';
 
-export type EmbeddingKind = 'lexical_hash_v2' | 'neural_dense';
-
-export interface EmbeddingProvenance {
-  embeddingModel: string;
-  embeddingVersion: string;
-  embeddingKind: EmbeddingKind;
-  embeddingDimensions: number;
-}
-
-export function classifyEmbedderModel(
-  modelId?: string | null,
-  dimensions?: number
-): EmbeddingProvenance {
-  const rawModel = (modelId || '').trim();
-  const dims = typeof dimensions === 'number' && dimensions > 0 ? dimensions : CHROMA_VECTOR_DIMENSIONS;
-  if (
-    !rawModel ||
-    rawModel === BASELINE_EMBEDDER_MODEL ||
-    rawModel.startsWith('chroma-hybrid-') ||
-    rawModel.startsWith('hash-')
-  ) {
-    return {
-      embeddingModel: BASELINE_EMBEDDER_MODEL,
-      embeddingVersion: BASELINE_EMBEDDER_VERSION,
-      embeddingKind: 'lexical_hash_v2',
-      embeddingDimensions: dims,
-    };
-  }
-  if (rawModel === 'external-dense' && dims <= CHROMA_VECTOR_DIMENSIONS) {
-    return {
-      embeddingModel: rawModel,
-      embeddingVersion: 'v1',
-      embeddingKind: 'lexical_hash_v2',
-      embeddingDimensions: dims,
-    };
-  }
-  const verMatch = rawModel.match(/(?:-v|embed-)(\d+(?:\.\d+)?|\d+[a-z]?)$/i);
-  return {
-    embeddingModel: rawModel,
-    embeddingVersion: verMatch ? `v${verMatch[1]}` : 'v1',
-    embeddingKind: 'neural_dense',
-    embeddingDimensions: dims,
-  };
-}
-
-export interface ChromaVectorDocument<M = Record<string, unknown>> {
-  id: string;
-  text: string;
-  embedding: number[];
-  embeddingModel?: string;
-  embeddingVersion?: string;
-  embeddingKind?: EmbeddingKind;
-  embeddingDimensions?: number;
-  dimensionMismatch?: boolean;
-  metadata: M;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ChromaQueryResult<M = Record<string, unknown>> {
-  document: ChromaVectorDocument<M>;
-  similarity: number; // 0.0 to 1.0 (hybrid cosine + BM25-lexical + recency relevance)
-  vectorSimilarity: number; // pure cosine similarity (0 when incompatible/unavailable)
-  distance: number; // 1.0 - similarity
-  embeddingKind: EmbeddingKind;
-}
-
-export interface ChromaBackupSnapshot {
-  schemaVersion: number;
-  vectorDimensions: number;
-  exportedAt: string;
-  totalVectors: number;
-  checksum?: string;
-  collectionMeta?: Record<
-    string,
-    {
-      expectedDimensions: number | null;
-      embedderModel: string;
-      embedderVersion?: string;
-      embeddingKind?: EmbeddingKind;
-      allowLocalFallback: boolean;
-    }
-  >;
-  collections: Record<string, ChromaVectorDocument<Record<string, unknown>>[]>;
-}
-
-export interface ChromaCollectionOptions {
-  expectedDimensions?: number | null;
-  embedderModel?: string;
-  embedderVersion?: string;
-  embeddingKind?: EmbeddingKind;
-  allowLocalFallback?: boolean;
-}
-
-function isDisallowedUserKey(uid?: unknown): boolean {
-  if (typeof uid !== 'string') return true;
-  const trimmed = uid.trim();
-  return (
-    !trimmed ||
-    trimmed === 'anonymous' ||
-    trimmed === 'anonymous-device' ||
-    trimmed === 'anon' ||
-    trimmed === 'guest' ||
-    trimmed.startsWith('guest-') ||
-    trimmed === 'dev_user' ||
-    trimmed === 'default_user' ||
-    trimmed === '__proto__' ||
-    trimmed === 'constructor' ||
-    trimmed === 'prototype'
-  );
-}
-
-export function extractDocumentUid(meta: unknown): string {
-  if (!meta || typeof meta !== 'object') return '';
-  const m = meta as Record<string, unknown>;
-  const raw = typeof m.userId === 'string' ? m.userId : typeof m.uid === 'string' ? m.uid : '';
-  const trimmed = raw.trim();
-  if (isDisallowedUserKey(trimmed)) return '';
-  return trimmed;
-}
-
-export interface SupabasePersistenceResult {
-  ok: boolean;
-  durable: boolean;
-  mode: 'supabase' | 'local_fallback';
-  reason?: string;
-}
-
-export interface DurableUpsertResult<M = Record<string, unknown>> {
-  ok: boolean;
-  mode: 'supabase' | 'local_fallback';
-  error?: string;
-  doc?: ChromaVectorDocument<M>;
-}
-
-interface SupabaseTelemetryState {
-  lastReadAt: string | null;
-  lastWriteAt: string | null;
-  lastError: string | null;
-  lastErrorAt: string | null;
-  lastOperation: 'read' | 'write' | 'delete' | 'hydrate' | null;
-  failureCount: number;
-  readVerified: boolean;
-  writeVerified: boolean;
-}
-
-function createEmptyTelemetryState(): SupabaseTelemetryState {
-  return {
-    lastReadAt: null,
-    lastWriteAt: null,
-    lastError: null,
-    lastErrorAt: null,
-    lastOperation: null,
-    failureCount: 0,
-    readVerified: false,
-    writeVerified: false,
-  };
-}
-
-const supabaseTelemetryState: SupabaseTelemetryState = createEmptyTelemetryState();
-const supabaseScopedTelemetry = new Map<string, SupabaseTelemetryState>();
-
-function buildTelemetryScopeKey(uid?: string, collectionName?: string): string | null {
-  const safeUid = typeof uid === 'string' && !isDisallowedUserKey(uid) ? uid.trim() : '';
-  const safeCol = typeof collectionName === 'string' ? collectionName.trim() : '';
-  if (!safeUid && !safeCol) return null;
-  return `${safeUid || '*'}::${safeCol || '*'}`;
-}
-
-function recordSupabaseSuccess(
-  op: 'read' | 'write' | 'delete' | 'hydrate',
-  uid?: string,
-  collectionName?: string
-): void {
-  const now = new Date().toISOString();
-  const apply = (target: SupabaseTelemetryState) => {
-    if (op === 'read' || op === 'hydrate') {
-      target.lastReadAt = now;
-      target.readVerified = true;
-    } else {
-      target.lastWriteAt = now;
-      target.writeVerified = true;
-    }
-    target.lastError = null;
-    target.lastErrorAt = null;
-    target.lastOperation = op;
-  };
-  apply(supabaseTelemetryState);
-
-  const exactKey = buildTelemetryScopeKey(uid, collectionName);
-  if (exactKey) {
-    const entry = supabaseScopedTelemetry.get(exactKey) || createEmptyTelemetryState();
-    apply(entry);
-    supabaseScopedTelemetry.set(exactKey, entry);
-  }
-}
-
-function recordSupabaseFailure(
-  op: 'read' | 'write' | 'delete' | 'hydrate',
-  errorMessage: string,
-  uid?: string,
-  collectionName?: string
-): void {
-  const msg = String(errorMessage || 'Unknown Supabase error').slice(0, 300);
-  const now = new Date().toISOString();
-  const apply = (target: SupabaseTelemetryState) => {
-    target.lastError = msg;
-    target.lastErrorAt = now;
-    target.lastOperation = op;
-    target.failureCount += 1;
-  };
-  apply(supabaseTelemetryState);
-
-  const exactKey = buildTelemetryScopeKey(uid, collectionName);
-  if (exactKey) {
-    const entry = supabaseScopedTelemetry.get(exactKey) || createEmptyTelemetryState();
-    apply(entry);
-    supabaseScopedTelemetry.set(exactKey, entry);
-  }
-}
-
-export function getSupabasePersistenceHealth(scope?: {
-  uid?: string;
-  collectionName?: string;
-  staleAfterMs?: number;
-}): {
-  supabaseConfigured: boolean;
-  scopeKey: string;
-  readVerified: boolean;
-  writeVerified: boolean;
-  isStale: boolean;
-  lastReadAt: string | null;
-  lastWriteAt: string | null;
-  lastSuccessAt: string | null;
-  lastError: string | null;
-  lastErrorAt: string | null;
-  failureCount: number;
-} {
-  const supabaseConfigured = Boolean(getSupabaseAdmin());
-  const staleAfterMs = Math.max(1000, Number(scope?.staleAfterMs) || 5 * 60 * 1000);
-  const exactKey = buildTelemetryScopeKey(scope?.uid, scope?.collectionName);
-  const state = (exactKey && supabaseScopedTelemetry.get(exactKey)) || (exactKey ? createEmptyTelemetryState() : supabaseTelemetryState);
-  const lastSuccessAt = state.lastWriteAt || state.lastReadAt || null;
-  const lastSuccessMs = lastSuccessAt ? Date.parse(lastSuccessAt) : NaN;
-  const isStale = Boolean(
-    !lastSuccessAt ||
-      Number.isNaN(lastSuccessMs) ||
-      Date.now() - lastSuccessMs > staleAfterMs
-  );
-  return {
-    supabaseConfigured,
-    scopeKey: exactKey || 'global',
-    readVerified: Boolean(supabaseConfigured && state.readVerified && !state.lastError && !isStale),
-    writeVerified: Boolean(supabaseConfigured && state.writeVerified && !state.lastError && !isStale),
-    isStale,
-    lastReadAt: state.lastReadAt,
-    lastWriteAt: state.lastWriteAt,
-    lastSuccessAt,
-    lastError: state.lastError,
-    lastErrorAt: state.lastErrorAt,
-    failureCount: state.failureCount,
-  };
-}
-
-export function resetSupabaseTelemetryForTests(): void {
-  Object.assign(supabaseTelemetryState, createEmptyTelemetryState());
-  supabaseScopedTelemetry.clear();
-}
-
-function toSupabaseRowId(collectionName: string, docId: string): string {
-  const cleanCol = String(collectionName || '').trim();
-  const cleanId = String(docId || '').trim();
-  if (
-    cleanCol &&
-    cleanCol !== 'memories' &&
-    (cleanCol.startsWith('memories_neural_') || cleanCol.startsWith('docs_')) &&
-    !cleanId.startsWith(`${cleanCol}::`)
-  ) {
-    return `${cleanCol}::${cleanId}`;
-  }
-  return cleanId;
-}
-
-export async function persistDocToSupabase<M = Record<string, unknown>>(
-  collectionName: string,
-  doc: ChromaVectorDocument<M>,
-  uid: string,
-  options: { requireDurable?: boolean } = {}
-): Promise<SupabasePersistenceResult> {
-  const client = getSupabaseAdmin();
-  if (!client) {
-    const requireDurable = options.requireDurable === true || process.env.STRICT_SUPABASE_DURABILITY === 'true';
-    const msg = '[ChromaDB Supabase] Supabase client is not configured; durable SQL persistence unavailable.';
-    if (requireDurable) {
-      recordSupabaseFailure('write', msg, uid, collectionName);
-      throw new Error(msg);
-    }
-    return {
-      ok: false,
-      durable: false,
-      mode: 'local_fallback',
-      reason: 'supabase_unconfigured',
-    };
-  }
-  const safeUid = uid.trim();
-  if (!safeUid || isDisallowedUserKey(safeUid)) {
-    throw new Error('[ChromaDB Supabase] Invalid or disallowed user ID for vector persistence.');
-  }
-
-  const supabaseRowId = toSupabaseRowId(collectionName, doc.id);
-  const metaPayload =
-    supabaseRowId !== doc.id
-      ? { ...(doc.metadata || {}), _chromaDocId: doc.id }
-      : doc.metadata || {};
-
-  const row = {
-    id: supabaseRowId,
-    uid: safeUid,
-    collection_name: collectionName,
-    text: doc.text,
-    embedding: doc.embedding,
-    metadata: metaPayload,
-    created_at: doc.createdAt || new Date().toISOString(),
-    updated_at: doc.updatedAt || new Date().toISOString(),
-  };
-
-  const { error } = await client.from('vector_memories').upsert(row, { onConflict: 'id' });
-  if (error) {
-    recordSupabaseFailure('write', error.message, safeUid, collectionName);
-    console.error(`[ChromaDB Supabase] Failed to upsert vector memory "${doc.id}":`, error.message);
-    throw new Error(`[ChromaDB Supabase] Upsert failed: ${error.message}`);
-  }
-  recordSupabaseSuccess('write', safeUid, collectionName);
-  return {
-    ok: true,
-    durable: true,
-    mode: 'supabase',
-  };
-}
-
-export async function deleteDocFromSupabase(
-  collectionName: string,
-  id: string,
-  uid: string,
-  options: { requireDurable?: boolean } = {}
-): Promise<SupabasePersistenceResult> {
-  const client = getSupabaseAdmin();
-  if (!client) {
-    const requireDurable = options.requireDurable === true || process.env.STRICT_SUPABASE_DURABILITY === 'true';
-    const msg = '[ChromaDB Supabase] Supabase client is not configured; durable SQL deletion unavailable.';
-    if (requireDurable) {
-      recordSupabaseFailure('delete', msg);
-      throw new Error(msg);
-    }
-    return {
-      ok: false,
-      durable: false,
-      mode: 'local_fallback',
-      reason: 'supabase_unconfigured',
-    };
-  }
-  const safeUid = uid.trim();
-  if (!safeUid || isDisallowedUserKey(safeUid)) {
-    throw new Error('[ChromaDB Supabase] Invalid or disallowed user ID for vector deletion.');
-  }
-
-  const supabaseRowId = toSupabaseRowId(collectionName, id);
-  const { error } = await client
-    .from('vector_memories')
-    .delete()
-    .eq('id', supabaseRowId)
-    .eq('uid', safeUid);
-
-  if (error) {
-    recordSupabaseFailure('delete', error.message, safeUid, collectionName);
-    console.error(`[ChromaDB Supabase] Failed to delete vector memory "${id}":`, error.message);
-    throw new Error(`[ChromaDB Supabase] Delete failed: ${error.message}`);
-  }
-  recordSupabaseSuccess('delete', safeUid, collectionName);
-  return {
-    ok: true,
-    durable: true,
-    mode: 'supabase',
-  };
-}
-
-export async function deleteUserDocsFromSupabase(
-  collectionName: string,
-  uid: string,
-  options: { requireDurable?: boolean } = {}
-): Promise<SupabasePersistenceResult> {
-  const client = getSupabaseAdmin();
-  if (!client) {
-    const requireDurable = options.requireDurable === true || process.env.STRICT_SUPABASE_DURABILITY === 'true';
-    const msg = '[ChromaDB Supabase] Supabase client is not configured; durable SQL user deletion unavailable.';
-    if (requireDurable) {
-      recordSupabaseFailure('delete', msg, uid, collectionName);
-      throw new Error(msg);
-    }
-    return {
-      ok: false,
-      durable: false,
-      mode: 'local_fallback',
-      reason: 'supabase_unconfigured',
-    };
-  }
-  const safeUid = uid.trim();
-  if (!safeUid || isDisallowedUserKey(safeUid)) {
-    throw new Error('[ChromaDB Supabase] Invalid or disallowed user ID for user vector deletion.');
-  }
-
-  let query = client.from('vector_memories').delete().eq('uid', safeUid);
-  if (collectionName) {
-    query = query.eq('collection_name', collectionName);
-  }
-  const { error } = await query;
-  if (error) {
-    recordSupabaseFailure('delete', error.message, safeUid, collectionName);
-    console.error(`[ChromaDB Supabase] Failed to delete vector memories for user "${safeUid}":`, error.message);
-    throw new Error(`[ChromaDB Supabase] User delete failed: ${error.message}`);
-  }
-  recordSupabaseSuccess('delete', safeUid, collectionName);
-  return {
-    ok: true,
-    durable: true,
-    mode: 'supabase',
-  };
-}
-
-interface SupabaseVectorMemoryRow {
-  id?: unknown;
-  uid?: unknown;
-  collection_name?: unknown;
-  text?: unknown;
-  document?: { text?: unknown } | null;
-  embedding?: unknown;
-  metadata?: Record<string, unknown> | null;
-  created_at?: unknown;
-  updated_at?: unknown;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-function mapSupabaseRowToDocument<M>(row: unknown, col: ChromaCollection<M>): ChromaVectorDocument<M> | null {
-  if (!row || typeof row !== 'object') return null;
-  const r = row as SupabaseVectorMemoryRow;
-  if (!r.id) return null;
-  const text = typeof r.text === 'string' ? r.text : String(r.document?.text || '');
-  let embedding: number[] = [];
-  if (Array.isArray(r.embedding)) {
-    embedding = r.embedding.filter((n): n is number => typeof n === 'number');
-  } else if (typeof r.embedding === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(r.embedding);
-      if (Array.isArray(parsed)) {
-        embedding = parsed.filter((n): n is number => typeof n === 'number');
-      }
-    } catch {
-      embedding = [];
-    }
-  }
-
-  const rowMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : undefined;
-  const prov = classifyEmbedderModel(
-    typeof rowMeta?.embeddingModel === 'string' ? rowMeta.embeddingModel : col.embedderModel,
-    embedding.length || col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS
-  );
-  const rawMeta: Record<string, unknown> = rowMeta ? { ...rowMeta } : {};
-  const restoredId =
-    typeof rawMeta._chromaDocId === 'string' && rawMeta._chromaDocId.trim()
-      ? rawMeta._chromaDocId.trim()
-      : String(r.id);
-  delete rawMeta._chromaDocId;
-
-  const meta: Record<string, unknown> = {
-    ...rawMeta,
-    userId: r.uid,
-    uid: r.uid,
-  };
-
-  const createdAt =
-    typeof r.created_at === 'string'
-      ? r.created_at
-      : typeof r.createdAt === 'string'
-      ? r.createdAt
-      : new Date().toISOString();
-  const updatedAt =
-    typeof r.updated_at === 'string'
-      ? r.updated_at
-      : typeof r.updatedAt === 'string'
-      ? r.updatedAt
-      : new Date().toISOString();
-
-  return {
-    id: restoredId,
-    text,
-    embedding:
-      embedding.length > 0
-        ? embedding
-        : generateEmbedding(text, col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS),
-    embeddingModel: typeof rowMeta?.embeddingModel === 'string' ? rowMeta.embeddingModel : prov.embeddingModel,
-    embeddingVersion: typeof rowMeta?.embeddingVersion === 'string' ? rowMeta.embeddingVersion : prov.embeddingVersion,
-    embeddingKind:
-      rowMeta?.embeddingKind === 'lexical_hash_v2' || rowMeta?.embeddingKind === 'neural_dense'
-        ? rowMeta.embeddingKind
-        : prov.embeddingKind,
-    embeddingDimensions:
-      embedding.length > 0 ? embedding.length : col.expectedDimensions || CHROMA_VECTOR_DIMENSIONS,
-    dimensionMismatch: false,
-    metadata: meta as M,
-    createdAt,
-    updatedAt,
-  };
-}
-
-
-export function tokenizeText(text: string): string[] {
-  if (!text || typeof text !== 'string') return [];
-  return text
-    .toLowerCase()
-    .trim()
-    .replace(/[^\w\s\u0900-\u097F]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-}
-
-/**
- * Deterministic lexical-hash projection vector generator (NOT a neural semantic model).
- * Produces an L2-normalized 128-dimensional sparse-to-dense hash projection from word unigrams,
- * bigrams, and character trigrams (supporting English, Hinglish, and Devanagari Hindi).
- */
-export function generateEmbedding(text: string, dimensions: number = CHROMA_VECTOR_DIMENSIONS): number[] {
-  const vector = new Float32Array(dimensions);
-  if (!text || typeof text !== 'string') {
-    return Array.from(vector);
-  }
-
-  const clean = text.toLowerCase().trim();
-  const tokens = tokenizeText(clean);
-
-  // 1. Word unigram FNV-1a hashing
-  for (const token of tokens) {
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < token.length; i++) {
-      hash ^= token.charCodeAt(i);
-      hash = Math.imul(hash, 0x01000193);
-    }
-    const idx = Math.abs(hash) % dimensions;
-    const weight = Math.log(token.length + 1.5);
-    vector[idx] += weight;
-  }
-
-  // 2. Word bigram hashing for phrase-level lexical matching
-  for (let i = 0; i < tokens.length - 1; i++) {
-    const bigram = `${tokens[i]}_${tokens[i + 1]}`;
-    let hash = 0x811c9dc5;
-    for (let j = 0; j < bigram.length; j++) {
-      hash ^= bigram.charCodeAt(j);
-      hash = Math.imul(hash, 0x01000193);
-    }
-    const idx = Math.abs(hash) % dimensions;
-    vector[idx] += 1.35;
-  }
-
-  // 3. Character trigrams for typo/inflection resilience
-  if (clean.length >= 3) {
-    const step = clean.length > 500 ? 2 : 1;
-    for (let i = 0; i <= clean.length - 3; i += step) {
-      const tri = clean.slice(i, i + 3);
-      let hash = 0x811c9dc5;
-      for (let j = 0; j < 3; j++) {
-        hash ^= tri.charCodeAt(j);
-        hash = Math.imul(hash, 0x01000193);
-      }
-      const idx = Math.abs(hash) % dimensions;
-      vector[idx] += 0.35;
-    }
-  }
-
-  // 4. L2 Normalization so dot product == cosine similarity
-  let norm = 0;
-  for (let i = 0; i < dimensions; i++) {
-    norm += vector[i] * vector[i];
-  }
-  norm = Math.sqrt(norm);
-
-  if (norm > 0) {
-    for (let i = 0; i < dimensions; i++) {
-      vector[i] /= norm;
-    }
-  }
-
-  return Array.from(vector);
-}
-
-/**
- * Calculates Cosine Similarity between two vectors safely (handles non-normalized neural embeddings too).
- */
-export function cosineSimilarity(a: number[], b: number[]): number {
-  if (!a || !b || a.length !== b.length || a.length === 0) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    const av = Number.isFinite(a[i]) ? a[i] : 0;
-    const bv = Number.isFinite(b[i]) ? b[i] : 0;
-    dot += av * bv;
-    normA += av * av;
-    normB += bv * bv;
-  }
-  if (normA <= 0 || normB <= 0) return 0;
-  const cos = dot / (Math.sqrt(normA) * Math.sqrt(normB));
-  return Math.max(0, Math.min(1, cos));
-}
-
-function isFiniteVector(emb: unknown): emb is number[] {
-  return (
-    Array.isArray(emb) &&
-    emb.length > 0 &&
-    emb.every((v) => typeof v === 'number' && Number.isFinite(v))
-  );
-}
-
-function isValidVector(emb: unknown, expectedDims: number | null = CHROMA_VECTOR_DIMENSIONS): emb is number[] {
-  if (!isFiniteVector(emb)) return false;
-  if (expectedDims === null) return emb.length > 0;
-  return emb.length === expectedDims;
-}
-
-function lexicalOverlapBoost(queryText: string, docText: string): number {
-  const qTokens = Array.from(new Set(tokenizeText(queryText)));
-  if (qTokens.length === 0 || !docText) return 0;
-  const docLower = docText.toLowerCase();
-  const docTokens = tokenizeText(docLower);
-  const docLenNorm = docTokens.length > 0 ? Math.max(0.6, Math.min(1.4, 120 / (docTokens.length + 60))) : 1;
-
-  let weightedHits = 0;
-  let maxWeight = 0;
-  for (const qt of qTokens) {
-    // Longer/rarer tokens carry higher IDF-like weight
-    const w = Math.log(qt.length + 1.2);
-    maxWeight += w;
-    if (docLower.includes(qt)) {
-      weightedHits += w;
-    }
-  }
-  if (maxWeight <= 0) return 0;
-  const baseRatio = weightedHits / maxWeight;
-  return Math.min(1, baseRatio * (0.85 + 0.15 * docLenNorm));
-}
-
-function canonicalJsonValue(val: unknown): string {
-  if (val === null || val === undefined) return '';
-  if (typeof val !== 'object') return JSON.stringify(val);
-  if (Array.isArray(val)) return `[${val.map(canonicalJsonValue).join(',')}]`;
-  const entries = Object.entries(val as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJsonValue(v)}`).join(',')}}`;
-}
-
-export function computeLegacySnapshotChecksum(payload: {
-  schemaVersion: number;
-  vectorDimensions: number;
-  totalVectors: number;
-  collectionMeta?: ChromaBackupSnapshot['collectionMeta'];
-  collections: Record<string, ChromaVectorDocument<Record<string, unknown>>[]>;
-}): string {
-  const hash = crypto.createHash('sha256');
-  hash.update(String(payload.schemaVersion));
-  hash.update('|');
-  hash.update(String(payload.vectorDimensions));
-  hash.update('|');
-  hash.update(String(payload.totalVectors));
-  const sortedColNames = Object.keys(payload.collections || {}).sort();
-  for (const colName of sortedColNames) {
-    hash.update('|C:');
-    hash.update(colName);
-    const docs = payload.collections[colName] || [];
-    hash.update(`#${docs.length}`);
-    for (const d of docs) {
-      hash.update('|D:');
-      hash.update(String(d?.id || ''));
-      hash.update(':');
-      hash.update(String(d?.updatedAt || d?.createdAt || ''));
-      hash.update(':');
-      hash.update(String((d?.text || '').length));
-      hash.update(':');
-      hash.update(String(Array.isArray(d?.embedding) ? d.embedding.length : 0));
-    }
-  }
-  return hash.digest('hex');
-}
-
-export function computeSnapshotChecksum(payload: {
-  schemaVersion: number;
-  vectorDimensions: number;
-  totalVectors: number;
-  collectionMeta?: ChromaBackupSnapshot['collectionMeta'];
-  collections: Record<string, ChromaVectorDocument<Record<string, unknown>>[]>;
-}): string {
-  const hash = crypto.createHash('sha256');
-  hash.update('v2|');
-  hash.update(String(payload.schemaVersion));
-  hash.update('|');
-  hash.update(String(payload.vectorDimensions));
-  hash.update('|');
-  hash.update(String(payload.totalVectors));
-  const sortedColNames = Object.keys(payload.collections || {}).sort();
-  for (const colName of sortedColNames) {
-    hash.update('|C:');
-    hash.update(colName);
-    const docs = payload.collections[colName] || [];
-    hash.update(`#${docs.length}`);
-    for (const d of docs) {
-      hash.update('|D:');
-      hash.update(String(d?.id || ''));
-      hash.update(':');
-      hash.update(String(d?.updatedAt || d?.createdAt || ''));
-      hash.update(':');
-      hash.update(String(d?.text || ''));
-      hash.update(':');
-      hash.update(canonicalJsonValue(d?.metadata || {}));
-      hash.update(':');
-      const emb = Array.isArray(d?.embedding) ? d.embedding : [];
-      hash.update(String(emb.length));
-      if (emb.length > 0) {
-        const first = emb[0];
-        const mid = emb[Math.floor(emb.length / 2)];
-        const last = emb[emb.length - 1];
-        hash.update(`:${first}:${mid}:${last}`);
-      }
-    }
-  }
-  return `v2:${hash.digest('hex')}`;
-}
-
-export function verifyBackupSnapshot(
-  snapshot: Partial<ChromaBackupSnapshot> & { collections?: Record<string, unknown[]> }
-): { valid: boolean; reason?: string; checksumVerified: boolean } {
-  if (!snapshot || typeof snapshot !== 'object') {
-    return { valid: false, reason: 'Invalid ChromaDB backup snapshot format', checksumVerified: false };
-  }
-  const rawCollections =
-    snapshot.collections && typeof snapshot.collections === 'object'
-      ? (snapshot.collections as Record<string, unknown>)
-      : (snapshot as Record<string, unknown>);
-  if (!rawCollections || typeof rawCollections !== 'object' || Array.isArray(rawCollections)) {
-    return { valid: false, reason: 'Missing collections map in backup snapshot', checksumVerified: false };
-  }
-
-  let docCount = 0;
-  const normalizedCols: Record<string, ChromaVectorDocument<Record<string, unknown>>[]> = {};
-  for (const [colName, docs] of Object.entries(rawCollections)) {
-    if (
-      colName === 'schemaVersion' ||
-      colName === 'vectorDimensions' ||
-      colName === 'exportedAt' ||
-      colName === 'totalVectors' ||
-      colName === 'collectionMeta' ||
-      colName === 'checksum'
-    ) {
-      continue;
-    }
-    if (!Array.isArray(docs)) {
-      return { valid: false, reason: `Collection "${colName}" must be an array`, checksumVerified: false };
-    }
-    for (const d of docs) {
-      if (!d || typeof d !== 'object' || typeof d.id !== 'string' || !d.id.trim()) {
-        return { valid: false, reason: `Invalid document entry in collection "${colName}"`, checksumVerified: false };
-      }
-      if (d.embedding !== undefined && !Array.isArray(d.embedding)) {
-        return { valid: false, reason: `Invalid embedding array for doc "${d.id}" in "${colName}"`, checksumVerified: false };
-      }
-      docCount++;
-    }
-    normalizedCols[colName] = docs;
-  }
-
-  if (typeof snapshot.checksum === 'string' && snapshot.checksum.trim()) {
-    const provided = snapshot.checksum.trim();
-    const checkInput = {
-      schemaVersion: Number(snapshot.schemaVersion) || CHROMA_SCHEMA_VERSION,
-      vectorDimensions: Number(snapshot.vectorDimensions) || CHROMA_VECTOR_DIMENSIONS,
-      totalVectors: typeof snapshot.totalVectors === 'number' ? snapshot.totalVectors : docCount,
-      collectionMeta: snapshot.collectionMeta,
-      collections: normalizedCols,
-    };
-    const expected = provided.startsWith('v2:')
-      ? computeSnapshotChecksum(checkInput)
-      : computeLegacySnapshotChecksum(checkInput);
-    if (expected !== provided) {
-      return {
-        valid: false,
-        reason: 'Backup checksum verification failed (snapshot corrupted or tampered)',
-        checksumVerified: false,
-      };
-    }
-    return { valid: true, checksumVerified: true };
-  }
-
-  return { valid: true, checksumVerified: false };
-}
 
 /**
  * Chroma-compatible Vector Collection with Strict Vector Dimension Safety & Secondary Indexes
@@ -2997,7 +2265,7 @@ export class ChromaClient {
       for (const [colName, rows] of grouped.entries()) {
         const col = this.getOrCreateCollection(colName);
         for (const row of rows) {
-          const doc = mapSupabaseRowToDocument(row, col);
+          const doc = mapSupabaseRowToDocument<Record<string, unknown>>(row, col);
           if (doc && col._mergeHydratedDocument(doc)) {
             loaded += 1;
             collectionsTouched.add(colName);
@@ -3088,63 +2356,5 @@ export async function upsertDurable<M = Record<string, unknown>>(
   return await chromaDb.upsertDurable<M>(item, collectionName);
 }
 
-/**
- * Reciprocal Rank Fusion (RRF) combiner for Hybrid RAG (Section 10).
- * Fuses dense vector ranking and BM25/keyword ranking with standard smoothing constant k=60.
- */
-export function computeReciprocalRankFusion<T extends { id: string }>(
-  vectorRanked: T[],
-  lexicalRanked: T[],
-  k = 60
-): Array<{ item: T; rrfScore: number; vectorRank: number | null; lexicalRank: number | null }> {
-  const safeK = Number.isFinite(k) && k > 0 ? k : 60;
-  const map = new Map<string, { item: T; rrfScore: number; vectorRank: number | null; lexicalRank: number | null }>();
 
-  vectorRanked.forEach((item, idx) => {
-    const rank = idx + 1;
-    const score = 1 / (safeK + rank);
-    const existing = map.get(item.id);
-    if (existing) {
-      existing.rrfScore += score;
-      existing.vectorRank = rank;
-    } else {
-      map.set(item.id, { item, rrfScore: score, vectorRank: rank, lexicalRank: null });
-    }
-  });
-
-  lexicalRanked.forEach((item, idx) => {
-    const rank = idx + 1;
-    const score = 1 / (safeK + rank);
-    const existing = map.get(item.id);
-    if (existing) {
-      existing.rrfScore += score;
-      existing.lexicalRank = rank;
-    } else {
-      map.set(item.id, { item, rrfScore: score, vectorRank: null, lexicalRank: rank });
-    }
-  });
-
-  return Array.from(map.values()).sort((a, b) => b.rrfScore - a.rrfScore);
-}
-
-/**
- * Deduplicates near-identical retrieved chunks by normalized SHA-256 content hash
- * before injecting context into LLM prompts (Section 10).
- */
-export function deduplicateByContentHash<T extends { text: string }>(items: T[]): T[] {
-  const seen = new Set<string>();
-  const unique: T[] = [];
-  for (const item of items) {
-    const normalized = String(item?.text || '')
-      .toLowerCase()
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!normalized) continue;
-    const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
-    if (seen.has(hash)) continue;
-    seen.add(hash);
-    unique.push(item);
-  }
-  return unique;
-}
 

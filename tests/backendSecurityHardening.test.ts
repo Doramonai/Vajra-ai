@@ -22,9 +22,9 @@ test('Security Hardening: sanitizeObjectDeep strips prototype pollution keys', (
   const sanitized = sanitizeObjectDeep(polluted);
 
   assert.equal(sanitized.normal, 'value');
-  assert.equal((sanitized as any).__proto__, undefined);
-  assert.equal((sanitized as any).constructor, undefined);
-  assert.equal(({} as any).admin, undefined);
+  assert.equal((sanitized as Record<string, unknown>).__proto__, undefined);
+  assert.equal((sanitized as Record<string, unknown>).constructor, undefined);
+  assert.equal(({} as Record<string, unknown>).admin, undefined);
 });
 
 test('Security Hardening: validateBody Zod middleware enforces schema and rejects prototype pollution', async () => {
@@ -34,9 +34,11 @@ test('Security Hardening: validateBody Zod middleware enforces schema and reject
   });
 
   const middleware = validateBody(schema);
+  type MiddlewareReq = Parameters<typeof middleware>[0];
+  type MiddlewareRes = Parameters<typeof middleware>[1];
 
   let nextCalled = false;
-  const req: any = {
+  const req = {
     body: {
       prompt: 'Hello world',
       model: 'gemini-3.5-flash',
@@ -46,18 +48,18 @@ test('Security Hardening: validateBody Zod middleware enforces schema and reject
     path: '/api/chat',
   };
 
-  const res: any = {
+  const res = {
     statusCode: 200,
     status(code: number) {
       this.statusCode = code;
       return this;
     },
-    json(data: any) {
+    json(data: unknown) {
       return data;
     },
   };
 
-  await middleware(req, res, () => {
+  await middleware(req as unknown as MiddlewareReq, res as unknown as MiddlewareRes, () => {
     nextCalled = true;
   });
 
@@ -66,31 +68,32 @@ test('Security Hardening: validateBody Zod middleware enforces schema and reject
   assert.equal('__proto__' in req.body, false);
 
   // Test invalid body rejection
-  const invalidReq: any = {
+  const invalidReq = {
     body: { prompt: '' },
     ip: '127.0.0.1',
     path: '/api/chat',
   };
-  let errorResponse: any = null;
-  const errorRes: any = {
+  let errorResponse: { ok?: boolean; error?: string } | null = null;
+  const errorRes = {
+    statusCode: 200,
     status(code: number) {
       this.statusCode = code;
       return this;
     },
-    json(data: any) {
+    json(data: { ok?: boolean; error?: string }) {
       errorResponse = data;
       return data;
     },
   };
 
   let invalidNextCalled = false;
-  await middleware(invalidReq, errorRes, () => {
+  await middleware(invalidReq as unknown as MiddlewareReq, errorRes as unknown as MiddlewareRes, () => {
     invalidNextCalled = true;
   });
 
   assert.equal(invalidNextCalled, false);
-  assert.equal(errorResponse.ok, false);
-  assert.equal(errorResponse.error, 'INVALID_REQUEST_BODY');
+  assert.equal(errorResponse?.ok, false);
+  assert.equal(errorResponse?.error, 'INVALID_REQUEST_BODY');
 });
 
 test('Security Hardening: verifyUploadedBufferSafety accepts valid PNG magic bytes and rejects spoofed script buffers', async () => {

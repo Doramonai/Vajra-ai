@@ -150,12 +150,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       await signInWithGoogle();
       onClose();
-    } catch (err: any) {
-      const code = String(err?.code || '');
+    } catch (err: unknown) {
+      const e = err as { code?: unknown; message?: string };
+      const code = String(e?.code || '');
       if (!isAndroidApk && (code.includes('popup') || code.includes('cancelled'))) {
         setShowRedirectHelper(true);
       }
-      setErrorMessage(err.message || 'Google प्रमाणीकरण विफल रहा');
+      setErrorMessage(e?.message || 'Google प्रमाणीकरण विफल रहा');
     } finally {
       setIsSubmitting(false);
     }
@@ -170,12 +171,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const nextUser = await switchGoogleAccount();
       setSuccessMessage(`खाता सफलतापूर्वक बदला गया: ${nextUser.email || nextUser.displayName}`);
       setWorkspaceSession(getWorkspaceSessionInfo());
-    } catch (err: any) {
-      const code = String(err?.code || '');
+    } catch (err: unknown) {
+      const e = err as { code?: unknown; message?: string };
+      const code = String(e?.code || '');
       if (!isAndroidApk && (code.includes('popup') || code.includes('cancelled'))) {
         setShowRedirectHelper(true);
       }
-      setErrorMessage(err.message || 'खाता बदलने में त्रुटि हुई');
+      setErrorMessage(e?.message || 'खाता बदलने में त्रुटि हुई');
     } finally {
       setIsSubmitting(false);
     }
@@ -187,8 +189,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     clearAuthIssue();
     try {
       await signInWithGoogleRedirect();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Google Redirect लॉगिन विफल रहा');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Google Redirect लॉगिन विफल रहा');
       setIsSubmitting(false);
     }
   };
@@ -201,8 +203,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       await signInWithGithub();
       onClose();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'GitHub प्रमाणीकरण विफल रहा');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'GitHub प्रमाणीकरण विफल रहा');
     } finally {
       setIsSubmitting(false);
     }
@@ -228,8 +230,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         await signUpWithEmail(email.trim(), password, displayName);
         onClose();
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || 'ईमेल प्रमाणीकरण में त्रुटि');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'ईमेल प्रमाणीकरण में त्रुटि');
     } finally {
       setIsSubmitting(false);
     }
@@ -246,8 +248,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       await resetPassword(email.trim());
       setSuccessMessage('पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है।');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'पासवर्ड रीसेट लिंक भेजने में विफल');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'पासवर्ड रीसेट लिंक भेजने में विफल');
     } finally {
       setIsSubmitting(false);
     }
@@ -276,8 +278,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       await resendVerificationEmail();
       setSuccessMessage('सत्यापन ईमेल आपके पते पर भेज दिया गया है।');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'सत्यापन ईमेल भेजने में समस्या आई');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'सत्यापन ईमेल भेजने में समस्या आई');
     } finally {
       setIsSubmitting(false);
     }
@@ -292,8 +294,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       await refreshProfileName(editingName.trim());
       setSuccessMessage('प्रोफ़ाइल नाम अपडेट हो गया।');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'नाम अपडेट करने में त्रुटि');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'नाम अपडेट करने में त्रुटि');
     } finally {
       setIsSubmitting(false);
     }

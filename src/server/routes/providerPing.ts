@@ -98,6 +98,7 @@ export interface ProviderPingRouterDeps {
   sanitizeHeaders: (headers?: Record<string, unknown>) => Record<string, string>;
   addProxyLog: (entry: Omit<ProviderProxyLogEntry, 'id' | 'timestamp'>) => ProviderProxyLogEntry;
   proxyLogBuffer: ProviderProxyLogEntry[];
+  invalidateCredentialCache?: (uid?: string) => void;
 }
 
 const pingProviderSchema = z
@@ -1368,6 +1369,7 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
         sarvamApiKey: payload.sarvamApiKey,
       });
 
+      deps.invalidateCredentialCache?.(uid);
       return res.json({
         ok: true,
         saved: true,

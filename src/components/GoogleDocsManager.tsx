@@ -328,8 +328,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
               restoredContent = data.content || '';
               restoredDate = data.updatedAt || null;
             }
-          } catch (fsErr: any) {
-            const msg = fsErr?.message || String(fsErr);
+          } catch (fsErr: unknown) {
+            const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
             if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
               handleFirestoreError(fsErr, OperationType.GET, draftPath);
             }
@@ -345,8 +345,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
           }
           setIsDraftRestored(true);
         }
-      } catch (err: any) {
-        if (err?.message?.includes('"operationType"')) {
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message.includes('"operationType"')) {
           setErrorMessage('ड्राफ्ट लोड करने के लिए Firestore अनुमति उपलब्ध नहीं है।');
         } else {
           console.warn('Draft restoration notice:', err);
@@ -397,8 +397,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
               },
               { merge: true }
             );
-          } catch (fsErr: any) {
-            const msg = fsErr?.message || String(fsErr);
+          } catch (fsErr: unknown) {
+            const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
             if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
               handleFirestoreError(fsErr, OperationType.WRITE, draftPath);
             }
@@ -408,8 +408,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
 
         setAutoSaveStatus('saved');
         setLastSavedTime(timeStr);
-      } catch (err: any) {
-        if (err?.message?.includes('"operationType"')) {
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message.includes('"operationType"')) {
           setErrorMessage('ड्राफ्ट सहेजने के लिए Firestore अनुमति विफल रही।');
         } else {
           console.warn('Auto-save notice:', err);
@@ -461,8 +461,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
           updatedAt: new Date().toISOString(),
         },
         { merge: true }
-      ).catch((fsErr: any) => {
-        const msg = fsErr?.message || String(fsErr);
+      ).catch((fsErr: unknown) => {
+        const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
         if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
           try {
             handleFirestoreError(fsErr, OperationType.WRITE, draftPath);
@@ -489,9 +489,9 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
     try {
       const items = await listGoogleDocs(tokenToUse);
       setDocs(items);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error fetching docs:', err);
-      setErrorMessage(err.message || 'दस्तावेज़ लोड करने में त्रुटि हुई');
+      setErrorMessage(err instanceof Error ? err.message : 'दस्तावेज़ लोड करने में त्रुटि हुई');
     } finally {
       setLoadingDocs(false);
     }
@@ -507,9 +507,9 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
         setAccessToken(result.accessToken);
         await fetchDocs(result.accessToken);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Google Docs Sign-in failed:', err);
-      setErrorMessage(err.message || 'Google खाते से कनेक्ट करने में विफल');
+      setErrorMessage(err instanceof Error ? err.message : 'Google खाते से कनेक्ट करने में विफल');
     } finally {
       setIsLoggingIn(false);
     }
@@ -540,8 +540,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
       handleClearDraft();
       await fetchDocs();
       setActiveTab('list');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'दस्तावेज़ बनाने में त्रुटि हुई');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'दस्तावेज़ बनाने में त्रुटि हुई');
     } finally {
       setIsCreating(false);
     }
@@ -558,8 +558,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
         title: data.title,
         content: data.bodyText,
       });
-    } catch (err: any) {
-      setErrorMessage(err.message || 'दस्तावेज़ की सामग्री पढ़ने में त्रुटि');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'दस्तावेज़ की सामग्री पढ़ने में त्रुटि');
     } finally {
       setIsLoadingContent(false);
     }
@@ -575,8 +575,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
         setViewingDoc(null);
       }
       setDocToDelete(null);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'दस्तावेज़ हटाने में त्रुटि');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'दस्तावेज़ हटाने में त्रुटि');
     } finally {
       setIsDeleting(false);
     }
@@ -620,8 +620,8 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
       });
       await fetchDocs();
       setActiveTab('list');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'चैट को Google Doc में निर्यात करने में त्रुटि');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'चैट को Google Doc में निर्यात करने में त्रुटि');
     } finally {
       setIsExporting(false);
     }

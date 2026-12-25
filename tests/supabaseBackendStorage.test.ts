@@ -49,23 +49,26 @@ import {
  * Creates an in-memory mock Supabase client mirroring Supabase JS Postgrest query builder.
  */
 function createMockSupabaseClient() {
-  const userProviderSettings = new Map<
-    string,
-    { uid: string; encrypted_record: any; updated_at: string }
-  >();
-  const vectorMemories = new Map<
-    string,
-    {
-      id: string;
-      uid: string;
-      collection_name: string;
-      text: string;
-      embedding: number[];
-      metadata: any;
-      created_at: string;
-      updated_at: string;
-    }
-  >();
+  type EncryptedEnvelopeRow = {
+    alg: string;
+    iv: string;
+    tag: string;
+    ciphertext: string;
+    [key: string]: unknown;
+  };
+  type UserProviderRow = { uid: string; encrypted_record: EncryptedEnvelopeRow; updated_at: string };
+  type VectorMemoryRow = {
+    id: string;
+    uid: string;
+    collection_name: string;
+    text: string;
+    embedding: number[];
+    metadata: Record<string, unknown>;
+    created_at: string;
+    updated_at: string;
+  };
+  const userProviderSettings = new Map<string, UserProviderRow>();
+  const vectorMemories = new Map<string, VectorMemoryRow>();
 
   const client = {
     _userProviderSettings: userProviderSettings,
@@ -76,7 +79,7 @@ function createMockSupabaseClient() {
           select(_fields = 'encrypted_record, updated_at') {
             let filterUid: string | null = null;
             const queryBuilder = {
-              eq(col: string, val: any) {
+              eq(col: string, val: unknown) {
                 if (col === 'uid') filterUid = String(val);
                 return queryBuilder;
               },
@@ -93,14 +96,17 @@ function createMockSupabaseClient() {
                 }
                 return { data: null, error: null };
               },
-              then(resolve: any, reject: any) {
+              then(
+                resolve: (value: { data: { encrypted_record: EncryptedEnvelopeRow; updated_at: string } | null; error: null }) => unknown,
+                reject?: (reason: unknown) => unknown
+              ) {
                 return this.maybeSingle().then(resolve, reject);
               },
             };
             return queryBuilder;
           },
-          async upsert(payload: any, _options?: any) {
-            if (payload && payload.uid) {
+          async upsert(payload: Partial<UserProviderRow>, _options?: Record<string, unknown>) {
+            if (payload && payload.uid && payload.encrypted_record) {
               userProviderSettings.set(payload.uid, {
                 uid: payload.uid,
                 encrypted_record: payload.encrypted_record,
@@ -112,11 +118,14 @@ function createMockSupabaseClient() {
           delete() {
             let filterUid: string | null = null;
             const queryBuilder = {
-              eq(col: string, val: any) {
+              eq(col: string, val: unknown) {
                 if (col === 'uid') filterUid = String(val);
                 return queryBuilder;
               },
-              then(resolve: any, reject: any) {
+              then(
+                resolve: (value: { data: null; error: null }) => unknown,
+                reject?: (reason: unknown) => unknown
+              ) {
                 if (filterUid) {
                   userProviderSettings.delete(filterUid);
                 }
@@ -134,13 +143,16 @@ function createMockSupabaseClient() {
             let filterUid: string | null = null;
             let filterCol: string | null = null;
             const queryBuilder = {
-              eq(col: string, val: any) {
+              eq(col: string, val: unknown) {
                 if (col === 'uid') filterUid = String(val);
                 if (col === 'collection_name') filterCol = String(val);
                 return queryBuilder;
               },
-              then(resolve: any, reject: any) {
-                const results: any[] = [];
+              then(
+                resolve: (value: { data: VectorMemoryRow[]; error: null }) => unknown,
+                reject?: (reason: unknown) => unknown
+              ) {
+                const results: VectorMemoryRow[] = [];
                 for (const row of vectorMemories.values()) {
                   if (filterUid && row.uid !== filterUid) continue;
                   if (filterCol && row.collection_name !== filterCol) continue;
@@ -151,8 +163,8 @@ function createMockSupabaseClient() {
             };
             return queryBuilder;
           },
-          async upsert(payload: any, _options?: any) {
-            if (payload && payload.id) {
+          async upsert(payload: Partial<VectorMemoryRow>, _options?: Record<string, unknown>) {
+            if (payload && payload.id && payload.uid) {
               vectorMemories.set(payload.id, {
                 id: payload.id,
                 uid: payload.uid,
@@ -171,13 +183,16 @@ function createMockSupabaseClient() {
             let filterUid: string | null = null;
             let filterCol: string | null = null;
             const queryBuilder = {
-              eq(col: string, val: any) {
+              eq(col: string, val: unknown) {
                 if (col === 'id') filterId = String(val);
                 if (col === 'uid') filterUid = String(val);
                 if (col === 'collection_name') filterCol = String(val);
                 return queryBuilder;
               },
-              then(resolve: any, reject: any) {
+              then(
+                resolve: (value: { data: null; error: null }) => unknown,
+                reject?: (reason: unknown) => unknown
+              ) {
                 for (const [key, row] of Array.from(vectorMemories.entries())) {
                   if (filterId && row.id !== filterId) continue;
                   if (filterUid && row.uid !== filterUid) continue;
@@ -197,8 +212,8 @@ function createMockSupabaseClient() {
   };
 
   return client as unknown as SupabaseClient & {
-    _userProviderSettings: Map<string, any>;
-    _vectorMemories: Map<string, any>;
+    _userProviderSettings: Map<string, UserProviderRow>;
+    _vectorMemories: Map<string, VectorMemoryRow>;
   };
 }
 

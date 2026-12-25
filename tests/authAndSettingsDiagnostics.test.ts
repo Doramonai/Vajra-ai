@@ -61,23 +61,37 @@ const suiteTokenVerifier = async (token: string) => {
     };
   }
   if (token === TEST_TOKENS.expired) {
-    const err: any = new Error('Firebase ID token has expired.');
+    const err = new Error('Firebase ID token has expired.') as Error & { code?: string };
     err.code = 'auth/id-token-expired';
     throw err;
   }
   if (token === TEST_TOKENS.revoked) {
-    const err: any = new Error('Firebase ID token has been revoked.');
+    const err = new Error('Firebase ID token has been revoked.') as Error & { code?: string };
     err.code = 'auth/id-token-revoked';
     throw err;
   }
   if (token === TEST_TOKENS.invalid) {
-    const err: any = new Error('Firebase ID token is invalid.');
+    const err = new Error('Firebase ID token is invalid.') as Error & { code?: string };
     err.code = 'auth/argument-error';
     throw err;
   }
-  const genericErr: any = new Error('Invalid token');
+  const genericErr = new Error('Invalid token') as Error & { code?: string };
   genericErr.code = 'auth/invalid-id-token';
   throw genericErr;
+};
+
+type ApiTestResponsePayload = {
+  errorCategory?: string;
+  errorCode?: string;
+  tokenRefreshable?: boolean;
+  requiresReauth?: boolean;
+  ok?: boolean;
+  saved?: boolean;
+  status?: string;
+  optional?: boolean;
+  error?: string;
+  providers?: Record<string, { source?: string; [key: string]: unknown }>;
+  [key: string]: unknown;
 };
 
 async function reqApi(
@@ -86,7 +100,7 @@ async function reqApi(
     method?: string;
     token?: string;
     headers?: Record<string, string>;
-    body?: any;
+    body?: unknown;
   } = {}
 ) {
   const headers: Record<string, string> = {
@@ -106,9 +120,9 @@ async function reqApi(
     body: bodyPayload,
   });
   const text = await res.text();
-  let json: any = null;
+  let json: ApiTestResponsePayload | null = null;
   try {
-    json = JSON.parse(text);
+    json = JSON.parse(text) as ApiTestResponsePayload;
   } catch {
     json = null;
   }
@@ -283,6 +297,7 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
     });
     assert.equal(getRes.status, 200);
     const p = getRes.json?.providers;
+    assert.ok(p);
     assert.equal(p.gemini.source, 'user_saved');
     assert.equal(p.groq.source, 'user_saved');
     assert.equal(p.nvidia.source, 'user_saved');
@@ -523,9 +538,10 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
 
     try {
       setFirebaseTokenVerifierForTests(null);
+      type FirebaseAdminVerifyReturn = Awaited<ReturnType<Parameters<typeof setFirebaseAdminVerifyForTests>[0] & ((t: string, c?: boolean) => Promise<unknown>)>>;
       setFirebaseAdminVerifyForTests(async (_token, checkRevoked) => {
         if (checkRevoked) {
-          const err: any = new Error('PERMISSION_DENIED: Identity Toolkit viewer required');
+          const err = new Error('PERMISSION_DENIED: Identity Toolkit viewer required') as Error & { code?: string };
           err.code = 'auth/insufficient-permission';
           throw err;
         }
@@ -533,7 +549,7 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
           uid: 'fallback-uid-999',
           email: 'fallback@example.com',
           email_verified: true,
-        } as any;
+        } as unknown as FirebaseAdminVerifyReturn;
       });
 
       // 1. Cloud Run (K_SERVICE set) without ALLOW_REVOCATION_FALLBACK=true must fail closed (throw auth/insufficient-permission)
@@ -573,19 +589,22 @@ describe('OmniAgent Settings & Diagnostics Authentication Suite', () => {
       process.env.ALLOW_REVOCATION_FALLBACK = 'invalid-yes';
       await assert.rejects(
         () => verifyFirebaseIdToken('valid-looking-jwt-token-string-1234567890'),
-        (err: any) => err.code === 'FIREBASE_TOKEN_INVALID' && /ALLOW_REVOCATION_FALLBACK/i.test(err.message)
+        (err: unknown) => {
+          const typedErr = err as { code?: string; message?: string };
+          return typedErr.code === 'FIREBASE_TOKEN_INVALID' && /ALLOW_REVOCATION_FALLBACK/i.test(String(typedErr.message));
+        }
       );
 
       // 6. auth/invalid-id-token must fail closed across environments
       setFirebaseAdminVerifyForTests(async () => {
-        const err: any = new Error('Invalid ID token');
+        const err = new Error('Invalid ID token') as Error & { code?: string };
         err.code = 'auth/invalid-id-token';
         throw err;
       });
       process.env.ALLOW_REVOCATION_FALLBACK = 'false';
       await assert.rejects(
         () => verifyFirebaseIdToken('valid-looking-jwt-token-string-1234567890'),
-        (err: any) => err.code === 'auth/invalid-id-token'
+        (err: unknown) => (err as { code?: string }).code === 'auth/invalid-id-token'
       );
 
     } finally {

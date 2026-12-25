@@ -84,16 +84,17 @@ describe('1. SSRF & DNS Rebinding Protection Regression Suite', () => {
 
   it('pins outbound TCP socket to validated DNS IP, prevents 2nd-lookup DNS rebinding, and preserves Host + TLS servername', async () => {
     let dnsCalls = 0;
+    type MockLookupEntry = { address: string; family: number };
     const capturedHttpRequests: Array<{
       hostname: string;
       hostHeader: string;
-      lookupAddresses: any[];
+      lookupAddresses: Array<MockLookupEntry | MockLookupEntry[]>;
     }> = [];
     const capturedHttpsRequests: Array<{
       hostname: string;
       servername: string;
       hostHeader: string;
-      lookupAddresses: any[];
+      lookupAddresses: Array<MockLookupEntry | MockLookupEntry[]>;
     }> = [];
 
     // Rebinding mock: 1st call returns safe public IP 93.184.216.34;
@@ -106,28 +107,52 @@ describe('1. SSRF & DNS Rebinding Protection Regression Suite', () => {
       return [{ address: '127.0.0.1', family: 4 }];
     };
 
+    type MockLookupFn = (
+      hostname: string,
+      opts: { all?: boolean },
+      cb: (err: Error | null, recordsOrAddr: MockLookupEntry[] | string, fam?: number) => void
+    ) => void;
+    type MockReqOptions = {
+      hostname: string;
+      servername?: string;
+      headers?: { host?: string };
+      lookup?: MockLookupFn;
+    };
+    type MockResponseStream = PassThrough & {
+      statusCode: number;
+      statusMessage: string;
+      headers: Record<string, string>;
+    };
+    type MockRequestEmitter = EventEmitter & {
+      destroy: () => void;
+      end: () => void;
+    };
+    type SafeFetchHttpImpl = NonNullable<NonNullable<Parameters<typeof safeFetchPublicUrl>[2]>['httpRequestImpl']>;
+    type SafeFetchHttpsImpl = NonNullable<NonNullable<Parameters<typeof safeFetchPublicUrl>[2]>['httpsRequestImpl']>;
+
     const makeMockNodeTransport = (isHttps: boolean) => {
-      return (reqOptions: any, cb: (res: any) => void) => {
-        const lookupAddresses: any[] = [];
+      return (reqOptions: MockReqOptions, cb: (res: MockResponseStream) => void) => {
+        const lookupAddresses: Array<MockLookupEntry | MockLookupEntry[]> = [];
         const resolveFromPinnedLookup = () =>
           new Promise<void>((resolve, reject) => {
             if (typeof reqOptions.lookup !== 'function') {
               reject(new Error('Expected pinned lookup function on outbound transport'));
               return;
             }
+            const lookup = reqOptions.lookup;
             // Test both `{ all: true }` (Node 20+ net.connect) and single-address lookup modes
-            reqOptions.lookup(reqOptions.hostname, { all: true }, (err: any, records: any) => {
+            lookup(reqOptions.hostname, { all: true }, (err, records) => {
               if (err) return reject(err);
-              lookupAddresses.push(records);
-              reqOptions.lookup(reqOptions.hostname, {}, (err2: any, addr: string, fam: number) => {
+              lookupAddresses.push(records as MockLookupEntry[]);
+              lookup(reqOptions.hostname, {}, (err2, addr, fam) => {
                 if (err2) return reject(err2);
-                lookupAddresses.push({ address: addr, family: fam });
+                lookupAddresses.push({ address: String(addr), family: Number(fam) });
                 resolve();
               });
             });
           });
 
-        const emitter = new EventEmitter() as any;
+        const emitter = new EventEmitter() as MockRequestEmitter;
         emitter.destroy = () => {};
         emitter.end = () => {
           resolveFromPinnedLookup()
@@ -135,19 +160,19 @@ describe('1. SSRF & DNS Rebinding Protection Regression Suite', () => {
               if (isHttps) {
                 capturedHttpsRequests.push({
                   hostname: reqOptions.hostname,
-                  servername: reqOptions.servername,
-                  hostHeader: reqOptions.headers?.host,
+                  servername: reqOptions.servername || '',
+                  hostHeader: reqOptions.headers?.host || '',
                   lookupAddresses,
                 });
               } else {
                 capturedHttpRequests.push({
                   hostname: reqOptions.hostname,
-                  hostHeader: reqOptions.headers?.host,
+                  hostHeader: reqOptions.headers?.host || '',
                   lookupAddresses,
                 });
               }
 
-              const mockRes: any = new PassThrough();
+              const mockRes = new PassThrough() as MockResponseStream;
               mockRes.statusCode = 200;
               mockRes.statusMessage = 'OK';
               mockRes.headers = { 'content-type': 'text/plain' };
@@ -165,7 +190,7 @@ describe('1. SSRF & DNS Rebinding Protection Regression Suite', () => {
       {},
       {
         dnsLookupFn: rebindingDnsLookupFn,
-        httpRequestImpl: makeMockNodeTransport(false) as any,
+        httpRequestImpl: makeMockNodeTransport(false) as unknown as SafeFetchHttpImpl,
       }
     );
     assert.equal(await httpRes.text(), 'pinned-ip-ok');
@@ -182,7 +207,7 @@ describe('1. SSRF & DNS Rebinding Protection Regression Suite', () => {
       {},
       {
         dnsLookupFn: rebindingDnsLookupFn,
-        httpsRequestImpl: makeMockNodeTransport(true) as any,
+        httpsRequestImpl: makeMockNodeTransport(true) as unknown as SafeFetchHttpsImpl,
       }
     );
     assert.equal(await httpsRes.text(), 'pinned-ip-ok');
@@ -226,11 +251,15 @@ describe('1. SSRF & DNS Rebinding Protection Regression Suite', () => {
                 }
                 return [{ address: '127.0.0.1', family: 4 }];
               },
-              httpRequestImpl: ((_opts: any, cb: (res: any) => void) => {
-                const emitter = new EventEmitter() as any;
+              httpRequestImpl: ((_opts: unknown, cb: (res: PassThrough & { statusCode?: number; statusMessage?: string; headers?: Record<string, string> }) => void) => {
+                const emitter = new EventEmitter() as EventEmitter & { destroy: () => void; end: () => void };
                 emitter.destroy = () => {};
                 emitter.end = () => {
-                  const res: any = new PassThrough();
+                  const res = new PassThrough() as PassThrough & {
+                    statusCode?: number;
+                    statusMessage?: string;
+                    headers?: Record<string, string>;
+                  };
                   res.statusCode = 302;
                   res.statusMessage = 'Found';
                   res.headers = { location: `http://rebind-internal.example.com:${trapPort}/secret` };
@@ -238,7 +267,7 @@ describe('1. SSRF & DNS Rebinding Protection Regression Suite', () => {
                   res.end();
                 };
                 return emitter;
-              }) as any,
+              }) as unknown as NonNullable<NonNullable<Parameters<typeof safeFetchPublicUrl>[2]>['httpRequestImpl']>,
             }
           ),
         /private|loopback|disallowed|Blocked/i
@@ -264,11 +293,17 @@ describe('2. WebSocket Auth, Guest Limits & Cleanup Regression Suite', () => {
     expired: 'regression-expired-firebase-token-0000',
   };
 
-  async function waitForWsClose(ws: WebSocket): Promise<{ code: number; messages: any[] }> {
-    const messages: any[] = [];
+  type WsMessageShape = {
+    error?: { errorCategory?: string; message?: string };
+    errorCategory?: string;
+    [key: string]: unknown;
+  };
+
+  async function waitForWsClose(ws: WebSocket): Promise<{ code: number; messages: WsMessageShape[] }> {
+    const messages: WsMessageShape[] = [];
     ws.on('message', (data) => {
       try {
-        messages.push(JSON.parse(data.toString()));
+        messages.push(JSON.parse(data.toString()) as WsMessageShape);
       } catch {
         // ignore non-json
       }
@@ -286,11 +321,11 @@ describe('2. WebSocket Auth, Guest Limits & Cleanup Regression Suite', () => {
     return { code, messages };
   }
 
-  async function waitForWsOpenAndReady(ws: WebSocket): Promise<any[]> {
-    const messages: any[] = [];
+  async function waitForWsOpenAndReady(ws: WebSocket): Promise<WsMessageShape[]> {
+    const messages: WsMessageShape[] = [];
     ws.on('message', (data) => {
       try {
-        messages.push(JSON.parse(data.toString()));
+        messages.push(JSON.parse(data.toString()) as WsMessageShape);
       } catch {
         // ignore
       }
@@ -323,11 +358,11 @@ describe('2. WebSocket Auth, Guest Limits & Cleanup Regression Suite', () => {
         };
       }
       if (rawToken === TOKENS.expired) {
-        const err: any = new Error('Firebase ID token has expired.');
+        const err = new Error('Firebase ID token has expired.') as Error & { code?: string };
         err.code = 'auth/id-token-expired';
         throw err;
       }
-      const err: any = new Error('Invalid Firebase ID token');
+      const err = new Error('Invalid Firebase ID token') as Error & { code?: string };
       err.code = 'auth/invalid-id-token';
       throw err;
     });
@@ -514,7 +549,10 @@ class SharedMockRedisClient extends EventEmitter implements RedisClientLike {
 
   public defineCommand(name: string): void {
     if (name === 'rlflxIncr') {
-      (this as any).rlflxIncr = async (arg0: any, ...rest: any[]) => {
+      (this as unknown as { rlflxIncr: (arg0: unknown, ...rest: unknown[]) => Promise<[number, number]> }).rlflxIncr = async (
+        arg0: unknown,
+        ...rest: unknown[]
+      ) => {
         if (this.failAllCommands || this.status !== 'ready') {
           throw new Error('ECONNREFUSED Redis unreachable');
         }
@@ -544,11 +582,11 @@ class SharedMockRedisClient extends EventEmitter implements RedisClientLike {
 describe('3. Redis Rate Limiter Reliability & Observability Regression Suite', () => {
   it('coordinates distributed rate-limit counters across two instances when Redis is available', async () => {
     const sharedRedis = new SharedMockRedisClient();
-    const logs: Array<{ level: string; msg: string; obj: any }> = [];
+    const logs: Array<{ level: string; msg: string; obj: unknown }> = [];
     const mockLog = {
-      info: (obj: any, msg: string) => logs.push({ level: 'info', msg, obj }),
-      warn: (obj: any, msg: string) => logs.push({ level: 'warn', msg, obj }),
-      error: (obj: any, msg: string) => logs.push({ level: 'error', msg, obj }),
+      info: (obj: unknown, msg: string) => logs.push({ level: 'info', msg, obj }),
+      warn: (obj: unknown, msg: string) => logs.push({ level: 'warn', msg, obj }),
+      error: (obj: unknown, msg: string) => logs.push({ level: 'error', msg, obj }),
     };
 
     const instanceA = new RateLimiterManager({
@@ -585,11 +623,11 @@ describe('3. Redis Rate Limiter Reliability & Observability Regression Suite', (
 
   it('logs observable warnings, sets fallback headers, and recovers cleanly on Redis outage + restore; fails closed when strict mode is active', async () => {
     const redis = new SharedMockRedisClient();
-    const logs: Array<{ level: string; msg: string; obj: any }> = [];
+    const logs: Array<{ level: string; msg: string; obj: unknown }> = [];
     const mockLog = {
-      info: (obj: any, msg: string) => logs.push({ level: 'info', msg, obj }),
-      warn: (obj: any, msg: string) => logs.push({ level: 'warn', msg, obj }),
-      error: (obj: any, msg: string) => logs.push({ level: 'error', msg, obj }),
+      info: (obj: unknown, msg: string) => logs.push({ level: 'info', msg, obj }),
+      warn: (obj: unknown, msg: string) => logs.push({ level: 'warn', msg, obj }),
+      error: (obj: unknown, msg: string) => logs.push({ level: 'error', msg, obj }),
     };
 
     const mgr = new RateLimiterManager({
@@ -640,7 +678,7 @@ describe('3. Redis Rate Limiter Reliability & Observability Regression Suite', (
       failClosedOnOutage: true,
       log: mockLog,
     });
-    (strictMgr as any).redisClient.failAllCommands = true;
+    (strictMgr as unknown as { redisClient: { failAllCommands: boolean } }).redisClient.failAllCommands = true;
     const failClosedRes = await strictMgr.consume('burst', 'strict-user', 5);
     assert.equal(failClosedRes.allowed, false);
     assert.equal(failClosedRes.failClosed, true);
@@ -728,7 +766,7 @@ describe('4. Circuit Breaker Recovery Regression Suite', () => {
     try {
       const t0 = 1_800_000_000_000;
       const upstream503 = async () => {
-        const err: any = new Error('503 service unavailable');
+        const err = new Error('503 service unavailable') as Error & { status?: number };
         err.status = 503;
         throw err;
       };
@@ -749,7 +787,7 @@ describe('4. Circuit Breaker Recovery Regression Suite', () => {
             },
             t0 + 1000
           ),
-        (err: any) => err?.code === 'EOPENBREAKER'
+        (err: unknown) => (err as { code?: string })?.code === 'EOPENBREAKER'
       );
       assert.equal(ranDuringCooldown, false);
 
@@ -768,7 +806,7 @@ describe('4. Circuit Breaker Recovery Regression Suite', () => {
           cb.fire(
             'groq',
             async () => {
-              const err: any = new Error('Bad prompt argument');
+              const err = new Error('Bad prompt argument') as Error & { status?: number };
               err.status = 400;
               throw err;
             },

@@ -108,7 +108,9 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
     assert.equal(localTel.persistenceVerified, false);
 
     // Mock SQL failure
-    const failingRows = new Map<string, any>();
+    type MockSupabaseClientArg = Parameters<typeof setSupabaseAdminForTests>[0];
+    type StoredVectorRow = { id: string; uid?: string; collection_name?: string; [key: string]: unknown };
+    const failingRows = new Map<string, StoredVectorRow>();
     setSupabaseAdminForTests({
       from() {
         return {
@@ -120,7 +122,8 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
                     return Promise.resolve({ data: [], error: null });
                   },
                   maybeSingle: async () => ({ data: null, error: null }),
-                  then: (res: any) => Promise.resolve({ data: [], error: null }).then(res),
+                  then: (res: (v: { data: unknown[]; error: null }) => unknown) =>
+                    Promise.resolve({ data: [], error: null }).then(res),
                 };
               },
             };
@@ -129,7 +132,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
           delete: () => ({ eq: () => Promise.resolve({ error: null }) }),
         };
       },
-    } as any);
+    } as unknown as MockSupabaseClientArg);
 
     await assert.rejects(
       () => persistDocToSupabase('memories', doc, 'uid-honesty-1'),
@@ -151,19 +154,20 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
                 return {
                   limit: () => Promise.resolve({ data: Array.from(failingRows.values()), error: null }),
                   maybeSingle: async () => ({ data: null, error: null }),
-                  then: (res: any) => Promise.resolve({ data: Array.from(failingRows.values()), error: null }).then(res),
+                  then: (res: (v: { data: StoredVectorRow[]; error: null }) => unknown) =>
+                    Promise.resolve({ data: Array.from(failingRows.values()), error: null }).then(res),
                 };
               },
             };
           },
-          upsert: async (payload: any) => {
+          upsert: async (payload: StoredVectorRow) => {
             failingRows.set(payload.id, payload);
             return { data: payload, error: null };
           },
           delete: () => ({ eq: () => Promise.resolve({ error: null }) }),
         };
       },
-    } as any);
+    } as unknown as MockSupabaseClientArg);
 
     const resBase = await persistDocToSupabase('memories', { ...doc, id: 'shared-doc-id' }, 'uid-honesty-1');
     const resNeural = await persistDocToSupabase('memories_neural_test', { ...doc, id: 'shared-doc-id' }, 'uid-honesty-1');
@@ -175,23 +179,30 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
   });
 
   it('1.1b: saveLongTermMemory uses deterministic IDs and RAG primary retrieval runs cleanly without duplicate writes', async () => {
+    type MockSupabaseClientArg = Parameters<typeof setSupabaseAdminForTests>[0];
+    type StoredRagRow = { id: string; uid?: string; collection_name: string; [key: string]: unknown };
     const upsertedRows: Array<{ id: string; collection_name: string }> = [];
-    const storedRows = new Map<string, any>();
+    const storedRows = new Map<string, StoredRagRow>();
 
     setSupabaseAdminForTests({
       from() {
         return {
           select() {
-            const filters: Record<string, any> = {};
-            const qb: any = {
-              eq(col: string, val: any) {
+            const filters: Record<string, unknown> = {};
+            interface MockSelectQb {
+              eq: (col: string, val: unknown) => MockSelectQb;
+              limit: () => MockSelectQb;
+              then: (res: (v: { data: StoredRagRow[]; error: null }) => unknown) => Promise<unknown>;
+            }
+            const qb: MockSelectQb = {
+              eq(col: string, val: unknown) {
                 filters[col] = val;
                 return qb;
               },
               limit() {
                 return qb;
               },
-              then(res: any) {
+              then(res) {
                 const rows = Array.from(storedRows.values()).filter(
                   (r) =>
                     (!filters.uid || r.uid === filters.uid) &&
@@ -202,7 +213,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
             };
             return qb;
           },
-          upsert: async (payload: any) => {
+          upsert: async (payload: StoredRagRow) => {
             upsertedRows.push({ id: payload.id, collection_name: payload.collection_name });
             storedRows.set(payload.id, payload);
             return { data: payload, error: null };
@@ -210,7 +221,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
           delete: () => ({ eq: () => Promise.resolve({ error: null }) }),
         };
       },
-    } as any);
+    } as unknown as MockSupabaseClientArg);
 
     const uid = 'uid-rag-test-1';
     const first = await saveLongTermMemory({
@@ -267,7 +278,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
       setProviderSettingsRepository(failingReadRepo);
       await assert.rejects(
         () => saveUserProviderCredentialsAsync('uid-db-fail', { groqApiKey: 'gsk_new_key_123456' }),
-        (err: any) => err instanceof ProviderSettingsIntegrityError && err.code === 'SETTINGS_READ_FAILED'
+        (err: unknown) => err instanceof ProviderSettingsIntegrityError && err.code === 'SETTINGS_READ_FAILED'
       );
 
       // B. Corrupt existing ciphertext envelope must abort update instead of wiping sibling provider keys
@@ -288,7 +299,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
       setProviderSettingsRepository(badEnvelopeRepo);
       await assert.rejects(
         () => saveUserProviderCredentialsAsync('uid-decrypt-fail', { geminiApiKey: 'AIzaSyNewKey12345' }),
-        (err: any) => err instanceof ProviderSettingsIntegrityError && err.code === 'SETTINGS_DECRYPT_FAILED'
+        (err: unknown) => err instanceof ProviderSettingsIntegrityError && err.code === 'SETTINGS_DECRYPT_FAILED'
       );
 
       // C. Corrupt JSON store file must create backup and throw SETTINGS_STORE_CORRUPT on write
@@ -300,7 +311,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
       fs.writeFileSync(tempFile, '{broken_json_corrupt', 'utf8');
       assert.throws(
         () => saveUserProviderCredentials('uid-sync-safe', { nvidiaApiKey: 'nvapi-new-123456' }),
-        (err: any) => err instanceof ProviderSettingsIntegrityError && err.code === 'SETTINGS_STORE_CORRUPT'
+        (err: unknown) => err instanceof ProviderSettingsIntegrityError && err.code === 'SETTINGS_STORE_CORRUPT'
       );
       const dirFiles = fs.readdirSync(tempDir);
       assert.ok(dirFiles.some((f) => f.includes('.corrupt.') && f.endsWith('.bak')));
@@ -327,6 +338,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
   // ==========================================================================
   it('2.4 & 2.5: checkDatabaseHealth verifies real Supabase schema states and SQL migration enforces RLS on core tables', async () => {
     // 1. Healthy mock with schema probe (.limit)
+    type MockSupabaseClientArg = Parameters<typeof setSupabaseAdminForTests>[0];
     setSupabaseAdminForTests({
       from(table: string) {
         return {
@@ -340,7 +352,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
           },
         };
       },
-    } as any);
+    } as unknown as MockSupabaseClientArg);
 
     const healthyStatus = await checkDatabaseHealth();
     assert.equal(healthyStatus.available, true);
@@ -364,7 +376,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
           },
         };
       },
-    } as any);
+    } as unknown as MockSupabaseClientArg);
 
     const degradedStatus = await checkDatabaseHealth();
     assert.equal(degradedStatus.state, 'DEGRADED');
@@ -418,7 +430,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
       // 1. Missing Firebase auth -> 401 FIREBASE_AUTH_ERROR
       const unauth = await origFetch(`${baseUrl}/api/classroom/courses`);
       assert.equal(unauth.status, 401);
-      const unauthJson: any = await unauth.json();
+      const unauthJson = (await unauth.json()) as Record<string, unknown>;
       assert.equal(unauthJson.errorCategory, 'FIREBASE_AUTH_ERROR');
 
       // 2. Valid Firebase auth, missing x-google-oauth-token -> 401 GOOGLE_OAUTH_ERROR
@@ -426,7 +438,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
         headers: { Authorization: `Bearer ${validFirebaseToken}` },
       });
       assert.equal(missingGoogle.status, 401);
-      const missingGoogleJson: any = await missingGoogle.json();
+      const missingGoogleJson = (await missingGoogle.json()) as Record<string, unknown>;
       assert.equal(missingGoogleJson.errorCategory, 'GOOGLE_OAUTH_ERROR');
       assert.equal(missingGoogleJson.requiresGoogleReauth, true);
 
@@ -439,12 +451,12 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
         },
       });
       assert.equal(jwtAsGoogle.status, 401);
-      const jwtAsGoogleJson: any = await jwtAsGoogle.json();
+      const jwtAsGoogleJson = (await jwtAsGoogle.json()) as Record<string, unknown>;
       assert.equal(jwtAsGoogleJson.errorCategory, 'GOOGLE_OAUTH_ERROR');
       assert.equal(jwtAsGoogleJson.requiresGoogleReauth, true);
 
       // 4. Upstream Google API 401 -> propagates structured 401 requiresGoogleReauth: true
-      globalThis.fetch = (async (input: any, init?: any) => {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlStr = String(input);
         if (urlStr.startsWith('https://classroom.googleapis.com/')) {
           return new Response(JSON.stringify({ error: { message: 'Invalid Credentials' } }), {
@@ -462,7 +474,7 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
         },
       });
       assert.equal(googleExpired.status, 401);
-      const googleExpiredJson: any = await googleExpired.json();
+      const googleExpiredJson = (await googleExpired.json()) as Record<string, unknown>;
       assert.equal(googleExpiredJson.errorCategory, 'GOOGLE_OAUTH_ERROR');
       assert.equal(googleExpiredJson.requiresGoogleReauth, true);
     });
@@ -539,7 +551,11 @@ describe('Priority 1-4 Bug Fixes & Reliability Regression Suite', () => {
     liteLLMRouter.resetCircuitBreakers();
     const targetId = 'gemini-4-hydrogen';
     liteLLMRouter.recordFailure(targetId, '503 Service Unavailable', 503);
-    const mapEntry = (liteLLMRouter as any).telemetryMap.get(targetId);
+    const mapEntry = (
+      liteLLMRouter as unknown as {
+        telemetryMap: Map<string, { cooldownUntil: number; circuitState: string }>;
+      }
+    ).telemetryMap.get(targetId)!;
     mapEntry.cooldownUntil = Date.now() - 500;
 
     // Caller 1 acquires the single-flight HALF_OPEN probe slot

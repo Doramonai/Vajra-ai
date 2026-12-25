@@ -19,6 +19,7 @@ import {
   type ValidatableFile,
 } from '../../lib/gameQualityValidator.ts';
 import { sanitizeErrorMessage } from '../../lib/securityShield.ts';
+import { governedFetch } from '../../lib/upstreamGovernor.ts';
 import {
   acquireIdempotencyKey,
   completeIdempotencyKey,
@@ -544,7 +545,7 @@ CRITICAL QUALITY RULES:
                 devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
                 const t = setTimeout(() => ctrl.abort(), perCallTimeout);
                 try {
-                  return await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                  return await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
                     method: 'POST',
                     headers: { Authorization: `Bearer ${resolvedNvidiaKey}`, 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -557,7 +558,7 @@ CRITICAL QUALITY RULES:
                       max_tokens: maxTokens,
                     }),
                     signal: ctrl.signal,
-                  });
+                  }, { provider: 'nvidia', model: m, callerSignal: devlabClientAbort.signal });
                 } finally {
                   clearTimeout(t);
                   devlabClientAbort.signal.removeEventListener('abort', onAbort);
@@ -789,7 +790,7 @@ CRITICAL QUALITY RULES:
               devlabClientAbort.signal.addEventListener('abort', onAbort, { once: true });
               const timer = setTimeout(() => repairCtrl.abort(), Math.min(45_000, remainingBudgetMs()));
               try {
-                const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+                const r = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
                   method: 'POST',
                   headers: { Authorization: `Bearer ${resolvedNvidiaKey}`, 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -802,7 +803,7 @@ CRITICAL QUALITY RULES:
                     max_tokens: 16384,
                   }),
                   signal: repairCtrl.signal,
-                });
+                }, { provider: 'nvidia', model: modelUsed, callerSignal: devlabClientAbort.signal });
                 if (r.ok) {
                   const j = (await r.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
                   repairedRaw = String(j?.choices?.[0]?.message?.content || '').trim();
@@ -969,7 +970,7 @@ ${code.slice(0, 8000)}
 
         if (!parsed && effectiveNvidiaKey) {
           try {
-            const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+            const nvRes = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
               method: 'POST',
               headers: { Authorization: `Bearer ${effectiveNvidiaKey}`, 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -979,7 +980,7 @@ ${code.slice(0, 8000)}
                 max_tokens: 1000,
               }),
               signal: AbortSignal.timeout(15000),
-            });
+            }, { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' });
             if (nvRes.ok) {
               const j = (await nvRes.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
               parsed = deps.extractJsonObjectSafe(deps.stripThinkTags(String(j?.choices?.[0]?.message?.content || '')));

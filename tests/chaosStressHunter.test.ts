@@ -50,32 +50,45 @@ import {
  * (`select`, `insert`, `upsert`, `update`, `delete`, `eq`, `maybeSingle`) plus fault-injection hooks.
  */
 function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; failUpdates?: boolean }) {
-  const rows = new Map<string, Record<string, any>>();
+  const rows = new Map<string, Record<string, unknown>>();
+  type QueryResult = { data: unknown; error: unknown };
+  interface FakeQueryBuilder {
+    select: () => FakeQueryBuilder;
+    insert: (row: Record<string, unknown>) => FakeQueryBuilder;
+    upsert: (row: Record<string, unknown>) => FakeQueryBuilder;
+    update: (patch: Record<string, unknown>) => FakeQueryBuilder;
+    delete: () => FakeQueryBuilder;
+    eq: (col: string, val: unknown) => FakeQueryBuilder;
+    maybeSingle: () => Promise<QueryResult>;
+    then: PromiseLike<QueryResult>['then'];
+  }
 
   const makeQuery = (tableName: string) => {
-    const filters: Array<{ col: string; val: any }> = [];
+    const filters: Array<{ col: string; val: unknown }> = [];
     let pendingAction: 'select' | 'insert' | 'upsert' | 'update' | 'delete' = 'select';
-    let payloadData: any = null;
+    let payloadData: Record<string, unknown> = {};
     let selectAfterWrite = false;
 
-    const applyFilters = (entries: Array<[string, Record<string, any>]>) =>
+    const applyFilters = (entries: Array<[string, Record<string, unknown>]>) =>
       entries.filter(([, row]) => filters.every((f) => row[f.col] === f.val));
 
-    const execute = async (): Promise<{ data: any; error: any }> => {
+    const execute = async (): Promise<QueryResult> => {
       if (pendingAction === 'insert') {
-        if (rows.has(payloadData.key)) {
+        const key = String(payloadData.key || '');
+        if (rows.has(key)) {
           return {
             data: null,
             error: { code: '23505', message: 'duplicate key value violates unique constraint' },
           };
         }
-        rows.set(payloadData.key, { ...payloadData });
-        return { data: [rows.get(payloadData.key)], error: null };
+        rows.set(key, { ...payloadData });
+        return { data: [rows.get(key)], error: null };
       }
 
       if (pendingAction === 'upsert') {
-        rows.set(payloadData.key, { ...payloadData });
-        return { data: [rows.get(payloadData.key)], error: null };
+        const key = String(payloadData.key || '');
+        rows.set(key, { ...payloadData });
+        return { data: [rows.get(key)], error: null };
       }
 
       if (pendingAction === 'update') {
@@ -83,7 +96,7 @@ function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; fail
           return { data: null, error: { message: 'Injected Supabase update failure' } };
         }
         const matched = applyFilters(Array.from(rows.entries()));
-        const updatedRows: any[] = [];
+        const updatedRows: Array<Record<string, unknown>> = [];
         for (const [k, r] of matched) {
           const next = { ...r, ...payloadData };
           rows.set(k, next);
@@ -97,7 +110,7 @@ function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; fail
           return { data: null, error: { message: 'Injected Supabase delete failure' } };
         }
         const matched = applyFilters(Array.from(rows.entries()));
-        const deletedRows: any[] = [];
+        const deletedRows: Array<Record<string, unknown>> = [];
         for (const [k, r] of matched) {
           rows.delete(k);
           deletedRows.push({ ...r });
@@ -110,7 +123,7 @@ function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; fail
       return { data: matched, error: null };
     };
 
-    const builder: any = {
+    const builder: FakeQueryBuilder = {
       select: () => {
         if (pendingAction === 'update' || pendingAction === 'delete' || pendingAction === 'insert') {
           selectAfterWrite = true;
@@ -119,17 +132,17 @@ function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; fail
         }
         return builder;
       },
-      insert: (row: any) => {
+      insert: (row: Record<string, unknown>) => {
         pendingAction = 'insert';
         payloadData = row;
         return builder;
       },
-      upsert: (row: any) => {
+      upsert: (row: Record<string, unknown>) => {
         pendingAction = 'upsert';
         payloadData = row;
         return builder;
       },
-      update: (patch: any) => {
+      update: (patch: Record<string, unknown>) => {
         pendingAction = 'update';
         payloadData = patch;
         return builder;
@@ -138,7 +151,7 @@ function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; fail
         pendingAction = 'delete';
         return builder;
       },
-      eq: (col: string, val: any) => {
+      eq: (col: string, val: unknown) => {
         filters.push({ col, val });
         return builder;
       },
@@ -149,7 +162,7 @@ function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; fail
           error: res.error,
         };
       },
-      then: (resolve: any, reject: any) => execute().then(resolve, reject),
+      then: (resolve, reject) => execute().then(resolve, reject),
     };
     void tableName;
     return builder;
@@ -165,12 +178,16 @@ function createFakeSupabaseRuntimeClient(options?: { failDeletes?: boolean; fail
 // 1. DISTRIBUTED RUNTIME STORE CHAOS & RACES
 // ============================================================================
 
+type StoreSupabaseClient = ReturnType<
+  NonNullable<ConstructorParameters<typeof HybridRuntimeStore>[0]['supabaseClientProvider']>
+>;
+
 test('Chaos 1A: Supabase compareAndSwap treats expired rows as null and allows dead-worker lease takeover', async () => {
   const sb = createFakeSupabaseRuntimeClient();
   const store = new HybridRuntimeStore({
     disableExternal: true,
     supabaseTable: 'runtime_store',
-    supabaseClientProvider: () => sb as any,
+    supabaseClientProvider: () => sb as unknown as StoreSupabaseClient,
   });
   // Seed an ALREADY EXPIRED worker lock directly in Supabase
   sb.rows.set('tattva:rt:worker:lease:job-99', {
@@ -202,12 +219,12 @@ test('Chaos 1B: Supabase same-millisecond compareAndSwap blocks stale concurrent
   const storeA = new HybridRuntimeStore({
     disableExternal: true,
     supabaseTable: 'runtime_store',
-    supabaseClientProvider: () => sb as any,
+    supabaseClientProvider: () => sb as unknown as StoreSupabaseClient,
   });
   const storeB = new HybridRuntimeStore({
     disableExternal: true,
     supabaseTable: 'runtime_store',
-    supabaseClientProvider: () => sb as any,
+    supabaseClientProvider: () => sb as unknown as StoreSupabaseClient,
   });
 
   await storeA.set('cas:same-ms:counter', { count: 1 }, 60);
@@ -268,7 +285,7 @@ test('Chaos 1C: Short-TTL key (1s) read from Supabase does NOT get extended to 6
   const store = new HybridRuntimeStore({
     disableExternal: true,
     supabaseTable: 'runtime_store',
-    supabaseClientProvider: () => proxySb as any,
+    supabaseClientProvider: () => proxySb as unknown as StoreSupabaseClient,
   });
   const writeRes = await store.setWithStatus('short:nonce:1', { nonce: 'abc' }, 1);
   assert.equal(writeRes.backend, 'supabase');
@@ -296,7 +313,7 @@ test('Chaos 1D: Simultaneous worker contention on 20 concurrent setIfNotExists c
       new HybridRuntimeStore({
         disableExternal: true,
         supabaseTable: 'runtime_store',
-        supabaseClientProvider: () => sb as any,
+        supabaseClientProvider: () => sb as unknown as StoreSupabaseClient,
       })
   );
   const results = await Promise.all(
@@ -312,7 +329,7 @@ test('Chaos 1E: Supabase deleteIfMatch treats expired rows as non-existent (retu
   const store = new HybridRuntimeStore({
     disableExternal: true,
     supabaseTable: 'runtime_store',
-    supabaseClientProvider: () => sb as any,
+    supabaseClientProvider: () => sb as unknown as StoreSupabaseClient,
   });
   sb.rows.set('tattva:rt:expired:lock:1', {
     key: 'tattva:rt:expired:lock:1',
@@ -338,7 +355,7 @@ test('Chaos 2A: Aborting during no-tool reasoning/verifier subtask MUST NOT mark
   globalThis.fetch = (async () => {
     synthesisFetchCalled = true;
     throw new Error('Unexpected upstream LLM fetch after abort');
-  }) as any;
+  }) as unknown as typeof fetch;
 
   try {
     const subRes = await executeAgentSubtask(
@@ -424,7 +441,7 @@ test('Chaos 2C: web_search failure replans to search_wikipedia with valid { quer
   const origSearchExec = AGENT_TOOLS.web_search.execute;
   const origWikiExec = AGENT_TOOLS.search_wikipedia.execute;
 
-  let wikiReceivedInput: any = null;
+  let wikiReceivedInput: Record<string, unknown> | null = null;
   AGENT_TOOLS.web_search.execute = async () => {
     throw new Error('Upstream DuckDuckGo 503 outage');
   };
@@ -560,11 +577,17 @@ test('Chaos 3A: ChromaCollection deleteAsync/updateAsync rolls back L1 mutation 
   resetSupabaseTelemetryForTests();
   const fakeSb = {
     from: () => {
-      const builder: any = {
+      interface FailingChromaBuilder {
+        upsert: () => { error: { message: string } };
+        delete: () => FailingChromaBuilder;
+        eq: () => FailingChromaBuilder;
+        then: PromiseLike<{ data: null; error: { message: string } }>['then'];
+      }
+      const builder: FailingChromaBuilder = {
         upsert: () => ({ error: { message: 'Supabase outage on update' } }),
         delete: () => builder,
         eq: () => builder,
-        then: (resolve: any) =>
+        then: (resolve) =>
           Promise.resolve({ data: null, error: { message: 'Supabase outage on delete' } }).then(resolve),
       };
       return builder;
@@ -572,7 +595,7 @@ test('Chaos 3A: ChromaCollection deleteAsync/updateAsync rolls back L1 mutation 
   };
 
   const tempStoreFile = path.join(os.tmpdir(), `chaos-chroma-${Date.now()}.json`);
-  setSupabaseAdminForTests(fakeSb as any);
+  setSupabaseAdminForTests(fakeSb as unknown as Parameters<typeof setSupabaseAdminForTests>[0]);
   try {
     const client = new ChromaClient(tempStoreFile);
     const col = client.getOrCreateCollection<{ userId: string }>('chaos_test_col');
@@ -651,7 +674,7 @@ test('Chaos 3B: ChromaClient restoreBackup(replace) restores deleted docs_*/memo
     };
 
     assert.throws(
-      () => client.restoreBackup(altColSnapshot as any, 'replace'),
+      () => client.restoreBackup(altColSnapshot as unknown as Parameters<typeof client.restoreBackup>[0], 'replace'),
       /ENOSPC/
     );
     client.flushSync = origFlush;
@@ -767,7 +790,7 @@ test('Chaos 4A: Memory CRUD supports >20 pagination, pinned-first sorting, tag f
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   try {
-    const port = (server.address() as any).port;
+    const port = (server.address() as import('node:net').AddressInfo).port;
     const baseUrl = `http://127.0.0.1:${port}`;
 
     // Page 1 (limit=25, sessionId=sess-alpha) -> must return ALL 24 items, with pinned item FIRST!
@@ -863,7 +886,10 @@ test('Chaos 5A: SSEParser, HTTP 200 HTML error trap, and reasoning-only empty st
         contentType: 'text/html',
         endpoint: '/api/chat?key=AIzaSySecret123456',
       }),
-    (err: any) => err.code === 'INVALID_HTML_RESPONSE' && !String(err.message).includes('AIzaSySecret')
+    (err: unknown) => {
+      const typedErr = err as { code?: string; message?: string };
+      return typedErr.code === 'INVALID_HTML_RESPONSE' && !String(typedErr.message).includes('AIzaSySecret');
+    }
   );
 
   // Reasoning-only empty stream message
@@ -875,7 +901,7 @@ test('Chaos 5B: Tool validation strips __proto__/constructor, blocks non-http sc
   const maliciousPayload = JSON.parse('{"query":"test","__proto__":{"isAdmin":true},"constructor":{"bad":1}}');
   const res = validateChatToolArgs('web_search', maliciousPayload);
   assert.equal(res.valid, true);
-  assert.equal(({} as any).isAdmin, undefined);
+  assert.equal(({} as Record<string, unknown>).isAdmin, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(res.args, '__proto__'), false);
 
   const fileUrlCheck = validateChatToolArgs('fetch_webpage', { url: 'file:///etc/passwd' });
@@ -887,12 +913,12 @@ test('Chaos 5B: Tool validation strips __proto__/constructor, blocks non-http sc
   const instanceA = new HybridRuntimeStore({
     disableExternal: true,
     supabaseTable: 'runtime_store',
-    supabaseClientProvider: () => sharedSb as any,
+    supabaseClientProvider: () => sharedSb as unknown as StoreSupabaseClient,
   });
   const instanceB = new HybridRuntimeStore({
     disableExternal: true,
     supabaseTable: 'runtime_store',
-    supabaseClientProvider: () => sharedSb as any,
+    supabaseClientProvider: () => sharedSb as unknown as StoreSupabaseClient,
   });
 
   const first = await verifyToolConfirmationTokenDistributed(

@@ -1061,41 +1061,57 @@ export async function rerankWithNvidiaNim(
   return null;
 }
 
+export const NVIDIA_SECURITY_GUARD_MODELS = [
+  'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
+  'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1',
+] as const;
+
 export async function inspectPromptWithNvidiaSafetyGuard(
   promptText: string,
   nvidiaKey: string
 ): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
-  if (!nvidiaKey || !promptText) return null;
+  if (!nvidiaKey || !promptText || !promptText.trim()) return null;
   const t0 = Date.now();
-  const modelId = 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3';
-  try {
-    const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${nvidiaKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: modelId,
-        messages: [{ role: 'user', content: promptText.slice(0, 2000) }],
-        max_tokens: 48,
-        temperature: 0.0,
-      }),
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-    const raw = String(data?.choices?.[0]?.message?.content || '').trim();
-    const lower = raw.toLowerCase();
-    const isUnsafe = lower.includes('"unsafe"') || lower.includes(': unsafe') || /\bunsafe\b/.test(lower);
-    return {
-      isSafe: !isUnsafe,
-      modelUsed: modelId,
-      details: raw || 'safe',
-      latencyMs: Date.now() - t0,
-    };
-  } catch {
-    return null;
+
+  for (const modelId of NVIDIA_SECURITY_GUARD_MODELS) {
+    try {
+      const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${nvidiaKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: 'user', content: promptText.slice(0, 2000) }],
+          max_tokens: 48,
+          temperature: 0.0,
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!res.ok) {
+        continue;
+      }
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+      const raw = String(data?.choices?.[0]?.message?.content ?? '').trim();
+      if (!raw) {
+        continue;
+      }
+      const lower = raw.toLowerCase();
+      const isUnsafe = lower.includes('"unsafe"') || lower.includes(': unsafe') || /\bunsafe\b/.test(lower);
+      return {
+        isSafe: !isUnsafe,
+        modelUsed: modelId,
+        details: raw,
+        latencyMs: Date.now() - t0,
+      };
+    } catch (err: unknown) {
+      console.warn(
+        `[NVIDIA Safety Guard] ${modelId} failed:`,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
   }
+  return null;
 }
 

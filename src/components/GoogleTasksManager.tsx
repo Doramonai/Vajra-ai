@@ -250,7 +250,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
   // Web Audio Chime Synthesizer
   const playDeadlineChime = React.useCallback(() => {
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const AudioCtx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
       const osc = ctx.createOscillator();
@@ -380,8 +380,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, due: newDue } : t)));
     try {
       await updateTask(activeListId, task.id, { due: newDue });
-    } catch (err: any) {
-      setError(`पोस्टपोन विफल: ${err.message}`);
+    } catch (err: unknown) {
+      setError(`पोस्टपोन विफल: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -439,8 +439,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         setIsAuthenticated(true);
         loadTaskLists();
       }
-    } catch (err: any) {
-      setError(err.message || 'Google प्रमाणीकरण विफल रहा।');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Google प्रमाणीकरण विफल रहा।');
     }
   };
 
@@ -456,8 +456,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       } else {
         loadTasksForList(activeListId);
       }
-    } catch (err: any) {
-      setError(err.message || 'टास्क लिस्ट लोड करने में समस्या आई।');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'टास्क लिस्ट लोड करने में समस्या आई।');
     } finally {
       setIsLoadingLists(false);
     }
@@ -469,8 +469,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     try {
       const items = await getTasks(listId);
       setTasks(items);
-    } catch (err: any) {
-      setError(err.message || 'टास्क लोड करने में समस्या आई।');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'टास्क लोड करने में समस्या आई।');
     } finally {
       setIsLoadingTasks(false);
     }
@@ -503,8 +503,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       setNewTaskTitle('');
       setNewTaskNotes('');
       setNewTaskDue('');
-    } catch (err: any) {
-      setError(err.message || 'टास्क बनाने में समस्या आई।');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'टास्क बनाने में समस्या आई।');
     } finally {
       setIsCreatingTask(false);
     }
@@ -519,12 +519,12 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
 
     try {
       await updateTask(activeListId, task.id, { status: newStatus });
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Revert on error
       setTasks((prev) =>
         prev.map((t) => (t.id === task.id ? { ...t, status: task.status } : t))
       );
-      setError(`टास्क अपडेट विफल: ${err.message}`);
+      setError(`टास्क अपडेट विफल: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -541,8 +541,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       loadTasksForList(created.id);
       setNewListTitle('');
       setShowNewListModal(false);
-    } catch (err: any) {
-      setError(err.message || 'नई लिस्ट बनाने में समस्या आई।');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'नई लिस्ट बनाने में समस्या आई।');
     } finally {
       setIsCreatingList(false);
     }
@@ -566,8 +566,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         }
       }
       setDeleteConfirmTarget(null);
-    } catch (err: any) {
-      setError(`डिलीट विफल रहा: ${err.message}`);
+    } catch (err: unknown) {
+      setError(`डिलीट विफल रहा: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsDeleting(false);
     }

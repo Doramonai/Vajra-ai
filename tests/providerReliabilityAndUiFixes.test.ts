@@ -39,12 +39,12 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
   });
 
   it('1. POST /api/ping/sarvam passes maxTokens>=256 & reasoning_effort=none, retries/falls back cleanly, and resets stale Sarvam cooldowns on ok', async () => {
-    const capturedPayloads: any[] = [];
+    const capturedPayloads: Array<Record<string, unknown>> = [];
     let callIdx = 0;
 
-    globalThis.fetch = (async (_url: any, init: any) => {
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
       callIdx++;
-      capturedPayloads.push(JSON.parse(String(init?.body || '{}')));
+      capturedPayloads.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
       // 1st attempt: sarvam-105b returns empty visible content (thinking-only)
       if (callIdx === 1) {
         return new Response(
@@ -75,7 +75,7 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKey: 'sarvam_test_key_ping_12345' }),
       });
-      const json: any = await resp.json();
+      const json = (await resp.json()) as { status?: string; reply?: string };
 
       assert.equal(resp.status, 200);
       assert.equal(json.status, 'ok');
@@ -123,7 +123,9 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
       setFirebaseTokenVerifierForTests(async () => ({
         uid: 'uid-dir-test-user',
         email: 'dirtest@example.com',
-      }) as any);
+        emailVerified: true,
+        claims: {},
+      }));
 
       const server = http.createServer(app);
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -133,10 +135,12 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
           headers: { Authorization: 'Bearer fake-firebase-token-0123456789abcdef' },
         });
         assert.equal(resp.status, 200);
-        const body: any = await resp.json();
-        const sarvamModel = body.models.find((m: any) => m.id === 'sarvam-105b');
-        const nvidiaModel = body.models.find((m: any) => m.tier === 'nvidia');
-        const openrouterModel = body.models.find((m: any) => m.tier === 'openrouter');
+        const body = (await resp.json()) as {
+          models: Array<{ id?: string; tier?: string; credentialsConfigured?: boolean }>;
+        };
+        const sarvamModel = body.models.find((m) => m.id === 'sarvam-105b');
+        const nvidiaModel = body.models.find((m) => m.tier === 'nvidia');
+        const openrouterModel = body.models.find((m) => m.tier === 'openrouter');
 
         assert.equal(sarvamModel?.credentialsConfigured, true);
         assert.equal(nvidiaModel?.credentialsConfigured, true);
@@ -182,7 +186,9 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
 
     // LiteLLM router cooldown stays capped <= 45s
     liteLLMRouter.recordFailure('gemini-3.8-flash', 'Quota exceeded daily', 429);
-    const entry = (liteLLMRouter as any).telemetryMap.get('gemini-3.8-flash');
+    const entry = (
+      liteLLMRouter as unknown as { telemetryMap: Map<string, { cooldownUntil?: number }> }
+    ).telemetryMap.get('gemini-3.8-flash');
     const remainingMs = (entry?.cooldownUntil || 0) - Date.now();
     assert.ok(remainingMs > 0 && remainingMs <= 45_500, `Expected <=45s cooldown, got ${remainingMs}ms`);
 

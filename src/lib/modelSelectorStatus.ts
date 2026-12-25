@@ -170,14 +170,14 @@ export function resolveSelectableModelStatus(
     }
     if (anyConfigured) {
       const badgeLabel =
-        derivedSource === 'custom' ? 'Custom Key Set' : 'Server Key Active';
+        derivedSource === 'custom' ? 'Custom Key Set' : 'Credentials Configured';
       return {
         kind: 'configured',
         badgeLabel,
         subLabel:
           derivedSource === 'custom'
             ? 'Listed · Custom API key saved (run health check to verify live)'
-            : 'Listed · Backend server key active',
+            : 'Listed · Backend server key configured (run health check to verify live)',
         credentialsConfigured: true,
         credentialSource: derivedSource,
         healthVerified: false,
@@ -309,14 +309,14 @@ export function resolveSelectableModelStatus(
     };
   }
 
-  // 4. Credentials configured, distinguish Credentials Configured vs Custom Key Set
+  // 4. Credentials configured, distinguish Credentials Configured vs Custom Key Set (never claim Live/Active unverified)
   return {
     kind: 'configured',
     badgeLabel: credentialSource === 'custom' ? 'Custom Key Set' : 'Credentials Configured',
     subLabel:
       credentialSource === 'custom'
         ? 'Listed · Custom key saved (run health check to verify live)'
-        : 'Listed · Backend environment key active',
+        : 'Listed · Backend environment key configured (run health check to verify live)',
     credentialsConfigured: true,
     credentialSource,
     healthVerified: false,

@@ -26,21 +26,34 @@ import { detectInChatArtifacts, computeArtifactId } from '../src/utils/artifactD
 import { validateDevLabProject } from '../src/utils/projectValidator.ts';
 
 function makeMockSupabaseRuntimeDb() {
-  const rows = new Map<string, { key: string; value: any; expires_at: string; updated_at: string }>();
+  type RuntimeRow = { key: string; value: unknown; expires_at: string; updated_at: string };
+  type QueryRes = { data: unknown; error: { code?: string; message: string } | null };
+  interface MockRuntimeBuilder {
+    select: () => MockRuntimeBuilder;
+    eq: (col: string, val: unknown) => MockRuntimeBuilder;
+    limit: () => Promise<QueryRes>;
+    maybeSingle: () => Promise<QueryRes>;
+    upsert: (payload: RuntimeRow) => Promise<QueryRes>;
+    insert: (payload: RuntimeRow) => Promise<QueryRes>;
+    update: (payload: Partial<RuntimeRow>) => MockRuntimeBuilder;
+    delete: () => MockRuntimeBuilder;
+    then: PromiseLike<QueryRes>['then'];
+  }
+  const rows = new Map<string, RuntimeRow>();
   let seq = 0;
   let healthy = true;
 
   const client = {
     from(table: string) {
       assert.equal(table, 'runtime_store');
-      const state: { filters: Array<[string, any]>; op?: string; payload?: any } = { filters: [] };
+      const state: { filters: Array<[string, unknown]>; op?: string; payload?: Partial<RuntimeRow> } = { filters: [] };
 
-      const builder: any = {
+      const builder: MockRuntimeBuilder = {
         select() {
           if (!state.op) state.op = 'select';
           return builder;
         },
-        eq(col: string, val: any) {
+        eq(col: string, val: unknown) {
           state.filters.push([col, val]);
           return builder;
         },
@@ -51,10 +64,10 @@ function makeMockSupabaseRuntimeDb() {
         maybeSingle() {
           if (!healthy) return Promise.resolve({ data: null, error: { message: 'supabase down' } });
           const keyFilter = state.filters.find(([c]) => c === 'key')?.[1];
-          const row = keyFilter ? rows.get(keyFilter) ?? null : null;
+          const row = typeof keyFilter === 'string' ? rows.get(keyFilter) ?? null : null;
           return Promise.resolve({ data: row ? { ...row } : null, error: null });
         },
-        upsert(payload: any) {
+        upsert(payload: RuntimeRow) {
           if (!healthy) return Promise.resolve({ data: null, error: { message: 'supabase down' } });
           seq++;
           rows.set(payload.key, {
@@ -65,7 +78,7 @@ function makeMockSupabaseRuntimeDb() {
           });
           return Promise.resolve({ data: null, error: null });
         },
-        insert(payload: any) {
+        insert(payload: RuntimeRow) {
           if (!healthy) return Promise.resolve({ data: null, error: { message: 'supabase down' } });
           if (rows.has(payload.key)) {
             return Promise.resolve({
@@ -82,7 +95,7 @@ function makeMockSupabaseRuntimeDb() {
           });
           return Promise.resolve({ data: [{ key: payload.key }], error: null });
         },
-        update(payload: any) {
+        update(payload: Partial<RuntimeRow>) {
           state.op = 'update';
           state.payload = payload;
           return builder;
@@ -91,43 +104,43 @@ function makeMockSupabaseRuntimeDb() {
           state.op = 'delete';
           return builder;
         },
-        then(resolve: any, reject?: any) {
+        then(resolve, reject) {
           try {
             if (!healthy) {
-              return resolve({ data: null, error: { message: 'supabase down' } });
+              return Promise.resolve({ data: null, error: { message: 'supabase down' } }).then(resolve, reject);
             }
             const keyFilter = state.filters.find(([c]) => c === 'key')?.[1];
             const updFilter = state.filters.find(([c]) => c === 'updated_at')?.[1];
             const expFilter = state.filters.find(([c]) => c === 'expires_at')?.[1];
-            const existing = keyFilter ? rows.get(keyFilter) : undefined;
+            const existing = typeof keyFilter === 'string' ? rows.get(keyFilter) : undefined;
             if (state.op === 'update') {
-              if (!existing) return resolve({ data: [], error: null });
+              if (!existing) return Promise.resolve({ data: [], error: null }).then(resolve, reject);
               if (updFilter !== undefined && existing.updated_at !== updFilter) {
-                return resolve({ data: [], error: null });
+                return Promise.resolve({ data: [], error: null }).then(resolve, reject);
               }
               if (expFilter !== undefined && existing.expires_at !== expFilter) {
-                return resolve({ data: [], error: null });
+                return Promise.resolve({ data: [], error: null }).then(resolve, reject);
               }
               seq++;
-              const next = {
+              const next: RuntimeRow = {
                 ...existing,
                 ...state.payload,
-                updated_at: `${state.payload.updated_at || new Date().toISOString()}#${seq}`,
+                updated_at: `${state.payload?.updated_at || new Date().toISOString()}#${seq}`,
               };
               rows.set(existing.key, next);
-              return resolve({ data: [{ key: existing.key }], error: null });
+              return Promise.resolve({ data: [{ key: existing.key }], error: null }).then(resolve, reject);
             }
             if (state.op === 'delete') {
-              if (!existing) return resolve({ data: [], error: null });
+              if (!existing) return Promise.resolve({ data: [], error: null }).then(resolve, reject);
               if (updFilter !== undefined && existing.updated_at !== updFilter) {
-                return resolve({ data: [], error: null });
+                return Promise.resolve({ data: [], error: null }).then(resolve, reject);
               }
               rows.delete(existing.key);
-              return resolve({ data: [{ key: existing.key }], error: null });
+              return Promise.resolve({ data: [{ key: existing.key }], error: null }).then(resolve, reject);
             }
-            return resolve({ data: existing ? [existing] : [], error: null });
+            return Promise.resolve({ data: existing ? [existing] : [], error: null }).then(resolve, reject);
           } catch (err) {
-            return reject ? reject(err) : Promise.reject(err);
+            return Promise.reject(err).then(resolve, reject);
           }
         },
       };
@@ -135,8 +148,9 @@ function makeMockSupabaseRuntimeDb() {
     },
   };
 
+  type StoreSupabaseArg = ReturnType<NonNullable<NonNullable<ConstructorParameters<typeof HybridRuntimeStore>[0]>['supabaseClientProvider']>>;
   return {
-    client: client as any,
+    client: client as unknown as StoreSupabaseArg,
     rows,
     setHealthy(val: boolean) {
       healthy = val;
@@ -145,6 +159,7 @@ function makeMockSupabaseRuntimeDb() {
 }
 
 function makeFailingRedisClient() {
+  type StoreRedisArg = NonNullable<NonNullable<ConstructorParameters<typeof HybridRuntimeStore>[0]>['redisClient']>;
   return {
     status: 'close',
     async get() {
@@ -169,7 +184,7 @@ function makeFailingRedisClient() {
       return 'OK';
     },
     disconnect() {},
-  } as any;
+  } as unknown as StoreRedisArg;
 }
 
 describe('OmniAgent ZIP 20 Master Upgrade Regression Suite', () => {

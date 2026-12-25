@@ -16,6 +16,14 @@ import { LanguageSettingsPage } from './LanguageSettingsPage';
 import { getLanguageDisplayLabel } from '../data/languages';
 import { toSafeIsoHeader, authenticatedFetch, classifyClientApiFailure, getFirebaseAuthHeaders } from '../lib/firebase';
 import { useAppAuth } from '../context/AuthContext';
+import {
+  useI18n,
+  UI_LANGUAGES,
+  WORLD_LANGUAGES,
+  ALL_UI_LANGUAGES,
+  isTier2Cached,
+  type UiLanguageCode,
+} from '../i18n';
 import { downloadFromApi, triggerBlobDownload } from '../utils/fileDownload';
 import { encryptVaultPayload, decryptVaultPayload } from '../utils/encryptedVault';
 import { BRAND_IDENTITIES, resolveActiveBrandIdentity } from '../lib/brandIdentity';
@@ -46,10 +54,12 @@ import {
   LogIn,
   Lock,
   Upload,
+  Search,
 } from 'lucide-react';
 import { BatteryStatusWidget } from './AndroidAutomationBridge';
 import { PhoneNotificationDeviceControl } from './PhoneNotificationDeviceControl';
 import { GestureOnboardingModal } from './GestureOnboardingModal';
+import { FeedbackCard } from './FeedbackCard';
 
 import {
   apiUrl,
@@ -92,9 +102,12 @@ interface ProviderPingResult {
 
 const INITIAL_PING_STATE: ProviderPingResult = { status: 'idle', message: '' };
 
-function mapFailureToPingResult(httpStatus: number | undefined, payload: any, rawErr?: unknown): ProviderPingResult {
+function mapFailureToPingResult(httpStatus: number | undefined, payload: unknown, rawErr?: unknown): ProviderPingResult {
   const classified = classifyClientApiFailure(httpStatus, payload, rawErr);
-  const latency = typeof payload?.latencyMs === 'number' ? payload.latencyMs : undefined;
+  const latency =
+    payload && typeof payload === 'object' && 'latencyMs' in payload && typeof (payload as { latencyMs?: unknown }).latencyMs === 'number'
+      ? (payload as { latencyMs: number }).latencyMs
+      : undefined;
 
   if (classified.isFirebaseAuthError) {
     return {
@@ -210,9 +223,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   serverProviderAvailability = null,
 }) => {
   const { user, firebaseAuthIssue, refreshAuthSession, clearAuthIssue, signOut } = useAppAuth();
+  const { uiLanguage, setUiLanguage, dir, isTranslatingLanguage, translationNotice, t } = useI18n();
+  const [uiLanguageQuery, setUiLanguageQuery] = useState('');
   const isFirebaseSignedIn = Boolean(user && user.provider !== 'guest');
   const [isRefreshingSession, setIsRefreshingSession] = useState(false);
   const [showAdvancedDev, setShowAdvancedDev] = useState<boolean>(isFirebaseSignedIn);
+  const [isResettingCooldown, setIsResettingCooldown] = useState<boolean>(false);
+  const [resetCooldownMsg, setResetCooldownMsg] = useState<string | null>(null);
   const [writingStyleDraft, setWritingStyleDraft] = useState<string>(settings.writingStyleCard || '');
   const [writingStyleSavedMsg, setWritingStyleSavedMsg] = useState<string | null>(null);
   const isWritingStyleDirty = writingStyleDraft !== (settings.writingStyleCard || '');
@@ -332,8 +349,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setVaultStatus({
         text: `सुरक्षित एन्क्रिप्टेड वॉल्ट (${sessions.length} सत्र) डाउनलोड हो गया: ${filename}`,
       });
-    } catch (err: any) {
-      setVaultStatus({ text: err?.message || 'वॉल्ट एन्क्रिप्शन विफल रहा।', isError: true });
+    } catch (err: unknown) {
+      setVaultStatus({ text: err instanceof Error ? err.message : 'वॉल्ट एन्क्रिप्शन विफल रहा।', isError: true });
     } finally {
       setIsVaultBusy(false);
     }
@@ -362,8 +379,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setVaultStatus({
         text: `वॉल्ट सफलतापूर्वक अनलॉक हुआ! ${restored.sessions.length} चैट सत्र बहाल किए गए।`,
       });
-    } catch (err: any) {
-      setVaultStatus({ text: err?.message || 'वॉल्ट अनलॉक नहीं हो सका।', isError: true });
+    } catch (err: unknown) {
+      setVaultStatus({ text: err instanceof Error ? err.message : 'वॉल्ट अनलॉक नहीं हो सका।', isError: true });
     } finally {
       setIsVaultBusy(false);
     }
@@ -595,7 +612,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return headers;
   };
 
-  const applyServerProviderStatus = (data: any) => {
+  const applyServerProviderStatus = (data: {
+    isAdmin?: boolean;
+    providers?: Record<string, { configured?: boolean; source?: string; maskedHint?: string; accountConfigured?: boolean }>;
+  } | null | undefined) => {
     const p = data?.providers;
     if (!p) return;
     const formatSource = (src: string | undefined) =>
@@ -721,6 +741,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   };
 
+  const triggerResetProviderCooldown = async (provider: string = 'all'): Promise<boolean> => {
+    if (!isFirebaseSignedIn) return false;
+    try {
+      const res = await authenticatedFetch(apiUrl('/api/health/reset-provider-cooldown'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...buildCustomKeyHeaders(),
+        },
+        body: JSON.stringify({ provider }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleManualResetCooldown = async () => {
+    setIsResettingCooldown(true);
+    setResetCooldownMsg(null);
+    const ok = await triggerResetProviderCooldown('all');
+    setIsResettingCooldown(false);
+    setResetCooldownMsg(
+      ok
+        ? '✅ कूलडाउन व सर्किट ब्रेकर रीसेट हो गए — नई कुंजी तुरंत जाँची जा सकती है।'
+        : '⚠️ कूलडाउन रीसेट के लिए साइन इन आवश्यक है।'
+    );
+    setTimeout(() => setResetCooldownMsg(null), 4000);
+  };
+
   const persistProviderKeysToServer = async (
     patch: Record<string, string | null>
   ): Promise<{ persistedOnServer: boolean; error?: string }> => {
@@ -739,6 +789,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.ok) {
         applyServerProviderStatus(data);
+        const providerHint = Object.keys(patch).find((k) => /gemini|groq|nvidia|cloudflare|openrouter|sarvam/i.test(k));
+        const mappedProvider = providerHint
+          ? (/cloudflare/i.test(providerHint) ? 'cloudflare'
+            : /openrouter/i.test(providerHint) ? 'openrouter'
+            : /gemini/i.test(providerHint) ? 'gemini'
+            : /groq/i.test(providerHint) ? 'groq'
+            : /nvidia/i.test(providerHint) ? 'nvidia'
+            : /sarvam/i.test(providerHint) ? 'sarvam'
+            : 'all')
+          : 'all';
+        void triggerResetProviderCooldown(mappedProvider);
         return { persistedOnServer: true };
       }
       const classified = classifyClientApiFailure(res.status, data);
@@ -748,8 +809,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ? 'Saved locally, but Firebase session needs refresh to sync to your account.'
           : classified.message,
       };
-    } catch (err: any) {
-      return { persistedOnServer: false, error: err?.message || 'Unable to sync to server' };
+    } catch (err: unknown) {
+      return { persistedOnServer: false, error: err instanceof Error ? err.message : 'Unable to sync to server' };
     }
   };
 
@@ -1032,7 +1093,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setOpenrouterPingResult(mapFailureToPingResult(res.status, data));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setOpenrouterPingResult(mapFailureToPingResult(undefined, null, err));
     }
   };
@@ -1103,7 +1164,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setSarvamPingResult(mapFailureToPingResult(res.status, data));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setSarvamPingResult(mapFailureToPingResult(undefined, null, err));
     }
   };
@@ -1129,7 +1190,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setGeminiPingResult(mapFailureToPingResult(res.status, data));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setGeminiPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
@@ -1157,7 +1218,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setGroqPingResult(mapFailureToPingResult(res.status, data));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setGroqPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
@@ -1185,7 +1246,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setNvidiaPingResult(mapFailureToPingResult(res.status, data));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setNvidiaPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
@@ -1222,7 +1283,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setCfPingResult(mapFailureToPingResult(res.status, data));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setCfPingResult(mapFailureToPingResult(undefined, null, err));
     } finally {
       void refreshHealthManager();
@@ -1250,9 +1311,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return;
       }
       setModelDiagnostics(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setModelDiagnostics({
-        summary: { cascadeSummary: `जांच में त्रुटि: ${err.message}` },
+        summary: { cascadeSummary: `जांच में त्रुटि: ${err instanceof Error ? err.message : String(err)}` },
         models: [],
       });
     } finally {
@@ -1292,11 +1353,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return;
       }
       setImageDiagnostics(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setImageDiagnostics({
         status: 'error',
         failureClassification: 'NETWORK_CONNECTION_ERROR',
-        conclusion: `जांच में त्रुटि: ${err.message}`,
+        conclusion: `जांच में त्रुटि: ${err instanceof Error ? err.message : String(err)}`,
         layerAudit: [],
       });
     } finally {
@@ -1399,11 +1460,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onClick={onBack}
           className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
           title="वापस जाएँ"
-          aria-label="Back"
+          aria-label={t('app.back')}
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="font-display font-bold text-base text-white truncate">सेटिंग्स (Settings & Diagnostics)</h1>
+        <h1 className="font-display font-bold text-base text-white truncate">{t('settings.title')}</h1>
       </header>
 
       {/* Main Settings Form Container */}
@@ -1485,38 +1546,208 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
 
         {/* ============================================================== */}
-        {/* Section 0: Dedicated Global & Indian Language Page Launcher    */}
+        {/* Section 0: Separate App UI Language (23) & Reply Language      */}
         {/* ============================================================== */}
-        <div className="p-4 rounded-2xl bg-[#111318] border border-[#262935] space-y-3">
-          <div className="flex items-center justify-between gap-2">
+        <div className="p-4 rounded-2xl bg-[#111318] border border-[#262935] space-y-4 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
-              <Languages className="w-4 h-4 text-cyan-400" />
-              <span>भाषा और विश्व संवाद (Languages)</span>
+              <Languages className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>{t('settings.languagesSection')}</span>
             </div>
-            <span className="text-[11px] font-mono text-slate-400">100+ भाषाएँ</span>
-          </div>
-          <p className="text-[11px] text-slate-400 leading-relaxed">
-            भारत की सभी भाषाओं सहित दुनिया भर की भाषाओं में बात करें। Auto-Detect मोड में आप जिस भाषा में पूछेंगे, AI उसी भाषा में जवाब देगा।
-          </p>
-          <button
-            type="button"
-            onClick={() => setShowLanguagePage(true)}
-            aria-label={`भाषा बदलने के लिए भाषा सेटिंग्स खोलें। वर्तमान भाषा: ${getLanguageDisplayLabel(settings.preferredLanguage || 'auto')}`}
-            className="w-full p-3 rounded-xl bg-[#08090C] border border-[#262935] hover:border-slate-500 flex items-center justify-between gap-3 transition-colors cursor-pointer text-left"
-          >
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-slate-100 truncate">
-                {getLanguageDisplayLabel(settings.preferredLanguage || 'auto')}
-              </div>
-              <div className="text-[10px] text-slate-400 mt-0.5">
-                भाषा बदलने या क्षेत्रीय बोली चुनने के लिए भाषा पेज खोलें
-              </div>
-            </div>
-            <span className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-400 whitespace-nowrap shrink-0">
-              <span>चुनें</span>
-              <ChevronRight className="w-4 h-4" />
+            <span className="text-[11px] font-mono text-slate-400">
+              {dir === 'rtl' ? t('settings.rtlBadge') : t('settings.ltrBadge')}
             </span>
-          </button>
+          </div>
+
+          {/* 1. App / System UI Language (2-Tier: 36 Instant Tier-1 + 150+ Cached/Live Tier-2) */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="settings-ui-language-select"
+                className="block text-xs font-bold text-slate-100"
+              >
+                {t('settings.uiLanguageLabel')}
+              </label>
+              <span className="text-[11px] font-mono text-cyan-400">
+                {UI_LANGUAGES.length} + {WORLD_LANGUAGES.length}+
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {t('settings.uiLanguageHint')}
+            </p>
+
+            {/* Search bar across all 185+ UI languages */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="settings-ui-language-search"
+                type="search"
+                value={uiLanguageQuery}
+                onChange={(e) => setUiLanguageQuery(e.target.value)}
+                placeholder={t('settings.uiLanguageSearchPlaceholder')}
+                aria-label={t('settings.uiLanguageSearchPlaceholder')}
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-[#08090C] border border-[#262935] focus:border-cyan-400 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+              />
+            </div>
+
+            {(() => {
+              const q = uiLanguageQuery.trim().toLowerCase();
+              const matchesQuery = (lang: { code: string; nameEn: string; nameNative: string }) =>
+                !q ||
+                lang.code.toLowerCase().includes(q) ||
+                lang.nameEn.toLowerCase().includes(q) ||
+                lang.nameNative.toLowerCase().includes(q);
+
+              const filteredIndian = UI_LANGUAGES.filter((l) => l.group === 'indian' && matchesQuery(l));
+              const filteredGlobal = UI_LANGUAGES.filter((l) => l.group === 'global' && matchesQuery(l));
+              const filteredWorld = WORLD_LANGUAGES.filter((l) => matchesQuery(l));
+              const filteredAll = q ? ALL_UI_LANGUAGES.filter((l) => matchesQuery(l)).slice(0, 36) : [];
+
+              return (
+                <>
+                  {q && (
+                    <div
+                      className="max-h-48 overflow-y-auto rounded-xl bg-[#08090C] border border-[#262935] divide-y divide-[#1a1d27]"
+                      role="listbox"
+                      aria-label={t('settings.uiLanguageLabel')}
+                    >
+                      {filteredAll.length === 0 ? (
+                        <div className="px-3 py-3 text-xs text-slate-400 text-center">
+                          {t('settings.uiLanguageNoResults')}
+                        </div>
+                      ) : (
+                        filteredAll.map((lang) => {
+                          const isSelected = uiLanguage === lang.code;
+                          const cachedTier2 = lang.tier === 2 && isTier2Cached(lang.code);
+                          return (
+                            <button
+                              key={lang.code}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onClick={() => {
+                                setUiLanguage(lang.code);
+                                onUpdateSettings({ uiLanguage: lang.code });
+                              }}
+                              className={`w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-cyan-500/15 text-cyan-200'
+                                  : 'text-slate-200 hover:bg-[#141720]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate">
+                                  {lang.nameNative} — {lang.nameEn}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-400 truncate">
+                                  {lang.code} · {lang.dir.toUpperCase()}
+                                  {cachedTier2 ? ` · ${t('settings.uiLanguageCachedBadge')}` : ''}
+                                </div>
+                              </div>
+                              {isSelected && <Check className="w-4 h-4 text-cyan-400 shrink-0" />}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+
+                  <select
+                    id="settings-ui-language-select"
+                    value={uiLanguage}
+                    onChange={(e) => {
+                      const next = e.target.value as UiLanguageCode;
+                      setUiLanguage(next);
+                      onUpdateSettings({ uiLanguage: next });
+                    }}
+                    aria-label={t('settings.uiLanguageLabel')}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#08090C] border border-[#262935] focus:border-cyan-400 text-xs font-semibold text-slate-100 focus:outline-none cursor-pointer"
+                  >
+                    {filteredIndian.length > 0 && (
+                      <optgroup label={`Indian & Regional (${filteredIndian.length})`}>
+                        {filteredIndian.map((lang) => (
+                          <option key={lang.code} value={lang.code}>
+                            {lang.nameNative} — {lang.nameEn}
+                            {lang.dir === 'rtl' ? ' (RTL)' : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {filteredGlobal.length > 0 && (
+                      <optgroup label={`Global Top (${filteredGlobal.length})`}>
+                        {filteredGlobal.map((lang) => (
+                          <option key={lang.code} value={lang.code}>
+                            {lang.nameNative} — {lang.nameEn}
+                            {lang.dir === 'rtl' ? ' (RTL)' : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {filteredWorld.length > 0 && (
+                      <optgroup label={`${t('settings.uiLanguageTier2Label')} (${filteredWorld.length})`}>
+                        {filteredWorld.map((lang) => (
+                          <option key={lang.code} value={lang.code}>
+                            {lang.nameNative} — {lang.nameEn}
+                            {lang.dir === 'rtl' ? ' (RTL)' : ''}
+                            {isTier2Cached(lang.code) ? ` [${t('settings.uiLanguageCachedBadge')}]` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </>
+              );
+            })()}
+
+            {isTranslatingLanguage && (
+              <div
+                className="flex items-center gap-2 text-[11px] text-cyan-300"
+                role="status"
+                aria-live="polite"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>{t('settings.uiLanguageTranslating')}</span>
+              </div>
+            )}
+
+            {translationNotice && !isTranslatingLanguage && (
+              <div className="text-[11px] text-amber-300 leading-relaxed">
+                {translationNotice}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Assistant Reply Language (strictly separate `preferredLanguage`) */}
+          <div className="pt-3 border-t border-[#262935] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-100">
+                {t('settings.replyLanguageLabel')}
+              </span>
+              <span className="text-[11px] font-mono text-slate-400">100+</span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {t('settings.replyLanguageHint')}
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowLanguagePage(true)}
+              aria-label={`${t('settings.replyLanguageLabel')}: ${getLanguageDisplayLabel(settings.preferredLanguage || 'auto')}`}
+              className="w-full min-h-[44px] p-3 rounded-xl bg-[#08090C] border border-[#262935] hover:border-slate-500 flex items-center justify-between gap-3 transition-colors cursor-pointer text-left"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-100 truncate">
+                  {getLanguageDisplayLabel(settings.preferredLanguage || 'auto')}
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                  {t('settings.openLanguagePage')}
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-400 whitespace-nowrap shrink-0">
+                <span>{t('app.select')}</span>
+                <ChevronRight className="w-4 h-4" />
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* ============================================================== */}
@@ -1533,7 +1764,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Key className="w-4 h-4 text-cyan-400 shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs font-bold text-slate-100 truncate">
-                  डेवलपर / एडवांस सेटिंग्स (Advanced &amp; API Keys)
+                  {t('settings.advancedKeys')}
                 </div>
                 <div className="text-[11px] text-slate-400 truncate">
                   {isFirebaseSignedIn
@@ -1550,7 +1781,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
 
           {showAdvancedDev && (
-            <div className="p-3 sm:p-4 pt-1 space-y-4 border-t border-[#1e2230]">
+            <div className="p-3 sm:p-4 pt-2 space-y-4 border-t border-[#1e2230]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#1b1f2b]">
+                <span className="text-[11px] text-slate-300">
+                  नई कुंजी सेव करने पर कूलडाउन स्वतः रीसेट होता है।
+                </span>
+                <button
+                  type="button"
+                  onClick={handleManualResetCooldown}
+                  disabled={isResettingCooldown}
+                  aria-label="Reset provider cooldowns"
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-semibold text-cyan-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isResettingCooldown ? 'animate-spin' : ''}`} />
+                  <span>{isResettingCooldown ? 'Resetting...' : 'Reset Cooldown'}</span>
+                </button>
+              </div>
+              {resetCooldownMsg && (
+                <p className="text-[11px] text-emerald-300 font-medium">{resetCooldownMsg}</p>
+              )}
               <ProviderApiKeyCard
                 id="gemini"
                 title="Google Gemini API Key"
@@ -1767,7 +2016,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 inputId="openrouter-key-input"
                 inputLabel="कस्टम OpenRouter API Key (वैकल्पिक):"
                 inputValue={openrouterKeyInput}
-                inputPlaceholder="Enter API key... (sk-or-v1-...)"
+                inputPlaceholder="Enter OpenRouter API key..."
                 showKey={showOpenrouterKey}
                 onInputChange={setOpenrouterKeyInput}
                 onToggleShowKey={handleToggleShowOpenrouterKey}
@@ -1894,19 +2143,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 : 'Gemini Helium, Gemini 4 Hydrogen व समर्थित मॉडल्स के लिए तर्क की गहराई खुद चुनें:'}
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1">
-              {[
-                { id: 'MINIMAL', label: 'Minimal', desc: 'Fastest (Helium)' },
-                { id: 'LOW', label: 'Low', desc: 'Low latency' },
-                { id: 'MEDIUM', label: 'Medium', desc: 'Balanced' },
-                { id: 'HIGH', label: 'High', desc: 'Default (Helium)' },
-                { id: 'XHIGH', label: 'X-High', desc: 'Max reasoning' },
-              ].map((lvl) => {
+              {(
+                [
+                  { id: 'MINIMAL', label: 'Minimal', desc: 'Fastest (Helium)' },
+                  { id: 'LOW', label: 'Low', desc: 'Low latency' },
+                  { id: 'MEDIUM', label: 'Medium', desc: 'Balanced' },
+                  { id: 'HIGH', label: 'High', desc: 'Default (Helium)' },
+                  { id: 'XHIGH', label: 'X-High', desc: 'Max reasoning' },
+                ] as const
+              ).map((lvl) => {
                 const isLvlActive = (settings.thinkingLevel || (settings.primaryModel === 'gemini-helium' ? 'HIGH' : 'MEDIUM')) === lvl.id;
                 return (
                   <button
                     key={lvl.id}
                     type="button"
-                    onClick={() => onUpdateSettings({ thinkingLevel: lvl.id as any })}
+                    onClick={() => onUpdateSettings({ thinkingLevel: lvl.id })}
                     className={`min-h-[44px] p-2 rounded-lg border text-center transition-all cursor-pointer ${
                       isLvlActive
                         ? 'bg-violet-950/80 border-violet-500 text-white font-bold shadow-sm'
@@ -2287,7 +2538,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {healthManagerData?.healthManager?.providers && (
               <div className="rounded-xl bg-[#08090C] border border-[#262935] divide-y divide-[#1b1f2a] overflow-hidden">
-                {healthManagerData.healthManager.providers.map((p: any) => (
+                {healthManagerData.healthManager.providers.map((p: {
+                  provider: string;
+                  displayName?: string;
+                  authStatus?: string;
+                  quotaStatus?: string;
+                  lastErrorClass?: string;
+                  connectivity?: string;
+                  rollingLatencyMs?: number;
+                }) => (
                   <div key={p.provider} className="px-3 py-2.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold text-slate-200 truncate">
@@ -2557,7 +2816,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            चैट में <strong className="text-slate-200">&apos;सुने&apos;</strong> बटन, ऑटो-स्पीक और <strong className="text-slate-200">{resolveActiveBrandIdentity(settings.appName).liveName}</strong> कॉल — तीनों में यही प्राकृतिक Gemini Neural HD आवाज़ बजेगी।
+            चैट में <strong className="text-slate-200">&apos;सुनें&apos;</strong> बटन, ऑटो-स्पीक और <strong className="text-slate-200">{resolveActiveBrandIdentity(settings.appName).liveName}</strong> कॉल — तीनों में यही प्राकृतिक Gemini Neural HD आवाज़ बजेगी।
           </p>
 
           {/* Active Voice Banner & Speed Controls */}
@@ -2810,6 +3069,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* ============================================================== */}
+        {/* Section 7c: फ़ीडबैक और सपोर्ट (Feedback & Support)               */}
+        {/* ============================================================== */}
+        <FeedbackCard source="settings" appName={settings.appName} />
 
         {/* ============================================================== */}
         {/* Section 8: Clear Data                                          */}

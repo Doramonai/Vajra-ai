@@ -21,15 +21,23 @@ import {
   KeyRound,
   ArrowRight,
   Mail,
+  MessageSquareHeart,
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { auth } from '../lib/firebase';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import {
+  SUPPORT_EMAIL,
+  SUPPORT_DISPLAY_NAME,
+  GRIEVANCE_OFFICER_NAME,
+  buildSupportMailtoUrl,
+} from '../lib/supportConfig';
+import { FeedbackModal } from './FeedbackCard';
+import { useI18n } from '../i18n';
 
-export const CONFIGURED_SUPPORT_EMAIL =
-  (typeof import.meta !== 'undefined' &&
-    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPPORT_EMAIL) ||
-  'privacy@omniagent.local';
+export { SUPPORT_EMAIL, SUPPORT_DISPLAY_NAME };
+export const CONFIGURED_SUPPORT_EMAIL = SUPPORT_EMAIL;
+const CONFIGURED_GRIEVANCE_OFFICER = GRIEVANCE_OFFICER_NAME;
 
 interface PrivacyPolicyViewProps {
   appName: string;
@@ -37,6 +45,7 @@ interface PrivacyPolicyViewProps {
   themeAccent?: ThemeAccent;
   onOpenSettings?: () => void;
   onClearHistory?: () => void;
+  sessionCount?: number;
 }
 
 type PolicyFilter = 'all' | 'security' | 'ai_clarity' | 'user_control';
@@ -174,14 +183,17 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
   themeAccent = 'amber',
   onOpenSettings,
   onClearHistory,
+  sessionCount,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const { t } = useI18n();
   const accent = ACCENT_STYLES[themeAccent] || ACCENT_STYLES.amber;
   const [activeFilter, setActiveFilter] = useState<PolicyFilter>('all');
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearedDone, setClearedDone] = useState(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [snapshot, setSnapshot] = useState<DeviceSnapshot>(() => readLocalDeviceSnapshot());
 
   useEffect(() => {
@@ -240,7 +252,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         ``,
         `3. यूज़र का पूर्ण नियंत्रण और DPDP अनुपालन (1-Click Deletion & DPDP Compliance):`,
         `- आप जब चाहें एक क्लिक से अपनी संपूर्ण चैट और स्थानीय मेमोरी मिटा सकते हैं (DPDP compliant 1-click erasure).`,
-        `- संपर्क / शिकायत निवारण (Contact & Grievance): ${CONFIGURED_SUPPORT_EMAIL}`,
+        `- संपर्क / शिकायत निवारण (Contact & Grievance): ${SUPPORT_EMAIL}`,
         `- सभी डेटा आपके निजी खाते और डिवाइस तक सीमित रहता है।`,
       ].join('\n'),
     [brand.fullName, brand.englishName]
@@ -388,7 +400,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             <ArrowLeft className="w-5 h-5" />
           </button>
           <span className="font-display font-bold text-base sm:text-lg text-white whitespace-nowrap shrink-0 truncate">
-            {brand.fullName} · गोपनीयता नीति
+            {brand.fullName} · {t('privacy.title')}
           </span>
         </div>
 
@@ -536,7 +548,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <FileText className={`w-4 h-4 ${accent.text}`} />
                 </div>
                 <div className="font-mono text-xl font-semibold text-white tabular-nums">
-                  {snapshot.sessionCount}
+                  {typeof sessionCount === 'number' ? sessionCount : snapshot.sessionCount}
                 </div>
                 <p className="text-xs text-slate-400">नीचे 1-क्लिक में साफ़ करें</p>
               </div>
@@ -762,8 +774,29 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
               </p>
             </div>
 
-            <div className="overflow-x-auto rounded-xl border border-[#262935] bg-[#111318]">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            {/* Mobile (<640px): Clean stacked cards so zero horizontal overflow occurs */}
+            <div className="sm:hidden space-y-2.5">
+              {dataLifecycleRows.map((row) => (
+                <div
+                  key={row.type}
+                  className="p-3.5 rounded-xl border border-[#262935] bg-[#111318] space-y-2 text-xs"
+                >
+                  <div className="font-semibold text-white">{row.type}</div>
+                  <div className="grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-2">
+                    <span className="text-slate-400">संग्रहण स्थान</span>
+                    <span className="text-slate-200 break-words">{row.storage}</span>
+                    <span className="text-slate-400">अवधि</span>
+                    <span className="text-slate-200 break-words">{row.retention}</span>
+                    <span className="text-slate-400">साझाकरण नीति</span>
+                    <span className={`font-medium break-words ${accent.text}`}>{row.sharing}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop (>=640px): Full structured table inside horizontal scroll wrapper */}
+            <div className="hidden sm:block w-full overflow-x-auto rounded-xl border border-[#262935] bg-[#111318]">
+              <table className="w-full min-w-[600px] text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-[#262935] text-slate-400 font-medium">
                     <th className="py-3.5 px-4 whitespace-nowrap">डेटा प्रकार</th>
@@ -818,7 +851,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                     className="min-h-[44px] px-4 py-2 rounded-lg border border-[#262935] bg-[#151821] hover:bg-[#1c202c] text-xs font-semibold text-slate-200 transition-colors cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
                   >
                     <Settings className="w-4 h-4" />
-                    <span>सेटिंग्स खोलें</span>
+                    <span>{t('app.settings')}</span>
                   </button>
                 )}
 
@@ -828,7 +861,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                     className="min-h-[44px] px-4 py-2 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-semibold text-rose-300 transition-colors cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
                   >
                     <Trash2 className="w-4 h-4" />
-                    <span>{clearedDone ? 'चैट हिस्ट्री साफ़ हो गई' : 'चैट हिस्ट्री साफ़ करें'}</span>
+                    <span>{clearedDone ? '✓' : t('privacy.clearHistory')}</span>
                   </button>
                 )}
 
@@ -890,24 +923,37 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
               <div className="flex items-center gap-2.5">
                 <Mail className={`w-5 h-5 shrink-0 ${accent.text}`} />
                 <h3 className="font-display text-base sm:text-lg font-semibold text-white">
-                  संपर्क और शिकायत निवारण (Contact & Grievance)
+                  {t('privacy.contactHeading')}
                 </h3>
               </div>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
-                डेटा, गोपनीयता, या 1-क्लिक डिलीशन से जुड़े किसी भी सवाल या शिकायत के लिए ऐप के आधिकारिक सपोर्ट माध्यम से संपर्क करें।
+                डेटा, गोपनीयता, या 1-क्लिक डिलीशन से जुड़े किसी भी सवाल या शिकायत के लिए{' '}
+                <strong className="text-white font-semibold">{SUPPORT_DISPLAY_NAME}</strong> से संपर्क करें।
               </p>
-              <div className="flex flex-wrap items-center gap-3 pt-2">
+              <div className="text-xs font-mono text-teal-300 break-all">{SUPPORT_EMAIL}</div>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
-                  href={`mailto:${CONFIGURED_SUPPORT_EMAIL}`}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#151821] hover:bg-[#1c202c] border border-[#262935] text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+                  href={buildSupportMailtoUrl({
+                    subject: `[${brand.englishName}] Privacy & Grievance Inquiry`,
+                  })}
+                  className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#151821] hover:bg-[#1c202c] border border-[#262935] text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
                 >
-                  <Mail className="w-4 h-4 text-teal-400" />
-                  <span>{CONFIGURED_SUPPORT_EMAIL}</span>
+                  <Mail className="w-4 h-4 text-teal-400 shrink-0" aria-hidden="true" />
+                  <span>{t('privacy.sendEmail')}</span>
                 </a>
-                <span className="text-xs text-slate-400">
-                  प्रतिक्रिया समय: 48 घंटे के भीतर · DPDP 2023 अनुपालन
-                </span>
+                <button
+                  type="button"
+                  data-testid="privacy-feedback-btn"
+                  onClick={() => setShowFeedbackModal(true)}
+                  className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-xs font-bold text-white transition-colors cursor-pointer"
+                >
+                  <MessageSquareHeart className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{t('privacy.giveFeedback')}</span>
+                </button>
               </div>
+              <p className="text-xs text-slate-300">
+                शिकायत अधिकारी (Grievance Officer): {CONFIGURED_GRIEVANCE_OFFICER || 'नियुक्त शिकायत अधिकारी (DPDP अधिनियम 2023 के अंतर्गत कॉन्फ़िगरेबल)'} · प्रतिक्रिया समय: 48 घंटे के भीतर
+              </p>
             </div>
           </section>
 
@@ -918,6 +964,13 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           </footer>
         </div>
       </main>
+
+      <FeedbackModal
+        isOpen={showFeedbackModal}
+        onClose={() => setShowFeedbackModal(false)}
+        source="privacy_policy"
+        appName={brand.fullName}
+      />
     </div>
   );
 };

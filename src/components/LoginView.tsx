@@ -371,7 +371,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   setErrorMessage(null);
                   setSuccessMessage(null);
                 }}
-                className={`text-[10px] ${accentStyles.text} hover:underline cursor-pointer`}
+                className={`min-h-[40px] px-1 inline-flex items-center text-[11px] font-medium ${accentStyles.text} hover:underline cursor-pointer`}
               >
                 पासवर्ड भूल गए?
               </button>
@@ -386,13 +386,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
               placeholder="••••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className={`w-full pl-10 pr-10 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.inputFocus} text-xs text-white placeholder-slate-500 outline-none transition-colors`}
+              className={`w-full min-h-[44px] pl-10 pr-12 py-2.5 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.inputFocus} text-xs text-white placeholder-slate-500 outline-none transition-colors`}
             />
             <button
               type="button"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] absolute right-0 top-1/2 -translate-y-1/2 flex items-center justify-center text-slate-400 hover:text-slate-200 cursor-pointer"
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>

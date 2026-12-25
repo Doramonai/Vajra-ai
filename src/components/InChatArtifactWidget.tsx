@@ -556,21 +556,28 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     const raw = (effectiveRawContent || '').trim();
     if (!raw) return true;
     const openScripts = (raw.match(/<script\b[^>]*>/gi) || []).length;
-    const closeScripts = (raw.match(/<\/script>/gi) || []).length;
+    const closeScripts = (raw.match(/<\/script\s*>/gi) || []).length;
     if (openScripts > closeScripts) return true;
-    if (/<!doctype|<html\b/i.test(raw) && !/<\/html>/i.test(raw)) return true;
-    if (/<svg\b/i.test(raw) && !/<\/svg>/i.test(raw)) return true;
-    if (!/(?:<\/html>|<\/script>|<\/svg>)/i.test(raw)) {
-      return true;
-    }
+    const openStyles = (raw.match(/<style\b[^>]*>/gi) || []).length;
+    const closeStyles = (raw.match(/<\/style\s*>/gi) || []).length;
+    if (openStyles > closeStyles) return true;
+    if (/<!doctype\s+html|<html\b/i.test(raw) && !/<\/html\s*>/i.test(raw)) return true;
+    if (/<body\b[^>]*>/i.test(raw) && !/<\/body\s*>/i.test(raw)) return true;
+    if (/<svg\b[^>]*>/i.test(raw) && !/<\/svg\s*>/i.test(raw)) return true;
     return false;
   }, [effectiveRawContent]);
 
   const isWaitingForStreamCompletion = Boolean(isStreaming) && isWidgetType && hasUnclosedWidgetMarkup;
+  const isTruncatedWidgetHtml =
+    !isStreaming &&
+    isWidgetType &&
+    hasUnclosedWidgetMarkup &&
+    Boolean((effectiveRawContent || '').trim()) &&
+    /(?:<!doctype\s+html|<html\b|<body\b|<script\b|<svg\b)/i.test(effectiveRawContent);
 
   // Prepare full runnable single-file HTML for widget execution & download
   const preparedWidgetHtml = React.useMemo(() => {
-    if (isWaitingForStreamCompletion) return '';
+    if (isWaitingForStreamCompletion || isTruncatedWidgetHtml) return '';
     const code = effectiveRawContent || '';
     if (!code) return '';
     if (artifact.type === 'widget' || artifact.language === 'html' || artifact.language === 'svg') {
@@ -581,7 +588,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       });
     }
     return code;
-  }, [effectiveRawContent, artifact.type, artifact.language, artifact.title, isWaitingForStreamCompletion]);
+  }, [effectiveRawContent, artifact.type, artifact.language, artifact.title, isWaitingForStreamCompletion, isTruncatedWidgetHtml]);
 
   const handleDirectAutoFixError = async (errText: string) => {
     if (isAutoFixing) return;
@@ -2320,6 +2327,44 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-cyan-500 via-blue-500 to-violet-500 animate-pulse" />
                   </div>
                 </div>
+              ) : isTruncatedWidgetHtml ? (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-4 p-6 bg-gradient-to-b from-[#0c0e14] to-[#080a0f] text-slate-200 text-center">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center">
+                    <AlertCircle className="w-6 h-6 text-amber-400" />
+                  </div>
+                  <div className="space-y-1.5 max-w-md">
+                    <p className="text-sm font-bold text-amber-300">
+                      HTML आउटपुट अधूरा प्राप्त हुआ (Incomplete HTML Output)
+                    </p>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      मॉडल का आउटपुट बीच में समाप्त हो गया (closing <code className="text-amber-200 font-mono">&lt;/script&gt;</code>, <code className="text-amber-200 font-mono">&lt;/body&gt;</code> या <code className="text-amber-200 font-mono">&lt;/html&gt;</code> टैग मौजूद नहीं है)। खाली स्क्रीन दिखाने के बजाय प्रीव्यू रोका गया है।
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {onRefinePrompt && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRefinePrompt(
+                            `The previous HTML code for "${artifact.title || 'this app'}" was truncated before closing tags (</script></body></html>). Please output the complete, self-contained, runnable single-file HTML cleanly from start to finish.`
+                          )
+                        }
+                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>पूर्ण कोड दोबारा बनाएं (Complete Code)</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCanvasTab('code')}
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Code className="w-3.5 h-3.5" />
+                      <span>अधूरा कोड देखें</span>
+                    </button>
+                  </div>
+                </div>
               ) : runtimeMode === 'sandpack' && sandpackConfig.canRunInSandpack ? (
                 <SandpackRunner
                   config={sandpackConfig}
@@ -2331,7 +2376,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               ) : (
                 <iframe
                   ref={isModal ? modalIframeRef : inlineIframeRef}
-                  key={`${artifact.id}:${(preparedWidgetHtml || effectiveRawContent).length}:${iframeKey}`}
+                  key={`${artifact.id}:${isStreaming ? 'stream' : 'done'}:${(preparedWidgetHtml || effectiveRawContent).length}:${iframeKey}`}
                   srcDoc={preparedWidgetHtml || effectiveRawContent}
                   title={artifact.title}
                   sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"

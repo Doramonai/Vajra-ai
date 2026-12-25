@@ -444,6 +444,22 @@ export class ProviderCircuitBreaker {
     }
     this.circuits.clear();
   }
+
+  public resetByPrefix(prefix: string): number {
+    const cleanPrefix = String(prefix || '').toLowerCase().trim();
+    if (!cleanPrefix) return 0;
+    let removed = 0;
+    for (const [key, entry] of Array.from(this.circuits.entries())) {
+      if (key === cleanPrefix || key.startsWith(`${cleanPrefix}:`)) {
+        if (entry.opossumBreaker) {
+          entry.opossumBreaker.shutdown();
+        }
+        this.circuits.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
 }
 
 export const providerCircuitBreaker = new ProviderCircuitBreaker({

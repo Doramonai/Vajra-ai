@@ -8,6 +8,7 @@ import { safeStorageSet } from './lib/safeStorage.ts';
 import { LandingView } from './components/LandingView';
 import { ChatView } from './components/ChatView';
 import { SidebarDrawer } from './components/SidebarDrawer';
+import { FeedbackModal } from './components/FeedbackCard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProactiveNotificationBanner } from './components/ProactiveNotificationBanner';
 import { androidBridge } from './bridge/AndroidBridge';
@@ -98,6 +99,7 @@ import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from 
 import { detectInChatArtifacts } from './utils/artifactDetector';
 import { executeAndroidBridgeIntent, upsertDeviceAlarm } from './lib/androidBridge';
 import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from './lib/brandIdentity';
+import { I18nProvider, getSavedUiLanguage } from './i18n';
 
 const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '', // Server-side environment securely holds the primary key; client remains clean
@@ -113,6 +115,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   thinkingLevel: 'MEDIUM',
   preferredVoice: getPreferredVoice(),
   preferredLanguage: 'auto',
+  uiLanguage: getSavedUiLanguage(),
 };
 
 const buildWelcomeGreeting = (appName: string = DEFAULT_APP_BRAND_NAME, id: string = 'welcome-0'): MobileChatMessage => {
@@ -155,6 +158,7 @@ function AppContent() {
   const [showGeoWeather, setShowGeoWeather] = useState(false);
   const [showYouTubeLab, setShowYouTubeLab] = useState(false);
   const [showMorningBriefing, setShowMorningBriefing] = useState(false);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [devLabDraft, setDevLabDraft] = useState<DevLabDraftPayload | null>(null);
   const [libraryCount, setLibraryCount] = useState<number>(0);
   const [chatPendingDraft, setChatPendingDraft] = useState<{ text?: string; imageUrl?: string; nonce: number } | null>(null);
@@ -169,6 +173,12 @@ function AppContent() {
   const streamingReplyRef = useRef<{ sessionId: string; message: MobileChatMessage } | null>(null);
   streamingReplyRef.current = streamingReply;
   const [currentScreen, setCurrentScreen] = useState<AppScreen>('landing');
+  const prevScreenBeforePrivacyRef = useRef<AppScreen>('landing');
+  useEffect(() => {
+    if (currentScreen !== 'privacy') {
+      prevScreenBeforePrivacyRef.current = currentScreen;
+    }
+  }, [currentScreen]);
   const [pendingLiveModeLaunch, setPendingLiveModeLaunch] = useState<boolean>(() => {
     try {
       return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'live';
@@ -188,16 +198,17 @@ function AppContent() {
     });
 
     // Initialize Android Bridge for low-level device communication & hardware control
-    (window as any).androidBridge = androidBridge;
+    (window as Window & { androidBridge?: typeof androidBridge }).androidBridge = androidBridge;
     const unsubscribe = androidBridge.subscribe((state) => {
       console.info('[App] Android Bridge hardware state sync:', state);
     });
 
     // Sync Library count on mount and updates
     loadLibraryItems().then((items) => setLibraryCount(items.length)).catch(() => {});
-    const onLibUpdated = (e: any) => {
-      if (typeof e?.detail?.count === 'number') {
-        setLibraryCount(e.detail.count);
+    const onLibUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ count?: number }>)?.detail;
+      if (typeof detail?.count === 'number') {
+        setLibraryCount(detail.count);
       } else {
         loadLibraryItems().then((items) => setLibraryCount(items.length)).catch(() => {});
       }
@@ -339,8 +350,8 @@ function AppContent() {
 
   // Keep AppSettings preferredVoice synchronized when changed inside Mitra Live or Chat
   useEffect(() => {
-    const handleExternalVoiceChange = (e: any) => {
-      const rawNext = e?.detail?.voice;
+    const handleExternalVoiceChange = (e: Event) => {
+      const rawNext = (e as CustomEvent<{ voice?: string }>)?.detail?.voice;
       const nextVoice =
         typeof rawNext === 'string' && rawNext.startsWith('sarvam:')
           ? rawNext.trim().toLowerCase()
@@ -489,7 +500,9 @@ function AppContent() {
   // Warn user before leaving if an AI stream or autonomous build is actively running
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      const activeStreamRef = (window as any).__tattvaActiveStreamAbortRef;
+      const activeStreamRef = (
+        window as Window & { __tattvaActiveStreamAbortRef?: { current: AbortController | null } }
+      ).__tattvaActiveStreamAbortRef;
       const isBuildingOrStreaming = Boolean(
         activeStreamRef && activeStreamRef.current !== null
       );
@@ -906,7 +919,7 @@ function AppContent() {
         const compressedSource = activeEditSourceUrl.startsWith('data:image/')
           ? (await compressImageDataUrl(activeEditSourceUrl)).dataUrl
           : activeEditSourceUrl;
-        const reqBody: Record<string, any> = {
+        const reqBody: Record<string, unknown> = {
           prompt: text,
           aspectRatio: 'match_input_image',
           conversationId: targetSessionId,
@@ -944,10 +957,19 @@ function AppContent() {
         }).finally(() => clearTimeout(editTimer));
 
         const rawEditText = await res.text();
-        let data: any = {};
+        let data: {
+          imageUrl?: string;
+          diagnosticNote?: string;
+          engine?: string;
+          model?: string;
+          provider?: string;
+          latencyMs?: number;
+          rawError?: string;
+          error?: string;
+        } = {};
         if (rawEditText && !rawEditText.trim().startsWith('<')) {
           try {
-            data = JSON.parse(rawEditText);
+            data = JSON.parse(rawEditText) as typeof data;
           } catch {
             data = { error: rawEditText };
           }
@@ -988,15 +1010,16 @@ function AppContent() {
                 : `Image editing failed (HTTP ${res.status})`)
           );
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         setStreamingReply(null);
-        const isAbort = err?.name === 'AbortError';
+        const typedErr = err instanceof Error ? err : new Error(String(err || 'Image editing failed'));
+        const isAbort = typedErr.name === 'AbortError';
         if (!isAbort) {
           setMessages((prev) => [
             ...prev,
             {
               ...initialAiMessage,
-              content: `इमेज एडिट करने में त्रुटि: ${err.message}`,
+              content: `इमेज एडिट करने में त्रुटि: ${typedErr.message}`,
               modelName: 'Image Edit Pipeline',
               isStreaming: false,
             },
@@ -1005,7 +1028,7 @@ function AppContent() {
         return {
           ok: false,
           aborted: isAbort,
-          error: err?.message || 'Image editing failed',
+          error: typedErr.message || 'Image editing failed',
           retryable: !isAbort,
         };
       } finally {
@@ -1082,6 +1105,7 @@ function AppContent() {
       ]);
 
       const canQueryRagWorker =
+        text.trim().length >= 15 &&
         Boolean(ragWorkerRef.current) &&
         Boolean(fbHeaders['Authorization']) &&
         Boolean(user?.id) &&
@@ -1101,7 +1125,7 @@ function AppContent() {
             const timeout = setTimeout(() => {
               worker.removeEventListener('message', handleMessage);
               resolve('');
-            }, 1800);
+            }, 400);
             worker.addEventListener('message', handleMessage);
             worker.postMessage({
               type: 'FETCH_RAG_MEMORY',
@@ -1214,13 +1238,13 @@ function AppContent() {
 
           // Check if upstream returned a retryable 429 (Rate Limit/Quota) or 5xx server error
           if (res.status === 429 || res.status >= 500) {
-            let parsedErrPayload: any = null;
+            let parsedErrPayload: { allProvidersFailed?: boolean; errorCategory?: string } | null = null;
             const errContentType = (res.headers.get('content-type') || '').toLowerCase();
             if (!errContentType.includes('text/event-stream')) {
               try {
                 const rawErrTxt = await res.clone().text();
                 if (rawErrTxt && !rawErrTxt.trim().startsWith('<')) {
-                  parsedErrPayload = JSON.parse(rawErrTxt);
+                  parsedErrPayload = JSON.parse(rawErrTxt) as { allProvidersFailed?: boolean; errorCategory?: string };
                 }
               } catch {
                 parsedErrPayload = null;
@@ -1301,13 +1325,18 @@ function AppContent() {
 
           // Successful connection established, break retry loop to process stream
           break;
-        } catch (fetchErr: any) {
-          if (fetchErr.name === 'AbortError' || fetchErr.nonRetryable) throw fetchErr;
+        } catch (fetchErr: unknown) {
+          const errObj = (fetchErr && typeof fetchErr === 'object' ? fetchErr : {}) as {
+            name?: string;
+            message?: string;
+            nonRetryable?: boolean;
+          };
+          if (errObj.name === 'AbortError' || errObj.nonRetryable) throw fetchErr;
 
           if (attempt < MAX_RETRIES) {
             const jitterDelay = calculateExponentialBackoffWithJitter(attempt);
             attempt++;
-            console.info(`[Exponential Backoff + Jitter] Connection error (${fetchErr.message}). Retrying attempt ${attempt}/${MAX_RETRIES} in ${jitterDelay}ms...`);
+            console.info(`[Exponential Backoff + Jitter] Connection error (${errObj.message || String(fetchErr)}). Retrying attempt ${attempt}/${MAX_RETRIES} in ${jitterDelay}ms...`);
 
             setStreamingReply({
               sessionId: targetSessionId,
@@ -1391,8 +1420,50 @@ function AppContent() {
         }
       };
 
-      const applyDeviceBridgeCommands = (commands: any[]) => {
-        commands.forEach((cmd: any) => {
+      type DeviceBridgeCommandPayload = {
+        tool?: string;
+        args?: {
+          time?: string;
+          label?: string;
+          state?: boolean;
+          action?: string;
+          brightness?: number;
+          volume?: number;
+        };
+        alarm?: { time?: string; label?: string };
+      };
+      type ParsedChatStreamEvent = DeviceBridgeCommandPayload & {
+        imageUrl?: string;
+        provider?: string;
+        modelId?: string;
+        friendlyName?: string;
+        latencyMs?: number;
+        type?: string;
+        step?: ChatProcessStep;
+        text?: string;
+        thought?: string;
+        model?: string;
+        thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
+        reasoningChars?: number;
+        command?: DeviceBridgeCommandPayload;
+        deviceBridgeCommand?: DeviceBridgeCommandPayload;
+        payload?: DeviceBridgeCommandPayload;
+        action?: { action?: string; flashlightState?: boolean; durationMs?: number };
+        fullText?: string;
+        reply?: string;
+        partial?: boolean;
+        done?: boolean;
+        sources?: Array<{ title: string; url: string }>;
+        isFallback?: boolean;
+        fallbackFrom?: string;
+        fallbackReason?: string;
+        processSteps?: ChatProcessStep[];
+        hasReasoningOnly?: boolean;
+        deviceBridgeCommands?: DeviceBridgeCommandPayload[];
+      };
+
+      const applyDeviceBridgeCommands = (commands: DeviceBridgeCommandPayload[]) => {
+        commands.forEach((cmd) => {
           if (cmd?.tool === 'set_device_alarm') {
             upsertDeviceAlarm({
               time: cmd.args?.time || cmd.alarm?.time || '07:00',
@@ -1437,8 +1508,9 @@ function AppContent() {
         });
       };
 
-      const processParsedSseEvent = (parsed: any) => {
-        if (!parsed || typeof parsed !== 'object') return;
+      const processParsedSseEvent = (rawParsed: unknown) => {
+        if (!rawParsed || typeof rawParsed !== 'object') return;
+        const parsed = rawParsed as ParsedChatStreamEvent;
         if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
         if (parsed.provider) detectedProvider = parsed.provider;
         if (parsed.modelId) detectedModelId = parsed.modelId;
@@ -1587,7 +1659,9 @@ function AppContent() {
             processParsedSseEvent(ev);
           }
         } else {
-          const data: any = parsedFallback.data;
+          const data = (parsedFallback.data && typeof parsedFallback.data === 'object'
+            ? parsedFallback.data
+            : {}) as ParsedChatStreamEvent;
           fullAccumulated = data?.text || data?.reply || data?.fullText || '';
           if (parsedFallback.kind === 'json' && parsedFallback.errorMessage && !fullAccumulated.trim()) {
             sseStreamError = parsedFallback.errorMessage;
@@ -1729,28 +1803,36 @@ function AppContent() {
         }).catch(() => {});
       }
       return { ok: true };
-    } catch (err: any) {
+    } catch (err: unknown) {
       setStreamingReply(null);
-      if (err.name === 'AbortError') {
+      const errObj = (err && typeof err === 'object' ? err : {}) as {
+        name?: string;
+        message?: string;
+        code?: string;
+        errorKind?: string;
+        httpStatus?: number;
+        nonRetryable?: boolean;
+      };
+      if (errObj.name === 'AbortError') {
         console.info('Stream generation stopped by user.');
         return { ok: false, aborted: true, retryable: false, error: 'Aborted by user' };
       }
       console.error('Chat generation error:', {
-        code: (err as any)?.code,
-        errorKind: (err as any)?.errorKind,
-        httpStatus: (err as any)?.httpStatus,
+        code: errObj.code,
+        errorKind: errObj.errorKind,
+        httpStatus: errObj.httpStatus,
         endpoint: apiUrl('/api/chat'),
-        message: err?.message,
+        message: errObj.message,
       });
-      const errCode = (err as any)?.code;
-      const errKind = (err as any)?.errorKind;
-      const httpStatus = (err as any)?.httpStatus;
-      const rawErrText = String(err?.message || '').trim();
+      const errCode = errObj.code;
+      const errKind = errObj.errorKind;
+      const httpStatus = errObj.httpStatus;
+      const rawErrText = String(errObj.message || '').trim();
       const lowerErr = rawErrText.toLowerCase();
       const isTurnstileErr = lowerErr.includes('turnstile');
-      const isTimeoutErr = err?.name === 'TimeoutError' || lowerErr.includes('timeout') || httpStatus === 504 || httpStatus === 408;
+      const isTimeoutErr = errObj.name === 'TimeoutError' || lowerErr.includes('timeout') || httpStatus === 504 || httpStatus === 408;
       const isCorsOrUnreachable =
-        err?.name === 'TypeError' &&
+        errObj.name === 'TypeError' &&
         (lowerErr.includes('failed to fetch') || lowerErr.includes('networkerror') || lowerErr.includes('load failed'));
       const failureLabel =
         errCode === 'INVALID_HTML_RESPONSE' || errKind === 'api_config_html_response'
@@ -1761,7 +1843,7 @@ function AppContent() {
           ? 'Auth Error'
           : isTimeoutErr
           ? 'Timeout Error'
-          : isCorsOrUnreachable || err?.name === 'TypeError'
+          : isCorsOrUnreachable || errObj.name === 'TypeError'
           ? 'Network / CORS Error'
           : detectedIsFallback
           ? 'Cascade Fallback'
@@ -1793,8 +1875,8 @@ function AppContent() {
       );
       return {
         ok: false,
-        error: err?.message || 'Chat delivery failed',
-        retryable: !(err as any)?.nonRetryable,
+        error: errObj.message || 'Chat delivery failed',
+        retryable: !errObj.nonRetryable,
       };
     } finally {
       if (flushTimerRef.current !== null) {
@@ -1884,7 +1966,7 @@ function AppContent() {
     }
 
     const safeImgGeminiKey = toSafeCredentialHeader(settings.geminiApiKey);
-    const reqBody: Record<string, any> = {
+    const reqBody: Record<string, unknown> = {
       prompt,
       aspectRatio: aspectRatio || (isEdit ? 'match_input_image' : '1:1'),
       ...(safeImgGeminiKey ? { apiKey: safeImgGeminiKey } : {}),
@@ -1924,10 +2006,18 @@ function AppContent() {
 
       const latencyMs = Date.now() - startTime;
       const rawText = await res.text();
-      let data: any = {};
+      let data: {
+        engine?: string;
+        model?: string;
+        imageUrl?: string;
+        rawError?: string;
+        error?: string;
+        diagnosticNote?: string;
+        provider?: string;
+      } = {};
       if (rawText && !rawText.trim().startsWith('<')) {
         try {
-          data = JSON.parse(rawText);
+          data = JSON.parse(rawText) as typeof data;
         } catch {
           data = { error: rawText };
         }
@@ -1992,8 +2082,9 @@ function AppContent() {
           sessionId: targetSessionId,
         }).catch(() => {});
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      const typedErr = err instanceof Error ? err : new Error(String(err || 'Image generation failed'));
+      if (typedErr.name === 'AbortError') {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === aiMessageId
@@ -2017,7 +2108,7 @@ function AppContent() {
         httpStatus: 0,
         corsPassed: false,
         payloadSize: payloadBytes,
-        rawError: err.message || 'Network/CORS fetch error',
+        rawError: typedErr.message || 'Network/CORS fetch error',
         latencyMs,
       }));
 
@@ -2026,7 +2117,7 @@ function AppContent() {
           m.id === aiMessageId
             ? {
                 ...m,
-                content: `क्षमा करें, चित्र जनरेट करने में समस्या आई: ${err.message}। कृपया पुनः प्रयास करें।`,
+                content: `क्षमा करें, चित्र जनरेट करने में समस्या आई: ${typedErr.message}। कृपया पुनः प्रयास करें।`,
                 isStreaming: false,
               }
             : m
@@ -2410,9 +2501,10 @@ function AppContent() {
           <PrivacyPolicyView
             appName={settings.appName}
             themeAccent={settings.themeAccent}
-            onBack={() => setCurrentScreen('landing')}
+            onBack={() => setCurrentScreen(prevScreenBeforePrivacyRef.current || 'chat')}
             onOpenSettings={() => setCurrentScreen('settings')}
             onClearHistory={handleClearHistory}
+            sessionCount={sessions.length}
           />
         )}
 
@@ -2586,6 +2678,7 @@ function AppContent() {
         onOpenGeoWeather={() => setShowGeoWeather(true)}
         onOpenYouTubeLab={() => setShowYouTubeLab(true)}
         onOpenBriefing={() => setShowMorningBriefing(true)}
+        onOpenFeedback={() => setShowFeedbackModal(true)}
         onOpenMitraLive={() => {
           if (currentScreen !== 'chat') setCurrentScreen('chat');
           window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
@@ -2620,15 +2713,15 @@ function AppContent() {
         onExportMarkdown={() => {
           try {
             exportChatAsMarkdown(currentSession.title, messages);
-          } catch (err: any) {
-            console.warn('[Export MD]', err?.message || err);
+          } catch (err: unknown) {
+            console.warn('[Export MD]', err instanceof Error ? err.message : err);
           }
         }}
         onExportHtml={() => {
           try {
             exportChatAsHtml(currentSession.title, messages);
-          } catch (err: any) {
-            console.warn('[Export HTML]', err?.message || err);
+          } catch (err: unknown) {
+            console.warn('[Export HTML]', err instanceof Error ? err.message : err);
           }
         }}
       />
@@ -2686,6 +2779,14 @@ function AppContent() {
         themeAccent={settings.themeAccent}
         appName={settings.appName}
       />
+
+      {/* Global 5-Star Feedback & Support Modal */}
+      <FeedbackModal
+        isOpen={showFeedbackModal}
+        onClose={() => setShowFeedbackModal(false)}
+        source="drawer"
+        appName={settings.appName}
+      />
       {/* Side-by-Side Model Arena (Compare 2 Free Providers) */}
       <ModelArenaModal
         isOpen={showModelArena}
@@ -2727,15 +2828,15 @@ function AppContent() {
         onExportMarkdown={() => {
           try {
             exportChatAsMarkdown(currentSession.title, messages);
-          } catch (err: any) {
-            console.warn('[Export MD]', err?.message || err);
+          } catch (err: unknown) {
+            console.warn('[Export MD]', err instanceof Error ? err.message : err);
           }
         }}
         onExportHtml={() => {
           try {
             exportChatAsHtml(currentSession.title, messages);
-          } catch (err: any) {
-            console.warn('[Export HTML]', err?.message || err);
+          } catch (err: unknown) {
+            console.warn('[Export HTML]', err instanceof Error ? err.message : err);
           }
         }}
         onOpenLiveVision={() => {
@@ -2755,9 +2856,11 @@ function AppContent() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-    </AuthProvider>
+    <I18nProvider>
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
+    </I18nProvider>
   );
 }
 

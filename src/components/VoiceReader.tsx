@@ -12,7 +12,8 @@ interface VoiceReaderProps {
 export const VoiceReader: React.FC<VoiceReaderProps> = ({ text, language }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentChunk, setCurrentChunk] = useState({ index: 0, total: 1 });
-  const t = UI_STRINGS[language] || { readAloud: 'सुने', stopAudio: 'रोकें' };
+  const t = UI_STRINGS[language] || { readAloud: 'सुनें', stopAudio: 'रोकें' };
+  const snippetLabel = text.replace(/\s+/g, ' ').trim().slice(0, 32);
 
   useEffect(() => {
     return () => {
@@ -49,13 +50,19 @@ export const VoiceReader: React.FC<VoiceReaderProps> = ({ text, language }) => {
   return (
     <div className="flex items-center gap-2">
       <button
+        type="button"
         onClick={handleToggleSpeak}
-        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold transition-all shadow-md active:scale-95 ${
+        className={`min-h-[40px] sm:min-h-[34px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all shadow-md active:scale-95 ${
           isPlaying
             ? 'bg-violet-900/90 border border-violet-400 text-violet-200 shadow-violet-500/30'
-            : 'bg-[#151821] border border-[#262935] hover:border-violet-500/40 text-slate-300 hover:text-white'
+            : 'bg-white dark:bg-[#151821] border border-slate-300 dark:border-[#262935] hover:border-violet-500/40 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
         }`}
         title={isPlaying ? 'रोकें' : t.readAloud || 'आवाज़ में सुनें'}
+        aria-label={
+          isPlaying
+            ? `Stop reading message: ${snippetLabel}`
+            : `Listen to message: ${snippetLabel}`
+        }
       >
         {isPlaying ? (
           <>

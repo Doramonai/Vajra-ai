@@ -20,7 +20,7 @@ let baseUrl = '';
 
 const TEST_TOKEN = 'test-agent-auth-token-12345';
 
-async function reqAgent(payload: any, token?: string) {
+async function reqAgent(payload: unknown, token?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -31,9 +31,9 @@ async function reqAgent(payload: any, token?: string) {
     body: JSON.stringify(payload),
   });
   const text = await res.text();
-  let json: any = null;
+  let json: Record<string, unknown> | null = null;
   try {
-    json = JSON.parse(text);
+    json = JSON.parse(text) as Record<string, unknown>;
   } catch {
     json = null;
   }
@@ -51,7 +51,7 @@ describe('Autonomous Agent Engine Suite', () => {
           claims: {},
         };
       }
-      const err: any = new Error('Invalid token');
+      const err = new Error('Invalid token') as Error & { code?: string };
       err.code = 'auth/invalid-id-token';
       throw err;
     });
@@ -222,12 +222,13 @@ describe('Autonomous Agent Engine Suite', () => {
     assert.equal(res.json?.verificationStatus, 'verified');
     assert.equal(res.json?.confidenceScore, 'Verified');
     assert.ok(Array.isArray(res.json?.steps));
-    assert.ok(res.json?.steps.length >= 1);
+    const steps = res.json?.steps as Array<{ action?: string; durationMs?: number; observation?: string }>;
+    assert.ok(steps.length >= 1);
     assert.ok(res.json?.plan);
     assert.ok(res.json?.auditLog);
     assert.ok(res.json?.text);
 
-    const firstStep = res.json?.steps[0];
+    const firstStep = steps[0];
     assert.ok(firstStep.action);
     assert.ok(typeof firstStep.durationMs === 'number');
     assert.ok(firstStep.observation);
@@ -270,7 +271,7 @@ describe('Autonomous Agent Engine Suite', () => {
       assert.equal(zeroRes.crossModelConsensusAchieved, false);
 
       // Case B: 1 model responds, 1 fails HTTP 503 -> insufficient_models (never 100%)
-      globalThis.fetch = (async (url: any) => {
+      globalThis.fetch = (async (url: string | URL | Request) => {
         if (String(url).includes('api.groq.com')) {
           return new Response(
             JSON.stringify({ choices: [{ message: { content: 'Solar arrays generate clean DC electricity.' } }] }),
@@ -278,7 +279,7 @@ describe('Autonomous Agent Engine Suite', () => {
           );
         }
         return new Response('Service Unavailable', { status: 503 });
-      }) as any;
+      }) as typeof fetch;
 
       const oneRes = await evaluateMultiModelConsensus('Explain solar', 'obs', {
         scopedKeys: { customGroqKey: 'mock-groq', customNvidiaKey: 'mock-nv' },
@@ -289,7 +290,7 @@ describe('Autonomous Agent Engine Suite', () => {
       assert.equal(oneRes.models.find((m) => m.available)?.agreementScore, null);
 
       // Case C: 2 agreeing multilingual models -> high agreement with real lexical overlap score
-      globalThis.fetch = (async (url: any) => {
+      globalThis.fetch = (async (url: string | URL | Request) => {
         if (String(url).includes('api.groq.com')) {
           return new Response(
             JSON.stringify({
@@ -304,7 +305,7 @@ describe('Autonomous Agent Engine Suite', () => {
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
-      }) as any;
+      }) as typeof fetch;
 
       const agreeRes = await evaluateMultiModelConsensus('Delhi weather and solar', 'obs', {
         scopedKeys: { customGroqKey: 'mock-groq', customNvidiaKey: 'mock-nv' },
@@ -314,7 +315,7 @@ describe('Autonomous Agent Engine Suite', () => {
       assert.ok((agreeRes.averageAgreementScore ?? 0) >= 0.35);
 
       // Case D: 2 divergent models -> divergent, crossModelConsensusAchieved: false
-      globalThis.fetch = (async (url: any) => {
+      globalThis.fetch = (async (url: string | URL | Request) => {
         if (String(url).includes('api.groq.com')) {
           return new Response(
             JSON.stringify({
@@ -329,7 +330,7 @@ describe('Autonomous Agent Engine Suite', () => {
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
-      }) as any;
+      }) as typeof fetch;
 
       const divRes = await evaluateMultiModelConsensus('Compare unrelated answers', 'obs', {
         scopedKeys: { customGroqKey: 'mock-groq', customNvidiaKey: 'mock-nv' },

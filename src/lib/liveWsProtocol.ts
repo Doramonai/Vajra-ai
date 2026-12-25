@@ -1,7 +1,11 @@
-export const PRIMARY_LIVE_MODEL = 'gemini-3.8-live';
-export const FALLBACK_LIVE_MODEL = 'gemini-3.8-live-extended-thinking';
+export const PRIMARY_LIVE_MODEL = 'gemini-live-1';
+export const DUPLEX_LIVE_MODEL = 'gemini-live-duplex-1';
+export const LIVE_TRANSLATE_MODEL = 'gemini-4-live-translate';
+export const LIVE_TRANSCRIBE_MODEL = 'gemini-transcribe-live-1';
+export const PRE_RECORDED_TRANSCRIBE_MODEL = 'gemini-transcribe-1';
+export const FALLBACK_LIVE_MODEL = 'gemini-3.8-live';
 export const BACKUP_LIVE_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
-export const LIVE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe-live';
+export const LEGACY_LIVE_TRANSCRIBE_FALLBACK = 'gemini-3.5-transcribe-live';
 
 export const ALLOWED_LIVE_VOICES = [
   'Kore',
@@ -114,6 +118,18 @@ export function normalizeLiveModel(
   const trimmed = model.trim();
   if (trimmed === BACKUP_LIVE_MODEL) {
     return { model: BACKUP_LIVE_MODEL };
+  }
+  if (
+    trimmed === PRIMARY_LIVE_MODEL ||
+    trimmed === DUPLEX_LIVE_MODEL ||
+    trimmed === LIVE_TRANSLATE_MODEL ||
+    trimmed === LIVE_TRANSCRIBE_MODEL ||
+    trimmed === PRE_RECORDED_TRANSCRIBE_MODEL ||
+    trimmed === FALLBACK_LIVE_MODEL ||
+    trimmed === 'gemini-3.8-live-extended-thinking' ||
+    trimmed === LEGACY_LIVE_TRANSCRIBE_FALLBACK
+  ) {
+    return { model: trimmed };
   }
   // gemini-4-hydrogen is a standard generateContent model and does not expose BidiGenerateContent Live WS
   if (

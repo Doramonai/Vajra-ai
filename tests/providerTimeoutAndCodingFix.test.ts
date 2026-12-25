@@ -114,7 +114,7 @@ test('3. NVIDIA HTTP 400 DEGRADED function stops in 1 attempt, puts 550B on cool
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (baseUrl && url.startsWith(baseUrl)) {
-        return originalFetch(input as any, init);
+        return originalFetch(input, init);
       }
 
       if (url.startsWith('https://integrate.api.nvidia.com/')) {
@@ -137,7 +137,7 @@ test('3. NVIDIA HTTP 400 DEGRADED function stops in 1 attempt, puts 550B on cool
 
         if (body.model === 'nvidia/nemotron-3.5-lightning-30b-a3b') {
           // First pass returns truncated HTML with length finish_reason; second pass (continuation) finishes cleanly
-          const isContinuation = Array.isArray(body.messages) && body.messages.some((m: any) => String(m?.content || '').includes('---CONTINUE_HERE---'));
+          const isContinuation = Array.isArray(body.messages) && body.messages.some((m: { content?: unknown }) => String(m?.content || '').includes('---CONTINUE_HERE---'));
           const sse = isContinuation
             ? `data: ${JSON.stringify({ choices: [{ delta: { content: '</body></html>\n```' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
             : `data: ${JSON.stringify({ choices: [{ delta: { content: '```html\n<!DOCTYPE html><html><body><h1>Hi</h1>' }, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`;
@@ -276,7 +276,7 @@ test('5. Gemini 503 fails over in a single hop without retrying the same failed 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (baseUrl && url.startsWith(baseUrl)) {
-        return originalFetch(input as any, init);
+        return originalFetch(input, init);
       }
 
       if (url.includes('generativelanguage.googleapis.com')) {
@@ -367,13 +367,13 @@ test('6. OpenRouter normalizes reasoning for non-effort models, recovers from ma
     throw new Error('Unauthorized');
   });
 
-  const orPayloads: Array<{ model: string; reasoning: any }> = [];
+  const orPayloads: Array<{ model: string; reasoning: unknown }> = [];
 
   try {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (baseUrl && url.startsWith(baseUrl)) {
-        return originalFetch(input as any, init);
+        return originalFetch(input, init);
       }
 
       if (url.includes('openrouter.ai/api/v1/chat/completions')) {
@@ -514,7 +514,7 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
   const originalFetch = globalThis.fetch;
   const originalWarn = console.warn;
   const debug400Logs: string[] = [];
-  console.warn = (...args: any[]) => {
+  console.warn = (...args: unknown[]) => {
     const text = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
     if (text.includes('[HTTP400Debug]')) {
       debug400Logs.push(text);
@@ -530,13 +530,13 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
     throw new Error('Unauthorized');
   });
 
-  const capturedNvidiaPayloads: any[] = [];
+  const capturedNvidiaPayloads: Array<Record<string, unknown>> = [];
 
   try {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (baseUrl && url.startsWith(baseUrl)) {
-        return originalFetch(input as any, init);
+        return originalFetch(input, init);
       }
 
       if (url.includes('integrate.api.nvidia.com')) {

@@ -105,8 +105,8 @@ export const ChatModelPickerSheet: React.FC<ChatModelPickerSheetProps> = ({
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-bold truncate">{tier.label}</div>
-                    <div className="text-caption truncate">{tier.subtitle}</div>
+                    <div className="text-xs font-bold leading-snug">{tier.label}</div>
+                    <div className="text-caption leading-snug">{tier.subtitle}</div>
                   </div>
                   {isSelected && <Check className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />}
                 </button>
@@ -122,16 +122,16 @@ export const ChatModelPickerSheet: React.FC<ChatModelPickerSheetProps> = ({
             onChange={(e) => setModelSheetSearch(e.target.value)}
             placeholder="सभी मॉडल्स खोजें..."
             aria-label="Search models"
-            className="w-full min-h-[40px] rounded-[12px] bg-slate-50 dark:bg-[#111318] border border-slate-300 dark:border-[#262935] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500"
+            className="w-full min-h-[42px] rounded-[12px] bg-slate-50 dark:bg-[#111318] border border-slate-300 dark:border-[#262935] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500"
           />
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          <div className="flex flex-wrap items-center gap-1.5 pb-1">
             {PROVIDER_TABS.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => setModelSheetProvider(p.id)}
-                className={`min-h-[34px] px-2.5 py-1 rounded-[10px] text-xs font-semibold whitespace-nowrap border cursor-pointer transition-colors ${
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-[10px] text-xs font-semibold whitespace-nowrap border cursor-pointer transition-colors ${
                   modelSheetProvider === p.id
                     ? 'accent-gradient-bg border-transparent text-white'
                     : 'bg-slate-50 dark:bg-[#111318] border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-300'

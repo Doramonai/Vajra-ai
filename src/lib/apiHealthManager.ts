@@ -521,10 +521,11 @@ class CentralApiHealthManager {
     };
   }
 
-  public recordSuccess(provider: ProviderId, model: string, latencyMs: number) {
-    providerCircuitBreaker.recordSuccess(provider);
+  public recordSuccess(provider: ProviderId, model: string, latencyMs: number, options?: { scopeKey?: string }) {
+    const breakerProviderKey = options?.scopeKey ? `${provider}:${options.scopeKey}` : provider;
+    providerCircuitBreaker.recordSuccess(breakerProviderKey);
     if (model) {
-      providerCircuitBreaker.recordSuccess(`${provider}::${model}`);
+      providerCircuitBreaker.recordSuccess(`${breakerProviderKey}::${model}`);
     }
     const nowIso = new Date().toISOString();
     const mKey = this.upsertModelKey(provider, model);
@@ -556,7 +557,7 @@ class CentralApiHealthManager {
     model: string,
     error: unknown,
     statusCode?: number,
-    options?: { skipCircuitTrip?: boolean; retryAfterMs?: number }
+    options?: { skipCircuitTrip?: boolean; retryAfterMs?: number; scopeKey?: string }
   ) {
     const errClass = classifyApiError(error, statusCode);
     const cleanMsg = sanitizeErrorMessage(
@@ -576,11 +577,12 @@ class CentralApiHealthManager {
       lastLatencyMs: prev?.lastLatencyMs,
       consecutiveFailures: (prev?.consecutiveFailures || 0) + 1,
     });
+    const breakerProviderKey = options?.scopeKey ? `${provider}:${options.scopeKey}` : provider;
     const isAuthErr = statusCode === 401 || statusCode === 403 || errClass === 'AUTH_INVALID';
     const isRateLimitOrOverload = statusCode === 429 || statusCode === 503 || statusCode === 504;
     if (model && (isAuthErr || isRateLimitOrOverload || !options?.skipCircuitTrip)) {
       providerCircuitBreaker.recordFailure(
-        `${provider}::${model}`,
+        `${breakerProviderKey}::${model}`,
         statusCode,
         cleanMsg,
         Date.now(),
@@ -588,7 +590,7 @@ class CentralApiHealthManager {
       );
     }
     if (!options?.skipCircuitTrip || isAuthErr) {
-      providerCircuitBreaker.recordFailure(provider, statusCode, cleanMsg, Date.now(), {
+      providerCircuitBreaker.recordFailure(breakerProviderKey, statusCode, cleanMsg, Date.now(), {
         retryAfterMs: options?.retryAfterMs,
         immediateTrip: isAuthErr,
       });

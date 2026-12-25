@@ -135,22 +135,23 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
               placeholder={inputPlaceholder}
               autoComplete="off"
               spellCheck={false}
-              className="w-full bg-transparent px-3 py-2 pr-9 text-xs text-slate-100 placeholder-slate-400 focus:outline-none font-mono"
+              className="w-full min-h-[44px] bg-transparent px-3 py-2 pr-12 text-xs text-slate-100 placeholder-slate-400 focus:outline-none font-mono"
             />
             <button
               type="button"
               onClick={onToggleShowKey}
               aria-label={showKey ? `Hide ${title} key` : `Show ${title} key`}
               title={showKey ? 'Hide key' : 'Show key'}
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white transition-colors cursor-pointer"
+              className="min-w-[44px] min-h-[44px] absolute right-0 top-1/2 -translate-y-1/2 flex items-center justify-center text-slate-400 hover:text-white transition-colors cursor-pointer"
             >
-              {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
           <button
             type="button"
             onClick={onSave}
-            className={`px-3 py-2 min-h-[38px] rounded-xl font-bold text-xs shadow-md transition-all flex items-center gap-1 active:scale-95 shrink-0 cursor-pointer ${saveButtonClassName}`}
+            aria-label={`Save ${title} API key`}
+            className={`px-3.5 py-2 min-h-[44px] rounded-xl font-bold text-xs shadow-md transition-all flex items-center gap-1.5 active:scale-95 shrink-0 cursor-pointer ${saveButtonClassName}`}
           >
             <Save className="w-3.5 h-3.5" />
             <span>Save</span>

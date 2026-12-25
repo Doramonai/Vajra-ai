@@ -96,12 +96,12 @@ function createMockFirestoreDb() {
         },
       };
     },
-    async runTransaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    async runTransaction<T>(fn: (tx: { get: (docRef: unknown) => Promise<unknown>; set: (docRef: unknown, payload: Record<string, unknown>, options?: { merge?: boolean }) => unknown }) => Promise<T>): Promise<T> {
       const tx = {
-        async get(docRef: any) {
+        async get(docRef: { get: () => Promise<unknown> }) {
           return await docRef.get();
         },
-        set(docRef: any, payload: Record<string, any>, options?: { merge?: boolean }) {
+        set(docRef: { set: (p: Record<string, unknown>, o?: { merge?: boolean }) => unknown }, payload: Record<string, unknown>, options?: { merge?: boolean }) {
           return docRef.set(payload, options);
         },
       };
@@ -144,7 +144,7 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
           claims: {},
         };
       }
-      const err: any = new Error('Invalid Firebase ID token');
+      const err = new Error('Invalid Firebase ID token') as Error & { code?: string };
       err.code = 'auth/invalid-id-token';
       throw err;
     });
@@ -313,13 +313,13 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
           headers: { Authorization: `Bearer ${TOKENS.userB}` },
         });
         assert.equal(getB.status, 200);
-        const jsonB: any = await getB.json();
+        const jsonB = (await getB.json()) as { providers: { gemini: { source: string }; groq: { source: string } } };
         assert.equal(jsonB.providers.gemini.source, 'server_env');
         assert.equal(jsonB.providers.groq.source, 'server_env');
         assert.ok(!JSON.stringify(jsonB).includes('UserACustomGeminiKey'));
 
         // User B sending empty header strings must fall back to User B stored or server env, never User A
-        const reqMockB: any = {
+        const reqMockB = {
           user: { uid: 'user-B' },
           headers: {
             'x-gemini-api-key': '',
@@ -334,7 +334,7 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
         assert.equal(resolveOpenRouterApiKey(scopedB.customOpenRouterKey), 'sk-or-v1-ServerFallbackORKey00003');
 
         // User A sending empty header falls back to User A's saved Firestore key
-        const reqMockA: any = {
+        const reqMockA = {
           user: { uid: 'user-A' },
           headers: { 'x-gemini-api-key': '   ' },
           body: {},
@@ -446,7 +446,7 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
           body: JSON.stringify({ prompt: 'Capital of India' }),
         });
         assert.equal(okRes.status, 200);
-        const okJson: any = await okRes.json();
+        const okJson = (await okRes.json()) as { ok?: boolean; consensus?: unknown };
         assert.equal(okJson.ok, true);
         assert.ok(okJson.consensus);
 
@@ -588,10 +588,10 @@ describe('OmniAgent Master Code Audit & Reliability Suite (Phases 2–9)', () =>
         distributedDeployment: false,
         failClosedOnOutage: false,
         redisClientFactory: () => {
-          const listeners = new Map<string, (...args: any[]) => void>();
+          const listeners = new Map<string, (...args: unknown[]) => void>();
           return {
             status: 'reconnecting',
-            on(ev: string, fn: (...args: any[]) => void) {
+            on(ev: string, fn: (...args: unknown[]) => void) {
               listeners.set(ev, fn);
               if (ev === 'error') {
                 setTimeout(

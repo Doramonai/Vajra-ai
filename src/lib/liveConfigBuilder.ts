@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Feature-flagged Live WebSocket session config builder (D3).
- * Respects Gemini Live API model capabilities (e.g. gemini-4-live rejects enableAffectiveDialog).
+ * Respects Gemini Live API model capabilities (only native-audio dialog models support enableAffectiveDialog).
  */
 
 import { Behavior, Modality, ThinkingLevel, type FunctionDeclaration } from '@google/genai';
@@ -51,12 +51,17 @@ export function isEnvFlagEnabled(value: string | undefined): boolean {
 /**
  * Per Gemini Live API compatibility rules:
  * - gemini-2.5-flash-native-audio-* supports enableAffectiveDialog.
- * - gemini-4-live, gemini-3.8-live, gemini-3.8-live-extended-thinking, and transcribe models reject it.
+ * - gemini-live-1, gemini-live-duplex-1, gemini-4-live-translate, gemini-3.8-live*, and transcribe models omit it.
  */
 export function supportsAffectiveDialogModel(model: string): boolean {
   const norm = String(model || '').trim().toLowerCase();
   if (!norm) return false;
-  if (norm.includes('gemini-4') || norm.includes('gemini-3.8') || norm.includes('transcribe')) {
+  if (
+    norm.includes('gemini-4') ||
+    norm.includes('gemini-3.8') ||
+    norm.includes('gemini-live-') ||
+    norm.includes('transcribe')
+  ) {
     return false;
   }
   return norm.includes('native-audio');

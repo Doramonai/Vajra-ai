@@ -24,6 +24,9 @@ export type GovernorBlockReason =
   | 'rpm_budget';
 
 export const GOVERNOR_MAX_DISTINCT_MODELS = 3;
+export const GOVERNOR_EXTRA_FAST_FAIL_SLOTS = 1;
+export const GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST = 9;
+export const GOVERNOR_FAST_FAIL_THRESHOLD_MS = 2_000;
 export const GOVERNOR_MAX_ATTEMPTS_PER_MODEL = 3;
 export const GOVERNOR_DEFAULT_429_COOLDOWN_MS = 15_000;
 export const GOVERNOR_DEFAULT_5XX_TIMEOUT_COOLDOWN_MS = 8_000;
@@ -102,6 +105,10 @@ interface UpstreamRequestContext {
   requestId: string;
   distinctModelsByAccount: Map<string, Set<string>>;
   attemptsByModelKey: Map<string, number>;
+  totalCallsByAccount: Map<string, number>;
+  fastFailedModelsByAccount: Map<string, Set<string>>;
+  blockedModelsByAccount: Map<string, Set<string>>;
+  extraSlotUsedByAccount: Set<string>;
 }
 
 const requestStorage = new AsyncLocalStorage<UpstreamRequestContext>();
@@ -111,6 +118,10 @@ export function enterUpstreamContext<T>(requestId: string, fn: () => T): T {
     requestId: requestId || 'unknown',
     distinctModelsByAccount: new Map(),
     attemptsByModelKey: new Map(),
+    totalCallsByAccount: new Map(),
+    fastFailedModelsByAccount: new Map(),
+    blockedModelsByAccount: new Map(),
+    extraSlotUsedByAccount: new Set(),
   };
   return requestStorage.run(ctx, fn);
 }
@@ -134,6 +145,7 @@ interface ModelMetricsBucket {
   model: string;
   requestsSent: number;
   okCount: number;
+  lastSuccessAt: number;
   status429: number;
   status5xx: number;
   timeouts: number;
@@ -162,6 +174,7 @@ function getOrCreateMetrics(provider: string, model: string): ModelMetricsBucket
       model: m,
       requestsSent: 0,
       okCount: 0,
+      lastSuccessAt: 0,
       status429: 0,
       status5xx: 0,
       timeouts: 0,
@@ -268,10 +281,113 @@ function isClientDisconnectError(err: unknown, callerSignal?: AbortSignal): bool
   return /client disconnect/i.test(msg);
 }
 
+export function isProviderInCooldown(provider: string, accountKey = 'default'): boolean {
+  const p = String(provider || '').trim().toLowerCase();
+  const key = `${p}::${accountKey || 'default'}`;
+  const entry = providerCooldowns.get(key);
+  if (!entry) return false;
+  if (entry.until <= Date.now()) {
+    providerCooldowns.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function isModelInCooldown(provider: string, model: string, accountKey = 'default'): boolean {
+  const p = String(provider || '').trim().toLowerCase();
+  const key = `${p}::${accountKey || 'default'}::${model}`;
+  const entry = modelCooldowns.get(key);
+  if (!entry) return false;
+  if (entry.until <= Date.now()) {
+    modelCooldowns.delete(key);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Orders candidate models by cooldown status, recent success, and error count
+ * BEFORE the per-request distinct-model cap is applied.
+ * Stable sort: preserves caller order on ties.
+ */
+export function orderCandidatesByHealth(
+  provider: string,
+  models: readonly string[],
+  accountKey = 'default',
+  pinnedModel?: string
+): string[] {
+  const p = String(provider || '').trim().toLowerCase();
+  const acct = accountKey || 'default';
+  if (models.length <= 1) return [...models];
+  const hasPin = Boolean(pinnedModel && pinnedModel !== 'auto' && models.includes(pinnedModel));
+  const targetModels = hasPin ? models.filter((m) => m !== pinnedModel) : models;
+  const decorated = targetModels.map((model, idx) => {
+    const cooled = isModelInCooldown(p, model, acct);
+    const bucket = metricsByModel.get(`${p}::${model}`);
+    const lastSuccessAt = bucket?.lastSuccessAt || 0;
+    const okCount = bucket?.okCount || 0;
+    const errorCount = (bucket?.status429 || 0) + (bucket?.status5xx || 0) + (bucket?.timeouts || 0);
+    // Health tier: 0 = recently succeeded, 1 = healthy untried/no errors, 2 = degraded with errors
+    const healthTier = okCount > 0 && lastSuccessAt > 0 ? 0 : errorCount === 0 ? 1 : 2;
+    return { model, idx, cooled, healthTier, lastSuccessAt, errorCount };
+  });
+  decorated.sort((a, b) => {
+    if (a.cooled !== b.cooled) return a.cooled ? 1 : -1;
+    if (a.healthTier !== b.healthTier) return a.healthTier - b.healthTier;
+    if (a.healthTier === 0 && a.lastSuccessAt !== b.lastSuccessAt) {
+      return b.lastSuccessAt - a.lastSuccessAt;
+    }
+    if (a.healthTier === 2 && a.errorCount !== b.errorCount) {
+      return a.errorCount - b.errorCount;
+    }
+    return a.idx - b.idx;
+  });
+  const ordered = decorated.map((d) => d.model);
+  return hasPin && pinnedModel ? [pinnedModel, ...ordered] : ordered;
+}
+
+function recordRequestOutcomeForExtraSlot(
+  provider: 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini',
+  model: string,
+  accountKey: string,
+  kind: 'fast_429_503' | 'blocked'
+): void {
+  const ctx = requestStorage.getStore();
+  if (!ctx) return;
+  const providerAcctKey = `${provider}::${accountKey}`;
+  const target = kind === 'fast_429_503' ? ctx.fastFailedModelsByAccount : ctx.blockedModelsByAccount;
+  let set = target.get(providerAcctKey);
+  if (!set) {
+    set = new Set();
+    target.set(providerAcctKey, set);
+  }
+  set.add(model);
+}
+
+function canUseFastFailExtraSlot(
+  ctx: UpstreamRequestContext,
+  providerAcctKey: string,
+  distinctSet: Set<string>,
+  allowFastFailExtraSlot: boolean
+): boolean {
+  if (!allowFastFailExtraSlot) return false;
+  if (ctx.extraSlotUsedByAccount.has(providerAcctKey)) return false;
+  if (distinctSet.size !== GOVERNOR_MAX_DISTINCT_MODELS) return false;
+  const fastFailed = ctx.fastFailedModelsByAccount.get(providerAcctKey);
+  const blocked = ctx.blockedModelsByAccount.get(providerAcctKey);
+  for (const m of distinctSet) {
+    if (!fastFailed?.has(m) && !blocked?.has(m)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function checkAndAcquireSlot(
   provider: 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini',
   model: string,
-  accountKey: string
+  accountKey: string,
+  options?: { allowFastFailExtraSlot?: boolean }
 ): { allowed: true } | { allowed: false; reason: GovernorBlockReason; retryAfterMs: number; message: string } {
   const now = Date.now();
   const providerAcctKey = `${provider}::${accountKey}`;
@@ -280,6 +396,7 @@ function checkAndAcquireSlot(
   // 1. Provider-wide cooldown check
   const pCool = providerCooldowns.get(providerAcctKey);
   if (pCool && pCool.until > now) {
+    recordRequestOutcomeForExtraSlot(provider, model, accountKey, 'blocked');
     return {
       allowed: false,
       reason: 'provider_cooldown',
@@ -294,6 +411,7 @@ function checkAndAcquireSlot(
   // 2. Per-model cooldown check
   const mCool = modelCooldowns.get(modelKey);
   if (mCool && mCool.until > now) {
+    recordRequestOutcomeForExtraSlot(provider, model, accountKey, 'blocked');
     return {
       allowed: false,
       reason: 'model_cooldown',
@@ -307,19 +425,33 @@ function checkAndAcquireSlot(
 
   // 3. Per-request caps via AsyncLocalStorage
   const ctx = requestStorage.getStore();
+  let useExtraSlot = false;
   if (ctx) {
+    const totalCalls = ctx.totalCallsByAccount.get(providerAcctKey) || 0;
+    if (totalCalls >= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST) {
+      return {
+        allowed: false,
+        reason: 'distinct_models_cap',
+        retryAfterMs: 1_000,
+        message: `Upstream governor: max ${GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST} total upstream calls per request reached for ${provider}`,
+      };
+    }
     let distinctSet = ctx.distinctModelsByAccount.get(providerAcctKey);
     if (!distinctSet) {
       distinctSet = new Set();
       ctx.distinctModelsByAccount.set(providerAcctKey, distinctSet);
     }
     if (!distinctSet.has(model) && distinctSet.size >= GOVERNOR_MAX_DISTINCT_MODELS) {
-      return {
-        allowed: false,
-        reason: 'distinct_models_cap',
-        retryAfterMs: 1_000,
-        message: `Upstream governor: max ${GOVERNOR_MAX_DISTINCT_MODELS} distinct models per request reached for ${provider}`,
-      };
+      if (canUseFastFailExtraSlot(ctx, providerAcctKey, distinctSet, Boolean(options?.allowFastFailExtraSlot))) {
+        useExtraSlot = true;
+      } else {
+        return {
+          allowed: false,
+          reason: 'distinct_models_cap',
+          retryAfterMs: 1_000,
+          message: `Upstream governor: max ${GOVERNOR_MAX_DISTINCT_MODELS} distinct models per request reached for ${provider}`,
+        };
+      }
     }
     const priorAttempts = ctx.attemptsByModelKey.get(modelKey) || 0;
     if (priorAttempts >= GOVERNOR_MAX_ATTEMPTS_PER_MODEL) {
@@ -358,8 +490,12 @@ function checkAndAcquireSlot(
       distinctSet = new Set();
       ctx.distinctModelsByAccount.set(providerAcctKey, distinctSet);
     }
+    if (useExtraSlot) {
+      ctx.extraSlotUsedByAccount.add(providerAcctKey);
+    }
     distinctSet.add(model);
     ctx.attemptsByModelKey.set(modelKey, (ctx.attemptsByModelKey.get(modelKey) || 0) + 1);
+    ctx.totalCallsByAccount.set(providerAcctKey, (ctx.totalCallsByAccount.get(providerAcctKey) || 0) + 1);
   }
 
   return { allowed: true };
@@ -430,6 +566,7 @@ export interface GovernedFetchMeta {
   model?: string;
   accountKey?: string;
   callerSignal?: AbortSignal;
+  allowFastFailExtraSlot?: boolean;
 }
 
 export async function governedFetch(
@@ -452,6 +589,7 @@ export async function governedFetch(
         else if (res.status >= 500) bucket.status5xx += 1;
         else if (res.ok) {
           bucket.okCount += 1;
+          bucket.lastSuccessAt = Date.now();
           recordUpstreamTtft(provider || 'unknown', model, Date.now() - startMs);
         }
       }
@@ -465,7 +603,9 @@ export async function governedFetch(
   }
 
   const accountKey = meta?.accountKey ?? deriveAccountKey(extractAuthHeader(init?.headers));
-  const decision = checkAndAcquireSlot(provider, model, accountKey);
+  const decision = checkAndAcquireSlot(provider, model, accountKey, {
+    allowFastFailExtraSlot: meta?.allowFastFailExtraSlot,
+  });
   if (!decision.allowed) {
     if (bucket) bucket.blockedByReason[decision.reason] += 1;
     return buildSynthetic429Response(decision.reason, decision.retryAfterMs, decision.message);
@@ -475,16 +615,24 @@ export async function governedFetch(
   if (bucket) bucket.requestsSent += 1;
   try {
     const res = await fetch(url, init);
+    const durationMs = Date.now() - startMs;
     const retryAfterMs = parseRetryAfterMs(res.headers);
     if (res.status === 429) {
       if (bucket) bucket.status429 += 1;
+      if (durationMs <= GOVERNOR_FAST_FAIL_THRESHOLD_MS) {
+        recordRequestOutcomeForExtraSlot(provider, model, accountKey, 'fast_429_503');
+      }
       recordFailureCooldown(provider, model, accountKey, '429', retryAfterMs);
     } else if (res.status >= 500) {
       if (bucket) bucket.status5xx += 1;
+      if (res.status === 503 && durationMs <= GOVERNOR_FAST_FAIL_THRESHOLD_MS) {
+        recordRequestOutcomeForExtraSlot(provider, model, accountKey, 'fast_429_503');
+      }
       recordFailureCooldown(provider, model, accountKey, '5xx', retryAfterMs);
     } else if (res.ok && bucket) {
       bucket.okCount += 1;
-      recordUpstreamTtft(provider, model, Date.now() - startMs);
+      bucket.lastSuccessAt = Date.now();
+      recordUpstreamTtft(provider, model, durationMs);
     }
     return res;
   } catch (err) {
@@ -524,6 +672,7 @@ function extractErrorStatus(err: unknown): number | null {
 export interface GovernedCallMeta {
   accountKey?: string;
   callerSignal?: AbortSignal;
+  allowFastFailExtraSlot?: boolean;
 }
 
 export async function governedCall<T>(
@@ -540,6 +689,7 @@ export async function governedCall<T>(
     try {
       const result = await fn();
       bucket.okCount += 1;
+      bucket.lastSuccessAt = Date.now();
       recordUpstreamTtft(provider, model, Date.now() - startMs);
       return result;
     } catch (err) {
@@ -552,7 +702,9 @@ export async function governedCall<T>(
   }
 
   const accountKey = meta?.accountKey ?? 'default';
-  const decision = checkAndAcquireSlot(provider, model, accountKey);
+  const decision = checkAndAcquireSlot(provider, model, accountKey, {
+    allowFastFailExtraSlot: meta?.allowFastFailExtraSlot,
+  });
   if (!decision.allowed) {
     bucket.blockedByReason[decision.reason] += 1;
     throw new UpstreamGovernorError(decision.reason, decision.retryAfterMs, decision.message);
@@ -563,9 +715,11 @@ export async function governedCall<T>(
   try {
     const result = await fn();
     bucket.okCount += 1;
+    bucket.lastSuccessAt = Date.now();
     recordUpstreamTtft(provider, model, Date.now() - startMs);
     return result;
   } catch (err) {
+    const durationMs = Date.now() - startMs;
     if (!isClientDisconnectError(err, meta?.callerSignal)) {
       const status = extractErrorStatus(err);
       const errRetryMs =
@@ -575,9 +729,15 @@ export async function governedCall<T>(
       const validRetryMs = Number.isFinite(errRetryMs) && (errRetryMs as number) > 0 ? (errRetryMs as number) : null;
       if (status === 429) {
         bucket.status429 += 1;
+        if (durationMs <= GOVERNOR_FAST_FAIL_THRESHOLD_MS) {
+          recordRequestOutcomeForExtraSlot(provider, model, accountKey, 'fast_429_503');
+        }
         recordFailureCooldown(provider, model, accountKey, '429', validRetryMs);
       } else if (status && status >= 500) {
         bucket.status5xx += 1;
+        if (status === 503 && durationMs <= GOVERNOR_FAST_FAIL_THRESHOLD_MS) {
+          recordRequestOutcomeForExtraSlot(provider, model, accountKey, 'fast_429_503');
+        }
         recordFailureCooldown(provider, model, accountKey, '5xx', validRetryMs);
       } else if (/timeout|timed\s*out|abort|etimedout|econnreset/i.test(err instanceof Error ? err.message : String(err || ''))) {
         bucket.timeouts += 1;
@@ -677,6 +837,8 @@ export function getGovernorDiagnostics() {
     enabled: !isGovernorDisabled(),
     limits: {
       maxDistinctModelsPerRequest: GOVERNOR_MAX_DISTINCT_MODELS,
+      extraFastFailSlots: GOVERNOR_EXTRA_FAST_FAIL_SLOTS,
+      maxTotalCallsPerRequest: GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST,
       maxAttemptsPerModelPerRequest: GOVERNOR_MAX_ATTEMPTS_PER_MODEL,
       default429CooldownMs: GOVERNOR_DEFAULT_429_COOLDOWN_MS,
       default5xxTimeoutCooldownMs: GOVERNOR_DEFAULT_5XX_TIMEOUT_COOLDOWN_MS,

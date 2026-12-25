@@ -1147,21 +1147,48 @@ export function timingSafeCompare(a: string, b: string): boolean {
   return cryptoMod.timingSafeEqual(digestA, digestB);
 }
 
-const DEFAULT_ALLOWED_ORIGIN_PATTERNS: RegExp[] = [
-  /^https?:\/\/localhost(?::\d{1,5})?$/i,
-  /^https?:\/\/127\.0\.0\.1(?::\d{1,5})?$/i,
-  /^https?:\/\/0\.0\.0\.0(?::\d{1,5})?$/i,
-  /^capacitor:\/\/localhost$/i,
-  /^ionic:\/\/localhost$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*run\.app$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*google\.com$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*aistudio\.google\.com$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*web\.app$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*firebaseapp\.com$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*googleusercontent\.com$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*usercontent\.goog$/i,
-  /^https:\/\/(?:[a-z0-9-]+\.)*cloud\.google\.com$/i,
-];
+const DEFAULT_ALLOWED_HOST_SUFFIXES = [
+  '.run.app',
+  '.google.com',
+  '.aistudio.google.com',
+  '.web.app',
+  '.firebaseapp.com',
+  '.googleusercontent.com',
+  '.usercontent.goog',
+  '.cloud.google.com',
+] as const;
+
+const DEFAULT_ALLOWED_EXACT_HOSTS = new Set([
+  'run.app',
+  'google.com',
+  'aistudio.google.com',
+  'web.app',
+  'firebaseapp.com',
+  'googleusercontent.com',
+  'usercontent.goog',
+  'cloud.google.com',
+]);
+
+function matchesDefaultAllowedOrigin(origin: string): boolean {
+  if (origin === 'capacitor://localhost' || origin === 'ionic://localhost') {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+        return true;
+      }
+    }
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.port) return false;
+    if (DEFAULT_ALLOWED_EXACT_HOSTS.has(host)) return true;
+    return DEFAULT_ALLOWED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  } catch {
+    return false;
+  }
+}
 
 export function extractRequestHost(
   headers?: Record<string, string | string[] | undefined> | null,
@@ -1266,7 +1293,7 @@ export function isAllowedCorsOrigin(
     return false;
   }
 
-  return DEFAULT_ALLOWED_ORIGIN_PATTERNS.some((rx) => rx.test(trimmed));
+  return matchesDefaultAllowedOrigin(trimmed);
 }
 
 export function isAllowedCorsOriginForRequest(

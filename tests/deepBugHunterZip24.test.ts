@@ -133,8 +133,8 @@ test('Bug Hunter 4: apiHealthManager initializes keyed providers as unconfigured
   const snapshot = apiHealthManager.getSnapshot();
   const byId = new Map(snapshot.providers.map((p) => [p.provider, p]));
 
-  for (const keyed of ['gemini', 'groq', 'nvidia', 'cloudflare', 'openrouter', 'sarvam', 'tavily']) {
-    const p = byId.get(keyed as any);
+  for (const keyed of ['gemini', 'groq', 'nvidia', 'cloudflare', 'openrouter', 'sarvam', 'tavily'] as const) {
+    const p = byId.get(keyed);
     assert.ok(p, `Expected provider ${keyed} to exist`);
     if (p.authStatus === 'missing_key') {
       assert.equal(p.connectivity, 'unconfigured', `${keyed} with missing_key must be unconfigured`);
@@ -164,7 +164,7 @@ test('Bug Hunter 5: /api/tools/search rejects empty or non-string ?q with HTTP 4
     for (const qs of ['', '?q=', '?q=%20%20%20', '?q=a&q=b']) {
       const resp = await fetch(`${baseUrl}/api/tools/search${qs}`);
       assert.equal(resp.status, 400, `Expected 400 for query "${qs}", got ${resp.status}`);
-      const body: any = await resp.json();
+      const body = (await resp.json()) as { ok?: boolean };
       assert.equal(body.ok, false);
     }
   });
@@ -184,7 +184,7 @@ test('Bug Hunter 6: Classroom proxy returns HTTP 502 JSON on HTML or malformed 2
   try {
     await withTestApp(router, '/api/classroom', async (baseUrl) => {
       // 1. HTML 200 response
-      globalThis.fetch = (async (url: any, init?: any) => {
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
         if (String(url).startsWith('https://classroom.googleapis.com/')) {
           return new Response('<html><body>Bad Gateway</body></html>', {
             status: 200,
@@ -198,12 +198,12 @@ test('Bug Hunter 6: Classroom proxy returns HTTP 502 JSON on HTML or malformed 2
         headers: { 'x-google-oauth-token': 'ya29.test-token-html' },
       });
       assert.equal(htmlResp.status, 502);
-      const htmlJson: any = await htmlResp.json();
+      const htmlJson = (await htmlResp.json()) as { ok?: boolean; errorCategory?: string };
       assert.equal(htmlJson.ok, false);
       assert.equal(htmlJson.errorCategory, 'CLASSROOM_API_ERROR');
 
       // 2. Malformed JSON 200 response
-      globalThis.fetch = (async (url: any, init?: any) => {
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
         if (String(url).startsWith('https://classroom.googleapis.com/')) {
           return new Response('{not valid json', {
             status: 200,
@@ -217,7 +217,7 @@ test('Bug Hunter 6: Classroom proxy returns HTTP 502 JSON on HTML or malformed 2
         headers: { 'x-google-oauth-token': 'ya29.test-token-badjson' },
       });
       assert.equal(badJsonResp.status, 502);
-      const badJsonBody: any = await badJsonResp.json();
+      const badJsonBody = (await badJsonResp.json()) as { ok?: boolean };
       assert.equal(badJsonBody.ok, false);
     });
   } finally {

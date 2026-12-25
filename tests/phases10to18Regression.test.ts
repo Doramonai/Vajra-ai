@@ -141,7 +141,7 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
 
   it('Phase 10: Sarvam gemma4 rejects HTTP URL fallback if image fetch fails and embeds base64 data URI when fetched', async () => {
     const originalFetch = globalThis.fetch;
-    let capturedRequestBody: any = null;
+    let capturedRequestBody: { messages?: Array<{ content?: Array<{ image_url?: { url?: string } }> }> } | null = null;
     try {
       globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
         capturedRequestBody = JSON.parse(String(init?.body || '{}'));
@@ -149,7 +149,7 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
-      }) as any;
+      }) as typeof fetch;
 
       const res = await callSarvamChatCompletion({
         sarvamKey: 'test-sarvam-key-123456',
@@ -167,7 +167,7 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
           new Response(TINY_PNG_BYTES, {
             status: 200,
             headers: { 'content-type': 'image/png' },
-          })) as any,
+          })) as typeof fetch,
       });
 
       assert.equal(res.status, 200);
@@ -209,11 +209,11 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
   it('Phase 11: GET /api/models/directory excludes removed Apertus model and never presents READY as live-verified PASS', async () => {
     const res = await fetch(`${baseUrl}/api/models/directory`);
     assert.equal(res.status, 200);
-    const data: any = await res.json();
+    const data = (await res.json()) as { models: Array<{ id: string; uiDisplayName: string; healthStatus: string; verifiedLive: boolean }>; registrySummary?: { valid?: boolean } };
     assert.equal(Array.isArray(data.models), true);
     assert.equal(Boolean(data.registrySummary?.valid), true);
 
-    const apertus = data.models.find((m: any) => m.id === '@cf/swiss-ai/apertus-v1.5-8b');
+    const apertus = data.models.find((m) => m.id === '@cf/swiss-ai/apertus-v1.5-8b');
     assert.equal(apertus, undefined);
 
     // Every entry exposes uiDisplayName separately from canonical API id
@@ -258,7 +258,7 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
         body: JSON.stringify({ mode: 'STATIC' }),
       });
       assert.equal(staticRes.status, 200);
-      const staticJson: any = await staticRes.json();
+      const staticJson = (await staticRes.json()) as { mode?: string; registryValid?: boolean; models?: unknown[] };
       assert.equal(staticJson.mode, 'STATIC');
       assert.equal(staticJson.registryValid, true);
       assert.equal(Array.isArray(staticJson.models), true);
@@ -274,12 +274,12 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
         body: JSON.stringify({ mode: 'MOCK', models: ['openai/gpt-oss-120b'] }),
       });
       assert.equal(mockRes.status, 200);
-      const mockJson: any = await mockRes.json();
+      const mockJson = (await mockRes.json()) as { ok?: boolean; mode?: string; parserChecks: Array<{ passed?: boolean }> };
       assert.equal(mockJson.ok, true);
       assert.equal(mockJson.mode, 'MOCK');
       assert.equal(mockJson.parserChecks.length >= 6, true);
       assert.equal(
-        mockJson.parserChecks.every((c: any) => c.passed === true),
+        mockJson.parserChecks.every((c) => c.passed === true),
         true,
         `Unexpected parser check failure: ${JSON.stringify(mockJson.parserChecks)}`
       );
@@ -454,7 +454,7 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
     });
     assert.ok(invalidPrep.status === 400 || invalidPrep.status === 401);
     if (invalidPrep.status === 400) {
-      const invalidJson: any = await invalidPrep.json();
+      const invalidJson = (await invalidPrep.json()) as { error?: string };
       assert.equal(invalidJson.error, 'INVALID_REQUEST_BODY');
     }
 
@@ -494,7 +494,7 @@ describe('Phases 10–18 Audit & Reliability Regression Suite', () => {
           );
         }
         return originalFetch(input, init);
-      }) as any;
+      }) as typeof fetch;
 
       const tripRes = await fetch(`${baseUrl}/api/trip-concierge`, {
         method: 'POST',

@@ -9,6 +9,17 @@ import dns from 'node:dns';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import {
+  getGroqCodingMaxTokensCap,
+  needsAutoCodeContinuation,
+  buildCodeContinuationPrompt,
+  getNextSteppedDownMaxTokens,
+  isOpenRouterReasoningFreeModel,
+  buildOpenRouterReasoningPayload,
+  isOpenRouterNonRecoverableError,
+  stripLeadingContinuationOverlap,
+  mergeCodeContinuationText,
+} from './src/server/chat/chatContinuationHelpers.ts';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -79,6 +90,9 @@ import {
   STT_LANGUAGE_OPTIONS,
   normalizeSttLanguageCode,
 } from './src/lib/sttLanguages.ts';
+import { createFeedbackRouter } from './src/server/routes/feedback.ts';
+import { createI18nTranslateRouter } from './src/server/routes/i18nTranslate.ts';
+import { sendCrashAlert } from './src/server/crashAlert.ts';
 import {
   logSecurityEvent,
   sanitizeObjectDeep,
@@ -280,6 +294,8 @@ import {
   enterUpstreamContext,
   governedFetch,
   governedCall,
+  deriveAccountKey,
+  orderCandidatesByHealth,
   isPayloadClassStatus,
   getGovernorDiagnostics,
   recordUpstreamEmptyOutput,
@@ -375,7 +391,7 @@ function escapeHtmlBasic(input: string): string {
 function redactSecretsForLog(obj: unknown): unknown {
   if (!obj || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) return obj.map((v) => redactSecretsForLog(v));
-  const out: Record<string, unknown> = {};
+  const entries: Array<[string, unknown]> = [];
   for (const [k, v] of Object.entries(obj)) {
     const lk = k.toLowerCase();
     if (
@@ -385,16 +401,16 @@ function redactSecretsForLog(obj: unknown): unknown {
       lk.includes('password') ||
       lk.includes('auth')
     ) {
-      out[k] = typeof v === 'string' && v.length > 0 ? '[REDACTED]' : Boolean(v);
+      entries.push([k, typeof v === 'string' && v.length > 0 ? '[REDACTED]' : Boolean(v)]);
     } else if ((lk === 'image' || lk === 'sourceimage') && typeof v === 'string' && v.length > 160) {
-      out[k] = `[DATA_URL len=${v.length}]`;
+      entries.push([k, `[DATA_URL len=${v.length}]`]);
     } else if (v && typeof v === 'object') {
-      out[k] = redactSecretsForLog(v);
+      entries.push([k, redactSecretsForLog(v)]);
     } else {
-      out[k] = v;
+      entries.push([k, v]);
     }
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 export function createThinkTagFilter() {
@@ -942,7 +958,7 @@ export function resolveClientIpFromParts(
 
   if (typeof trustConfig === 'number') {
     const idx = Math.max(0, candidates.length - trustConfig);
-    return candidates[idx] || peerIp;
+    return candidates.at(idx) || peerIp;
   }
 
   // Walk right-to-left across proxies, returning the first non-trusted client IP
@@ -2717,10 +2733,37 @@ const MODEL_DIRECTORY: ModelInfo[] = [
   },
   // Gemini Background / Specialized Pipelines
   {
-    id: 'gemini-3.8-live',
-    name: 'Gemini 3.8 Live (Background Live WS)',
+    id: 'gemini-live-1',
+    name: 'Gemini Live 1 (Default Live WS)',
     tier: 'gemini',
-    role: 'Real-Time Bidirectional Voice & Vision Live WebSocket (Non-Chat)',
+    role: 'Production Default Real-Time Audio/Video Conversation (70+ languages incl. Hindi, 2,000+ voices, configurable thinking levels)',
+    roleCategory: 'background-voice',
+    modalities: ['audio', 'video', 'live-ws'],
+    status: 'active',
+  },
+  {
+    id: 'gemini-live-duplex-1',
+    name: 'Gemini Live Duplex 1 (Optional v1beta)',
+    tier: 'gemini',
+    role: 'Optional Full-Duplex Overlapping Speech & 1 FPS Vision (English-optimized, v1beta)',
+    roleCategory: 'background-voice',
+    modalities: ['audio', 'video', 'live-ws'],
+    status: 'active',
+  },
+  {
+    id: 'gemini-4-live-translate',
+    name: 'Gemini 4 Live Translate (Speech-to-Speech)',
+    tier: 'gemini',
+    role: 'Real-Time Live Speech-to-Speech Translation (70+ languages, audio + transcript <2s)',
+    roleCategory: 'background-voice',
+    modalities: ['audio', 'live-ws', 'translate'],
+    status: 'active',
+  },
+  {
+    id: 'gemini-3.8-live',
+    name: 'Gemini 3.8 Live (Fallback Live WS)',
+    tier: 'gemini',
+    role: 'Real-Time Bidirectional Voice & Vision Live WebSocket Fallback (Non-Chat)',
     roleCategory: 'background-voice',
     modalities: ['audio', 'video', 'live-ws'],
     status: 'active',
@@ -2762,19 +2805,37 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     status: 'active',
   },
   {
-    id: 'gemini-3.5-transcribe',
-    name: 'Gemini 3.5 Transcribe (Background STT)',
+    id: 'gemini-transcribe-live-1',
+    name: 'Gemini Transcribe Live 1 (Default Auto Streaming STT)',
     tier: 'gemini',
-    role: 'Multilingual Gemini Audio File Transcription + Speaker Diarization (Non-Chat)',
+    role: 'Default Auto Low-Latency Streaming Speech-to-Text across 88 Languages (Non-Chat)',
+    roleCategory: 'background-voice',
+    modalities: ['audio', 'stt', 'live-ws'],
+    status: 'active',
+  },
+  {
+    id: 'gemini-transcribe-1',
+    name: 'Gemini Transcribe 1 (Pre-recorded Audio STT)',
+    tier: 'gemini',
+    role: 'Uploaded/Pre-Recorded Audio Transcription (long audio, timestamps, diarization, 93 languages)',
+    roleCategory: 'background-voice',
+    modalities: ['audio', 'stt'],
+    status: 'active',
+  },
+  {
+    id: 'gemini-3.5-transcribe',
+    name: 'Gemini 3.5 Transcribe (Fallback STT)',
+    tier: 'gemini',
+    role: 'Multilingual Gemini Audio File Transcription Fallback + Speaker Diarization (Non-Chat)',
     roleCategory: 'background-voice',
     modalities: ['audio', 'stt'],
     status: 'active',
   },
   {
     id: 'gemini-3.5-transcribe-live',
-    name: 'Gemini 3.5 Transcribe Live (Streaming STT)',
+    name: 'Gemini 3.5 Transcribe Live (Fallback Streaming STT)',
     tier: 'gemini',
-    role: 'Real-Time Streaming WebSocket Speech Transcription (Non-Chat)',
+    role: 'Real-Time Streaming WebSocket Speech Transcription Fallback (Non-Chat)',
     roleCategory: 'background-voice',
     modalities: ['audio', 'stt', 'live-ws'],
     status: 'active',
@@ -3525,8 +3586,12 @@ function clearProviderExhaustionForModels(models: readonly string[], scopeKey?: 
   let removed = 0;
   if (scopeKey) {
     for (const m of models) {
-      if (modelExhaustionMap.delete(makeScopedExhaustionKey(m, scopeKey))) {
+      const k = makeScopedExhaustionKey(m, scopeKey);
+      if (modelExhaustionMap.delete(k)) {
+        modelExhaustionReasonMap.delete(k);
         removed++;
+      } else {
+        modelExhaustionReasonMap.delete(k);
       }
     }
     return removed;
@@ -3536,6 +3601,7 @@ function clearProviderExhaustionForModels(models: readonly string[], scopeKey?: 
     for (const sfx of suffixSet) {
       if (key.endsWith(sfx) || key === sfx.slice(1)) {
         modelExhaustionMap.delete(key);
+        modelExhaustionReasonMap.delete(key);
         removed++;
         break;
       }
@@ -3544,9 +3610,29 @@ function clearProviderExhaustionForModels(models: readonly string[], scopeKey?: 
   return removed;
 }
 
+function clearProviderExhaustionByScopeKey(scopeKey: string): number {
+  if (!scopeKey) return 0;
+  const prefix = `${scopeKey}:`;
+  let removed = 0;
+  for (const key of Array.from(modelExhaustionMap.keys())) {
+    if (key.startsWith(prefix)) {
+      modelExhaustionMap.delete(key);
+      modelExhaustionReasonMap.delete(key);
+      removed++;
+    }
+  }
+  for (const key of Array.from(modelExhaustionReasonMap.keys())) {
+    if (key.startsWith(prefix)) {
+      modelExhaustionReasonMap.delete(key);
+    }
+  }
+  return removed;
+}
+
 function clearAllModelExhaustion(): number {
   const count = modelExhaustionMap.size;
   modelExhaustionMap.clear();
+  modelExhaustionReasonMap.clear();
   return count;
 }
 
@@ -4696,7 +4782,7 @@ async function fetchWithStrictTimeout(
   });
   try {
     return await Promise.race([
-      fetch(url, { ...init, signal: controller.signal }),
+      governedFetch(url, { ...init, signal: controller.signal }),
       timeoutPromise,
     ]);
   } finally {
@@ -5242,7 +5328,7 @@ Rules:
   const effectiveNv = (nvidiaKey || resolveNvidiaApiKey() || '').trim();
   if (effectiveNv.length > 5) {
     try {
-      const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+      const r = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
         method: 'POST',
         headers: { Authorization: `Bearer ${effectiveNv}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5408,12 +5494,16 @@ Routing rules:
     },
   };
 
-  const bgDecision = await runBackgroundDecision<any>(
-    userPayload,
-    liveRouteDecisionQuestions,
-    { geminiKey, nvidiaKey },
-    Math.max(100, deadline - Date.now())
-  );
+  const bgDecisionBudgetMs = Math.max(150, Math.min(900, deadline - Date.now()));
+  const bgDecision = await Promise.race([
+    runBackgroundDecision<any>(
+      userPayload,
+      liveRouteDecisionQuestions,
+      { geminiKey, nvidiaKey },
+      bgDecisionBudgetMs
+    ).catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), bgDecisionBudgetMs + 100)),
+  ]);
 
   if (bgDecision && typeof bgDecision === 'object') {
     const rawRoute =
@@ -5526,7 +5616,7 @@ Routing rules:
 
   if (nvidiaKey) {
     const parsed = await runWithRemainingBudget(async (signal) => {
-      const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+      const r = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
         method: 'POST',
         headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5572,17 +5662,14 @@ export interface ProviderCodingTuning {
   idleChunkTimeoutMs: number;
 }
 
-export function getGroqCodingMaxTokensCap(modelId: string, isLargeCodeTask: boolean, hasImageVision: boolean = false): number {
-  const m = String(modelId || '').toLowerCase();
-  if (hasImageVision && m === 'qwen/qwen3.8-27b') {
-    return isLargeCodeTask ? 4096 : 1536;
-  }
-  if (!isLargeCodeTask) {
-    return 3500;
-  }
-  const isSmallerGroqModel = /(?:^|\/)(?:llama-3\.1-8b|llama-3\.2-|llama3-8b|gemma|mixtral-8x7b)/i.test(m) || /\b(?:8b|9b|instant)\b/i.test(m);
-  return isSmallerGroqModel ? 8192 : 16384;
-}
+export {
+  getGroqCodingMaxTokensCap,
+  needsAutoCodeContinuation,
+  buildCodeContinuationPrompt,
+  getNextSteppedDownMaxTokens,
+  stripLeadingContinuationOverlap,
+  mergeCodeContinuationText,
+};
 
 export function resolveProviderCodingTuning(options: {
   provider: CodingProviderTier;
@@ -5628,12 +5715,22 @@ export function resolveProviderCodingTuning(options: {
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
-    case 'cloudflare':
-    case 'openrouter':
     case 'nvidia': {
       return {
-        maxTokens: isLargeCodeTask ? 16384 : (provider === 'nvidia' ? 12288 : 8192),
-        retryMaxTokens: isLargeCodeTask ? 8192 : (provider === 'nvidia' ? 8192 : 6144),
+        maxTokens: isLargeCodeTask ? 16384 : 12288,
+        retryMaxTokens: 8192,
+        temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
+        timeoutMs: 360_000,
+        connectTimeoutMs: 90_000,
+        firstChunkTimeoutMs: isReasoningModel ? 150_000 : 90_000,
+        idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
+      };
+    }
+    case 'cloudflare':
+    case 'openrouter': {
+      return {
+        maxTokens: isLargeCodeTask ? 16384 : 8192,
+        retryMaxTokens: isLargeCodeTask ? 8192 : 6144,
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
         timeoutMs: 360_000,
         connectTimeoutMs: 90_000,
@@ -5652,7 +5749,7 @@ export function resolveProviderCodingTuning(options: {
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'groq': {
-      const cap = getGroqCodingMaxTokensCap(modelId, isLargeCodeTask, hasImage);
+      const cap = Math.max(getGroqCodingMaxTokensCap(modelId, isLargeCodeTask, hasImage), hasImage ? 1536 : 6144);
       return {
         maxTokens: cap,
         retryMaxTokens: isLargeCodeTask ? Math.min(cap, 16384) : Math.max(4096, Math.min(cap, 6144)),
@@ -5666,58 +5763,6 @@ export function resolveProviderCodingTuning(options: {
   }
 }
 
-export function needsAutoCodeContinuation(text: string, finishReason?: string | null): boolean {
-  const trimmed = String(text || '').trimEnd();
-  if (!trimmed) return false;
-  const reason = String(finishReason || '').trim().toLowerCase();
-  if (reason === 'length' || reason === 'max_tokens' || reason === 'max_output_tokens') {
-    return true;
-  }
-  const fenceMatches = trimmed.match(/(?:^|\n)[ \t]*```/g);
-  const hasUnclosedFence = Boolean(fenceMatches && fenceMatches.length % 2 === 1);
-  if (hasUnclosedFence) return true;
-  const startsHtml = /<!doctype\s+html|<html[\s>]/i.test(trimmed);
-  const closesHtml = /<\/html\s*>/i.test(trimmed);
-  if (startsHtml && !closesHtml) return true;
-  const openScripts = (trimmed.match(/<script(?:\s[^>]*)?>/gi) || []).length;
-  const closeScripts = (trimmed.match(/<\/script\s*>/gi) || []).length;
-  if (openScripts > closeScripts) return true;
-  const openStyles = (trimmed.match(/<style(?:\s[^>]*)?>/gi) || []).length;
-  const closeStyles = (trimmed.match(/<\/style\s*>/gi) || []).length;
-  if (openStyles > closeStyles) return true;
-  if (/<body(?:\s[^>]*)?>/i.test(trimmed) && !/<\/body\s*>/i.test(trimmed)) return true;
-  // Detect mid-line / unbalanced-brace truncation inside code responses when stop fired early
-  if (trimmed.length >= 500 && /```(?:js|javascript|ts|typescript|tsx|jsx|html|css|python|widget|json|sql|bash|sh|c|cpp|go|rust|java|kotlin|php|swift)/i.test(trimmed)) {
-    const lastLine = trimmed.split(/\r?\n/).pop()?.trim() || '';
-    if (/(?:[=:,(\[.]|=>|\{|\+|\-|\*|\/|&&|\|\||\?)\s*$/.test(lastLine)) return true;
-  }
-  return false;
-}
-
-export function buildCodeContinuationPrompt(accumulatedText: string): string {
-  const tailSnippet = String(accumulatedText || '').slice(-600);
-  return (
-    `Your previous response stopped early before completing the code/HTML file. ` +
-    `Continue seamlessly from the exact character where you stopped.\n` +
-    `RULES:\n` +
-    `- Do NOT repeat already-written lines, tags, explanations, or opening \`\`\` fences.\n` +
-    `- STRICTLY FORBIDDEN: placeholder stubs ("// TODO", "/* rest of code */", "...", or truncated functions).\n` +
-    `- Maintain mobile-responsive CSS, clean visual hierarchy, and error-free JavaScript.\n` +
-    `- Output ONLY the remaining continuation with complete closing tags (</body></html> and closing \`\`\` if open).\n` +
-    `Last ending characters of your output:\n` +
-    `---END_ANCHOR---\n${tailSnippet}\n---CONTINUE_HERE---`
-  );
-}
-
-const TOKEN_LIMIT_ERROR_RE = /max_tokens|max.?completion|context.?length|token.?limit|exceeds?\s+(?:model|context)?\s*(?:limit|window)|too\s+many\s+tokens/i;
-
-export function getNextSteppedDownMaxTokens(currentMaxTokens: number, errText: string): number | null {
-  if (!TOKEN_LIMIT_ERROR_RE.test(errText || '')) return null;
-  if (currentMaxTokens > 16384) return 16384;
-  if (currentMaxTokens > 8192) return 8192;
-  return null;
-}
-
 function getGeminiMinimalThinkingConfig(modelName: string) {
   return buildGeminiThinkingConfig(
     modelName,
@@ -5725,98 +5770,6 @@ function getGeminiMinimalThinkingConfig(modelName: string) {
     false,
     false
   );
-}
-
-const OPENROUTER_EFFORT_FREE_MODELS = /(?:^|\/)(?:glm|nemotron-3-ultra|free$|openrouter\/free)/i;
-
-function isOpenRouterReasoningFreeModel(modelId: string): boolean {
-  return /nemotron|glm|gemma-4|flint|lfm|liquid|reasoning|openrouter\/free/i.test(modelId || '');
-}
-
-function buildOpenRouterReasoningPayload(
-  modelId: string,
-  withReasoning: boolean,
-  mandatoryOnlyExclude: boolean = false
-): Record<string, any> {
-  if (mandatoryOnlyExclude) {
-    return { effort: 'low' };
-  }
-  if (!withReasoning) {
-    return { effort: 'low' };
-  }
-  if (OPENROUTER_EFFORT_FREE_MODELS.test(modelId || '')) {
-    return { effort: 'low' };
-  }
-  return { enabled: true };
-}
-
-function isOpenRouterNonRecoverableError(status: number, errText: string = ''): boolean {
-  if (status === 401 || status === 403 || status === 404 || status === 410 || status === 429 || status >= 500) {
-    return true;
-  }
-  const lower = String(errText || '').toLowerCase();
-  return (
-    lower.includes('no endpoints found') ||
-    lower.includes('not a valid model') ||
-    lower.includes('model_not_found') ||
-    lower.includes('degraded function') ||
-    lower.includes('cannot be invoked') ||
-    lower.includes('rate limit') ||
-    lower.includes('quota') ||
-    lower.includes('insufficient credits')
-  );
-}
-
-export function stripLeadingContinuationOverlap(accumulatedText: string, continuationChunk: string): string {
-  let clean = String(continuationChunk || '');
-  if (!clean) return '';
-  // Strip accidental conversational continuation preambles if present at start
-  clean = clean.replace(
-    /^\s*(?:Here is the (?:rest|continuation)[^\n]*:\s*\n+|Continuing from where we left off[^\n]*:\s*\n+)/i,
-    ''
-  );
-  // If accumulatedText already has an unclosed ``` fence and continuation starts with a duplicate ```widget / ```html opener, strip that duplicate opener
-  const fenceMatches = accumulatedText.match(/(?:^|\n)[ \t]*```/g);
-  const hasOpenFence = Boolean(fenceMatches && fenceMatches.length % 2 === 1);
-  if (hasOpenFence) {
-    clean = clean.replace(/^\s*```[a-zA-Z0-9:_-]*[ \t]*\r?\n/, '');
-  }
-  // Deduplicate exact character suffix/prefix overlap (e.g. repeated tags across continuation seam)
-  const maxCharCheck = Math.min(250, accumulatedText.length, clean.length);
-  for (let len = maxCharCheck; len >= 8; len--) {
-    const tail = accumulatedText.slice(-len);
-    if (clean.startsWith(tail)) {
-      clean = clean.slice(len);
-      break;
-    }
-  }
-
-  // Deduplicate exact line-suffix overlap (1..4 trailing lines repeated at start of continuation)
-  const accLines = accumulatedText.replace(/\s+$/g, '').split(/\r?\n/);
-  const contLines = clean.split(/\r?\n/);
-  const maxCheck = Math.min(4, accLines.length, contLines.length);
-  for (let overlap = maxCheck; overlap >= 1; overlap--) {
-    const tailSlice = accLines.slice(-overlap).map((l) => l.trimEnd()).join('\n');
-    const headSlice = contLines.slice(0, overlap).map((l) => l.trimEnd()).join('\n');
-    if (tailSlice.length >= 8 && tailSlice === headSlice) {
-      clean = contLines.slice(overlap).join('\n');
-      break;
-    }
-  }
-  return clean;
-}
-
-export function mergeCodeContinuationText(accumulatedText: string, continuationChunk: string): string {
-  const deduped = stripLeadingContinuationOverlap(accumulatedText, continuationChunk);
-  if (!deduped) return accumulatedText;
-  const needsNewline =
-    accumulatedText.length > 0 &&
-    !/[\r\n]$/.test(accumulatedText) &&
-    !/^[\r\n]/.test(deduped) &&
-    // Join cleanly without forcing newline mid-identifier or mid-tag
-    (/^[ \t]*<\/?(?:div|section|script|style|body|html|header|footer|main|nav|button|article|card|!DOCTYPE|```)/i.test(deduped) &&
-      /[>};`]$/.test(accumulatedText.trimEnd()));
-  return needsNewline ? `${accumulatedText}\n${deduped}` : `${accumulatedText}${deduped}`;
 }
 
 export interface CompactPlaygroundSystemInstructionInput {
@@ -5989,7 +5942,7 @@ export async function translateEditPromptToEnglish(
   const effectiveNv = (nvidiaKey || resolveNvidiaApiKey() || '').trim();
   if (effectiveNv) {
     try {
-      const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+      const r = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
         method: 'POST',
         headers: { Authorization: `Bearer ${effectiveNv}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -6380,6 +6333,100 @@ app.get('/readyz', async (_req, res) => {
       error: sanitizeErrorMessage(err, 'Readiness check failed'),
       latencyMs: Date.now() - t0,
       timestamp: new Date().toISOString(),
+    });
+  }
+});
+
+// Reset per-key / per-user provider cooldowns & circuit breakers (env scope reset restricted to owner/admin)
+app.post('/api/health/reset-provider-cooldown', burstRateLimitMiddleware, async (req, res) => {
+  try {
+    const uid = getAuthenticatedUserId(req);
+    const headerSecret = typeof req.headers['x-admin-secret'] === 'string' ? req.headers['x-admin-secret'].trim() : '';
+    const isAdminCaller =
+      Boolean(headerSecret && isMatchingAdminSecret(headerSecret)) ||
+      (Boolean(uid) && isAuthorizedAdminUser(req));
+
+    if (!uid && !isAdminCaller) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Authentication required to reset provider cooldown state.',
+      });
+    }
+
+    const bodyProviderRaw = String(req.body?.provider || 'all').trim().toLowerCase();
+    const allProviders = ['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter', 'sarvam'] as const;
+    const requestedProviders =
+      bodyProviderRaw === 'all' || !bodyProviderRaw
+        ? [...allProviders]
+        : allProviders.filter((p) => p === bodyProviderRaw);
+
+    if (requestedProviders.length === 0) {
+      return res.status(400).json({ ok: false, error: `Unknown provider "${bodyProviderRaw}"` });
+    }
+
+    if (uid) {
+      invalidateRequestScopedCredentialCache(uid);
+    }
+    const scopedCreds = await resolveRequestScopedCredentialsAsync(req);
+    const resolvedByProvider: Record<string, string> = {
+      gemini: resolveGeminiApiKey(scopedCreds.customGeminiKey),
+      groq: resolveGroqApiKey(scopedCreds.customGroqKey),
+      nvidia: resolveNvidiaApiKey(scopedCreds.customNvidiaKey),
+      cloudflare: resolveCloudflareCredentials(scopedCreds.customCfAccountId, scopedCreds.customCfApiToken).apiToken
+        || resolveCloudflareCredentials(scopedCreds.customCfAccountId, scopedCreds.customCfApiToken).accountId,
+      openrouter: resolveOpenRouterApiKey(scopedCreds.customOpenRouterKey),
+      sarvam: resolveSarvamApiKey(scopedCreds.customSarvamKey),
+    };
+
+    const customByProvider: Record<string, string> = {
+      gemini: String(scopedCreds.customGeminiKey || '').trim(),
+      groq: String(scopedCreds.customGroqKey || '').trim(),
+      nvidia: String(scopedCreds.customNvidiaKey || '').trim(),
+      cloudflare: String(scopedCreds.customCfApiToken || scopedCreds.customCfAccountId || '').trim(),
+      openrouter: String(scopedCreds.customOpenRouterKey || '').trim(),
+      sarvam: String(scopedCreds.customSarvamKey || '').trim(),
+    };
+
+    let clearedModels = 0;
+    let clearedBreakers = 0;
+    const clearedScopes: string[] = [];
+
+    for (const p of requestedProviders) {
+      const candidateKeys = new Set<string>();
+      if (customByProvider[p] && !isPlaceholderOrEmptyCredential(customByProvider[p])) {
+        candidateKeys.add(buildModelExhaustionScopeKey(customByProvider[p], uid));
+      }
+      if (uid) {
+        candidateKeys.add(buildModelExhaustionScopeKey('', uid));
+      }
+      if (isAdminCaller) {
+        candidateKeys.add('env');
+        if (resolvedByProvider[p]) {
+          candidateKeys.add(buildModelExhaustionScopeKey(resolvedByProvider[p], uid));
+        }
+        clearedBreakers += providerCircuitBreaker.resetByPrefix(p);
+      }
+
+      for (const sk of candidateKeys) {
+        if (sk === 'env' && !isAdminCaller) continue;
+        clearedModels += clearProviderExhaustionByScopeKey(sk);
+        clearedBreakers += providerCircuitBreaker.resetByPrefix(`${p}:${sk}`);
+        clearedScopes.push(`${p}:${sk}`);
+      }
+    }
+
+    return res.json({
+      ok: true,
+      clearedModels,
+      clearedBreakers,
+      providers: requestedProviders,
+      envScopeCleared: isAdminCaller,
+      clearedScopesCount: clearedScopes.length,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      ok: false,
+      error: sanitizeErrorMessage(err, 'Failed to reset provider cooldown'),
     });
   }
 });
@@ -7265,6 +7312,30 @@ app.use(
     sanitizeHeaders,
     addProxyLog,
     proxyLogBuffer: PROXY_LOG_BUFFER,
+    invalidateCredentialCache: invalidateRequestScopedCredentialCache,
+  })
+);
+
+// 5-Star Feedback & Support API (/api/feedback)
+app.use(
+  '/api',
+  createFeedbackRouter({
+    getAuthenticatedUserId,
+    burstRateLimitMiddleware,
+    requireAdminMiddleware,
+    jsonParser: jsonParser256kb,
+  })
+);
+
+// 2-Tier Lazy i18n On-Demand Translation API (/api/i18n/translate-ui)
+app.use(
+  '/api',
+  createI18nTranslateRouter({
+    burstRateLimitMiddleware,
+    jsonParser: jsonParser256kb,
+    getNvidiaApiKey: () => resolveNvidiaApiKey(),
+    getGeminiApiKey: () => resolveGeminiApiKey(),
+    getCloudflareCredentials: () => resolveCloudflareCredentials(),
   })
 );
 
@@ -7483,10 +7554,38 @@ interface LlamaGuardResult {
   latencyMs: number;
 }
 
-async function inspectPromptWithLlamaGuard(
+function resolvePromptGuardProviderMeta(modelUsed: string): {
+  providerLabel: 'Groq Cloud' | 'NVIDIA NIM' | 'Cloudflare Workers AI';
+  apiProvider: string;
+  friendlyName: string;
+} {
+  const m = String(modelUsed || '').trim();
+  if (m.startsWith('nvidia/')) {
+    return {
+      providerLabel: 'NVIDIA NIM',
+      apiProvider: 'NVIDIA Nemotron Safety Guard',
+      friendlyName: 'Nemotron Safety Guard Shield',
+    };
+  }
+  if (m.startsWith('@cf/')) {
+    return {
+      providerLabel: 'Cloudflare Workers AI',
+      apiProvider: 'Cloudflare Llama Guard 3',
+      friendlyName: 'Llama Guard 3 Security Shield',
+    };
+  }
+  return {
+    providerLabel: 'Groq Cloud',
+    apiProvider: 'Groq Llama Guard',
+    friendlyName: 'Llama Guard 2 Security Shield',
+  };
+}
+
+export async function inspectPromptWithLlamaGuard(
   rawPromptText: string,
   clientGroqKey?: string,
-  clientCfCreds?: CloudflareCredentials
+  clientCfCreds?: CloudflareCredentials,
+  clientNvidiaKey?: string
 ): Promise<LlamaGuardResult> {
   const t0 = Date.now();
   if (!rawPromptText || typeof rawPromptText !== 'string') {
@@ -7540,12 +7639,12 @@ async function inspectPromptWithLlamaGuard(
     }
   }
 
-
-  // 2. Active Groq Cloud Security Guardrail API Call (Prompt Guard 2 86M)
+  // Layers 1-2: Active Groq Cloud Prompt Guard Chain (2-86M Primary -> 2-22M Backup)
   const groqKey = clientGroqKey || process.env.GROQ_API_KEY;
   if (groqKey) {
     const guardModels = [
       'meta-llama/llama-prompt-guard-2-86m',
+      'meta-llama/llama-prompt-guard-2-22m',
     ];
 
     for (const modelId of guardModels) {
@@ -7571,7 +7670,10 @@ async function inspectPromptWithLlamaGuard(
         }
 
         const data: any = await resp.json();
-        const rawClassification = data?.choices?.[0]?.message?.content?.trim() || '';
+        const rawClassification = String(data?.choices?.[0]?.message?.content ?? '').trim();
+        if (!rawClassification) {
+          continue;
+        }
         const upper = rawClassification.toUpperCase();
         const numericScore = parseFloat(rawClassification);
         const isNumericInjection =
@@ -7594,7 +7696,7 @@ async function inspectPromptWithLlamaGuard(
         return {
           isSafe: true,
           modelUsed: modelId,
-          details: rawClassification || 'BENIGN',
+          details: rawClassification,
           latencyMs: Date.now() - t0,
         };
       } catch (err: any) {
@@ -7603,8 +7705,8 @@ async function inspectPromptWithLlamaGuard(
     }
   }
 
-  // 3. Active NVIDIA NIM Nemotron Safety Guard 8B v3 Cascade
-  const nvidiaKey = resolveNvidiaApiKey();
+  // Layers 3-4: Active NVIDIA NIM Nemotron Safety Guard Cascade (8b-v3 -> multilingual-8b-v1)
+  const nvidiaKey = (clientNvidiaKey || resolveNvidiaApiKey() || '').trim();
   if (nvidiaKey) {
     const nvGuard = await inspectPromptWithNvidiaSafetyGuard(promptText, nvidiaKey);
     if (nvGuard) {
@@ -7627,7 +7729,7 @@ async function inspectPromptWithLlamaGuard(
     }
   }
 
-  // 4. Active Cloudflare Workers AI Llama Guard 3 8B Cascade
+  // Layer 5: Active Cloudflare Workers AI Llama Guard 3 8B Final Backup
   const cfCreds = clientCfCreds?.accountId ? clientCfCreds : resolveCloudflareCredentials();
   if (cfCreds.accountId && cfCreds.apiToken) {
     const cfGuard = await inspectPromptWithCloudflareGuard(promptText, cfCreds);
@@ -7654,14 +7756,15 @@ async function inspectPromptWithLlamaGuard(
   return { isSafe: true, modelUsed: 'meta-llama/llama-prompt-guard-2-86m (Fallback Safe)', latencyMs: Date.now() - t0 };
 }
 
-// Llama Guard, NVIDIA Safety Guard & Cloudflare Llama Guard 3 Status API
+// 5-Layer Prompt & Safety Guard Status API
 app.get('/api/security/guard-status', requireAdminMiddleware, (req, res) => {
   const customGroq = req.headers['x-groq-api-key'] as string;
+  const customNvidia = req.headers['x-nvidia-api-key'] as string;
   const customCfAccountId = req.headers['x-cloudflare-account-id'] as string;
   const customCfApiToken = req.headers['x-cloudflare-api-token'] as string;
 
   const hasGroq = Boolean((customGroq && customGroq.trim().length > 5) || (process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim().length > 5));
-  const hasNvidia = Boolean(resolveNvidiaApiKey());
+  const hasNvidia = Boolean((customNvidia && customNvidia.trim().length > 5) || resolveNvidiaApiKey());
   const cf = resolveCloudflareCredentials(customCfAccountId, customCfApiToken);
   const hasCloudflare = Boolean(cf.accountId && cf.apiToken);
   const hasAnyLlmGuard = hasGroq || hasNvidia || hasCloudflare;
@@ -7671,8 +7774,23 @@ app.get('/api/security/guard-status', requireAdminMiddleware, (req, res) => {
     heuristicShieldActive: true,
     llmGuardConfigured: hasAnyLlmGuard,
     primaryShield: 'meta-llama/llama-prompt-guard-2-86m',
+    groqShields: [
+      'meta-llama/llama-prompt-guard-2-86m',
+      'meta-llama/llama-prompt-guard-2-22m',
+    ],
     nvidiaShield: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
+    nvidiaShields: [
+      'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
+      'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1',
+    ],
     cloudflareShield: '@cf/meta/llama-guard-3-8b',
+    activeGuardChain: [
+      'meta-llama/llama-prompt-guard-2-86m',
+      'meta-llama/llama-prompt-guard-2-22m',
+      'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
+      'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1',
+      '@cf/meta/llama-guard-3-8b',
+    ],
     providers: {
       groq: hasGroq,
       nvidia: hasNvidia,
@@ -8366,8 +8484,14 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
   let traceWorkspaceId: string | undefined;
   let traceIntentRoute = 'chat';
   let traceEmitted = false;
+  let keySourceResolver: ((provider: string) => 'custom_key' | 'server_env') | null = null;
   const recordAttemptDiagnostic = (entry: Omit<Parameters<typeof createSanitizedRequestDiagnostics>[0], 'requestId'>) => {
-    const diag = createSanitizedRequestDiagnostics({ ...entry, requestId });
+    const resolvedKeySource = entry.keySource ?? (keySourceResolver ? keySourceResolver(entry.provider) : undefined);
+    const diag = createSanitizedRequestDiagnostics({
+      ...entry,
+      requestId,
+      ...(resolvedKeySource ? { keySource: resolvedKeySource } : {}),
+    });
     attemptDiagnostics.push(diag);
     if (attemptDiagnostics.length > 24) attemptDiagnostics.shift();
     return diag;
@@ -8547,7 +8671,9 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     }
     const requestedModel = modelCompatibility.normalizedId;
 
+    const credLookupStart = Date.now();
     const scopedCreds = await resolveRequestScopedCredentialsAsync(req);
+    const credLookupMs = Date.now() - credLookupStart;
     const clientKey = scopedCreds.customGeminiKey;
     const clientGroqKey = resolveGroqApiKey(scopedCreds.customGroqKey);
     const clientOpenRouterKey = resolveOpenRouterApiKey(scopedCreds.customOpenRouterKey);
@@ -8556,6 +8682,17 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       scopedCreds.customCfApiToken
     );
     const clientSarvamKey = resolveSarvamApiKey(scopedCreds.customSarvamKey);
+    const customProviderKeyFlags: Record<string, boolean> = {
+      groq: Boolean(scopedCreds.customGroqKey && scopedCreds.customGroqKey.trim().length > 5 && !isPlaceholderOrEmptyCredential(scopedCreds.customGroqKey)),
+      nvidia: Boolean(scopedCreds.customNvidiaKey && scopedCreds.customNvidiaKey.trim().length > 5 && !isPlaceholderOrEmptyCredential(scopedCreds.customNvidiaKey)),
+      gemini: Boolean(scopedCreds.customGeminiKey && scopedCreds.customGeminiKey.trim().length > 10 && !isPlaceholderOrEmptyCredential(scopedCreds.customGeminiKey)),
+      cloudflare: Boolean(clientCfCreds.source === 'custom'),
+      openrouter: Boolean(scopedCreds.customOpenRouterKey && scopedCreds.customOpenRouterKey.trim().length > 5 && !isPlaceholderOrEmptyCredential(scopedCreds.customOpenRouterKey)),
+      sarvam: Boolean(scopedCreds.customSarvamKey && scopedCreds.customSarvamKey.trim().length > 5 && !isPlaceholderOrEmptyCredential(scopedCreds.customSarvamKey)),
+    };
+    const getTierKeySource = (tier: string): 'custom_key' | 'server_env' =>
+      customProviderKeyFlags[String(tier || '').toLowerCase()] ? 'custom_key' : 'server_env';
+    keySourceResolver = getTierKeySource;
     syncServerHealthManagerAuth(req, scopedCreds);
     const isStreamingRequested = stream === true || req.headers.accept === 'text/event-stream';
     const hasAnyAudioAttachment = attachmentNonImageList.some((a) => {
@@ -8757,18 +8894,25 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     };
 
-    // 0. ACTIVE BACKGROUND SECURITY SHIELD: Llama Guard 2 Interception (86M & 22M via Groq)
+    // 0. ACTIVE BACKGROUND SECURITY SHIELD: 5-Layer Prompt & Safety Guard Chain
     // Runs strictly in the background on every incoming prompt (never as a chat/fallback reply model)
     let guardResult: LlamaGuardResult | null = null;
+    let guardMs = 0;
     if (textPrompt && typeof textPrompt === 'string') {
       emitProcessStep({
         id: 'security-scan',
         phase: 'security',
         label: 'प्रॉम्प्ट विश्लेषण और सुरक्षा जाँच चल रही है...',
-        detail: 'Llama Guard 2 इनपुट व संदर्भ की जाँच कर रहा है',
+        detail: '5-Layer Prompt & Safety Guard इनपुट व संदर्भ की जाँच कर रहा है',
         status: 'running',
       });
-      guardResult = await inspectPromptWithLlamaGuard(textPrompt, clientGroqKey, clientCfCreds);
+      const guardStart = Date.now();
+      guardResult = await inspectPromptWithLlamaGuard(
+        textPrompt,
+        clientGroqKey,
+        clientCfCreds
+      );
+      guardMs = Date.now() - guardStart;
       emitProcessStep({
         id: 'security-scan',
         phase: 'security',
@@ -8785,15 +8929,16 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           reason: guardResult.threatType || 'Adversarial Prompt Injection',
           path: req.path,
         });
-        const shieldResponse = `🛡️ **${activeIdentity.fullName} सुरक्षा शील्ड (${activeIdentity.englishName} Security Shield Active)**\n\n⚠️ **साइबर विसंगति अलर्ट (Cyber Threat Flagged):**\nप्रॉम्प्ट इंजेक्शन या अनाधिकृत सिस्टम ओवरराइड (Adversarial Prompt Injection / Jailbreak) का प्रयास इंटरसेप्ट किया गया।\n\n- **प्रोटेक्शन इंजन:** \`${guardResult.modelUsed}\` (Groq Cloud)\n- **पहचाना गया ख़तरा:** \`${guardResult.threatType || 'Adversarial Input'}\`\n- **सुरक्षा स्थिति:** सुरक्षित एवं ब्लॉक (Main Core System Shielded)\n\n${activeIdentity.fullName} के मुख्य सिस्टम निर्देश और ऑपरेटिंग कोर अपरिवर्तनीय हैं। कृपया अपने सामान्य अध्ययन, प्रोजेक्ट, कोड या कार्य से संबंधित प्रश्न पूछें! 🚀`;
+        const guardMeta = resolvePromptGuardProviderMeta(guardResult.modelUsed);
+        const shieldResponse = `🛡️ **${activeIdentity.fullName} सुरक्षा शील्ड (${activeIdentity.englishName} Security Shield Active)**\n\n⚠️ **साइबर विसंगति अलर्ट (Cyber Threat Flagged):**\nप्रॉम्प्ट इंजेक्शन या अनाधिकृत सिस्टम ओवरराइड (Adversarial Prompt Injection / Jailbreak) का प्रयास इंटरसेप्ट किया गया।\n\n- **प्रोटेक्शन इंजन:** \`${guardResult.modelUsed}\` (${guardMeta.providerLabel})\n- **पहचाना गया ख़तरा:** \`${guardResult.threatType || 'Adversarial Input'}\`\n- **सुरक्षा स्थिति:** सुरक्षित एवं ब्लॉक (Main Core System Shielded)\n\n${activeIdentity.fullName} के मुख्य सिस्टम निर्देश और ऑपरेटिंग कोर अपरिवर्तनीय हैं। कृपया अपने सामान्य अध्ययन, प्रोजेक्ट, कोड या कार्य से संबंधित प्रश्न पूछें! 🚀`;
 
         if (isStreamingRequested) {
           res.write(
             `data: ${JSON.stringify({
               text: shieldResponse,
               model: guardResult.modelUsed,
-              provider: 'Groq Llama Guard',
-              friendlyName: 'Llama Guard 2 Security Shield',
+              provider: guardMeta.apiProvider,
+              friendlyName: guardMeta.friendlyName,
               isShielded: true,
               threatType: guardResult.threatType,
             })}\n\n`
@@ -8802,8 +8947,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             `data: ${JSON.stringify({
               done: true,
               model: guardResult.modelUsed,
-              provider: 'Groq Llama Guard',
-              friendlyName: 'Llama Guard 2 Security Shield',
+              provider: guardMeta.apiProvider,
+              friendlyName: guardMeta.friendlyName,
               fullText: shieldResponse,
               isShielded: true,
               threatType: guardResult.threatType,
@@ -8817,8 +8962,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           return res.json({
             text: shieldResponse,
             model: guardResult.modelUsed,
-            provider: 'Groq Llama Guard',
-            friendlyName: 'Llama Guard 2 Security Shield',
+            provider: guardMeta.apiProvider,
+            friendlyName: guardMeta.friendlyName,
             isShielded: true,
             threatType: guardResult.threatType,
             processSteps,
@@ -9187,8 +9332,51 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         (attachmentNonImageList.length > 0 && !isDecodedPlainTextFile)
     );
 
+    // Hoisted above semanticRoute to prevent TDZ ReferenceError on isShortCasualChat
+    const preHasMediaOrFile = Boolean(
+      (image && (image.data || image.url)) ||
+      file ||
+      documentText ||
+      rawDocumentText
+    );
+    const explicitFileOrRecallIntent = Boolean(
+      preHasMediaOrFile ||
+      /\b(?:file|pdf|doc|docx|document|image|photo|picture|screenshot|recall|remember|earlier|previous|last\s+turn|before|uploaded|attached)\b|फ़ाइल|पीडीएफ|दस्तावेज़|फोटो|तस्वीर|पिछला|पिछले|याद|पहले\s+भेज/i.test(textPrompt)
+    );
+    const asksInteractiveArtifactOrCode = Boolean(
+      isCodeOrWidgetPrompt ||
+      /\b(?:widget|3d|three\.?js|animation|animate|chart|graph|diagram|html|css|javascript|typescript|react|python|code|script|game|calculator|converter|app|website|slides|pdf|gmail|draft|program)\b|कोड|विजेट|एनीमेशन|सिमुलेशन|गेम|चार्ट|ग्राफ|कैलकुलेटर|वेबसाइट|ऐप|एप/i.test(textPrompt)
+    );
+    const isShortCasualChat = Boolean(
+      textPrompt.trim().length > 0 &&
+      textPrompt.trim().length < 30 &&
+      !preHasMediaOrFile &&
+      !explicitFileOrRecallIntent &&
+      !asksInteractiveArtifactOrCode &&
+      !hasUrlOrYoutubeIntent &&
+      !wantsFreshLiveLookup &&
+      !wantsFreeWebLookup &&
+      !detectedLocation &&
+      !shouldLookupCurrency &&
+      !isWikiIntent &&
+      !isMarketPriceTopic
+    );
+
+    const hasExplicitLiveDataSignal = Boolean(
+      isNewsTopicQuery ||
+      hasUrlOrYoutubeIntent ||
+      isWikiIntent ||
+      isMarketPriceTopic ||
+      detectedLocation ||
+      shouldLookupCurrency ||
+      wantsFreshLiveLookup ||
+      wantsFreeWebLookup ||
+      searchEnabled === true ||
+      /\b(?:search|latest|today|live|current|news|weather|price|rate|score|wikipedia|url|youtube)\b|आज|ताज़ा|ताजा|समाचार|खबर|खोजो|सर्च|मौसम|भाव|कीमत/i.test(textPrompt)
+    );
+    const semanticRouteStart = Date.now();
     const semanticRoute: SemanticLiveRouteDecision | null =
-      textPrompt.trim().length > 2 && !preHasBinaryMedia
+      hasExplicitLiveDataSignal && !isShortCasualChat && !preHasBinaryMedia
         ? await classifyLiveDataRouteWithLlm(
             textPrompt,
             Array.isArray(history) ? history.slice(-4) : [],
@@ -9199,6 +9387,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             }
           )
         : null;
+    const semanticRouteMs = Date.now() - semanticRouteStart;
 
     const effectiveSearchQuery = (semanticRoute?.searchQuery || textPrompt).trim() || textPrompt;
     const fresh24h = semanticRoute?.needsFresh24h ?? isNewsTopicQuery;
@@ -9566,35 +9755,6 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     let activeSessionFiles: Awaited<ReturnType<typeof getSessionFiles>> = [];
     let autoFileChunks: Awaited<ReturnType<typeof querySessionArtifactChunks>> = [];
 
-    const preHasMediaOrFile = Boolean(
-      (image && (image.data || image.url)) ||
-      file ||
-      documentText ||
-      rawDocumentText
-    );
-    const explicitFileOrRecallIntent = Boolean(
-      preHasMediaOrFile ||
-      /\b(?:file|pdf|doc|docx|document|image|photo|picture|screenshot|recall|remember|earlier|previous|last\s+turn|before|uploaded|attached)\b|फ़ाइल|पीडीएफ|दस्तावेज़|फोटो|तस्वीर|पिछला|पिछले|याद|पहले\s+भेज/i.test(textPrompt)
-    );
-    const asksInteractiveArtifactOrCode = Boolean(
-      isCodeOrWidgetPrompt ||
-      /\b(?:widget|3d|three\.?js|animation|animate|chart|graph|diagram|html|css|javascript|typescript|react|python|code|script|game|calculator|converter|app|website|slides|pdf|gmail|draft|program)\b|कोड|विजेट|एनीमेशन|सिमुलेशन|गेम|चार्ट|ग्राफ|कैलकुलेटर|वेबसाइट|ऐप|एप/i.test(textPrompt)
-    );
-    const isShortCasualChat = Boolean(
-      textPrompt.trim().length > 0 &&
-      textPrompt.trim().length < 30 &&
-      !preHasMediaOrFile &&
-      !explicitFileOrRecallIntent &&
-      !asksInteractiveArtifactOrCode &&
-      !hasUrlOrYoutubeIntent &&
-      !wantsFreshLiveLookup &&
-      !wantsFreeWebLookup &&
-      !detectedLocation &&
-      !shouldLookupCurrency &&
-      !isWikiIntent &&
-      !isMarketPriceTopic
-    );
-
     const memoryAndRagTask = async () => {
       const memTaskStart = Date.now();
       if (documentText && (file || rawDocumentText)) {
@@ -9724,6 +9884,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     };
 
     // Execute all independent lookups concurrently via Promise.allSettled
+    const memoryTaskWallStart = Date.now();
     await Promise.allSettled([
       weatherTask(),
       currencyTask(),
@@ -9732,6 +9893,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       webSearchTask(),
       memoryAndRagTask(),
     ]);
+    const memoryMs = Date.now() - memoryTaskWallStart;
 
     // Build Persistent sessionFiles System Directive + Automatic Retrieve-Then-Rerank File Chunk RAG
     const sessionFilesPromptLine =
@@ -10707,11 +10869,29 @@ row1_val1,row1_val2,row1_val3
     const detectedTask = liteLLMRouter.detectTask(textPrompt, hasImage, isPdf, isVideo);
     const litellmCandidateModelIds = liteLLMRouter.getEligibleModels(detectedTask, requestedModel);
 
-    // Per-API-key / per-user cooldown scopes (Groq & Cloudflare kept untouched)
+    // Per-API-key / per-user cooldown & circuit breaker scopes across ALL 6 providers
+    const groqScopeKey = buildModelExhaustionScopeKey(clientGroqKey, effectiveUserId);
     const nvidiaScopeKey = buildModelExhaustionScopeKey(resolvedNvidiaKey, effectiveUserId);
     const geminiScopeKey = buildModelExhaustionScopeKey(resolvedGeminiKey, effectiveUserId);
+    const cloudflareScopeKey = buildModelExhaustionScopeKey(clientCfCreds.apiToken || clientCfCreds.accountId, effectiveUserId);
     const openrouterScopeKey = buildModelExhaustionScopeKey(clientOpenRouterKey, effectiveUserId);
     const sarvamScopeKey = buildModelExhaustionScopeKey(clientSarvamKey, effectiveUserId);
+    const getTierScopeKey = (tier: string): string => {
+      switch (tier) {
+        case 'groq': return groqScopeKey;
+        case 'nvidia': return nvidiaScopeKey;
+        case 'gemini': return geminiScopeKey;
+        case 'cloudflare': return cloudflareScopeKey;
+        case 'openrouter': return openrouterScopeKey;
+        case 'sarvam': return sarvamScopeKey;
+        default: return 'env';
+      }
+    };
+    const getTierBreakerKey = (tier: string): string => `${tier}:${getTierScopeKey(tier)}`;
+
+    console.info(
+      `[ChatTiming] requestId=${requestId} credLookupMs=${credLookupMs} guardMs=${guardMs} semanticRouteMs=${semanticRouteMs} memoryMs=${memoryMs} preModelTotalMs=${Date.now() - startTime}`
+    );
 
     // Cooldown-respecting candidate selection (never wipes active cooldowns; honors manual selection cooldowns)
     const explicitFor = (tier: string) =>
@@ -10720,7 +10900,7 @@ row1_val1,row1_val2,row1_val3
     const groqChatSel = selectModelsRespectingCooldown(
       litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && GROQ_CHAT_MODELS.includes(mId)),
       GROQ_CHAT_MODELS,
-      'env',
+      groqScopeKey,
       explicitFor('groq')
     );
     const effectiveGroqModels = groqChatSel.models;
@@ -10728,7 +10908,7 @@ row1_val1,row1_val2,row1_val3
     const groqVisionSel = selectModelsRespectingCooldown(
       litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && groqVisionList.includes(mId)),
       groqVisionList,
-      'env',
+      groqScopeKey,
       explicitFor('groq')
     );
     const effectiveGroqVisionModels = groqVisionSel.models;
@@ -10761,7 +10941,7 @@ row1_val1,row1_val2,row1_val3
     const cfChatSel = selectModelsRespectingCooldown(
       litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && CLOUDFLARE_CHAT_MODELS.includes(mId as any)),
       CLOUDFLARE_CHAT_MODELS as unknown as string[],
-      'env',
+      cloudflareScopeKey,
       explicitFor('cloudflare')
     );
     const effectiveCloudflareChatModels = cfChatSel.models;
@@ -10769,7 +10949,7 @@ row1_val1,row1_val2,row1_val3
     const cfVisionSel = selectModelsRespectingCooldown(
       litellmCandidateModelIds.filter((mId) => !BACKGROUND_ONLY_MODEL_IDS.has(mId) && cfVisionList.includes(mId)),
       cfVisionList,
-      'env',
+      cloudflareScopeKey,
       explicitFor('cloudflare')
     );
     const effectiveCloudflareVisionModels = cfVisionSel.models;
@@ -11855,7 +12035,7 @@ row1_val1,row1_val2,row1_val3
                     break;
                   }
                   if (isExhaustedOrUnavailable(errBody, groqRes.status)) {
-                    markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), 'env', `HTTP ${groqRes.status}`);
+                    markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), groqScopeKey, `HTTP ${groqRes.status}`);
                   }
                   liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
                   apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
@@ -12382,7 +12562,7 @@ row1_val1,row1_val2,row1_val3
             const groqErrCode = extractProviderErrorCode(groqErr);
             const groqFailMsg = formatProviderFailureReason(groqErr, groqErrCode);
             if (isExhaustedOrUnavailable(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : undefined)) {
-              markModelExhausted(groqModel, calculateCooldown(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : 504), 'env', groqFailMsg);
+              markModelExhausted(groqModel, calculateCooldown(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : 504), groqScopeKey, groqFailMsg);
             }
             liteLLMRouter.recordFailure(groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
             apiHealthManager.recordFailure('groq', groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
@@ -12398,6 +12578,9 @@ row1_val1,row1_val2,row1_val3
             });
           }
         }
+        if (groqModelsToTry.length > 0 && !streamedAnyChunk && !isClientDisconnected) {
+          providerCircuitBreaker.recordFailure(getTierBreakerKey('groq'), lastFallbackReason || 'All Groq models failed');
+        }
         return false;
       };
 
@@ -12408,7 +12591,7 @@ row1_val1,row1_val2,row1_val3
         const shouldAttachNvidiaTools = promptNeedsTools;
         let attemptedNvidiaCount = 0;
 
-        for (const nvModel of nvidiaModelsToTry) {
+        for (const nvModel of orderCandidatesByHealth('nvidia', nvidiaModelsToTry, deriveAccountKey(resolvedNvidiaKey), requestedModel)) {
           if (streamedAnyChunk || isClientDisconnected) break;
           if (isModelTemporarilyExhausted(nvModel, nvidiaScopeKey)) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(nvModel, nvidiaScopeKey) / 1000));
@@ -13325,7 +13508,7 @@ row1_val1,row1_val2,row1_val3
           }
         }
         if (attemptedNvidiaCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
-          providerCircuitBreaker.recordFailure('nvidia', lastFallbackReason || 'All NVIDIA models failed');
+          providerCircuitBreaker.recordFailure(getTierBreakerKey('nvidia'), lastFallbackReason || 'All NVIDIA models failed');
         }
         return false;
       };
@@ -13333,7 +13516,7 @@ row1_val1,row1_val2,row1_val3
       const executeGeminiStreamTier = async (): Promise<boolean> => {
         if (!resolvedGeminiKey || streamedAnyChunk || isClientDisconnected) return false;
         let attemptedGeminiCount = 0;
-        for (const modelName of effectiveGeminiModels) {
+        for (const modelName of orderCandidatesByHealth('gemini', effectiveGeminiModels, 'default', requestedModel)) {
           if (streamedAnyChunk || isClientDisconnected) break;
 
           if (isModelTemporarilyExhausted(modelName, geminiScopeKey)) {
@@ -14113,7 +14296,7 @@ row1_val1,row1_val2,row1_val3
           }
         }
         if (attemptedGeminiCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
-          providerCircuitBreaker.recordFailure('gemini', lastFallbackReason || 'All Gemini models failed');
+          providerCircuitBreaker.recordFailure(getTierBreakerKey('gemini'), lastFallbackReason || 'All Gemini models failed');
         }
         return false;
       };
@@ -14135,7 +14318,7 @@ row1_val1,row1_val2,row1_val3
         }
         const cfModelPool = hasImage ? effectiveCloudflareVisionModels : effectiveCloudflareChatModels;
         const baseCloudflareMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-        for (const cfModel of cfModelPool) {
+        for (const cfModel of orderCandidatesByHealth('cloudflare', cfModelPool, deriveAccountKey(clientCfCreds.apiToken), requestedModel)) {
           if (streamedAnyChunk || isClientDisconnected) break;
           if (isModelTemporarilyExhausted(cfModel, 'env')) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(cfModel, 'env') / 1000));
@@ -14266,7 +14449,7 @@ row1_val1,row1_val2,row1_val3
                   continue;
                 }
                 if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
-                  markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), 'env', `HTTP ${cfRes.status}`);
+                  markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), cloudflareScopeKey, `HTTP ${cfRes.status}`);
                 }
                 apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
                 recordAttemptDiagnostic({
@@ -14685,7 +14868,7 @@ row1_val1,row1_val2,row1_val3
             const cfErrCode = extractProviderErrorCode(cfErr);
             const cfFailReason = formatProviderFailureReason(cfErr, cfErrCode);
             if (isExhaustedOrUnavailable(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : undefined)) {
-              markModelExhausted(cfModel, calculateCooldown(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : 504), 'env', cfFailReason);
+              markModelExhausted(cfModel, calculateCooldown(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : 504), cloudflareScopeKey, cfFailReason);
             }
             apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, typeof cfErrCode === 'number' ? cfErrCode : 500);
             lastFallbackFrom = cfModel;
@@ -14699,6 +14882,9 @@ row1_val1,row1_val2,row1_val3
             });
           }
         }
+        if (cfModelPool.length > 0 && !streamedAnyChunk && !isClientDisconnected) {
+          providerCircuitBreaker.recordFailure(getTierBreakerKey('cloudflare'), lastFallbackReason || 'All Cloudflare models failed');
+        }
         return false;
       };
 
@@ -14709,7 +14895,7 @@ row1_val1,row1_val2,row1_val3
         const shouldAttachOpenRouterTools = promptNeedsTools;
         let attemptedOpenRouterCount = 0;
 
-        for (const orModel of openrouterModelsToTry) {
+        for (const orModel of orderCandidatesByHealth('openrouter', openrouterModelsToTry, deriveAccountKey(clientOpenRouterKey), requestedModel)) {
           if (streamedAnyChunk || isClientDisconnected) break;
           if (isModelTemporarilyExhausted(orModel, openrouterScopeKey)) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(orModel, openrouterScopeKey) / 1000));
@@ -15584,7 +15770,7 @@ row1_val1,row1_val2,row1_val3
           }
         }
         if (attemptedOpenRouterCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
-          providerCircuitBreaker.recordFailure('openrouter', lastFallbackReason || 'All OpenRouter models failed');
+          providerCircuitBreaker.recordFailure(getTierBreakerKey('openrouter'), lastFallbackReason || 'All OpenRouter models failed');
         }
         return false;
       };
@@ -16111,16 +16297,17 @@ row1_val1,row1_val2,row1_val3
           }
         }
         if (attemptedSarvamCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
-          providerCircuitBreaker.recordFailure('sarvam', lastFallbackReason || 'All Sarvam models failed');
+          providerCircuitBreaker.recordFailure(getTierBreakerKey('sarvam'), lastFallbackReason || 'All Sarvam models failed');
         }
         return false;
       };
 
-      // Execute Streaming Provider Tiers in Exact Priority Order (Circuit Breaker Isolation enforced uniformly)
+      // Execute Streaming Provider Tiers in Exact Priority Order (Per-Key Circuit Breaker Isolation enforced uniformly)
       for (const tier of providerOrder) {
         if (streamedAnyChunk || isClientDisconnected) break;
-        if (!providerCircuitBreaker.canAttempt(tier)) {
-          const cbSnap = providerCircuitBreaker.getSnapshot(tier);
+        const tierBreakerKey = getTierBreakerKey(tier);
+        if (!providerCircuitBreaker.canAttempt(tierBreakerKey)) {
+          const cbSnap = providerCircuitBreaker.getSnapshot(tierBreakerKey);
           const cbCooldownSec = cbSnap?.remainingCooldownMs ? Math.max(1, Math.ceil(cbSnap.remainingCooldownMs / 1000)) : 0;
           const cbFailReason = cbSnap?.lastError ? sanitizeErrorMessage(cbSnap.lastError).slice(0, 90) : '';
           lastFallbackFrom = lastFallbackFrom || tier;
@@ -16132,6 +16319,7 @@ row1_val1,row1_val2,row1_val3
             status: 503,
             durationMs: 0,
             errorCategory: 'PROVIDER_UNAVAILABLE',
+            keySource: getTierKeySource(tier),
           });
           emitProcessStep({
             id: `circuit-skip-${tier}`,
@@ -16522,7 +16710,7 @@ row1_val1,row1_val2,row1_val3
                   break;
                 }
                 if (isExhaustedOrUnavailable(errBody, groqRes.status)) {
-                  markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), 'env');
+                  markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), groqScopeKey);
                 }
                 liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
                 apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
@@ -16563,6 +16751,9 @@ row1_val1,row1_val2,row1_val3
           nonStreamFallbackReason = formatProviderFailureReason(groqErr, groqErrCode);
         }
       }
+      if (!nonStreamResponseText) {
+        providerCircuitBreaker.recordFailure(getTierBreakerKey('groq'), nonStreamFallbackReason || 'All Groq models failed');
+      }
     };
 
     const executeNvidiaNonStreamTier = async () => {
@@ -16572,7 +16763,7 @@ row1_val1,row1_val2,row1_val3
       const shouldAttachTools = promptNeedsTools;
       let attemptedNvidiaCount = 0;
 
-      for (const nvModel of nvidiaModelsToTry) {
+      for (const nvModel of orderCandidatesByHealth('nvidia', nvidiaModelsToTry, deriveAccountKey(resolvedNvidiaKey), requestedModel)) {
         if (nonStreamResponseText) break;
         if (isModelTemporarilyExhausted(nvModel, nvidiaScopeKey)) {
           if (!nonStreamFallbackFrom) {
@@ -16908,14 +17099,14 @@ row1_val1,row1_val2,row1_val3
         }
       }
       if (attemptedNvidiaCount > 0 && !nonStreamResponseText) {
-        providerCircuitBreaker.recordFailure('nvidia', nonStreamFallbackReason || 'All NVIDIA models failed');
+        providerCircuitBreaker.recordFailure(getTierBreakerKey('nvidia'), nonStreamFallbackReason || 'All NVIDIA models failed');
       }
     };
 
     const executeGeminiNonStreamTier = async () => {
       if (!resolvedGeminiKey || nonStreamResponseText) return;
       let attemptedGeminiCount = 0;
-      for (const modelName of effectiveGeminiModels) {
+      for (const modelName of orderCandidatesByHealth('gemini', effectiveGeminiModels, 'default', requestedModel)) {
         if (nonStreamResponseText) break;
         if (isModelTemporarilyExhausted(modelName, geminiScopeKey)) {
           if (!nonStreamFallbackFrom) {
@@ -17163,7 +17354,7 @@ row1_val1,row1_val2,row1_val3
         }
       }
       if (attemptedGeminiCount > 0 && !nonStreamResponseText) {
-        providerCircuitBreaker.recordFailure('gemini', nonStreamFallbackReason || 'All Gemini models failed');
+        providerCircuitBreaker.recordFailure(getTierBreakerKey('gemini'), nonStreamFallbackReason || 'All Gemini models failed');
       }
     };
 
@@ -17176,7 +17367,7 @@ row1_val1,row1_val2,row1_val3
       }
       const cfModelPool = hasImage ? effectiveCloudflareVisionModels : effectiveCloudflareChatModels;
       const baseCloudflareMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-      for (const cfModel of cfModelPool) {
+      for (const cfModel of orderCandidatesByHealth('cloudflare', cfModelPool, deriveAccountKey(clientCfCreds.apiToken), requestedModel)) {
         if (nonStreamResponseText) break;
         if (isModelTemporarilyExhausted(cfModel, 'env')) {
           if (!nonStreamFallbackFrom) {
@@ -17372,7 +17563,7 @@ row1_val1,row1_val2,row1_val3
                 continue;
               }
               if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
-                markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), 'env');
+                markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), cloudflareScopeKey);
               }
               apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
               recordAttemptDiagnostic({
@@ -17416,6 +17607,9 @@ row1_val1,row1_val2,row1_val3
           nonStreamFallbackReason = formatProviderFailureReason(cfErr, cfErrCode);
         }
       }
+      if (!nonStreamResponseText) {
+        providerCircuitBreaker.recordFailure(getTierBreakerKey('cloudflare'), nonStreamFallbackReason || 'All Cloudflare models failed');
+      }
     };
 
     const executeOpenRouterNonStreamTier = async () => {
@@ -17426,7 +17620,7 @@ row1_val1,row1_val2,row1_val3
 
       let attemptedOpenRouterCount = 0;
 
-      for (const orModel of openrouterModelsToTry) {
+      for (const orModel of orderCandidatesByHealth('openrouter', openrouterModelsToTry, deriveAccountKey(clientOpenRouterKey), requestedModel)) {
         if (nonStreamResponseText) break;
         if (isModelTemporarilyExhausted(orModel, openrouterScopeKey)) {
           if (!nonStreamFallbackFrom) {
@@ -17811,7 +18005,7 @@ row1_val1,row1_val2,row1_val3
         }
       }
       if (attemptedOpenRouterCount > 0 && !nonStreamResponseText) {
-        providerCircuitBreaker.recordFailure('openrouter', nonStreamFallbackReason || 'All OpenRouter models failed');
+        providerCircuitBreaker.recordFailure(getTierBreakerKey('openrouter'), nonStreamFallbackReason || 'All OpenRouter models failed');
       }
     };
 
@@ -18048,13 +18242,14 @@ row1_val1,row1_val2,row1_val3
         }
       }
       if (attemptedSarvamCount > 0 && !nonStreamResponseText) {
-        providerCircuitBreaker.recordFailure('sarvam', nonStreamFallbackReason || 'All Sarvam models failed');
+        providerCircuitBreaker.recordFailure(getTierBreakerKey('sarvam'), nonStreamFallbackReason || 'All Sarvam models failed');
       }
     };
 
     for (const tier of providerOrder) {
       if (nonStreamResponseText || isDeadlineAborted || isClientDisconnected) break;
-      if (!providerCircuitBreaker.canAttempt(tier)) {
+      const tierBreakerKey = getTierBreakerKey(tier);
+      if (!providerCircuitBreaker.canAttempt(tierBreakerKey)) {
         nonStreamFallbackFrom = nonStreamFallbackFrom || tier;
         nonStreamFallbackReason = `Circuit breaker OPEN cooldown for ${tier}`;
         recordAttemptDiagnostic({
@@ -18064,6 +18259,7 @@ row1_val1,row1_val2,row1_val3
           status: 503,
           durationMs: 0,
           errorCategory: 'PROVIDER_UNAVAILABLE',
+          keySource: getTierKeySource(tier),
         });
         continue;
       }
@@ -18533,13 +18729,20 @@ app.post(
       run: () => Promise<string>;
     };
 
+    const cvUid = getAuthenticatedUserId(req);
+    const cvGroqBreaker = `groq:${buildModelExhaustionScopeKey(groqKey, cvUid)}`;
+    const cvNvidiaBreaker = `nvidia:${buildModelExhaustionScopeKey(nvidiaKey, cvUid)}`;
+    const cvGeminiBreaker = `gemini:${buildModelExhaustionScopeKey(geminiKey, cvUid)}`;
+    const cvCfBreaker = `cloudflare:${buildModelExhaustionScopeKey(cfCreds.apiToken || cfCreds.accountId, cvUid)}`;
+    const cvOrBreaker = `openrouter:${buildModelExhaustionScopeKey(openrouterKey, cvUid)}`;
+
     const candidates: CandidateTask[] = [];
-    if (groqKey && providerCircuitBreaker.canAttempt('groq')) {
+    if (groqKey && providerCircuitBreaker.canAttempt(cvGroqBreaker)) {
       candidates.push({
         provider: 'Groq',
         model: 'openai/gpt-oss-120b',
         run: () =>
-          providerCircuitBreaker.fire('groq', async () => {
+          providerCircuitBreaker.fire(cvGroqBreaker, async () => {
             const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
               method: 'POST',
               headers: { Authorization: `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
@@ -18566,13 +18769,13 @@ app.post(
       });
     }
 
-    if (nvidiaKey && providerCircuitBreaker.canAttempt('nvidia')) {
+    if (nvidiaKey && providerCircuitBreaker.canAttempt(cvNvidiaBreaker)) {
       candidates.push({
         provider: 'NVIDIA NIM',
         model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
         run: () =>
-          providerCircuitBreaker.fire('nvidia', async () => {
-            const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+          providerCircuitBreaker.fire(cvNvidiaBreaker, async () => {
+            const r = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
               method: 'POST',
               headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -18597,12 +18800,12 @@ app.post(
       });
     }
 
-    if (geminiKey && providerCircuitBreaker.canAttempt('gemini')) {
+    if (geminiKey && providerCircuitBreaker.canAttempt(cvGeminiBreaker)) {
       candidates.push({
         provider: 'Google Gemini',
         model: 'gemini-3.5-flash-lite',
         run: () =>
-          providerCircuitBreaker.fire('gemini', async () => {
+          providerCircuitBreaker.fire(cvGeminiBreaker, async () => {
             const ai = getAiClient(geminiKey);
             const resp = await ai.models.generateContent({
               model: 'gemini-3.5-flash-lite',
@@ -18614,12 +18817,12 @@ app.post(
       });
     }
 
-    if (cfCreds.accountId && cfCreds.apiToken && providerCircuitBreaker.canAttempt('cloudflare')) {
+    if (cfCreds.accountId && cfCreds.apiToken && providerCircuitBreaker.canAttempt(cvCfBreaker)) {
       candidates.push({
         provider: 'Cloudflare AI',
         model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         run: () =>
-          providerCircuitBreaker.fire('cloudflare', async () => {
+          providerCircuitBreaker.fire(cvCfBreaker, async () => {
             const cfResp = await callCloudflareChatModel(
               '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
               [
@@ -18640,13 +18843,13 @@ app.post(
       });
     }
 
-    if (openrouterKey && providerCircuitBreaker.canAttempt('openrouter')) {
+    if (openrouterKey && providerCircuitBreaker.canAttempt(cvOrBreaker)) {
       candidates.push({
         provider: 'OpenRouter',
         model: 'openrouter/free',
         run: () =>
-          providerCircuitBreaker.fire('openrouter', async () => {
-            const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          providerCircuitBreaker.fire(cvOrBreaker, async () => {
+            const r = await governedFetch('https://openrouter.ai/api/v1/chat/completions', {
               method: 'POST',
               headers: {
                 Authorization: `Bearer ${openrouterKey}`,
@@ -18934,7 +19137,7 @@ Rules (semantic intent — do NOT rely on fixed keywords):
 
     if (nvKey) {
       try {
-        const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+        const r = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${nvKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -19283,18 +19486,43 @@ function resolveRequestScopedCredentials(req: any, preloadedStored?: StoredProvi
   };
 }
 
+const SCOPED_CREDENTIAL_CACHE_TTL_MS = 45_000;
+const scopedCredentialCache = new Map<string, { creds: StoredProviderCredentials; expiresAt: number }>();
+
+function invalidateRequestScopedCredentialCache(uid?: string) {
+  if (!uid) {
+    scopedCredentialCache.clear();
+    return;
+  }
+  scopedCredentialCache.delete(uid);
+}
+
 async function resolveRequestScopedCredentialsAsync(req: any) {
   const uid = getAuthenticatedUserId(req);
   let userStored: StoredProviderCredentials | undefined;
   if (uid) {
-    try {
-      userStored = await getUserProviderCredentialsAsync(uid);
-    } catch (err: any) {
-      if (err instanceof ProviderSettingsConfigError) {
-        throw err;
+    const cached = scopedCredentialCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) {
+      userStored = cached.creds;
+    } else {
+      try {
+        userStored = await Promise.race([
+          getUserProviderCredentialsAsync(uid),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Credential lookup timed out after 1500ms')), 1500)
+          ),
+        ]);
+        scopedCredentialCache.set(uid, {
+          creds: userStored,
+          expiresAt: Date.now() + SCOPED_CREDENTIAL_CACHE_TTL_MS,
+        });
+      } catch (err: any) {
+        if (err instanceof ProviderSettingsConfigError) {
+          throw err;
+        }
+        console.warn(`[ProviderSettingsStore] Async credential lookup fallback for UID ${uid}:`, sanitizeErrorMessage(err));
+        userStored = getUserProviderCredentials(uid);
       }
-      console.warn(`[ProviderSettingsStore] Async credential lookup failed for UID ${uid}:`, sanitizeErrorMessage(err));
-      userStored = getUserProviderCredentials(uid);
     }
   }
   return resolveRequestScopedCredentials(req, userStored);
@@ -19640,7 +19868,7 @@ Return ONLY a valid JSON object strictly matching this schema:
       for (const nm of ['nvidia/nemotron-3-ultra-550b-a55b', 'deepseek-ai/deepseek-v3.2']) {
         if (parsed?.atomicTasks?.length) break;
         try {
-          const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+          const nvRes = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -22228,6 +22456,15 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
   const status = typeof err?.status === 'number' ? err.status : err?.type === 'entity.parse.failed' ? 400 : 500;
   captureErrorTelemetry('express-error-boundary', err, { requestId, traceId, statusCode: status, route: req.originalUrl });
   logger.error({ requestId, traceId, method: req.method, url: req.originalUrl, status, err: sanitizeErrorMessage(err) }, 'Express Error Boundary');
+  if (status >= 500) {
+    sendCrashAlert({
+      source: 'express-error-boundary',
+      route: req.path || '/',
+      statusCode: status,
+      message: err,
+      stackSummary: err?.stack ? String(err.stack) : '',
+    });
+  }
   if (res.headersSent) return;
   res.status(status).json({
     ok: false,
@@ -22486,10 +22723,24 @@ process.on('unhandledRejection', (reason) => {
     { err: sanitizeErrorMessage(reason), unhandledRejectionCount },
     '[Unhandled Rejection Guard]'
   );
+  sendCrashAlert({
+    source: 'unhandledRejection',
+    route: 'process',
+    statusCode: 500,
+    message: reason,
+    stackSummary: reason instanceof Error && reason.stack ? reason.stack : '',
+  });
 });
 process.on('uncaughtException', (err) => {
   captureErrorTelemetry('uncaughtException', err, { route: 'process' });
   logger.fatal({ err: sanitizeErrorMessage(err) }, '[Uncaught Exception Guard] Flushing state and exiting with code 1');
+  sendCrashAlert({
+    source: 'uncaughtException',
+    route: 'process',
+    statusCode: 500,
+    message: err,
+    stackSummary: err?.stack ? String(err.stack) : '',
+  });
   try {
     chromaDb.flushSync();
   } catch {

@@ -42,10 +42,10 @@ async function apiReq(
     method?: string;
     token?: string;
     headers?: Record<string, string>;
-    body?: any;
+    body?: unknown;
     rawBody?: string;
   } = {}
-): Promise<{ status: number; headers: Headers; json: any; text: string }> {
+): Promise<{ status: number; headers: Headers; json: Record<string, unknown> | null; text: string }> {
   const headers: Record<string, string> = {
     ...(options.headers || {}),
   };
@@ -118,16 +118,16 @@ describe('Enterprise Security Hardening Suite', () => {
         };
       }
       if (rawToken === TOKENS.expired) {
-        const err: any = new Error('Firebase ID token has expired.');
+        const err = new Error('Firebase ID token has expired.') as Error & { code?: string };
         err.code = 'auth/id-token-expired';
         throw err;
       }
       if (rawToken === TOKENS.revoked) {
-        const err: any = new Error('Firebase ID token has been revoked.');
+        const err = new Error('Firebase ID token has been revoked.') as Error & { code?: string };
         err.code = 'auth/id-token-revoked';
         throw err;
       }
-      const err: any = new Error('Decoding Firebase ID token failed.');
+      const err = new Error('Decoding Firebase ID token failed.') as Error & { code?: string };
       err.code = 'auth/argument-error';
       throw err;
     });
@@ -271,7 +271,7 @@ describe('Enterprise Security Hardening Suite', () => {
       body: { topic: uniqueToken },
     });
     assert.equal(searchA.status, 200);
-    const matchedItemA = searchA.json.items.find((i: any) => String(i.text).includes(uniqueToken));
+    const matchedItemA = (searchA.json?.items as Array<{ id?: string; text?: string }>).find((i) => String(i.text).includes(uniqueToken));
     assert.ok(matchedItemA, 'User A should see their own memory record');
     const savedMemId = matchedItemA.id as string;
     assert.ok(savedMemId);
@@ -348,7 +348,7 @@ describe('Enterprise Security Hardening Suite', () => {
       body: { topic: uniqueToken },
     });
     assert.ok(
-      verifyA.json.items.some((i: any) => i.id === savedMemId && String(i.text).includes(uniqueToken)),
+      (verifyA.json?.items as Array<{ id?: string; text?: string }>).some((i) => i.id === savedMemId && String(i.text).includes(uniqueToken)),
       'User A record must remain unmodified after User B 403 attempt'
     );
 

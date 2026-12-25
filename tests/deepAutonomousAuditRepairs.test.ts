@@ -10,7 +10,7 @@ describe('Deep Autonomous Audit Repairs & Verifications', () => {
     const agentEngine = await import('../src/lib/autonomousAgentEngine.ts');
     assert.ok(agentEngine);
 
-    const agentTools = (agentEngine as any).AGENT_TOOLS;
+    const agentTools = (agentEngine as { AGENT_TOOLS?: Record<string, { schema: { safeParse: (v: unknown) => { success: boolean; data?: { query?: string } } } }> }).AGENT_TOOLS;
     assert.ok(agentTools);
     assert.ok(agentTools.fetch_webpage);
     assert.ok(agentTools.search_wikipedia);
@@ -23,7 +23,7 @@ describe('Deep Autonomous Audit Repairs & Verifications', () => {
     const validInput = wikiSchema.safeParse({ query: 'Artificial Intelligence' });
     assert.equal(validInput.success, true);
     if (validInput.success) {
-      assert.equal(validInput.data.query, 'Artificial Intelligence');
+      assert.equal(validInput.data?.query, 'Artificial Intelligence');
     }
   });
 
@@ -32,12 +32,11 @@ describe('Deep Autonomous Audit Repairs & Verifications', () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async (url: string | URL | Request) => {
       calls.push(String(url));
-      return {
-        ok: true,
+      return new Response(JSON.stringify({ title: 'Safe Doc', body: { content: [] } }), {
         status: 200,
-        json: async () => ({ title: 'Safe Doc', body: { content: [] } }),
-      } as any;
-    }) as any;
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
 
     try {
       const testId = 'doc#123/special?name=test';
@@ -62,8 +61,8 @@ describe('Deep Autonomous Audit Repairs & Verifications', () => {
         ok: true,
         status: 204,
         json: async () => ({}),
-      } as any;
-    }) as any;
+      } as unknown as Response;
+    }) as typeof fetch;
 
     try {
       const testEventId = 'event#456/re-sched';
@@ -84,12 +83,8 @@ describe('Deep Autonomous Audit Repairs & Verifications', () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async (url: string | URL | Request) => {
       calls.push(String(url));
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({}),
-      } as any;
-    }) as any;
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
 
     try {
       calls.length = 0;

@@ -78,7 +78,11 @@ describe('Master Production Readiness Fixes', () => {
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
     // Cover ALL 6 providers' user-facing streaming, non-streaming, fallback, and continuation paths
     const lines = serverSrc.split('\n');
-    const chatHandlerSlice = lines.slice(11300, 18350).join('\n');
+    const nextRouteIdx = lines.findIndex(
+      (line, idx) => idx > 11300 && /^app\.(post|get)\('\/api\//.test(line)
+    );
+    assert.ok(nextRouteIdx > 18500, `Expected next /api/ route after /api/chat handler, got line ${nextRouteIdx}`);
+    const chatHandlerSlice = lines.slice(11300, nextRouteIdx).join('\n');
 
     assert.equal(
       /include_reasoning\s*[:=]\s*false/i.test(chatHandlerSlice),
@@ -107,7 +111,8 @@ describe('Master Production Readiness Fixes', () => {
     );
 
     // OpenRouter helper must not return effort:'none' or exclude:true
-    const orFnMatch = serverSrc.match(/function buildOpenRouterReasoningPayload\([\s\S]*?\n\}/);
+    const chatHelpersSrc = fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatContinuationHelpers.ts'), 'utf8');
+    const orFnMatch = `${serverSrc}\n${chatHelpersSrc}`.match(/function buildOpenRouterReasoningPayload\([\s\S]*?\n\}/);
     assert.ok(orFnMatch, 'buildOpenRouterReasoningPayload must exist');
     assert.equal(orFnMatch[0].includes("effort: 'none'"), false);
     assert.equal(orFnMatch[0].includes('exclude: true'), false);
@@ -157,16 +162,16 @@ describe('Master Production Readiness Fixes', () => {
   });
 
   it('returns includeThoughts: true for gemini-helium at both MEDIUM and LOW levels and flash-lite when explicitly requested', () => {
-    const cfgMedium = buildGeminiThinkingConfig('gemini-helium', 'MEDIUM', true, false);
-    assert.equal((cfgMedium as any).includeThoughts, true);
+    const cfgMedium = buildGeminiThinkingConfig('gemini-helium', 'MEDIUM', true, false) as Record<string, unknown>;
+    assert.equal(cfgMedium.includeThoughts, true);
     assert.ok(cfgMedium.thinkingLevel);
 
-    const cfgLow = buildGeminiThinkingConfig('gemini-helium', 'LOW', true, false);
-    assert.equal((cfgLow as any).includeThoughts, true);
+    const cfgLow = buildGeminiThinkingConfig('gemini-helium', 'LOW', true, false) as Record<string, unknown>;
+    assert.equal(cfgLow.includeThoughts, true);
     assert.ok(cfgLow.thinkingLevel);
 
-    const cfgLite = buildGeminiThinkingConfig('gemini-flash-lite-latest', 'LOW', true, false);
-    assert.equal((cfgLite as any).includeThoughts, true);
+    const cfgLite = buildGeminiThinkingConfig('gemini-flash-lite-latest', 'LOW', true, false) as Record<string, unknown>;
+    assert.equal(cfgLite.includeThoughts, true);
     assert.ok(cfgLite.thinkingLevel === 'MINIMAL' || cfgLite.thinkingLevel === 'LOW');
 
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
@@ -201,9 +206,10 @@ describe('Master Production Readiness Fixes', () => {
   });
 
   it('prepends configured API base URL cleanly without duplicate slashes', () => {
-    const prevWindow = (globalThis as any).window;
+    const g = globalThis as { window?: unknown };
+    const prevWindow = g.window;
     const store = new Map<string, string>();
-    (globalThis as any).window = {
+    g.window = {
       localStorage: {
         getItem: (k: string) => store.get(k) ?? null,
         setItem: (k: string, v: string) => { store.set(k, v); },
@@ -218,8 +224,8 @@ describe('Master Production Readiness Fixes', () => {
       clearRuntimeApiBaseUrl();
       assert.equal(apiUrl('/api/chat'), '/api/chat');
     } finally {
-      if (prevWindow === undefined) delete (globalThis as any).window;
-      else (globalThis as any).window = prevWindow;
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
     }
   });
 

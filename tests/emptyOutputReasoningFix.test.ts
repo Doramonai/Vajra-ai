@@ -19,8 +19,15 @@ import { logger } from '../src/lib/logger.ts';
 import { callCloudflareChatModel } from '../src/lib/cloudflareGateway.ts';
 import { AVAILABLE_MODELS } from '../src/lib/models.ts';
 
-function parseSseDataEvents(rawSse: string): any[] {
-  const events: any[] = [];
+type SseEventRecord = {
+  done?: boolean;
+  model?: string;
+  fullText?: string;
+  [key: string]: unknown;
+};
+
+function parseSseDataEvents(rawSse: string): SseEventRecord[] {
+  const events: SseEventRecord[] = [];
   for (const line of rawSse.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith('data:')) continue;
@@ -133,8 +140,8 @@ test('2. Cloudflare Workers AI applies chat_template_kwargs to all reasoning mod
       '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
       '@cf/nvidia/nemotron-mini-4b',
     ]) {
-      let captured: any = null;
-      globalThis.fetch = (async (_url: any, init: any) => {
+      let captured: Record<string, unknown> = {};
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
         captured = JSON.parse(String(init?.body || '{}'));
         return new Response(JSON.stringify({ choices: [{ message: { content: 'Ready' } }] }), {
           status: 200,
@@ -161,8 +168,8 @@ test('2. Cloudflare Workers AI applies chat_template_kwargs to all reasoning mod
     }
 
     // 2b. When HTTP 400 rejects ONLY tools, retry strips tools/tool_choice while preserving chat_template_kwargs and reasoning_effort
-    const toolRetryBodies: any[] = [];
-    globalThis.fetch = (async (_url: any, init: any) => {
+    const toolRetryBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body || '{}'));
       toolRetryBodies.push(body);
       if (toolRetryBodies.length === 1) {
@@ -197,8 +204,8 @@ test('2. Cloudflare Workers AI applies chat_template_kwargs to all reasoning mod
     assert.equal(toolRetryBodies[1].temperature, 0.65);
 
     // 2c. When HTTP 422 rejects ONLY temperature, retry strips ONLY temperature
-    const tempRetryBodies: any[] = [];
-    globalThis.fetch = (async (_url: any, init: any) => {
+    const tempRetryBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body || '{}'));
       tempRetryBodies.push(body);
       if (tempRetryBodies.length === 1) {
@@ -234,7 +241,7 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
   let baseUrl = '';
   const originalFetch = globalThis.fetch;
   const originalWarn = logger.warn.bind(logger);
-  const emptyGuardLogs: Array<{ obj: any; msg: string }> = [];
+  const emptyGuardLogs: Array<{ obj: Record<string, unknown>; msg: string }> = [];
 
   const VALID_TOKEN = 'valid-firebase-token-empty-output-fix';
   setFirebaseTokenVerifierForTests(async (tok: string) => {
@@ -246,16 +253,19 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
         claims: { admin: true },
       };
     }
-    const err: any = new Error('Invalid token');
+    const err = new Error('Invalid token') as Error & { code?: string };
     err.code = 'auth/argument-error';
     throw err;
   });
 
-  (logger as any).warn = (obj: any, msg?: any, ...rest: any[]) => {
+  const mutableLogger = logger as unknown as {
+    warn: (obj: unknown, msg?: unknown, ...rest: unknown[]) => void;
+  };
+  mutableLogger.warn = (obj: unknown, msg?: unknown, ...rest: unknown[]) => {
     if (typeof msg === 'string' && msg.includes('[EmptyOutputGuard]')) {
-      emptyGuardLogs.push({ obj, msg });
+      emptyGuardLogs.push({ obj: (obj && typeof obj === 'object' ? obj : {}) as Record<string, unknown>, msg });
     }
-    return originalWarn(obj, msg, ...rest);
+    return (originalWarn as (o: unknown, m?: unknown, ...r: unknown[]) => void)(obj, msg, ...rest);
   };
 
   try {
@@ -267,7 +277,7 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
 
     // 3a. NVIDIA non-stream: passes enable_thinking=false on casual prompt, keeps it when tools trigger 400,
     //     and recovers on SAME model when finish_reason==='length' returns reasoning_content with empty content
-    const nvNonStreamPayloads: any[] = [];
+    const nvNonStreamPayloads: Array<Record<string, unknown>> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.startsWith(baseUrl)) return originalFetch(input, init);
@@ -335,7 +345,7 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
       }),
     });
     assert.equal(nvNsRes.status, 200);
-    const nvNsJson: any = await nvNsRes.json();
+    const nvNsJson = (await nvNsRes.json()) as { model?: string; text?: string };
     assert.equal(nvNsJson.model, 'nvidia/nemotron-3-ultra-550b-a55b');
     assert.equal(nvNsJson.text, 'NVIDIA same-model length recovery answer');
     assert.equal(nvNonStreamPayloads.length, 3);
@@ -345,10 +355,10 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(nvNonStreamPayloads[1].tools, undefined);
     assert.equal(nvNonStreamPayloads[2].chat_template_kwargs, undefined);
     assert.equal(nvNonStreamPayloads[2].tools, undefined);
-    assert.ok(nvNonStreamPayloads[2].max_tokens >= 8192);
+    assert.ok(Number(nvNonStreamPayloads[2].max_tokens) >= 8192);
 
     // 3b. NVIDIA stream: finish_reason==='length' with reasoning_content only recovers on the SAME model via non-stream retry
-    const nvStreamPayloads: any[] = [];
+    const nvStreamPayloads: Array<Record<string, unknown>> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.startsWith(baseUrl)) return originalFetch(input, init);
@@ -409,12 +419,12 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(nvStreamPayloads[1].chat_template_kwargs, undefined);
     assert.equal(nvStreamPayloads[1].stream, false);
     assert.equal(nvStreamPayloads[1].tools, undefined);
-    assert.ok(nvStreamPayloads[1].max_tokens >= 8192);
+    assert.ok(Number(nvStreamPayloads[1].max_tokens) >= 8192);
 
     // 3c. OpenRouter :free stream & non-stream:
     //     - Sends reasoning: { effort: 'none', exclude: true } when !allowReasoning and on cleanAttempt === 1
     //     - Keeps max_tokens >= 6144 on clean retry
-    const orPayloads: any[] = [];
+    const orPayloads: Array<Record<string, unknown>> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.startsWith(baseUrl)) return originalFetch(input, init);
@@ -473,14 +483,14 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(orPayloads[0].max_tokens, 8192);
     // Attempt 1 (cleanAttempt === 1 / useMinimal) strips non-standard reasoning and uses P3 retryMaxTokens (6144)
     assert.equal(orPayloads[1].reasoning, undefined);
-    assert.ok(orPayloads[1].max_tokens <= 6144, `Expected retry max_tokens <= 6144, got ${orPayloads[1].max_tokens}`);
+    assert.ok(Number(orPayloads[1].max_tokens) <= 6144, `Expected retry max_tokens <= 6144, got ${orPayloads[1].max_tokens}`);
 
     // Verify [EmptyOutputGuard] logged attempt 0's empty visible output with token/reasoning/finish_reason diagnostics
     assert.ok(emptyGuardLogs.length >= 1, 'Expected [EmptyOutputGuard] log when OpenRouter stream attempt 0 returned empty visible text');
     const guardLog = emptyGuardLogs[0].obj;
     assert.equal(guardLog.prompt_tokens, 80);
     assert.equal(guardLog.completion_tokens, 8192);
-    assert.ok(guardLog.reasoning_chars > 0);
+    assert.ok(Number(guardLog.reasoning_chars) > 0);
     assert.equal(guardLog.finish_reason, 'length');
 
     // Direct test for logEmptyProviderOutput structured fields
@@ -503,7 +513,7 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(emptyGuardLogs[0].obj.finish_reason, 'length');
 
     // 3d. OpenRouter non-stream: keeps reasoning: { effort: 'none', exclude: true } on tool 400 error & cleanAttempt === 1 with max_tokens >= 6144
-    const orNsPayloads: any[] = [];
+    const orNsPayloads: Array<Record<string, unknown>> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.startsWith(baseUrl)) return originalFetch(input, init);
@@ -557,16 +567,16 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
       }),
     });
     assert.equal(orNsRes.status, 200);
-    const orNsJson: any = await orNsRes.json();
+    const orNsJson = (await orNsRes.json()) as { text?: string };
     assert.equal(orNsJson.text, 'OpenRouter non-stream answer');
     assert.equal(orNsPayloads.length, 3);
     assert.deepEqual(orNsPayloads[0].reasoning, { effort: 'low' });
     assert.deepEqual(orNsPayloads[1].reasoning, { effort: 'low' });
     assert.equal(orNsPayloads[1].tools, undefined);
     assert.equal(orNsPayloads[2].reasoning, undefined);
-    assert.ok(orNsPayloads[2].max_tokens <= 6144);
+    assert.ok(Number(orNsPayloads[2].max_tokens) <= 6144);
   } finally {
-    (logger as any).warn = originalWarn;
+    mutableLogger.warn = originalWarn as (obj: unknown, msg?: unknown, ...rest: unknown[]) => void;
     globalThis.fetch = originalFetch;
     setFirebaseTokenVerifierForTests(null);
     resetRateLimitsForTests();

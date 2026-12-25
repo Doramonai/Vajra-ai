@@ -48,7 +48,7 @@ async function apiReq(
     method?: string;
     token?: string;
     headers?: Record<string, string>;
-    body?: any;
+    body?: unknown;
   } = {}
 ): Promise<{ status: number; json: any; text: string }> {
   const headers: Record<string, string> = { ...(options.headers || {}) };
@@ -64,7 +64,7 @@ async function apiReq(
     body: bodyPayload,
   });
   const text = await res.text();
-  let json: any = null;
+  let json: Record<string, any> | null = null;
   try {
     json = JSON.parse(text);
   } catch {
@@ -126,7 +126,7 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
       if (rawToken === TOKENS.admin) {
         return { uid: 'mem-admin-1', email: 'admin@example.com', emailVerified: true, claims: { admin: true } };
       }
-      const err: any = new Error('Invalid token');
+      const err = new Error('Invalid token') as Error & { code?: string };
       err.code = 'auth/argument-error';
       throw err;
     });
@@ -306,7 +306,7 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
       assert.equal(lt.items.length, 0);
       const sr = await searchMemoryMessages('vault', anonId);
       assert.equal(sr.items.length, 0);
-      const chunks = await querySessionArtifactChunks(anonId as any, 'sess-b', 'vault');
+      const chunks = await querySessionArtifactChunks(anonId ?? '', 'sess-b', 'vault');
       assert.equal(chunks.length, 0);
       await assert.rejects(() => saveLongTermMemory({ userId: anonId, userQuery: 'hi', aiResponse: 'no' }));
       await assert.rejects(() => deleteUserMemories(anonId));
@@ -319,7 +319,7 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
     const httpCross = await apiReq('/api/memory/long-term?q=9944', { token: TOKENS.userA });
     assert.equal(httpCross.status, 200);
     assert.equal(
-      httpCross.json.items.some((m: any) => m.userId === 'mem-user-b' || String(m.userQuery || '').includes('9944')),
+      (httpCross.json?.items as Array<{ userId?: string; userQuery?: string }>).some((m) => m.userId === 'mem-user-b' || String(m.userQuery || '').includes('9944')),
       false,
       'User A must never receive User B private records'
     );
@@ -573,10 +573,10 @@ describe('Advanced Memory Engine & Vector DB Upgrade Suite', () => {
       },
     });
     // Simulate stripped provenance metadata like a pre-v3 disk record
-    const legacyDoc = memoriesCol.get('legacy-v2-1')!;
-    delete (legacyDoc as any).embeddingModel;
-    delete (legacyDoc as any).embeddingVersion;
-    delete (legacyDoc as any).embeddingKind;
+    const legacyDoc = memoriesCol.get('legacy-v2-1')! as Record<string, unknown>;
+    delete legacyDoc.embeddingModel;
+    delete legacyDoc.embeddingVersion;
+    delete legacyDoc.embeddingKind;
 
     // Duplicate legacy record
     memoriesCol.upsert({

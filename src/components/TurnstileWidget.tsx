@@ -147,9 +147,9 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
   }
 
   return (
-    <div className="mb-2 px-3 py-2 rounded-2xl bg-[#11141d] border border-cyan-500/25 flex flex-wrap items-center justify-between gap-2 shadow-lg">
-      <div className="flex items-center gap-2 text-[11px] text-slate-300">
-        <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+    <div className="mb-2 px-3 py-2 rounded-2xl bg-slate-100 dark:bg-[#11141d] border border-cyan-600/35 dark:border-cyan-500/25 flex flex-wrap items-center justify-between gap-2 shadow-sm dark:shadow-lg">
+      <div className="flex items-center gap-2 text-[11px] font-medium text-slate-800 dark:text-slate-200">
+        <ShieldCheck className="w-4 h-4 text-cyan-700 dark:text-cyan-400 shrink-0" />
         <span>
           {loadFailed
             ? 'अतिथि सत्यापन इस ऐप डोमेन पर उपलब्ध नहीं है — कृपया Email/Password से साइन इन करें।'

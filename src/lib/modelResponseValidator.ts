@@ -259,6 +259,7 @@ export interface SanitizedRequestDiagnostics {
   errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT';
   retryAfterMs?: number;
   finishReason?: string;
+  keySource?: 'custom_key' | 'server_env';
 }
 
 export interface NormalizedModelResponse {
@@ -309,6 +310,7 @@ export function createSanitizedRequestDiagnostics(input: {
   errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT';
   retryAfterMs?: number;
   finishReason?: string;
+  keySource?: 'custom_key' | 'server_env';
 }): SanitizedRequestDiagnostics {
   const cleanCt = input.contentType ? String(input.contentType).split(';')[0].trim().slice(0, 80) : undefined;
   return {
@@ -327,6 +329,7 @@ export function createSanitizedRequestDiagnostics(input: {
       ? { retryAfterMs: Math.round(input.retryAfterMs) }
       : {}),
     ...(input.finishReason ? { finishReason: String(input.finishReason).slice(0, 64) } : {}),
+    ...(input.keySource ? { keySource: input.keySource } : {}),
   };
 }
 

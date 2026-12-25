@@ -6,6 +6,7 @@ import { CONSUMER_ENGINE_TIERS, resolveConsumerEngineTier } from '../lib/consume
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { useDebounce } from '../hooks/useDebounce';
 import { useAppAuth } from '../context/AuthContext';
+import { useI18n } from '../i18n';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -55,6 +56,7 @@ import {
   Swords,
   FileDown,
   Moon,
+  MessageSquareHeart,
 } from 'lucide-react';
 import {
   AVAILABLE_MODELS,
@@ -110,6 +112,7 @@ interface SidebarDrawerProps {
   onOpenArena?: () => void;
   onExportMarkdown?: () => void;
   onExportHtml?: () => void;
+  onOpenFeedback?: () => void;
 }
 
 export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
@@ -153,8 +156,10 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenArena,
   onExportMarkdown,
   onExportHtml,
+  onOpenFeedback,
 }) => {
   const { user } = useAppAuth();
+  const { t } = useI18n();
   const isGuestMode = !user || user.provider === 'guest';
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -419,14 +424,14 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             className={`w-full min-h-[44px] py-2.5 px-3.5 rounded-[12px] ${getThemeBtnColor()} text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer`}
           >
             <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>नई बातचीत (New Chat)</span>
+            <span>{t('app.newChat')}</span>
           </button>
 
           <div className="relative flex items-center bg-slate-100 dark:bg-[#0d0f14] border border-slate-200 dark:border-[#262935] focus-within:border-teal-500 rounded-[12px] px-2.5 py-1.5 transition-colors">
             <Search className="w-3.5 h-3.5 text-slate-500 mr-1.5 flex-shrink-0" aria-hidden="true" />
             <input
               type="text"
-              placeholder="चैट खोजें (Search past chats)..."
+              placeholder={t('app.search')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full bg-transparent text-[16px] sm:text-xs text-slate-900 dark:text-white placeholder-slate-500 outline-none"
@@ -661,7 +666,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        सारे मॉडल्स ({getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length})
+                        सारे मॉडल्स ({getVisibleSelectableModels(AVAILABLE_MODELS).length} चयनित · {getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length} कुल)
                       </button>
                       <button
                         type="button"
@@ -703,8 +708,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <div className="text-[11px] font-bold truncate">{tier.label}</div>
-                                  <div className="text-[9px] text-slate-400 truncate">{tier.subtitle}</div>
+                                  <div className="text-[11px] font-bold leading-snug">{tier.label}</div>
+                                  <div className="text-[10px] text-slate-400 leading-snug">{tier.subtitle}</div>
                                 </div>
                                 {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
                               </button>
@@ -714,9 +719,9 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => setModelViewMode('all_catalog')}
-                          className="w-full py-1.5 text-center text-[10px] text-cyan-400 hover:text-cyan-300 font-medium cursor-pointer"
+                          className="w-full min-h-[40px] py-2 text-center text-[10px] text-cyan-400 hover:text-cyan-300 font-medium cursor-pointer"
                         >
-                          + सारे {getVisibleSelectableModels(AVAILABLE_MODELS).length} मॉडल्स ब्राउज़ करें (Groq, NVIDIA, Gemini, Cloudflare, OpenRouter, Sarvam)
+                          + सारे {getVisibleSelectableModels(AVAILABLE_MODELS).length} चयनित ({getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length} कुल) मॉडल्स ब्राउज़ करें
                         </button>
                       </div>
                     ) : (
@@ -791,10 +796,10 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                 key={p.id}
                                 type="button"
                                 onClick={() => setModelProviderTab(p.id)}
-                                className={`px-1.5 py-0.5 rounded shrink-0 transition-colors cursor-pointer ${
+                                className={`min-h-[38px] sm:min-h-[28px] px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-lg shrink-0 transition-colors cursor-pointer ${
                                   modelProviderTab === p.id
                                     ? 'bg-violet-500/25 text-violet-300 border border-violet-500/40 font-bold'
-                                    : 'text-slate-500 hover:text-slate-300 bg-[#0e1017]'
+                                    : 'text-slate-300 hover:text-white bg-[#0e1017] border border-[#222634]'
                                 }`}
                               >
                                 {p.label}
@@ -836,22 +841,22 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                               >
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                       <span className="text-[11px] font-bold leading-snug break-words">
                                         {m.name}
                                       </span>
                                       {m.supportsVision && (
-                                        <span className="text-[9px] px-1 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-500/30 font-mono shrink-0">
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-500/30 font-mono shrink-0">
                                           Vision
                                         </span>
                                       )}
                                       {m.modelOrigin === 'sarvam-native' && (
-                                        <span className="text-[9px] px-1 py-0.5 rounded bg-orange-950 text-orange-300 border border-orange-500/30 font-mono shrink-0">
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-orange-950 text-orange-300 border border-orange-500/30 font-mono shrink-0">
                                           Indic
                                         </span>
                                       )}
                                     </div>
-                                    <div className="text-[10px] text-slate-400 leading-snug line-clamp-2 mt-0.5">
+                                    <div className="text-[10px] text-slate-400 leading-snug line-clamp-2 mt-1">
                                       {m.desc}
                                     </div>
                                   </div>
@@ -860,16 +865,16 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="flex items-center justify-between text-[9px] pt-0.5 border-t border-[#1e222f]">
-                                  <div className="flex items-center gap-1 font-mono uppercase text-slate-500">
-                                    <span className="px-1 py-0.2 rounded bg-[#0b0d13] text-slate-400">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[9px] pt-1.5 border-t border-[#1e222f]">
+                                  <div className="flex items-center gap-1.5 font-mono uppercase text-slate-400">
+                                    <span className="px-1.5 py-0.5 rounded bg-[#0b0d13] text-slate-300">
                                       {m.tier}
                                     </span>
                                     <span>•</span>
                                     <span>{m.category}</span>
                                   </div>
                                   <span
-                                    className={`px-1.5 py-0.2 rounded border text-[8px] font-mono ${status.badgeClassName}`}
+                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-mono shrink-0 ${status.badgeClassName}`}
                                   >
                                     {status.badgeLabel}
                                   </span>
@@ -930,10 +935,10 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                             onNewChat();
                                             onClose();
                                           }}
-                                          className="text-[9px] text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer"
+                                          className="min-h-[40px] px-2.5 rounded-lg text-[10px] font-semibold text-amber-400 hover:text-amber-300 hover:bg-amber-950/40 flex items-center gap-1.5 cursor-pointer"
                                           title="चैट में इमेज प्रॉम्प्ट भेजें"
                                         >
-                                          <Wand2 className="w-2.5 h-2.5" />
+                                          <Wand2 className="w-3 h-3" />
                                           <span>इमेज बनाएँ</span>
                                         </button>
                                       ) : isLiveVoiceModel ? (
@@ -943,10 +948,10 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                             if (onOpenMitraLive) onOpenMitraLive();
                                             onClose();
                                           }}
-                                          className="text-[9px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
-                                          title="Mitra Live Voice कॉल खोलें"
+                                          className="min-h-[40px] px-2.5 rounded-lg text-[10px] font-semibold text-cyan-400 hover:text-cyan-300 hover:bg-cyan-950/40 flex items-center gap-1.5 cursor-pointer"
+                                          title="तत्व Live Voice कॉल खोलें"
                                         >
-                                          <Volume2 className="w-2.5 h-2.5" />
+                                          <Volume2 className="w-3 h-3" />
                                           <span>लाइव वॉयस</span>
                                         </button>
                                       ) : (
@@ -1467,10 +1472,11 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   }`}
                 >
                   <Settings className="w-4 h-4 text-slate-400 flex-shrink-0" />
-                  <span>सेटिंग्स (Settings)</span>
+                  <span>{t('app.settings')}</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     onNavigate('privacy');
                     onClose();
@@ -1482,8 +1488,23 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   }`}
                 >
                   <Shield className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                  <span>गोपनीयता नीति (Privacy Policy)</span>
+                  <span>{t('nav.privacyPolicy')}</span>
                 </button>
+
+                {onOpenFeedback && (
+                  <button
+                    type="button"
+                    data-testid="sidebar-feedback-btn"
+                    onClick={() => {
+                      onOpenFeedback();
+                      onClose();
+                    }}
+                    className="w-full min-h-[44px] flex items-center gap-3 px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-teal-950/40 hover:text-teal-200 cursor-pointer"
+                  >
+                    <MessageSquareHeart className="w-4 h-4 text-teal-400 flex-shrink-0" />
+                    <span>{t('nav.sendFeedback')}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>

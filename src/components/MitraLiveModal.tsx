@@ -32,6 +32,7 @@ import { AppBottomSheet, AppSwitch } from './ui/RadixPrimitives';
 import { ThemeAccent, MITRA_VOICE_PROFILES } from '../types';
 import { upsertDeviceAlarm, saveHardwareState } from '../lib/androidBridge';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 import {
   VoiceStreamManager,
   PcmAudioChunk,
@@ -41,7 +42,7 @@ import {
   AcousticAudioFeatures,
 } from '../utils/VoiceStreamManager';
 import { androidBridge } from '../bridge/AndroidBridge';
-import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
+import { auth, authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import { LiveVision, LiveVisionHandle } from './LiveVision';
 import {
   VisionSourceType,
@@ -53,6 +54,8 @@ import {
   normalizeLiveVoice,
   mergeLiveTranscriptChunk,
   PRIMARY_LIVE_MODEL,
+  DUPLEX_LIVE_MODEL,
+  LIVE_TRANSLATE_MODEL,
   FALLBACK_LIVE_MODEL,
   PROACTIVE_VISION_MIN_INTERVAL_MS,
   PROACTIVE_VISION_COOLDOWN_MS,
@@ -104,6 +107,8 @@ interface MitraLiveModalProps {
   preferredVoice?: string;
   preferredLanguage?: string;
   appName?: string;
+  isGuestMode?: boolean;
+  onRequestSignIn?: () => void;
 }
 
 interface LiveInitResponse {
@@ -253,14 +258,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   preferredVoice,
   preferredLanguage = 'auto',
   appName = 'तत्व AI',
+  isGuestMode = false,
+  onRequestSignIn,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const { t } = useI18n();
   const styles = THEME_CONFIG[themeAccent] || THEME_CONFIG.violet;
 
   const [callPhase, setCallPhase] = useState<CallPhase>('idle');
   const [statusMessage, setStatusMessage] = useState<string>('Gemini Live WebSocket कनेक्ट हो रहा है...');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [activeModel, setActiveModel] = useState<string>('gemini-3.8-live');
+  const [isAuthRequiredError, setIsAuthRequiredError] = useState<boolean>(false);
+  const [activeModel, setActiveModel] = useState<string>(PRIMARY_LIVE_MODEL);
+  const [duplexModeEnabled, setDuplexModeEnabled] = useState<boolean>(false);
+  const [liveTranslateEnabled, setLiveTranslateEnabled] = useState<boolean>(false);
   const [selectedVoice, setSelectedVoice] = useState<GeminiLiveVoice>(() =>
     getInitialSavedVoice(preferredVoice)
   );
@@ -1074,7 +1085,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             setIsAiSpeaking(playing);
           },
           onError: (err) => {
-            setErrorMessage(err?.message || 'माइक्रोफ़ोन एक्सेस में समस्या आई। कृपया ब्राउज़र अनुमति जांचें।');
+            const msg = err?.message || 'माइक्रोफ़ोन एक्सेस में समस्या आई। कृपया ब्राउज़र अनुमति जांचें।';
+            setStatusMessage(msg);
+            setErrorMessage(msg);
           },
           onAudioTelemetry: (event) => {
             void androidBridge.executeCommand({
@@ -1225,6 +1238,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             connectLiveWebSocket(fallbackModelRef.current, selectedVoiceRef.current, false);
             return;
           }
+          setStatusMessage(errText);
           setErrorMessage(errText);
           setCallPhase('error');
           return;
@@ -1238,6 +1252,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           setupCompleteRef.current = true;
           isSilentReconnectRef.current = false;
           reconnectAttemptsRef.current = 0;
+          setIsAuthRequiredError(false);
           setErrorMessage(null);
           setCallPhase('connected');
           setStatusMessage(`Gemini Live सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
@@ -1246,7 +1261,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           try {
             await ensureAudioPipeline();
           } catch (micErr: any) {
-            setErrorMessage(micErr?.message || 'माइक्रोफ़ोन शुरू नहीं हो सका। आप टाइप करके भी बात कर सकते हैं।');
+            const micMsg = micErr?.message || 'माइक्रोफ़ोन शुरू नहीं हो सका। आप टाइप करके भी बात कर सकते हैं।';
+            setStatusMessage(micMsg);
+            setErrorMessage(micMsg);
           }
           return;
         }
@@ -1347,8 +1364,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               }
             }, Math.min(4000, 400 * Math.pow(2, attempt)));
           } else {
+            const maxMsg = 'लाइव सत्र पुनः कनेक्ट करने की अधिकतम सीमा पूरी हुई। कृपया कॉल फिर से शुरू करें।';
             setCallPhase('error');
-            setErrorMessage('लाइव सत्र पुनः कनेक्ट करने की अधिकतम सीमा पूरी हुई। कृपया कॉल फिर से शुरू करें।');
+            setStatusMessage(maxMsg);
+            setErrorMessage(maxMsg);
           }
           return;
         }
@@ -1373,8 +1392,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             return;
           }
           if (code !== 1000) {
+            const closedMsg = reason || `कॉल डिस्कनेक्ट हो गई (कोड: ${code})`;
             setCallPhase('error');
-            setErrorMessage(reason || `कॉल डिस्कनेक्ट हो गई (कोड: ${code})`);
+            setStatusMessage(closedMsg);
+            setErrorMessage(closedMsg);
           }
           return;
         }
@@ -1458,8 +1479,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
 
         if (ev.code !== 1000) {
+          const closedMsg = ev.reason || `कॉल डिस्कनेक्ट हो गई (कोड: ${ev.code})`;
           setCallPhase('error');
-          setErrorMessage(ev.reason || `कॉल डिस्कनेक्ट हो गई (कोड: ${ev.code})`);
+          setStatusMessage(closedMsg);
+          setErrorMessage(closedMsg);
         }
       };
     },
@@ -1471,6 +1494,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     if (!cleanSpeech) return;
     if (typeof epoch === 'number' && epoch !== hybridTtsEpochRef.current) return;
     if (intentionalCloseRef.current) return;
+    const currentUser = auth?.currentUser;
+    if (isGuestMode || !currentUser || currentUser.isAnonymous) return;
 
     aiSpeakingRef.current = true;
     setIsAiSpeaking(true);
@@ -1540,7 +1565,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       aiSpeakingRef.current = false;
       setIsAiSpeaking(false);
     }
-  }, [customGeminiKey]);
+  }, [customGeminiKey, isGuestMode]);
 
   const sendHybridLiveTurn = useCallback(async (userText: string) => {
     const trimmed = userText.trim();
@@ -1823,7 +1848,33 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     setResumptionActive(false);
     setElapsedSec(0);
     setErrorMessage(null);
+    setIsAuthRequiredError(false);
     setTranscript([]);
+
+    // Strict client-side guard BEFORE any /api/live/init call so Guest Mode or unauthenticated users never trigger HTTP 401
+    const currentUser = auth?.currentUser;
+    if (isGuestMode || !currentUser || currentUser.isAnonymous) {
+      setIsAuthRequiredError(true);
+      setCallPhase('error');
+      setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+      setErrorMessage(
+        `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to start a live voice session).`
+      );
+      return;
+    }
+
+    const preAuthHeaders = await getFirebaseAuthHeaders().catch(() => ({} as Record<string, string>));
+    const hasBearerToken = Boolean(preAuthHeaders['Authorization'] || preAuthHeaders['authorization']);
+    if (!hasBearerToken) {
+      setIsAuthRequiredError(true);
+      setCallPhase('error');
+      setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+      setErrorMessage(
+        `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to start a live voice session).`
+      );
+      return;
+    }
+
     setCallPhase('initializing');
     setStatusMessage(`${brand.liveName} तैयार हो रहा है...`);
 
@@ -1839,6 +1890,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        ...preAuthHeaders,
       };
       const safeLiveKey = toSafeCredentialHeader(customGeminiKey);
       if (safeLiveKey) {
@@ -1853,8 +1905,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           geminiApiKey: safeLiveKey || undefined,
           appName: brand.fullName,
           preferredLanguage: preferredLanguage || 'auto',
+          duplexMode: duplexModeEnabled && !liveTranslateEnabled,
+          translateMode: liveTranslateEnabled,
         }),
       });
+
+      if (res.status === 401) {
+        setIsAuthRequiredError(true);
+        setCallPhase('error');
+        setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+        setErrorMessage(
+          `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to start a live voice session).`
+        );
+        return;
+      }
 
       const data: LiveInitResponse = await res.json();
       if (!res.ok || data.status === 'error') {
@@ -1882,10 +1946,12 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
       connectLiveWebSocket(primaryModelRef.current, syncedVoice, false);
     } catch (err: any) {
+      const msg = err?.message || 'कनेक्शन शुरू करने में त्रुटि हुई।';
       setCallPhase('error');
-      setErrorMessage(err?.message || 'कनेक्शन शुरू करने में त्रुटि हुई।');
+      setStatusMessage('कनेक्शन स्थापित नहीं हो सका');
+      setErrorMessage(msg);
     }
-  }, [appName, connectLiveWebSocket, customGeminiKey, getOrCreateVoiceManager, preferredLanguage, preferredVoice, sessionId, startHybridVoiceLiveMode]);
+  }, [brand.englishName, brand.fullName, brand.liveName, connectLiveWebSocket, customGeminiKey, duplexModeEnabled, getOrCreateVoiceManager, isGuestMode, liveTranslateEnabled, preferredLanguage, preferredVoice, sessionId, startHybridVoiceLiveMode]);
 
   useEffect(() => {
     if (isOpen) {
@@ -2271,6 +2337,16 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       return;
     }
 
+    const currentUser = auth?.currentUser;
+    if (isGuestMode || !currentUser || currentUser.isAnonymous) {
+      setIsAuthRequiredError(true);
+      setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+      setErrorMessage(
+        `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to preview voices).`
+      );
+      return;
+    }
+
     setPreviewingVoice(voiceId);
     try {
       const storedGroqKey = (() => {
@@ -2335,7 +2411,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN || !setupCompleteRef.current) {
-      setErrorMessage('कनेक्शन तैयार होने के बाद संदेश भेजें।');
+      const waitMsg = 'कनेक्शन तैयार होने के बाद संदेश भेजें।';
+      setStatusMessage(waitMsg);
+      setErrorMessage(waitMsg);
       return;
     }
 
@@ -2354,30 +2432,6 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     onClose();
   };
 
-  if (!isOpen) return null;
-
-  const modelLabel =
-    activeModel === 'gemini-3.8-live'
-      ? 'Gemini 3.8 Live'
-      : activeModel === 'gemini-3.8-live-extended-thinking'
-      ? 'Gemini 3.8 Live Extended Thinking'
-      : activeModel;
-
-  const orbStateLabel =
-    callPhase === 'initializing' || callPhase === 'connecting'
-      ? 'कनेक्ट हो रहे हैं...'
-      : callPhase === 'reconnecting'
-      ? 'री-कनेक्ट हो रहे हैं...'
-      : callPhase === 'error'
-      ? 'कनेक्शन रुका हुआ है'
-      : isAiSpeaking
-      ? `Speaking · ${brand.shortName} बोल रहे हैं...`
-      : isHybridThinking
-      ? 'Thinking · सोच रहे हैं...'
-      : isMuted
-      ? 'Paused · माइक म्यूट है'
-      : 'Listening · सुन रहे हैं...';
-
   const handleExitMiniPip = useCallback(() => {
     if (pipWindowRef.current) {
       try {
@@ -2392,11 +2446,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   }, []);
 
   const handleEnterMiniPip = useCallback(async () => {
-    const docPip = typeof window !== 'undefined' ? (window as any).documentPictureInPicture : undefined;
+    type DocumentPipApi = { requestWindow?: (opts: { width: number; height: number }) => Promise<Window> };
+    const docPip =
+      typeof window !== 'undefined'
+        ? (window as Window & { documentPictureInPicture?: DocumentPipApi }).documentPictureInPicture
+        : undefined;
     if (docPip && typeof docPip.requestWindow === 'function') {
       try {
         const pipWin: Window = await docPip.requestWindow({ width: 360, height: 220 });
-        // Copy stylesheets cleanly so Tailwind classes work inside Document PiP window
         try {
           Array.from(document.querySelectorAll('link[rel="stylesheet"], style')).forEach((el) => {
             pipWin.document.head.appendChild(el.cloneNode(true));
@@ -2433,7 +2490,37 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       }
     }
     setPipMode('floating_pill');
-  }, [appName]);
+  }, [brand.liveName]);
+
+  if (!isOpen) return null;
+
+  const modelLabel =
+    activeModel === PRIMARY_LIVE_MODEL
+      ? 'Gemini Live 1'
+      : activeModel === DUPLEX_LIVE_MODEL
+      ? 'Gemini Live Duplex 1 (v1beta)'
+      : activeModel === LIVE_TRANSLATE_MODEL
+      ? 'Gemini 4 Live Translate'
+      : activeModel === 'gemini-3.8-live'
+      ? 'Gemini 3.8 Live'
+      : activeModel === 'gemini-3.8-live-extended-thinking'
+      ? 'Gemini 3.8 Live Extended Thinking'
+      : activeModel;
+
+  const orbStateLabel =
+    callPhase === 'initializing' || callPhase === 'connecting'
+      ? 'कनेक्ट हो रहे हैं...'
+      : callPhase === 'reconnecting'
+      ? 'री-कनेक्ट हो रहे हैं...'
+      : callPhase === 'error'
+      ? 'कनेक्शन रुका हुआ है'
+      : isAiSpeaking
+      ? `Speaking · ${brand.shortName} बोल रहे हैं...`
+      : isHybridThinking
+      ? 'Thinking · सोच रहे हैं...'
+      : isMuted
+      ? 'Paused · माइक म्यूट है'
+      : 'Listening · सुन रहे हैं...';
 
   const latestTranscriptLine =
     transcript.length > 0 ? transcript[transcript.length - 1].text : statusMessage;
@@ -2634,18 +2721,37 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             {errorMessage && (
               <div
                 role="alert"
-                className="w-full max-w-xl flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] bg-rose-950/80 border border-rose-500/45 text-xs text-rose-100 shrink-0"
+                data-testid="live-error-banner"
+                className="w-full max-w-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-3 rounded-[12px] bg-rose-950/80 border border-rose-500/45 text-xs text-rose-100 shrink-0"
               >
-                <span className="truncate">{errorMessage}</span>
-                <button
-                  type="button"
-                  onClick={startLiveSession}
-                  aria-label="लाइव सेशन पुनः जोड़ें"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer shrink-0"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>पुनः जुड़ें</span>
-                </button>
+                <span className="min-w-0 break-words whitespace-normal leading-relaxed">{errorMessage}</span>
+                {isAuthRequiredError && onRequestSignIn ? (
+                  <button
+                    type="button"
+                    data-testid="live-signin-cta-btn"
+                    onClick={() => {
+                      void (async () => {
+                        await cleanupSession(false);
+                        onClose();
+                        onRequestSignIn();
+                      })();
+                    }}
+                    aria-label="साइन इन करें"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <span>साइन इन करें</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={startLiveSession}
+                    aria-label="लाइव सेशन पुनः जोड़ें"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>पुनः जुड़ें</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -2715,9 +2821,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 </div>
 
                 {/* Concise Live Caption / State Strip */}
-                <div aria-live="polite" className="w-full max-w-xl space-y-1.5">
-                  <p className="text-sm font-semibold text-slate-100">{orbStateLabel}</p>
-                  <p className="text-xs sm:text-sm text-slate-300 line-clamp-2 leading-relaxed">
+                <div aria-live="polite" className="w-full max-w-xl space-y-1.5 px-1">
+                  <p className="text-sm font-semibold text-slate-100 break-words">{orbStateLabel}</p>
+                  <p
+                    data-testid="live-status-subtext"
+                    className={`text-xs sm:text-sm text-slate-300 leading-relaxed break-words ${
+                      callPhase === 'error' ? 'whitespace-normal' : 'line-clamp-2'
+                    }`}
+                  >
                     {latestTranscriptLine}
                   </p>
                 </div>
@@ -2935,6 +3046,57 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 onCheckedChange={() => void handleToggleProactiveVision()}
                 label="Toggle Auto-Vision"
               />
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 dark:border-[#222634] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {t('live.duplexLabel')}
+                  </p>
+                  <p className="text-caption text-slate-600 dark:text-slate-400">
+                    {t('live.duplexNote')} ({DUPLEX_LIVE_MODEL})
+                  </p>
+                </div>
+                <AppSwitch
+                  checked={duplexModeEnabled}
+                  onCheckedChange={(checked) => {
+                    setDuplexModeEnabled(checked);
+                    if (checked) setLiveTranslateEnabled(false);
+                    const nextModel = checked ? DUPLEX_LIVE_MODEL : PRIMARY_LIVE_MODEL;
+                    primaryModelRef.current = nextModel;
+                    setActiveModel(nextModel);
+                    if (callPhase === 'connected') {
+                      connectLiveWebSocket(nextModel, selectedVoice, false);
+                    }
+                  }}
+                  label="Toggle Duplex Mode"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-[#222634]">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {t('live.translateLabel')}
+                  </p>
+                  <p className="text-caption text-slate-600 dark:text-slate-400">
+                    {t('live.translateNote')} ({LIVE_TRANSLATE_MODEL})
+                  </p>
+                </div>
+                <AppSwitch
+                  checked={liveTranslateEnabled}
+                  onCheckedChange={(checked) => {
+                    setLiveTranslateEnabled(checked);
+                    if (checked) setDuplexModeEnabled(false);
+                    const nextModel = checked ? LIVE_TRANSLATE_MODEL : PRIMARY_LIVE_MODEL;
+                    primaryModelRef.current = nextModel;
+                    setActiveModel(nextModel);
+                    if (callPhase === 'connected') {
+                      connectLiveWebSocket(nextModel, selectedVoice, false);
+                    }
+                  }}
+                  label="Toggle Live Voice Translate"
+                />
+              </div>
             </div>
 
             <div className="pt-2 border-t border-slate-200 dark:border-[#222634] space-y-2">

@@ -16,6 +16,7 @@ import {
   executeSummarizeYoutubeTool,
 } from '../../lib/liveTools.ts';
 import { resolveNvidiaApiKey } from '../../lib/nvidiaGateway.ts';
+import { governedFetch } from '../../lib/upstreamGovernor.ts';
 import {
   type CloudflareCredentials,
   callCloudflareChatModel,
@@ -248,7 +249,7 @@ export function createProductivityAndPdfRouter(deps: ProductivityAndPdfRouterDep
     if (nvKey.length > 5) {
       for (const model of ['nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3.5-super-vl-120b-a12b']) {
         try {
-          const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+          const r = await governedFetch('https://integrate.api.nvidia.com/v1/chat/completions', {
             method: 'POST',
             headers: { Authorization: `Bearer ${nvKey}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -331,7 +332,7 @@ export function createProductivityAndPdfRouter(deps: ProductivityAndPdfRouterDep
     const orKey = deps.resolveOpenRouterApiKey(opts.openrouterKey);
     if (orKey) {
       try {
-        const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        const r = await governedFetch('https://openrouter.ai/api/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${orKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({

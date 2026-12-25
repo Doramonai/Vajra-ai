@@ -44,8 +44,11 @@ import { getLanguageItem } from '../../data/languages.ts';
 import {
   ALLOWED_LIVE_VOICES,
   BACKUP_LIVE_MODEL,
+  DUPLEX_LIVE_MODEL,
   FALLBACK_LIVE_MODEL,
   LIVE_TRANSCRIBE_MODEL,
+  LIVE_TRANSLATE_MODEL,
+  PRE_RECORDED_TRANSCRIBE_MODEL,
   PRIMARY_LIVE_MODEL,
   normalizeLiveVoice,
 } from '../../lib/liveWsProtocol.ts';
@@ -984,12 +987,17 @@ export function createVoiceAndVisionRouter(deps: VoiceAndVisionRouterDeps): expr
         }
 
         const ai = deps.getAiClient(clientGeminiKey);
-        const sttModels = ['gemini-3.5-transcribe', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+        const isPreRecordedOrDiarized = Boolean(diarize || body.isUploadedFile === true || body.transcriptionSource === 'file');
+        const sttModels = isPreRecordedOrDiarized
+          ? [PRE_RECORDED_TRANSCRIBE_MODEL, 'gemini-3.5-transcribe', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+          : normalizedLanguage === 'auto'
+            ? [LIVE_TRANSCRIBE_MODEL, PRE_RECORDED_TRANSCRIBE_MODEL, 'gemini-3.5-transcribe', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+            : [PRE_RECORDED_TRANSCRIBE_MODEL, 'gemini-3.5-transcribe', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
         const langHintText = normalizedLanguage !== 'auto'
           ? ` The expected spoken language is BCP-47 "${normalizedLanguage}", but preserve any natural code-switched words.`
-          : ' Automatically detect the spoken language (Indian regional languages, mixed Hinglish, or major international languages).';
+          : ' Automatically detect the spoken language (88–93 Indian regional & global languages, mixed Hinglish, or code-switched speech).';
         const sttInstruction = diarize
-          ? `Transcribe this uploaded audio accurately in its original spoken language across all speakers with natural punctuation.${langHintText} Do not translate. Identify speaker turns (e.g., [Speaker 1]: ..., [Speaker 2]: ...) clearly. Return only the clean diarized transcription.`
+          ? `Transcribe this uploaded audio accurately in its original spoken language across all speakers with timestamps and natural punctuation.${langHintText} Do not translate. Identify speaker turns (e.g., [00:00] [Speaker 1]: ..., [Speaker 2]: ...) clearly. Return only the clean diarized transcription.`
           : `Transcribe this voice audio accurately in its original spoken language with natural punctuation and sentence boundaries.${langHintText} Do NOT translate the speech into English. Preserve mixed Hinglish or code-switched phrases naturally. Return ONLY the clean spoken transcription text.`;
 
         let lastSttErr: unknown = null;
@@ -1021,9 +1029,13 @@ export function createVoiceAndVisionRouter(deps: VoiceAndVisionRouterDeps): expr
             console.info(`[STT Pipeline] provider=gemini model=${sttModel} diarize=${diarize} latency=${Date.now() - t0}ms`);
             return res.json({
               text: transcribedText,
-              engine: sttModel === 'gemini-3.5-transcribe'
-                ? 'Gemini 3.5 Transcribe'
-                : 'Gemini Flash STT (Fallback)',
+              engine: sttModel === LIVE_TRANSCRIBE_MODEL
+                ? 'Gemini Transcribe Live 1'
+                : sttModel === PRE_RECORDED_TRANSCRIBE_MODEL
+                  ? 'Gemini Transcribe 1'
+                  : sttModel === 'gemini-3.5-transcribe'
+                    ? 'Gemini 3.5 Transcribe'
+                    : 'Gemini Flash STT (Fallback)',
               provider: 'gemini',
               modelId: sttModel,
               detectedLanguageCode: normalizedLanguage === 'auto' ? null : normalizedLanguage,
@@ -1275,7 +1287,7 @@ export function createVoiceAndVisionRouter(deps: VoiceAndVisionRouterDeps): expr
         hasGroqKey: hasGroq,
         nvidiaRivaAsr: NVIDIA_ASR_MODELS.map((m) => m.id),
         hasNvidiaKey: hasNvidia,
-        geminiStt: ['gemini-3.5-transcribe', 'gemini-3.5-transcribe-live'],
+        geminiStt: [LIVE_TRANSCRIBE_MODEL, PRE_RECORDED_TRANSCRIBE_MODEL, 'gemini-3.5-transcribe', 'gemini-3.5-transcribe-live'],
         cloudflareStt: [...CLOUDFLARE_STT_MODELS],
         hasCloudflareKey: hasCloudflare,
         fallback: 'Gemini 3.5 Transcribe -> Cloudflare Whisper',
@@ -1395,6 +1407,14 @@ ${deps.buildCoreAgentConstitution(liveIdentity, { isVoiceMode: true })}
 - Visual Honesty: Describe what is actually visible in the frame clearly and helpfully.
 - Current Live IST Anchor: ${istDate}.${inventoryBlock}${memoryBlock}`;
 
+      const duplexMode = body.duplexMode === true;
+      const translateMode = body.translateMode === true;
+      const selectedPrimaryModel = translateMode
+        ? LIVE_TRANSLATE_MODEL
+        : duplexMode
+          ? DUPLEX_LIVE_MODEL
+          : PRIMARY_LIVE_MODEL;
+
       return res.json({
         status: 'success',
         transportMode: activeGeminiKey ? 'gemini_live_ws' : 'hybrid_voice_live',
@@ -1402,10 +1422,17 @@ ${deps.buildCoreAgentConstitution(liveIdentity, { isVoiceMode: true })}
         hasHybridLive: Boolean(activeNvidiaKey || activeGroqKey),
         wsPath: '/live-ws',
         transcribeWsPath: '/transcribe-ws',
-        primaryModel: PRIMARY_LIVE_MODEL,
+        primaryModel: selectedPrimaryModel,
+        defaultLiveModel: PRIMARY_LIVE_MODEL,
+        duplexModel: DUPLEX_LIVE_MODEL,
+        duplexApiVersion: 'v1beta',
+        duplexMode,
+        translateModel: LIVE_TRANSLATE_MODEL,
+        translateMode,
         fallbackModel: FALLBACK_LIVE_MODEL,
         backupModel: BACKUP_LIVE_MODEL,
         transcribeLiveModel: LIVE_TRANSCRIBE_MODEL,
+        preRecordedTranscribeModel: PRE_RECORDED_TRANSCRIBE_MODEL,
         availableVoices: [...ALLOWED_LIVE_VOICES],
         memoriesCount: recalledSummaries.length + uploadedInventory.length,
         recalledMemories: recalledSummaries.slice(0, 5),
@@ -1422,6 +1449,26 @@ ${deps.buildCoreAgentConstitution(liveIdentity, { isVoiceMode: true })}
     }
   });
 
+  // Live Speech-to-Speech Translation session config (gemini-4-live-translate, 70+ languages <2s)
+  router.post('/api/live/translate-config', deps.burstRateLimitMiddleware, deps.requireAuthMiddleware, async (req, res) => {
+    const body = asBodyRecord(req.body);
+    const sourceLanguage = typeof body.sourceLanguage === 'string' && body.sourceLanguage.trim() ? body.sourceLanguage.trim() : 'auto';
+    const targetLanguage = typeof body.targetLanguage === 'string' && body.targetLanguage.trim() ? body.targetLanguage.trim() : 'en';
+    const targetItem = getLanguageItem(targetLanguage);
+    const targetLabel = targetItem ? `${targetItem.nameEn} (${targetItem.nameNative})` : targetLanguage;
+    return res.json({
+      status: 'success',
+      model: LIVE_TRANSLATE_MODEL,
+      fallbackModel: PRIMARY_LIVE_MODEL,
+      wsPath: '/live-ws',
+      apiVersion: 'v1beta',
+      sourceLanguage,
+      targetLanguage,
+      targetLabel,
+      systemInstruction: `You are a real-time speech-to-speech translator powered by ${LIVE_TRANSLATE_MODEL}. Listen continuously to the speaker (${sourceLanguage}) and immediately output natural spoken audio and transcript translated into ${targetLabel} within 2 seconds. Preserve tone, intent, and proper nouns. Do not add commentary.`,
+    });
+  });
+
   router.post('/api/live/save-memory', deps.burstRateLimitMiddleware, deps.requireAuthMiddleware, async (req, res) => {
     try {
       const parsed = liveSaveMemorySchema.safeParse(asBodyRecord(req.body));
@@ -1433,7 +1480,7 @@ ${deps.buildCoreAgentConstitution(liveIdentity, { isVoiceMode: true })}
         summary = '',
         sessionId = `mitra-live-${Date.now()}`,
         durationSec = 0,
-        modelUsed = 'gemini-3.8-live',
+        modelUsed = PRIMARY_LIVE_MODEL,
         appName: bodyAppName,
       } = parsed.data;
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck,
   Activity,
@@ -85,7 +85,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     setTimeout(() => setDbDownloadNotice(null), 5000);
   };
 
-  const getCustomKeyHeaders = (): Record<string, string> => {
+  const getCustomKeyHeaders = useCallback((): Record<string, string> => {
     try {
       const saved = localStorage.getItem('tatva_ai_settings');
       if (!saved) return {};
@@ -103,24 +103,11 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     } catch {
       return {};
     }
-  };
-
-  useEffect(() => {
-    fetchStatus();
   }, []);
-
-  // Periodic Live Monitoring: Refreshes latency data and status every 30 seconds
-  useEffect(() => {
-    if (!isLiveMonitoring) return;
-    const interval = setInterval(() => {
-      fetchStatus(true);
-    }, 30000);
-    return () => clearInterval(interval);
-  }, [isLiveMonitoring]);
 
   const [authRequiredNotice, setAuthRequiredNotice] = useState<string | null>(null);
 
-  const fetchStatus = async (silent = false) => {
+  const fetchStatus = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
     try {
       const t0 = Date.now();
@@ -163,15 +150,30 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         const updated = [...prev, { time: now, value: roundtripLatency }];
         return updated.slice(-25);
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to fetch self-healing status:', err);
       if (!silent) {
-        setAuthRequiredNotice(`डायग्नोस्टिक्स स्टेटस लोड नहीं हो सका: ${err?.name === 'TimeoutError' ? 'अनुरोध समय-सीमा पार हो गई (15s)' : err?.message || 'नेटवर्क त्रुटि'}`);
+        const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+        const errMsg = err instanceof Error ? err.message : 'नेटवर्क त्रुटि';
+        setAuthRequiredNotice(`डायग्नोस्टिक्स स्टेटस लोड नहीं हो सका: ${isTimeout ? 'अनुरोध समय-सीमा पार हो गई (15s)' : errMsg}`);
       }
     } finally {
       if (!silent) setIsLoading(false);
     }
-  };
+  }, [getCustomKeyHeaders]);
+
+  useEffect(() => {
+    fetchStatus();
+  }, [fetchStatus]);
+
+  // Periodic Live Monitoring: Refreshes latency data and status every 30 seconds
+  useEffect(() => {
+    if (!isLiveMonitoring) return;
+    const interval = setInterval(() => {
+      fetchStatus(true);
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [isLiveMonitoring, fetchStatus]);
 
   const handleRunAutoFix = async (errText?: string) => {
     setIsFixing(true);
@@ -238,10 +240,12 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         ]);
       }
       await fetchStatus(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Auto fix error:', err);
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+      const errMsg = err instanceof Error ? err.message : 'नेटवर्क त्रुटि';
       setAuthRequiredNotice(
-        `ऑटो-फ़िक्स विफल: ${err?.name === 'TimeoutError' ? 'अनुरोध समय-सीमा पार हो गई (45s)।' : err?.message || 'नेटवर्क त्रुटि'}`
+        `ऑटो-फ़िक्स विफल: ${isTimeout ? 'अनुरोध समय-सीमा पार हो गई (45s)।' : errMsg}`
       );
     } finally {
       setIsFixing(false);
@@ -322,8 +326,10 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     : typeof status?.latencyMs === 'number'
     ? `${status.latencyMs}ms`
     : 'Measuring...';
-  const providers: any[] = healthSnapshot?.healthManager?.providers || status?.apiHealthManager?.providers || [];
-  const realIssues: any[] = diagnosticsScan?.issues || status?.issues || [];
+  const providers: Array<{ displayName?: string; provider?: string; authStatus?: string; connectivity?: string; rollingLatencyMs?: number; lastErrorClass?: string }> =
+    healthSnapshot?.healthManager?.providers || status?.apiHealthManager?.providers || [];
+  const realIssues: Array<{ id?: string; file?: string; line?: number; severity?: string; category?: string; message?: string; detail?: string }> =
+    diagnosticsScan?.issues || status?.issues || [];
   const scannedFilesCount: number = diagnosticsScan?.scannedFilesCount ?? status?.scannedFilesCount ?? 0;
   const envStatus = diagnosticsScan?.envStatus || status?.envStatus;
 
@@ -500,7 +506,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               { label: 'LiteLLM Gateway Waterfall Cascade', ok: openCircuits === 0 },
               { label: 'Chroma Vector DB Semantic Store', ok: chromaInfo?.status !== 'degraded' },
               ...(envStatus
-                ? Object.entries(envStatus).map(([k, v]: [string, any]) => ({
+                ? Object.entries(envStatus as Record<string, { configured?: boolean; source?: string }>).map(([k, v]) => ({
                     label: `ENV: ${k}`,
                     ok: Boolean(v?.configured),
                     tag: v?.configured ? `CONFIGURED (${v.source})` : 'MISSING',
@@ -511,7 +517,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
                 ok: p.connectivity === 'connected',
                 tag: p.connectivity === 'connected' ? `${p.rollingLatencyMs}ms` : (p.lastErrorClass && p.lastErrorClass !== 'OK' ? p.lastErrorClass : p.connectivity),
               })),
-            ].map((g: any, idx) => (
+            ].map((g: { label: string; ok: boolean; tag?: string }, idx) => (
               <div key={idx} className="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-950 border border-slate-900 gap-2">
                 <span className="text-slate-400 truncate">{g.label}</span>
                 <span className={`font-mono text-[10px] flex-shrink-0 ${g.ok ? 'text-emerald-400' : 'text-amber-400'}`}>
@@ -605,7 +611,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
 
             {realIssues.length > 0 ? (
               <div className="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
-                {realIssues.map((issue: any, idx: number) => (
+                {realIssues.map((issue, idx: number) => (
                   <div
                     key={issue.id || idx}
                     className="p-3 rounded-xl bg-amber-950/20 border border-amber-500/40 text-xs space-y-1"
@@ -753,9 +759,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {providerDiagnostics.governor.providers.map((row: any) => {
-                      const blockedTotal = Object.values(row.blockedByReason || {}).reduce(
-                        (sum: number, v: any) => sum + (Number(v) || 0),
+                    {providerDiagnostics.governor.providers.map((row: { provider: string; blockedByReason?: Record<string, unknown>; requestsSent?: number; status429?: number; status5xx?: number; timeouts?: number; emptyOutputs?: number; ttftP50Ms?: number; ttftP95Ms?: number }) => {
+                      const blockedTotal = Object.values(row.blockedByReason || {}).reduce<number>(
+                        (sum, v) => sum + (Number(v) || 0),
                         0
                       );
                       return (
