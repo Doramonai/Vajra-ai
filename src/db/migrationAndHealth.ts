@@ -828,7 +828,6 @@ export async function checkDatabaseHealth() {
     states: supabaseConfigured ? supabaseStates : [localState],
     mode: 'chroma_vector_db' as const,
     engine: 'Chroma Vector DB v3 (Hybrid Neural + Lexical Persistent RAG Engine)',
-    totalVectors,
     collections: chromaDb.getCollectionNames(),
     collectionCounts: chromaDb.getCollectionCounts(),
     supabaseHealth: {

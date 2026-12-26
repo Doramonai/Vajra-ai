@@ -1,5 +1,6 @@
 import React from 'react';
 import { Activity, Eye, EyeOff, RefreshCw, Save } from 'lucide-react';
+import { CUSTOM_KEY_STATUS_LABEL, SERVER_KEY_STATUS_LABEL } from '../lib/modelSelectorStatus';
 
 export interface ProviderApiKeyCardProps {
   id: string;
@@ -101,7 +102,7 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
           </div>
           {isActuallyConfigured && (
             <div className="font-mono text-[11px] text-slate-400 tracking-widest select-none mt-0.5">
-              {hasCustomKey ? 'Custom key saved ••••••••' : 'Server key active ••••••••'}
+              {hasCustomKey ? `${CUSTOM_KEY_STATUS_LABEL} ••••••••` : `${SERVER_KEY_STATUS_LABEL} ••••••••`}
             </div>
           )}
         </div>
@@ -109,7 +110,7 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
           <button
             type="button"
             onClick={onRemove}
-            className="px-2.5 py-1 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-[11px] text-rose-300 font-semibold transition-colors flex items-center gap-1 cursor-pointer shrink-0"
+            className="min-h-[40px] sm:min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-[11px] text-rose-300 font-semibold transition-colors flex items-center gap-1 cursor-pointer shrink-0"
             title="कस्टम कुंजी हटाएं (Clear saved key)"
           >
             <RefreshCw className="w-3 h-3" />

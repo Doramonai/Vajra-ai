@@ -21,6 +21,7 @@ import {
 } from '../../lib/circuitBreaker.ts';
 import { apiHealthManager } from '../../lib/apiHealthManager.ts';
 import { checkRateLimit } from '../../lib/litellmRouter.ts';
+import { governedFetch } from '../../lib/upstreamGovernor.ts';
 import {
   executeDuckDuckGoSearchTool,
   executeWikipediaTool,
@@ -405,29 +406,33 @@ ${focusGuidance}`;
       const nvModel = nvEntry.id;
       try {
         selectedModel = nvModel;
-        const nvRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${nvidiaKey}`,
-            'Content-Type': 'application/json',
+        const nvRes = await governedFetch(
+          'https://integrate.api.nvidia.com/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${nvidiaKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: nvModel,
+              messages: [
+                { role: 'system', content: visionSystemInstruction },
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: userPrompt },
+                    { type: 'image_url', image_url: { url: dataUrl } },
+                  ],
+                },
+              ],
+              temperature: 0.15,
+              max_tokens: 1800,
+            }),
+            signal: AbortSignal.timeout(nvEntry.timeoutMs),
           },
-          body: JSON.stringify({
-            model: nvModel,
-            messages: [
-              { role: 'system', content: visionSystemInstruction },
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: userPrompt },
-                  { type: 'image_url', image_url: { url: dataUrl } },
-                ],
-              },
-            ],
-            temperature: 0.15,
-            max_tokens: 1800,
-          }),
-          signal: AbortSignal.timeout(nvEntry.timeoutMs),
-        });
+          { provider: 'nvidia', model: nvModel }
+        );
         if (!nvRes.ok) {
           lastError = new Error(`NVIDIA Vision ${nvModel} HTTP ${nvRes.status}`);
           continue;
@@ -1189,20 +1194,24 @@ export function createVoiceAndVisionRouter(deps: VoiceAndVisionRouterDeps): expr
 
       if (nvKey) {
         try {
-          const r = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${nvKey}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-              messages: [
-                { role: 'system', content: sysPrompt },
-                { role: 'user', content: cleanInput },
-              ],
-              temperature: 0.1,
-              max_tokens: 400,
-            }),
-            signal: AbortSignal.timeout(6000),
-          });
+          const r = await governedFetch(
+            'https://integrate.api.nvidia.com/v1/chat/completions',
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${nvKey}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+                messages: [
+                  { role: 'system', content: sysPrompt },
+                  { role: 'user', content: cleanInput },
+                ],
+                temperature: 0.1,
+                max_tokens: 400,
+              }),
+              signal: AbortSignal.timeout(6000),
+            },
+            { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' }
+          );
           if (r.ok) {
             const j = (await r.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
             const out = cleanOutput(String(j?.choices?.[0]?.message?.content || ''));

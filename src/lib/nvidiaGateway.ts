@@ -10,6 +10,7 @@
  */
 
 import http2 from 'node:http2';
+import { governedFetch } from './upstreamGovernor.ts';
 
 export const NVIDIA_BACKGROUND_DECISION_MODEL = 'nvidia/nemotron-3.5-decision-8b';
 
@@ -626,27 +627,31 @@ export async function enhanceImagePromptWithNvidia(
 
   for (const model of ['nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3.5-bolt-e4b']) {
     try {
-      const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${nvidiaKey}`,
-          'Content-Type': 'application/json',
+      const res = await governedFetch(
+        'https://integrate.api.nvidia.com/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${nvidiaKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Translate the following image generation prompt faithfully 1-to-1 into natural English. Preserve the user’s exact meaning, subject, setting, and style without adding extra camera/DSLR suffixes, adjectives, or preamble. Output ONLY the English translation.',
+              },
+              { role: 'user', content: stripped.slice(0, 700) },
+            ],
+            temperature: 0.1,
+            max_tokens: 300,
+          }),
+          signal: AbortSignal.timeout(6000),
         },
-        body: JSON.stringify({
-          model,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Translate the following image generation prompt faithfully 1-to-1 into natural English. Preserve the user’s exact meaning, subject, setting, and style without adding extra camera/DSLR suffixes, adjectives, or preamble. Output ONLY the English translation.',
-            },
-            { role: 'user', content: stripped.slice(0, 700) },
-          ],
-          temperature: 0.1,
-          max_tokens: 300,
-        }),
-        signal: AbortSignal.timeout(6000),
-      });
+        { provider: 'nvidia', model }
+      );
       if (!res.ok) continue;
       const j = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
       const msgObj = j?.choices?.[0]?.message || {};
@@ -1075,20 +1080,24 @@ export async function inspectPromptWithNvidiaSafetyGuard(
 
   for (const modelId of NVIDIA_SECURITY_GUARD_MODELS) {
     try {
-      const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${nvidiaKey}`,
-          'Content-Type': 'application/json',
+      const res = await governedFetch(
+        'https://integrate.api.nvidia.com/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${nvidiaKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: modelId,
+            messages: [{ role: 'user', content: promptText.slice(0, 2000) }],
+            max_tokens: 48,
+            temperature: 0.0,
+          }),
+          signal: AbortSignal.timeout(4500),
         },
-        body: JSON.stringify({
-          model: modelId,
-          messages: [{ role: 'user', content: promptText.slice(0, 2000) }],
-          max_tokens: 48,
-          temperature: 0.0,
-        }),
-        signal: AbortSignal.timeout(4500),
-      });
+        { provider: 'nvidia', model: modelId, skipCooldown: true }
+      );
       if (!res.ok) {
         continue;
       }

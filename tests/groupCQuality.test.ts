@@ -57,9 +57,9 @@ test('C1: liveTools.ts and store.ts are under 800 lines and MONOLITH_SPLIT_PLAN.
 
 test('C1 characterization: server.ts preserves hard-locked v25 timeouts and modular route mounts', () => {
   const serverSource = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
-  assert.match(serverSource, /DEFAULT_CHAT_REQUEST_DEADLINE_MS\s*=\s*480_000/);
+  assert.match(serverSource, /DEFAULT_CHAT_REQUEST_DEADLINE_MS\s*=\s*960_000/);
   assert.match(serverSource, /STREAM_CHUNK_IDLE_TIMEOUT_MS\s*=\s*180_000/);
-  assert.match(serverSource, /requestTimeout\s*=\s*540_000/);
+  assert.match(serverSource, /requestTimeout\s*=\s*1_020_000/);
   assert.match(serverSource, /createClassroomRouter/);
   assert.match(serverSource, /\/livez/);
   assert.match(serverSource, /\/healthz/);

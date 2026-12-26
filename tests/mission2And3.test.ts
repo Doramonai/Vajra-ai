@@ -180,3 +180,9 @@ test('Mission 3 + Phase 4: RTL direction for ar, ur, ks, sd, fa, he, ps and Engl
   assert.equal(translate('hi', 'app.settings'), 'सेटिंग्स');
   assert.equal(translate('xx' as UiLanguageCode, 'app.settings'), en['app.settings']);
 });
+
+test('Gemini Live Duplex transport honesty & DUPLEX_INTERACTIONS_ENABLED feature gate', () => {
+  const serverSrc = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('DUPLEX_INTERACTIONS_ENABLED'), 'server.ts must check DUPLEX_INTERACTIONS_ENABLED for gemini-live-duplex-1');
+  assert.ok(serverSrc.includes('coercing to'), 'server.ts must log/coerce gemini-live-duplex-1 when interactions disabled');
+});

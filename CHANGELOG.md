@@ -26,8 +26,7 @@ Versions follow Semantic Versioning with explicit release-candidate designations
   - Added newer regression/eval suites (`thinkingPrivacyAndCancellation`, `v25MasterFix`, `agentArchitectureEval`, `zip24ProductionReliability`) to Security CI.
 
 ### Lockfile Authority
-- `bun.lock` is the authoritative lockfile used by `Dockerfile` and `.github/workflows/*` (`bun install --frozen-lockfile`).
-- `package-lock.json` remains present for npm tooling compatibility (`npm audit --audit-level=high`).
+- `package-lock.json` + `npm ci` is the single authoritative lockfile and install command across `Dockerfile`, `ops/Dockerfile`, and `.github/workflows/*`; `bun.lock` is retired and excluded via `.gitignore` and `.dockerignore`.
 
 ### Not Verified Against Live Production Infrastructure
 - Live PostgreSQL/pgvector migration execution, HNSW index latency benchmarks, and RLS isolation queries.

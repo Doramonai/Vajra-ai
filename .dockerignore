@@ -19,3 +19,6 @@ coverage
 android
 *.md
 !DEPLOYMENT.md
+# AI Studio sandbox may regenerate bun.lock; Docker builds use package-lock.json + npm ci
+bun.lock
+bun.lockb

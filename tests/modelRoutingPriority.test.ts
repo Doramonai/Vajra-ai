@@ -570,7 +570,7 @@ describe('OmniAgent Model Routing Priority, Compatibility & Selector Status Regr
     const geminiStatus = resolveSelectableModelStatus(geminiModel, ctx);
     assert.equal(geminiStatus.kind, 'configured');
     assert.equal(geminiStatus.healthVerified, false);
-    assert.equal(geminiStatus.badgeLabel, 'Credentials Configured');
+    assert.equal(geminiStatus.badgeLabel, 'Server Key Set');
     assert.ok(!/active|live/i.test(geminiStatus.badgeLabel), 'Must never claim Live/Active without health check');
 
     const groqStatus = resolveSelectableModelStatus(groqModel, ctx);

@@ -479,3 +479,137 @@
     animation: none !important;
   }
 }
+
+/* Scoped Light-mode overrides for Settings shell (keeps Dark mode untouched) */
+.light [data-settings-shell],
+.light [data-settings-shell] header {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.light [data-settings-shell] [class~="bg-[#111318]"] {
+  background-color: #ffffff;
+}
+
+.light [data-settings-shell] [class~="bg-[#08090C]"],
+.light [data-settings-shell] [class~="bg-[#0b0d13]"],
+.light [data-settings-shell] [class~="bg-[#0d1017]"],
+.light [data-settings-shell] [class~="bg-[#131620]"],
+.light [data-settings-shell] [class~="bg-[#151821]"],
+.light [data-settings-shell] [class~="bg-[#161a24]"] {
+  background-color: #f1f5f9;
+}
+
+.light [data-settings-shell] [class~="hover:bg-[#131620]"]:hover,
+.light [data-settings-shell] [class~="hover:bg-[#1d222e]"]:hover,
+.light [data-settings-shell] [class~="hover:bg-[#1e2330]"]:hover {
+  background-color: #e2e8f0;
+}
+
+.light [data-settings-shell] [class~="border-[#262935]"],
+.light [data-settings-shell] [class~="border-[#1b1f2a]"],
+.light [data-settings-shell] [class~="border-[#1e2230]"],
+.light [data-settings-shell] [class~="border-[#2d3345]"],
+.light [data-settings-shell] [class~="border-rose-950/40"] {
+  border-color: #cbd5e1;
+}
+
+.light [data-settings-shell] [class~="divide-[#1b1f2a]"] > :not(:first-child) {
+  border-color: #e2e8f0;
+}
+
+.light [data-settings-shell] [class~="text-white"]:not([class*="bg-violet-6"]):not([class*="bg-teal-6"]):not([class*="bg-rose-6"]):not([class*="bg-indigo-6"]):not([class*="bg-orange-6"]):not([class*="bg-emerald-6"]):not([class*="bg-cyan-6"]):not([class*="bg-amber-6"]):not([class*="accent-gradient-bg"]),
+.light [data-settings-shell] [class~="text-slate-100"],
+.light [data-settings-shell] [class~="text-slate-200"] {
+  color: #0f172a;
+}
+
+.light [data-settings-shell] [class~="text-slate-300"] {
+  color: #334155;
+}
+
+.light [data-settings-shell] [class~="text-slate-400"],
+.light [data-settings-shell] [class~="text-slate-500"] {
+  color: #475569;
+}
+
+.light [data-settings-shell] [class~="bg-rose-950/40"],
+.light [data-settings-shell] [class~="bg-rose-950/30"] {
+  background-color: #fff1f2;
+}
+
+.light [data-settings-shell] [class~="text-rose-200"],
+.light [data-settings-shell] [class~="text-rose-300"],
+.light [data-settings-shell] [class~="text-rose-400"] {
+  color: #be123c;
+}
+
+.light [data-settings-shell] [class~="text-emerald-300"],
+.light [data-settings-shell] [class~="text-emerald-400"] {
+  color: #047857;
+}
+
+.light [data-settings-shell] [class~="text-cyan-300"],
+.light [data-settings-shell] [class~="text-cyan-400"] {
+  color: #0f766e;
+}
+
+.light [data-settings-shell] [class~="text-amber-300"],
+.light [data-settings-shell] [class~="text-amber-400"] {
+  color: #b45309;
+}
+
+.light [data-settings-shell] [class~="text-violet-300"],
+.light [data-settings-shell] [class~="text-violet-400"] {
+  color: #6d28d9;
+}
+
+.light [data-settings-shell] [class~="text-orange-300"],
+.light [data-settings-shell] [class~="text-orange-400"] {
+  color: #c2410c;
+}
+
+.light [data-settings-shell] [class~="text-lime-300"],
+.light [data-settings-shell] [class~="text-lime-400"] {
+  color: #3f6212;
+}
+
+.light [data-settings-shell] [class~="bg-emerald-950/70"],
+.light [data-settings-shell] [class~="bg-emerald-950/60"],
+.light [data-settings-shell] [class~="bg-emerald-950/50"] {
+  background-color: #ecfdf5;
+}
+
+.light [data-settings-shell] [class~="bg-sky-950/70"] {
+  background-color: #f0f9ff;
+}
+
+.light [data-settings-shell] [class~="text-sky-300"] {
+  color: #0369a1;
+}
+
+.light [data-settings-shell] [class~="bg-slate-900"] {
+  background-color: #e2e8f0;
+}
+
+.light [data-settings-shell] [class~="bg-violet-950/40"],
+.light [data-settings-shell] [class~="bg-cyan-950/40"],
+.light [data-settings-shell] [class~="bg-emerald-950/40"],
+.light [data-settings-shell] [class~="bg-orange-950/40"] {
+  background-color: #eef2ff;
+}
+
+.light [data-settings-shell] [class~="placeholder-slate-400"]::placeholder,
+.light [data-settings-shell] [class~="placeholder-slate-500"]::placeholder {
+  color: #64748b;
+}
+
+.light [data-settings-shell] [class~="bg-white/5"] {
+  background-color: #e2e8f0;
+}
+
+.light [data-settings-shell] [class~="border-white/10"] {
+  border-color: #cbd5e1;
+}
+

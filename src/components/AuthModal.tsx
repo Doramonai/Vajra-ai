@@ -430,7 +430,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 setMode('forgot');
                 setErrorMessage(null);
               }}
-              className={`text-[10px] ${accentStyles.text} cursor-pointer`}
+              className={`min-h-[40px] px-1 inline-flex items-center text-[10px] ${accentStyles.text} cursor-pointer`}
             >
               पासवर्ड भूल गए?
             </button>
@@ -444,16 +444,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
-            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-9 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none`}
+            className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-12 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none`}
             required
           />
           <button
             type="button"
             onClick={() => setShowPassword((prev) => !prev)}
             aria-label={showPassword ? 'Hide password' : 'Show password'}
-            className="absolute right-3 text-slate-400 hover:text-slate-200 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] absolute right-0 top-1/2 -translate-y-1/2 flex items-center justify-center text-slate-400 hover:text-slate-200 cursor-pointer"
           >
-            {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
         </div>
       </div>

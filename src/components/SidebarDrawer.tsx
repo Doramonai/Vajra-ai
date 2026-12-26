@@ -385,7 +385,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 <RobotAvatar size="sm" accent={themeAccent} pulse />
                 <div className="min-w-0">
                   <div className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">{brand.fullName}</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{brand.englishName} · {brand.taglineEn}</div>
+                  <div className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 break-words">{brand.englishName} · {brand.taglineEn}</div>
                 </div>
               </div>
             );
@@ -440,7 +440,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                className="min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                 title="Clear search"
                 aria-label="Clear chat search"
               >
@@ -574,7 +574,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                   onTogglePinSession(s.id);
                                 }}
                                 aria-label={s.isPinned ? 'Unpin topic' : 'Pin topic to top'}
-                                className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                className={`min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                                   s.isPinned
                                     ? 'text-amber-400 hover:bg-amber-500/20'
                                     : 'text-slate-400 hover:text-amber-300 hover:bg-slate-700/60'
@@ -589,7 +589,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                               type="button"
                               onClick={(e) => startEditing(e, s)}
                               aria-label="Rename topic"
-                              className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg hover:bg-slate-700/60 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                              className="min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-lg hover:bg-slate-700/60 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
                               title="Rename topic"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
@@ -599,7 +599,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                               type="button"
                               onClick={(e) => handleDelete(e, s.id)}
                               aria-label={isConfirmingDelete ? 'Confirm delete' : 'Delete conversation'}
-                              className={`min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                              className={`min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                                 isConfirmingDelete
                                   ? 'bg-rose-600 text-white animate-pulse'
                                   : 'hover:bg-rose-500/20 text-slate-400 hover:text-rose-400'
@@ -741,7 +741,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                             <button
                               type="button"
                               onClick={() => setModelSearch('')}
-                              className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                              className="min-w-[40px] min-h-[40px] sm:min-w-[28px] sm:min-h-[28px] flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                               title="Clear model search"
                               aria-label="Clear model search"
                             >
@@ -766,7 +766,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                               type="button"
                               title={tab.label}
                               onClick={() => setModelCategoryTab(tab.id)}
-                              className={`px-2 py-1 rounded-lg shrink-0 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                              className={`min-h-[40px] sm:min-h-[28px] px-2.5 sm:px-2 py-1 inline-flex items-center justify-center rounded-lg shrink-0 font-medium transition-colors cursor-pointer whitespace-nowrap ${
                                 modelCategoryTab === tab.id
                                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold'
                                   : 'text-slate-300 hover:text-white bg-[#131620] border border-[#222634]'
@@ -796,7 +796,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                 key={p.id}
                                 type="button"
                                 onClick={() => setModelProviderTab(p.id)}
-                                className={`min-h-[38px] sm:min-h-[28px] px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-lg shrink-0 transition-colors cursor-pointer ${
+                                className={`min-h-[40px] sm:min-h-[28px] px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-lg shrink-0 transition-colors cursor-pointer ${
                                   modelProviderTab === p.id
                                     ? 'bg-violet-500/25 text-violet-300 border border-violet-500/40 font-bold'
                                     : 'text-slate-300 hover:text-white bg-[#0e1017] border border-[#222634]'
@@ -1085,7 +1085,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           onClick={() => onSetTheme(t.id)}
                           aria-label={t.label}
                           title={t.label}
-                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full cursor-pointer"
+                          className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-full cursor-pointer"
                         >
                           <span
                             className={`w-5 h-5 rounded-full ${t.cls} transition-transform block ${

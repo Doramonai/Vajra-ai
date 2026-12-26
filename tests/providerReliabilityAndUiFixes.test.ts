@@ -205,7 +205,12 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
     assert.match(chatViewSrc, /अधिकतम 10 फ़ाइलें पूरी हो गईं/);
     assert.match(chatViewSrc, /\{attachedFiles\.length\}\/\{MAX_ATTACHED_FILES\} फ़ाइलें/);
 
-    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    const serverSrc = [
+      fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8'),
+      fs.readFileSync(path.join(process.cwd(), 'src/server/chat/chatRouter.ts'), 'utf8'),
+      fs.readFileSync(path.join(process.cwd(), 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
+      fs.readFileSync(path.join(process.cwd(), 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
+    ].join('\n');
     assert.equal(/maxTokens:\s*isLargeCodeTask\s*\|\|\s*isDeepThinkingMode\s*\?\s*65536\s*:\s*32768/.test(serverSrc), true);
     assert.match(serverSrc, /idleChunkTimeoutMs:\s*STREAM_CHUNK_IDLE_TIMEOUT_MS/);
     assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after \$\{gemTuning\.idleChunkTimeoutMs\}ms/);

@@ -8,9 +8,11 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { redactSecretPatterns, stripInvisibleUnicode } from '../../lib/securityShield.ts';
+import { getSupabaseAdmin, type SupabaseClient } from '../../lib/supabaseAdmin.ts';
 
 const DEFAULT_SUPPORT_EMAIL = 'tattva.mitra.vajra.ai.support@gmail.com';
 const MAX_STORED_FEEDBACK_ENTRIES = 500;
@@ -69,6 +71,7 @@ export interface FeedbackRouterDeps {
   burstRateLimitMiddleware: express.RequestHandler;
   requireAdminMiddleware: express.RequestHandler;
   jsonParser: express.RequestHandler;
+  getSupabaseClient?: () => SupabaseClient | null;
 }
 
 function resolveSupportEmail(): string {
@@ -84,13 +87,14 @@ function resolveFeedbackStorePath(): string {
   if (configured) {
     const resolved = path.resolve(configured);
     const cwd = path.resolve(process.cwd());
+    const tmpRoot = path.resolve(os.tmpdir());
     const allowedRootsRaw = (process.env.PERSIST_ALLOWED_ROOTS || '').trim();
     const allowedRoots = allowedRootsRaw
       ? allowedRootsRaw
           .split(',')
           .map((r) => path.resolve(r.trim()))
           .filter(Boolean)
-      : [cwd];
+      : [cwd, tmpRoot];
     const isAllowed = allowedRoots.some(
       (root) => resolved === root || resolved.startsWith(`${root}${path.sep}`)
     );
@@ -99,6 +103,102 @@ function resolveFeedbackStorePath(): string {
     }
   }
   return path.resolve(process.cwd(), '.user-feedback.json');
+}
+
+interface SupabaseFeedbackRow {
+  id: string;
+  user_id: string;
+  is_guest: boolean;
+  rating: number;
+  category: string;
+  message: string;
+  optional_contact: string | null;
+  source: string;
+  app_name: string | null;
+  app_version: string | null;
+  viewport: string | null;
+  client_timestamp: string | null;
+  delivered_via_webhook: boolean;
+  created_at: string;
+}
+
+async function persistFeedbackToSupabase(
+  client: SupabaseClient,
+  entry: StoredFeedbackEntry
+): Promise<boolean> {
+  try {
+    const { error } = await client.from('user_feedback').insert({
+      id: entry.id,
+      user_id: entry.userId,
+      is_guest: entry.isGuest,
+      rating: entry.rating,
+      category: entry.category,
+      message: entry.message,
+      optional_contact: entry.optionalContact,
+      source: entry.source,
+      app_name: entry.appName,
+      app_version: entry.appVersion,
+      viewport: entry.viewport,
+      client_timestamp: entry.clientTimestamp,
+      delivered_via_webhook: entry.deliveredViaWebhook,
+      created_at: entry.createdAt,
+    });
+    if (error) {
+      console.warn('[Feedback] Supabase persistence warning:', error.message || 'insert error');
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn(
+      '[Feedback] Supabase persistence warning:',
+      err instanceof Error ? err.message : 'unknown error'
+    );
+    return false;
+  }
+}
+
+async function fetchFeedbackFromSupabase(
+  client: SupabaseClient
+): Promise<StoredFeedbackEntry[] | null> {
+  try {
+    const { data, error } = await client
+      .from('user_feedback')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(MAX_STORED_FEEDBACK_ENTRIES);
+    if (error || !Array.isArray(data)) {
+      if (error) {
+        console.warn('[Feedback] Supabase read warning:', error.message || 'select error');
+      }
+      return null;
+    }
+    return (data as SupabaseFeedbackRow[]).map((row) => ({
+      id: String(row.id),
+      rating: Number(row.rating),
+      category: (FEEDBACK_CATEGORIES.includes(row.category as FeedbackCategory)
+        ? row.category
+        : 'general') as FeedbackCategory,
+      message: String(row.message ?? ''),
+      optionalContact: row.optional_contact ? String(row.optional_contact) : null,
+      source: (FEEDBACK_SOURCES.includes(row.source as FeedbackSource)
+        ? row.source
+        : 'other') as FeedbackSource,
+      appName: row.app_name ? String(row.app_name) : null,
+      appVersion: row.app_version ? String(row.app_version) : null,
+      viewport: row.viewport ? String(row.viewport) : null,
+      clientTimestamp: row.client_timestamp ? String(row.client_timestamp) : null,
+      userId: String(row.user_id ?? 'anonymous'),
+      isGuest: Boolean(row.is_guest),
+      deliveredViaWebhook: Boolean(row.delivered_via_webhook),
+      createdAt: String(row.created_at ?? ''),
+    }));
+  } catch (err) {
+    console.warn(
+      '[Feedback] Supabase read warning:',
+      err instanceof Error ? err.message : 'unknown error'
+    );
+    return null;
+  }
 }
 
 function readStoredFeedback(filePath: string): StoredFeedbackEntry[] {
@@ -266,6 +366,7 @@ function checkFeedbackSpamLimit(key: string): boolean {
 export function createFeedbackRouter(deps: FeedbackRouterDeps): express.Router {
   const router = express.Router();
   const storePath = resolveFeedbackStorePath();
+  const getSupabase = deps.getSupabaseClient ?? getSupabaseAdmin;
 
   router.post(
     '/feedback',
@@ -355,15 +456,20 @@ export function createFeedbackRouter(deps: FeedbackRouterDeps): express.Router {
         const deliveredViaWebhook = await forwardFeedbackToWebhook(entry);
         entry.deliveredViaWebhook = deliveredViaWebhook;
 
-        try {
-          const existing = readStoredFeedback(storePath);
-          const nextEntries = [...existing, entry].slice(-MAX_STORED_FEEDBACK_ENTRIES);
-          await writeStoredFeedbackAtomic(storePath, nextEntries);
-        } catch (storeErr) {
-          console.warn(
-            '[Feedback] Local persistence warning:',
-            storeErr instanceof Error ? storeErr.message : 'unknown error'
-          );
+        const supabase = getSupabase();
+        const storedInSupabase = supabase ? await persistFeedbackToSupabase(supabase, entry) : false;
+
+        if (!storedInSupabase) {
+          try {
+            const existing = readStoredFeedback(storePath);
+            const nextEntries = [...existing, entry].slice(-MAX_STORED_FEEDBACK_ENTRIES);
+            await writeStoredFeedbackAtomic(storePath, nextEntries);
+          } catch (storeErr) {
+            console.warn(
+              '[Feedback] Local persistence warning:',
+              storeErr instanceof Error ? storeErr.message : 'unknown error'
+            );
+          }
         }
 
         return res.status(200).json({
@@ -398,8 +504,10 @@ export function createFeedbackRouter(deps: FeedbackRouterDeps): express.Router {
     '/feedback',
     deps.burstRateLimitMiddleware,
     deps.requireAdminMiddleware,
-    (_req: express.Request, res: express.Response) => {
-      const entries = readStoredFeedback(storePath);
+    async (_req: express.Request, res: express.Response) => {
+      const supabase = getSupabase();
+      const supabaseEntries = supabase ? await fetchFeedbackFromSupabase(supabase) : null;
+      const entries = supabaseEntries ?? readStoredFeedback(storePath);
       const count = entries.length;
       const sum = entries.reduce((acc, item) => acc + (Number(item.rating) || 0), 0);
       const averageRating = count > 0 ? Math.round((sum / count) * 100) / 100 : 0;
@@ -430,13 +538,15 @@ export function createFeedbackRouter(deps: FeedbackRouterDeps): express.Router {
         }
       }
       const distribution = { 1: d1, 2: d2, 3: d3, 4: d4, 5: d5 };
+      const recent = supabaseEntries ? entries.slice(0, 50) : entries.slice(-50).reverse();
       return res.json({
         ok: true,
         supportEmail: resolveSupportEmail(),
+        storageBackend: supabaseEntries ? 'supabase' : 'local',
         count,
         averageRating,
         distribution,
-        recent: entries.slice(-50).reverse(),
+        recent,
       });
     }
   );

@@ -567,6 +567,8 @@ export interface GovernedFetchMeta {
   accountKey?: string;
   callerSignal?: AbortSignal;
   allowFastFailExtraSlot?: boolean;
+  /** Keep observability & metrics active without cooling down/skipping critical safety guard layers. */
+  skipCooldown?: boolean;
 }
 
 export async function governedFetch(
@@ -579,7 +581,7 @@ export async function governedFetch(
   const model = meta?.model ?? extractModelFromInit(init, urlStr);
   const bucket = provider ? getOrCreateMetrics(provider, model) : null;
 
-  if (!provider || !isGovernedProvider(provider) || isGovernorDisabled()) {
+  if (!provider || !isGovernedProvider(provider) || isGovernorDisabled() || meta?.skipCooldown) {
     const startMs = Date.now();
     try {
       if (bucket) bucket.requestsSent += 1;

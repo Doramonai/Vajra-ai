@@ -227,7 +227,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
               onClick={handleSummarizeScreen}
               disabled={isSummarizing}
               aria-label="Summarize recent chat messages"
-              className="min-h-[34px] px-3 py-1 rounded-[10px] accent-gradient-bg text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              className="min-h-[40px] px-3 py-1 rounded-[10px] accent-gradient-bg text-xs font-semibold disabled:opacity-50 cursor-pointer"
             >
               {isSummarizing ? 'विश्लेषण...' : 'सारांश लें'}
             </button>

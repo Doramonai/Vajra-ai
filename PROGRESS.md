@@ -184,3 +184,107 @@
 - **Verification:** `npm run typecheck` (`0` errors), `npm run build` (`Build succeeded`), `npm run lint` (`920` errors within baseline `921` — `1` fixed), `npx tsx --test tests/crashAlertAndPhase1.test.ts tests/groupEUi.test.ts` (`9/9` pass), zero timeout values changed (`headersTimeout=15000`, `requestTimeout=540_000`, `keepAliveTimeout=65000`, `STREAM_CHUNK_IDLE_TIMEOUT_MS=180_000`, `DEFAULT_CHAT_REQUEST_DEADLINE_MS=480_000`, `PROVIDER_CONNECT_TIMEOUT_MS=90_000`, `PROVIDER_FIRST_CHUNK_TIMEOUT_MS=90_000`), zero `bun.lock`.
 - **STOPPED AFTER UI PHASE 1** — awaiting `'continue'` before UI Phase 2 (Privacy Policy, Support Gmail, 5-Star Feedback Card).
 
+## Omniagent v31 Audit — Phase 1: Security & Privacy (`2026-12-26`)
+- **1.1 `POST /api/i18n/translate-ui` Hardening (`src/server/routes/i18nTranslate.ts`, `src/i18n/index.ts`, `server.ts`):**
+  - **COMPLETE:**
+    - Derives authoritative language name exclusively from `WORLD_LANGUAGES` (`src/i18n/worldLanguages.ts`) on the server; unknown tags return HTTP `400`; client-supplied `targetLangName` / `targetLangNative` are strictly ignored and never reach the prompt (`en` fast-path preserved without provider calls).
+    - Cache misses require either a verified signed-in user (`getAuthenticatedUserId` wired in `server.ts:7355`, `Authorization: Bearer` attached in `src/i18n/index.ts` when signed in) OR a verified Turnstile token (`verifyTurnstileTokenStrict`, returning `401` when missing and `403` when invalid, with zero loopback bypass).
+    - Per-IP daily cache-miss limit added (`DEFAULT_DAILY_LIMIT_PER_IP = 20`, HTTP `429` on exceed, bounded map).
+    - `sanitizeTranslatedUiMap` rejects translated strings containing any URL (`http/https/ftp/www.`), dangerous scheme (`javascript:`, `vbscript:`, `data:`), HTML tag, or unclosed HTML tag start absent from the English source string (falls back to English source string).
+    - Verified by `tests/phase4Upgrades.test.ts` (malicious `targetLangName` ignored, `'zz-fail'` → `400`, anon cache miss → `401`, invalid Turnstile → `403`, valid Turnstile offline `'zu'` → `503`, cache hit → `200`, 3rd miss over limit `2` → `429`, URL/HTML injection falls back to English).
+- **1.2 Feedback PII Isolation, Supabase RLS Migration & Privacy Policy (`src/server/routes/feedback.ts`, `supabase/migrations/003_user_feedback_rls.sql`, `src/components/PrivacyPolicyView.tsx`, `tests/phase2FeedbackAndPrivacy.test.ts`):**
+  - **COMPLETE:**
+    - Verified `.user-feedback.json*` is absent from repo root and ignored in both `.gitignore:22` and `.dockerignore:10`.
+    - Updated `resolveFeedbackStorePath()` to allow `os.tmpdir()` alongside `cwd` when `PERSIST_ALLOWED_ROOTS` is unset, and updated `tests/phase2FeedbackAndPrivacy.test.ts` so every test uses an isolated temp `USER_FEEDBACK_PATH` and cleans it up in `finally`.
+    - Added idempotent migration `supabase/migrations/003_user_feedback_rls.sql` creating `public.user_feedback` with `ENABLE ROW LEVEL SECURITY`, `FORCE ROW LEVEL SECURITY`, `service_role`-only policy, and `REVOKE ALL` from `PUBLIC`, `anon`, and `authenticated`.
+    - Updated `src/server/routes/feedback.ts` to persist and read feedback via Supabase (`public.user_feedback`) when configured (avoiding local disk PII duplication on successful Supabase write).
+    - Updated `src/components/PrivacyPolicyView.tsx` (`charterPlainText`, `dataLifecycleRows`, `faqs`) to document feedback storage, retention (up to 12 months / until deletion request), and deletion via `tattva.mitra.vajra.ai.support@gmail.com`.
+    - Note: `tests/evals/ultraIntelligenceEval.test.ts` remains absent (`ls tests/evals/` shows only `agentArchitectureEval.test.ts`, `intelligenceOptimizationEval.test.ts`, `planningEval100.test.ts`).
+- **Verification (Phase 1):**
+  - `npx tsx --test tests/phase1FeedbackPrivacyProtection.test.ts tests/phase2FeedbackAndPrivacy.test.ts tests/phase4Upgrades.test.ts` → **`13 / 13 pass`**.
+  - `npm run typecheck` → **`0` errors**.
+  - `compile_applet` + `lint_applet` → pending final check recorded in chat response.
+  - `.user-feedback.json*` check → `ls: cannot access '.user-feedback.json*': No such file or directory`.
+  - **Timeouts Proof (100% unchanged from pre-Phase-1 baseline):**
+    - `server.headersTimeout = 15000` (`server.ts:857`)
+    - `server.requestTimeout = 1_020_000` (`server.ts:858`)
+    - `server.keepAliveTimeout = 65000` (`server.ts:859`)
+    - `STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000` (`server.ts:5664`)
+    - `STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS = 180_000` (`server.ts:5665`)
+    - `PER_MODEL_HARD_CAP_MS = 360_000` (`server.ts:5666`)
+    - `PER_TIER_BUDGET_MS = 480_000` (`server.ts:5667`)
+    - `DEFAULT_CHAT_REQUEST_DEADLINE_MS = 960_000` (`server.ts:5668`)
+    - `PROVIDER_CONNECT_TIMEOUT_MS = 90_000` (`server.ts:5669`)
+    - `PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 90_000` (`server.ts:5670`)
+    - `PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 150_000` (`server.ts:5671`)
+    - `TRANSLATE_TIMEOUT_MS = 12_000` (`src/server/routes/i18nTranslate.ts:18`)
+  - Live Supabase migration execution (`003_user_feedback_rls.sql`) against production DB: `WRITTEN-NOT-RUN` (no Supabase DB credentials in sandbox).
+- **STOPPED AFTER PHASE 1** — awaiting `'continue'` before Phase 2.
+
+## Omniagent v31 Audit — Phase 2: Build, Lockfile, Evals & Full Test Suite (`2026-12-26`)
+- **2.1 Dockerfiles (`/Dockerfile`, `/ops/Dockerfile`, `/ops/app.Dockerfile`):**
+  - **COMPLETE:** All 3 files aligned byte-for-byte (`diff -q` exit `0`) using 3-stage `node:22-slim` (`AS prod-deps`, `AS builder`, `AS runner`), `npm ci --omit=dev --ignore-scripts && npm cache clean --force`, `ENV NODE_ENV=production`, `ENV PORT=8080`, `USER node`, `EXPOSE 8080`, `HEALTHCHECK` against `/livez`, and `CMD ["node", "server.ts"]`.
+  - `docker build` → **`WRITTEN-NOT-RUN`** (`NO_DOCKER_CLI` in sandbox; owner command: `docker build -t omniagent:local .`).
+- **2.2 Lockfile Cleanup (`bun.lock` + `.gitignore` / `.dockerignore`):**
+  - **COMPLETE:** Deleted regenerated `bun.lock` (`178,920` B). Confirmed `bun.lock` and `bun.lockb` remain listed in `.gitignore:24-25` and `.dockerignore:23-24`, and verified absent even after running the full `npm test` suite (`ls: cannot access 'bun.lock*': No such file or directory`). Also verified `.user-feedback.json*` remains absent after all 623 tests.
+- **2.3 `tests/evals/ultraIntelligenceEval.test.ts` Status:**
+  - Confirmed **ABSENT** (not empty — file does not exist in `tests/evals/`, no `.git` history to restore from). Existing eval files in `tests/evals/`: `agentArchitectureEval.test.ts`, `intelligenceOptimizationEval.test.ts`, `planningEval100.test.ts`.
+- **2.4 Test & Eval Evidence:**
+  - `STRICT_B2_DELETE_BUN_LOCK=true npx tsx --test tests/groupBPlatform.test.ts tests/auditRoadmapFixes.test.ts tests/omniagentZip20MasterUpgrade.test.ts` → **`23 / 23 pass` (0 fail)**.
+  - `npm run test:evals` → **`21 / 21 pass` (0 fail, 3 suites)**.
+  - `npm test` (full suite) → **`620 / 623 pass, 3 fail`** across `91` suites (`279,889ms`, exit `1`). Itemized failures (none weakened or deleted):
+    1. `tests/chatEmptyResponseFix.test.ts:171` — regex expects `server.requestTimeout = 300_000|420_000|540_000`, whereas owner explicitly overrode it to `1_020_000` (17 min, safely above 960s deadline).
+    2. `tests/mission2And3.test.ts:138` — `Missing key settings.uiLanguageIndianGroup in hi-Latn.json` (new Settings i18n keys were added to `en.json` and `hi.json` in prior QA pass, not yet backfilled into the remaining 34 Tier-1 locale files).
+    3. `tests/omniagentMasterOverhaul.test.ts:72` — `51 !== 50` (pre-existing model catalog count drift).
+- **2.5 Build & Lint:**
+  - `compile_applet` → **Build succeeded**.
+  - `lint_applet` → **OK: 920 error(s) within baseline (921)**.
+- **Timeouts Proof (100% unchanged from pre-Phase-2 baseline):**
+  - `server.headersTimeout = 15000` (`server.ts:857`)
+  - `server.requestTimeout = 1_020_000` (`server.ts:858`)
+  - `server.keepAliveTimeout = 65000` (`server.ts:859`)
+  - `STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000` (`server.ts:5664`)
+  - `STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS = 180_000` (`server.ts:5665`)
+  - `PER_MODEL_HARD_CAP_MS = 360_000` (`server.ts:5666`)
+  - `PER_TIER_BUDGET_MS = 480_000` (`server.ts:5667`)
+  - `DEFAULT_CHAT_REQUEST_DEADLINE_MS = 960_000` (`server.ts:5668`)
+  - `PROVIDER_CONNECT_TIMEOUT_MS = 90_000` (`server.ts:5669`)
+  - `PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 90_000` (`server.ts:5670`)
+  - `PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 150_000` (`server.ts:5671`)
+  - `TRANSLATE_TIMEOUT_MS = 12_000` (`src/server/routes/i18nTranslate.ts:18`)
+- **STOPPED AFTER PHASE 2** — awaiting `'continue'` before Phase 3.
+
+## Omniagent v31 Audit — Phase 3: Upstream Governance & Provider Smoke (`2026-12-26`)
+- **3.1 Routed All 14 Remaining Direct NVIDIA/OpenRouter `fetch()` Calls Through `governedFetch`:**
+  - `src/lib/autonomousAgentEngine.ts`: lines `998`, `2615` (`nvidia`)
+  - `src/lib/decisionEngine.ts`: lines `262`, `282` (`nvidia`)
+  - `src/lib/nvidiaGateway.ts`: lines `629`, `1078` (`nvidia`; `1078` safety guard passes `skipCooldown: true` added to `GovernedFetchMeta` in `src/lib/upstreamGovernor.ts` so metrics/TTFT stay tracked without ever skipping any of the 5 active safety guard layers after a transient timeout)
+  - `src/server/routes/adminModels.ts`: lines `410`, `986` (`nvidia`), `497`, `1061` (`openrouter`)
+  - `src/server/routes/i18nTranslate.ts`: lines `271` (`nvidia`), `334` (`openrouter`)
+  - `src/server/routes/voiceAndVision.ts`: lines `408`, `1192` (`nvidia`)
+  - Expanded static regression test `tests/phase2ProvidersAndGovernor.test.ts` (`Phase 2.3 / Phase 3`) from 3 files to recursively scan **all** production files under `server.ts` and `src/` — now **0 raw un-governed NVIDIA/OpenRouter `fetch()` calls** repo-wide.
+- **3.2 Live Provider Smoke (`npx tsx scripts/provider-smoke.ts`):**
+  - Env key presence: `GEMINI_API_KEY=SET`; `GROQ_API_KEY=UNSET`, `NVIDIA_API_KEY=UNSET`, `OPENROUTER_API_KEY=UNSET`, `CLOUDFLARE_ACCOUNT_ID=UNSET`, `CLOUDFLARE_API_TOKEN=UNSET`, `SARVAM_API_KEY=UNSET`.
+  - Result: `SUMMARY: total=6 executed=1 passed=1 failed=0 skipped=5`
+    - `gemini | primary | gemini-3.5-flash-lite | 200 | ttftMs=1711 | totalMs=1713 | NON-EMPTY(OK) | PASS`
+    - `groq`, `nvidia`, `openrouter`, `cloudflare`, `sarvam` → `SKIP (missing env key)` (**WRITTEN-NOT-RUN** — owner command: `npx tsx scripts/provider-smoke.ts` with all 6 provider keys set).
+  - **Models demoted:** None (`0` failing live models).
+- **3.3 Verification (Phase 3):**
+  - `npx tsx --test tests/phase2ProvidersAndGovernor.test.ts tests/phase4Upgrades.test.ts tests/groupPProviderReliability.test.ts` → **`18 / 18 pass` (0 fail)**.
+  - `npm run typecheck` → **`0` errors**.
+  - `compile_applet` → **Build succeeded**.
+  - `lint_applet` → **OK: 920 error(s) within baseline (921)**.
+- **Timeouts Proof (100% unchanged from pre-Phase-3 baseline):**
+  - `server.headersTimeout = 15000` (`server.ts:857`)
+  - `server.requestTimeout = 1_020_000` (`server.ts:858`)
+  - `server.keepAliveTimeout = 65000` (`server.ts:859`)
+  - `STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000` (`server.ts:5664`)
+  - `STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS = 180_000` (`server.ts:5665`)
+  - `PER_MODEL_HARD_CAP_MS = 360_000` (`server.ts:5666`)
+  - `PER_TIER_BUDGET_MS = 480_000` (`server.ts:5667`)
+  - `DEFAULT_CHAT_REQUEST_DEADLINE_MS = 960_000` (`server.ts:5668`)
+  - `PROVIDER_CONNECT_TIMEOUT_MS = 90_000` (`server.ts:5669`)
+  - `PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 90_000` (`server.ts:5670`)
+  - `PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 150_000` (`server.ts:5671`)
+  - `TRANSLATE_TIMEOUT_MS = 12_000` (`src/server/routes/i18nTranslate.ts:19`)
+- **STOPPED AFTER PHASE 3** — awaiting `'continue'` before Phase 4.

@@ -207,12 +207,21 @@ test('Phase 2.2: orderCandidatesByHealth ranks recently succeeded ahead of untri
   }
 });
 
-test('Phase 2.3: Zero raw un-governed fetch() calls to NVIDIA or OpenRouter exist in server.ts, productivityAndPdf.ts, or devlab.ts', () => {
-  const filesToCheck = [
-    'server.ts',
-    'src/server/routes/productivityAndPdf.ts',
-    'src/server/routes/devlab.ts',
-  ];
+test('Phase 2.3 / Phase 3: Zero raw un-governed fetch() calls to NVIDIA or OpenRouter exist anywhere in server.ts or src/', () => {
+  const filesToCheck: string[] = ['server.ts'];
+  const walk = (dirRel: string) => {
+    const absDir = path.join(repoRoot, dirRel);
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const nextRel = path.join(dirRel, entry.name);
+      if (entry.isDirectory()) {
+        walk(nextRel);
+      } else if (/\.(ts|tsx|js|mjs)$/.test(entry.name)) {
+        filesToCheck.push(nextRel);
+      }
+    }
+  };
+  walk('src');
+
   const violations: string[] = [];
 
   for (const rel of filesToCheck) {
@@ -225,9 +234,9 @@ test('Phase 2.3: Zero raw un-governed fetch() calls to NVIDIA or OpenRouter exis
       // Ignore function definitions or comments
       const trimmed = line.trim();
       if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
-      // Inspect current line plus next 2 lines for target URLs
-      const snippet = lines.slice(i, i + 3).join(' ');
-      if (/integrate\.api\.nvidia\.com|openrouter\.ai/.test(snippet)) {
+      // Inspect current line plus next 5 lines for target URLs
+      const snippet = lines.slice(i, i + 6).join(' ');
+      if (/integrate\.api\.nvidia\.com|openrouter\.ai\/api\/v1|ai\.api\.nvidia\.com|nvcf\.api\.nvidia\.com/.test(snippet)) {
         violations.push(`${rel}:${i + 1}: ${trimmed}`);
       }
       // Also guard fetchWithStrictTimeout body against reverting to raw fetch

@@ -124,16 +124,37 @@ export function computeOfflineRetryDelayMs(attempts: number): number {
   return Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * Math.pow(2, safeAttempt - 1));
 }
 
-function stripLegacyThoughts(sessions: ChatSession[]): ChatSession[] {
-  return sessions.map((s) => ({
-    ...s,
-    messages: (s.messages || []).map((m: any) => {
-      if (!m || typeof m !== 'object' || !('thoughtSummary' in m)) return m;
-      const { thoughtSummary: _dropped, ...safeMsg } = m;
-      return safeMsg;
-    }),
-  }));
+function stripLegacyThoughtsDeep(val: any): any {
+  if (!val || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map(stripLegacyThoughtsDeep);
+  }
+  const cloned: Record<string, any> = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (k === 'thought' || k === 'rawThought' || k === 'thoughtSummary') {
+      continue;
+    }
+    cloned[k] = stripLegacyThoughtsDeep(v);
+  }
+  return cloned;
 }
+
+function stripLegacyThoughts(sessions: ChatSession[]): ChatSession[] {
+  return stripLegacyThoughtsDeep(sessions) as ChatSession[];
+}
+
+const safeQueueAdapter: OfflineQueueAdapter = {
+  async getItem<T>(key: string): Promise<T | null> {
+    return await queueAdapter.getItem<T>(key);
+  },
+  async setItem<T>(key: string, value: T): Promise<unknown> {
+    const sanitized = stripLegacyThoughtsDeep(value);
+    return await queueAdapter.setItem(key, sanitized);
+  },
+  async removeItem(key: string): Promise<void> {
+    return await queueAdapter.removeItem(key);
+  },
+};
 
 export async function cacheRecentConversations(scope: string, sessions: ChatSession[]): Promise<void> {
   try {
@@ -142,7 +163,7 @@ export async function cacheRecentConversations(scope: string, sessions: ChatSess
       ...s,
       messages: (s.messages || []).slice(-120),
     }));
-    await queueAdapter.setItem(key, {
+    await safeQueueAdapter.setItem(key, {
       updatedAt: new Date().toISOString(),
       sessions: trimmed,
     });
@@ -154,7 +175,7 @@ export async function cacheRecentConversations(scope: string, sessions: ChatSess
 export async function loadCachedConversations(scope: string): Promise<ChatSession[] | null> {
   try {
     const key = `cached_sessions_${sanitizeScope(scope)}`;
-    const rec = await queueAdapter.getItem<{ updatedAt: string; sessions: ChatSession[] }>(key);
+    const rec = await safeQueueAdapter.getItem<{ updatedAt: string; sessions: ChatSession[] }>(key);
     if (rec && Array.isArray(rec.sessions) && rec.sessions.length > 0) {
       return stripLegacyThoughts(rec.sessions);
     }
@@ -250,7 +271,7 @@ export async function getOfflineQueue(scope: string, now = Date.now()): Promise<
       normalized.push(item);
     }
     if (changed) {
-      await queueAdapter.setItem(key, normalized).catch(() => {});
+      await safeQueueAdapter.setItem(key, normalized).catch(() => {});
     }
     return normalized;
   } catch {
@@ -310,7 +331,7 @@ export async function enqueueOfflineMessage(
     };
 
     const next = [...existing, queued].slice(-MAX_QUEUED_MESSAGES);
-    await queueAdapter.setItem(key, next);
+    await safeQueueAdapter.setItem(key, next);
     return queued;
   });
 }
@@ -333,7 +354,7 @@ export async function markOfflineMessageSending(
           }
         : m
     );
-    await queueAdapter.setItem(key, next);
+    await safeQueueAdapter.setItem(key, next);
     return next;
   });
 }
@@ -359,7 +380,7 @@ export async function markOfflineMessageFailed(
         updatedAt: new Date(now).toISOString(),
       };
     });
-    await queueAdapter.setItem(key, next);
+    await safeQueueAdapter.setItem(key, next);
     return next;
   });
 }
@@ -375,7 +396,7 @@ export async function confirmOfflineMessageDelivered(
     const key = queueStorageKey(scope);
     const existing = await getOfflineQueue(scope);
     const next = existing.filter((m) => m.id !== id);
-    await queueAdapter.setItem(key, next);
+    await safeQueueAdapter.setItem(key, next);
     return next;
   });
 }
@@ -400,7 +421,7 @@ export async function resetOfflineMessageForRetry(
           }
         : m
     );
-    await queueAdapter.setItem(key, next);
+    await safeQueueAdapter.setItem(key, next);
     return next;
   });
 }
@@ -413,7 +434,7 @@ export async function removeOfflineQueuedMessage(
     const key = queueStorageKey(scope);
     const existing = await getOfflineQueue(scope);
     const next = existing.filter((m) => m.id !== id);
-    await queueAdapter.setItem(key, next);
+    await safeQueueAdapter.setItem(key, next);
     return next;
   });
 }

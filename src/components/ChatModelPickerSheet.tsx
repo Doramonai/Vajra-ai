@@ -131,7 +131,7 @@ export const ChatModelPickerSheet: React.FC<ChatModelPickerSheetProps> = ({
                 key={p.id}
                 type="button"
                 onClick={() => setModelSheetProvider(p.id)}
-                className={`min-h-[38px] px-2.5 py-1.5 rounded-[10px] text-xs font-semibold whitespace-nowrap border cursor-pointer transition-colors ${
+                className={`min-h-[40px] px-2.5 py-1.5 rounded-[10px] text-xs font-semibold whitespace-nowrap border cursor-pointer transition-colors ${
                   modelSheetProvider === p.id
                     ? 'accent-gradient-bg border-transparent text-white'
                     : 'bg-slate-50 dark:bg-[#111318] border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-300'

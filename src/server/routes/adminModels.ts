@@ -26,6 +26,7 @@ import {
   generateNvidiaFluxImage,
   resolveNvidiaApiKey,
 } from '../../lib/nvidiaGateway.ts';
+import { governedFetch } from '../../lib/upstreamGovernor.ts';
 import {
   type CloudflareCredentials,
   callCloudflareChatModel,
@@ -407,17 +408,21 @@ export function createAdminModelsRouter(deps: AdminModelsRouterDeps): express.Ro
           return { model: m.id, tier: m.tier, status: 'missing_key', httpCode: null, latencyMs: 0, note: 'NVIDIA_API_KEY missing' };
         }
         try {
-          const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: m.id,
-              messages: [{ role: 'user', content: "Say 'OK' in one word." }],
-              max_tokens: 512,
-              temperature: 0.1,
-            }),
-            signal: AbortSignal.timeout(20000),
-          });
+          const resp = await governedFetch(
+            'https://integrate.api.nvidia.com/v1/chat/completions',
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: m.id,
+                messages: [{ role: 'user', content: "Say 'OK' in one word." }],
+                max_tokens: 512,
+                temperature: 0.1,
+              }),
+              signal: AbortSignal.timeout(20000),
+            },
+            { provider: 'nvidia', model: m.id }
+          );
           const lat = Date.now() - t0;
           const data = (await resp.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: unknown } }> };
           if (resp.ok) {
@@ -494,17 +499,21 @@ export function createAdminModelsRouter(deps: AdminModelsRouterDeps): express.Ro
           stream: false,
         };
         try {
-          const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${openrouterKey}`,
-              'Content-Type': 'application/json',
-              'HTTP-Referer': 'https://tattva-ai.local',
-              'X-Title': 'Tattva AI',
+          const resp = await governedFetch(
+            'https://openrouter.ai/api/v1/chat/completions',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${openrouterKey}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': 'https://tattva-ai.local',
+                'X-Title': 'Tattva AI',
+              },
+              body: JSON.stringify(bodyPayload),
+              signal: AbortSignal.timeout(18000),
             },
-            body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(18000),
-          });
+            { provider: 'openrouter', model: actualId }
+          );
           const lat = Date.now() - t0;
           const data = (await resp.json().catch(() => ({}))) as {
             choices?: Array<{ message?: { content?: unknown } }>;
@@ -983,12 +992,16 @@ export function createAdminModelsRouter(deps: AdminModelsRouterDeps): express.Ro
 
             if (provider === 'nvidia') {
               if (!nvidiaKey) return { provider, modelId, registered: true, credentialsConfigured: false, handlerAvailable: true, lastTestAt: nowIso, lastErrorCode: 'MISSING_CREDENTIALS', status: 'NOT_TESTED' };
-              const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: "Reply with 'OK'." }], max_tokens: 512, temperature: 0.1 }),
-                signal: AbortSignal.timeout(15000),
-              });
+              const resp = await governedFetch(
+                'https://integrate.api.nvidia.com/v1/chat/completions',
+                {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: "Reply with 'OK'." }], max_tokens: 512, temperature: 0.1 }),
+                  signal: AbortSignal.timeout(15000),
+                },
+                { provider: 'nvidia', model: modelId }
+              );
               const lat = Date.now() - t0;
               const data = (await resp.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: unknown } }> };
               if (!resp.ok) {
@@ -1058,12 +1071,16 @@ export function createAdminModelsRouter(deps: AdminModelsRouterDeps): express.Ro
             if (provider === 'openrouter') {
               if (!openrouterKey) return { provider, modelId, registered: true, credentialsConfigured: false, handlerAvailable: true, lastTestAt: nowIso, lastErrorCode: 'MISSING_CREDENTIALS', status: 'NOT_TESTED' };
               const actualId = modelId;
-              const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${openrouterKey}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://tattva-ai.local', 'X-Title': 'Tattva AI' },
-                body: JSON.stringify({ model: actualId, messages: [{ role: 'user', content: "Reply with 'OK'." }], max_tokens: 256, temperature: 0.1, stream: false }),
-                signal: AbortSignal.timeout(15000),
-              });
+              const resp = await governedFetch(
+                'https://openrouter.ai/api/v1/chat/completions',
+                {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${openrouterKey}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://tattva-ai.local', 'X-Title': 'Tattva AI' },
+                  body: JSON.stringify({ model: actualId, messages: [{ role: 'user', content: "Reply with 'OK'." }], max_tokens: 256, temperature: 0.1, stream: false }),
+                  signal: AbortSignal.timeout(15000),
+                },
+                { provider: 'openrouter', model: actualId }
+              );
               const lat = Date.now() - t0;
               const data = (await resp.json().catch(() => ({}))) as {
                 choices?: Array<{ message?: { content?: unknown } }>;

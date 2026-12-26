@@ -315,7 +315,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               <button
                 type="button"
                 onClick={() => onRetryMessage(msg.id)}
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
+                className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
                 title="पुनः प्रयास करें (Retry & Regenerate)"
                 aria-label="Retry message"
               >
@@ -331,7 +331,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   e.stopPropagation();
                   setShowUserMenu((prev) => !prev);
                 }}
-                className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                className={`min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                   showUserMenu
                     ? 'bg-slate-800 text-white'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
@@ -523,7 +523,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           )}
 
           {/* Search Grounding Sources / Citations */}
-          <SearchSources sources={msg.sources || []} />
+          <SearchSources sources={msg.sources || []} urlPreviews={msg.urlPreviews} />
 
           {/* Thinking Level & Transparent Fallback Indicator */}
           {(msg.thinkingLevel || msg.isFallback) && (
@@ -784,21 +784,25 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             </div>
 
             {msg.isStreaming ? (
-              <div className="flex items-center gap-1.5 font-mono text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/70 px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-500/40">
+              <div className="flex items-center gap-1.5 font-mono text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/70 px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-500/40 shrink-0 whitespace-nowrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse" aria-hidden="true" />
                 <span className="font-bold">Live</span>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5 font-mono text-xs text-slate-600 dark:text-slate-400 max-w-full">
+              <div className="flex flex-nowrap items-center gap-1.5 font-mono text-xs text-slate-600 dark:text-slate-400 max-w-full shrink-0 whitespace-nowrap">
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${msg.isFallback ? 'bg-amber-500 dark:bg-amber-400' : 'bg-emerald-500 dark:bg-emerald-400'}`} aria-hidden="true" />
-                <span className="truncate max-w-[170px] sm:max-w-[260px]">{msg.provider ? `${msg.provider} · ` : ''}{msg.friendlyName || msg.modelName || resolveActiveBrandIdentity(appName).fullName}</span>
+                <span className="truncate max-w-[140px] sm:max-w-[260px]">{msg.provider ? `${msg.provider} · ` : ''}{msg.friendlyName || msg.modelName || resolveActiveBrandIdentity(appName).fullName}</span>
+                <span className="opacity-50 shrink-0" aria-hidden="true">·</span>
+                <span className="tabular-nums whitespace-nowrap shrink-0">{msg.timestamp}</span>
               </div>
             )}
           </div>
         </div>
       )}
 
-      <span className="text-caption px-1 tabular-nums whitespace-nowrap">{msg.timestamp}</span>
+      {msg.isStreaming && (
+        <span className="text-caption px-1 tabular-nums whitespace-nowrap">{msg.timestamp}</span>
+      )}
     </div>
   );
 });
@@ -2937,14 +2941,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 aria-label="Scroll prompt suggestions left"
                 onClick={() => quickPromptsScrollRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
-                className="flex opacity-70 sm:opacity-0 sm:group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute left-0 top-1/2 -translate-y-1/2 z-10 w-8 h-8 sm:w-7 sm:h-7 items-center justify-center rounded-full bg-white/95 dark:bg-[#111318]/95 border border-slate-300 dark:border-[#2d3345] text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white shadow-md cursor-pointer"
+                className="flex opacity-70 sm:opacity-0 sm:group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute left-0 top-1/2 -translate-y-1/2 z-10 w-10 h-10 sm:w-7 sm:h-7 items-center justify-center rounded-full bg-white/95 dark:bg-[#111318]/95 border border-slate-300 dark:border-[#2d3345] text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white shadow-md cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
 
               <div
                 ref={quickPromptsScrollRef}
-                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pl-7 pr-9 no-scrollbar scroll-smooth text-[11px] [mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)]"
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pl-11 pr-11 sm:pl-7 sm:pr-9 no-scrollbar scroll-smooth text-[11px] [mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)]"
               >
                 {customTemplates.map((tpl) => (
                   <button
@@ -2983,7 +2987,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 aria-label="Scroll prompt suggestions right"
                 onClick={() => quickPromptsScrollRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
-                className="flex opacity-70 sm:opacity-0 sm:group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute right-0 top-1/2 -translate-y-1/2 z-10 w-8 h-8 sm:w-7 sm:h-7 items-center justify-center rounded-full bg-white/95 dark:bg-[#111318]/95 border border-slate-300 dark:border-[#2d3345] text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white shadow-md cursor-pointer"
+                className="flex opacity-70 sm:opacity-0 sm:group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute right-0 top-1/2 -translate-y-1/2 z-10 w-10 h-10 sm:w-7 sm:h-7 items-center justify-center rounded-full bg-white/95 dark:bg-[#111318]/95 border border-slate-300 dark:border-[#2d3345] text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white shadow-md cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -3109,7 +3113,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 aria-label="Speech recognition language"
                 value={sttMode}
                 onChange={(e) => handleChangeSttMode(e.target.value)}
-                className="bg-white dark:bg-[#111318] border border-slate-300 dark:border-[#262935] focus:border-teal-500 rounded-[12px] px-2 py-1 min-h-[36px] text-xs font-medium text-slate-900 dark:text-slate-100 outline-none cursor-pointer min-w-0 max-w-[165px] sm:max-w-[220px]"
+                className="bg-white dark:bg-[#111318] border border-slate-300 dark:border-[#262935] focus:border-teal-500 rounded-[12px] px-2 py-1 min-h-[40px] text-xs font-medium text-slate-900 dark:text-slate-100 outline-none cursor-pointer min-w-0 max-w-[165px] sm:max-w-[220px]"
                 title="आवाज़ पहचान की भाषा चुनें (मूल भाषा सुरक्षित रहेगी)"
               >
                 <option value="auto">Auto Detect (स्वतः पहचान)</option>
@@ -3154,7 +3158,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       thinkingLevel: nextLevel,
                     });
                   }}
-                  className="min-h-[36px] px-2 py-1 rounded-[12px] bg-white dark:bg-[#111318] border border-indigo-400 dark:border-indigo-500/40 text-xs font-mono font-bold text-indigo-700 dark:text-indigo-200 outline-none cursor-pointer"
+                  className="min-h-[40px] sm:min-h-[36px] px-2 py-1 rounded-[12px] bg-white dark:bg-[#111318] border border-indigo-400 dark:border-indigo-500/40 text-xs font-mono font-bold text-indigo-700 dark:text-indigo-200 outline-none cursor-pointer"
                   title="Gemini Helium Thinking Level"
                 >
                   <option value="MINIMAL">Think: Minimal</option>

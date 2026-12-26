@@ -271,6 +271,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'general-chat',
     litellm_params: {
+      model: 'gemini-3.6-flash',
+      provider: 'gemini',
+      friendly_name: 'Gemini 3.6 Flash',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'general-chat',
+    litellm_params: {
       model: 'gemini-3.8-flash',
       provider: 'gemini',
       friendly_name: 'Gemini 3.8 Flash',
@@ -688,6 +698,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'coding',
     litellm_params: {
+      model: 'gemini-3.6-flash',
+      provider: 'gemini',
+      friendly_name: 'Gemini 3.6 Flash',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'coding',
+    litellm_params: {
       model: 'gemini-3.8-flash',
       provider: 'gemini',
       friendly_name: 'Gemini 3.8 Flash',
@@ -953,6 +973,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'image-analysis',
     litellm_params: {
+      model: 'gemini-3.6-flash',
+      provider: 'gemini',
+      friendly_name: 'Gemini 3.6 Flash',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'image-analysis',
+    litellm_params: {
       model: 'gemini-3.8-flash',
       provider: 'gemini',
       friendly_name: 'Gemini 3.8 Flash',
@@ -1197,6 +1227,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
   {
     model_name: 'pdf-analysis',
     litellm_params: {
+      model: 'gemini-3.6-flash',
+      provider: 'gemini',
+      friendly_name: 'Gemini 3.6 Flash',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'pdf-analysis',
+    litellm_params: {
       model: 'gemini-3.8-flash',
       provider: 'gemini',
       friendly_name: 'Gemini 3.8 Flash',
@@ -1292,6 +1332,16 @@ export const LITELLM_MODEL_LIST: LiteLLMModelConfig[] = [
       model: 'gemini-4-hydrogen',
       provider: 'gemini',
       friendly_name: 'Gemini 4 Hydrogen',
+      timeout: 120000,
+      max_retries: 2,
+    },
+  },
+  {
+    model_name: 'video-analysis',
+    litellm_params: {
+      model: 'gemini-3.6-flash',
+      provider: 'gemini',
+      friendly_name: 'Gemini 3.6 Flash',
       timeout: 120000,
       max_retries: 2,
     },
@@ -1571,6 +1621,7 @@ export class LiteLLMSmartRouter {
       'gemini-flash-lite-latest',
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
+      'gemini-3.6-flash',
       'gemini-3.8-flash',
       'gemini-flash-latest',
     ];

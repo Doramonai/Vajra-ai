@@ -83,6 +83,9 @@ export const SELECTOR_PROVIDER_KEYS: SelectorProviderKey[] = [
   'sarvam',
 ];
 
+export const SERVER_KEY_STATUS_LABEL = 'Server Key Set';
+export const CUSTOM_KEY_STATUS_LABEL = 'Custom Key Set';
+
 const PROVIDER_KEYS = SELECTOR_PROVIDER_KEYS;
 
 export function getVisibleSelectableModels(models: SelectableModelItem[]): SelectableModelItem[] {
@@ -170,7 +173,7 @@ export function resolveSelectableModelStatus(
     }
     if (anyConfigured) {
       const badgeLabel =
-        derivedSource === 'custom' ? 'Custom Key Set' : 'Credentials Configured';
+        derivedSource === 'custom' ? CUSTOM_KEY_STATUS_LABEL : SERVER_KEY_STATUS_LABEL;
       return {
         kind: 'configured',
         badgeLabel,
@@ -309,10 +312,10 @@ export function resolveSelectableModelStatus(
     };
   }
 
-  // 4. Credentials configured, distinguish Credentials Configured vs Custom Key Set (never claim Live/Active unverified)
+  // 4. Credentials configured, distinguish Server Key Set vs Custom Key Set (never claim Live/Active unverified)
   return {
     kind: 'configured',
-    badgeLabel: credentialSource === 'custom' ? 'Custom Key Set' : 'Credentials Configured',
+    badgeLabel: credentialSource === 'custom' ? CUSTOM_KEY_STATUS_LABEL : SERVER_KEY_STATUS_LABEL,
     subLabel:
       credentialSource === 'custom'
         ? 'Listed · Custom key saved (run health check to verify live)'

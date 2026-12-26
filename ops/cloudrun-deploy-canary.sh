@@ -24,6 +24,11 @@ if ! [[ "${CANARY_PERCENT}" =~ ^[0-9]+$ ]] || [[ "${CANARY_PERCENT}" -lt 1 ]] ||
   exit 1
 fi
 
+if [[ -z "${ALLOWED_ORIGINS:-}" ]]; then
+  echo "[Error] ALLOWED_ORIGINS is unset or empty. Production deployment requires an explicit origin allow-list." >&2
+  exit 1
+fi
+
 # Resolve the highest-percent serving revision (never blindly index traffic[0])
 PREV_REVISION="$(
   gcloud run services describe "${SERVICE}" \
@@ -110,6 +115,7 @@ OPTIONAL_SECRET_SPECS=(
   "DATABASE_URL:${DATABASE_URL_SECRET_NAME:-omniagent-database-url}"
   "SUPABASE_DB_URL:${SUPABASE_DB_URL_SECRET_NAME:-omniagent-supabase-db-url}"
   "REDIS_URL:${REDIS_URL_SECRET_NAME:-omniagent-redis-url}"
+  "FEEDBACK_WEBHOOK_URL:${FEEDBACK_WEBHOOK_URL_SECRET_NAME:-omniagent-feedback-webhook-url}"
 )
 
 SECRETS_BINDINGS=("${REQUIRED_SECRETS[@]}")
@@ -141,6 +147,7 @@ fi
 HAS_REDIS_SECRET=false
 HAS_SUPABASE_URL_SECRET=false
 HAS_SUPABASE_KEY_SECRET=false
+HAS_WEBHOOK_SECRET=false
 for spec in "${OPTIONAL_SECRET_SPECS[@]}"; do
   env_key="${spec%%:*}"
   secret_id="${spec#*:}"
@@ -150,10 +157,15 @@ for spec in "${OPTIONAL_SECRET_SPECS[@]}"; do
     if [[ "${env_key}" == "REDIS_URL" ]]; then HAS_REDIS_SECRET=true; fi
     if [[ "${env_key}" == "SUPABASE_URL" ]]; then HAS_SUPABASE_URL_SECRET=true; fi
     if [[ "${env_key}" == "SUPABASE_SERVICE_ROLE_KEY" ]]; then HAS_SUPABASE_KEY_SECRET=true; fi
+    if [[ "${env_key}" == "FEEDBACK_WEBHOOK_URL" ]]; then HAS_WEBHOOK_SECRET=true; fi
   else
     echo "[Secrets] WARNING: Optional secret ${secret_id} not found in Secret Manager; skipping ${env_key} (override via ${env_key}_SECRET_NAME if stored under a different name)"
   fi
 done
+
+if [[ "${HAS_WEBHOOK_SECRET}" != "true" ]] && [[ -z "${FEEDBACK_WEBHOOK_URL:-}" ]]; then
+  echo "[Webhook] WARNING: FEEDBACK_WEBHOOK_URL is not configured; crash alerts and feedback webhooks will be skipped."
+fi
 
 if [[ "${DISTRIBUTED_DEPLOYMENT}" == "true" ]]; then
   if [[ "${HAS_REDIS_SECRET}" != "true" ]] && [[ "${HAS_SUPABASE_URL_SECRET}" != "true" || "${HAS_SUPABASE_KEY_SECRET}" != "true" ]]; then
@@ -164,6 +176,11 @@ fi
 
 echo "[Secrets] Total secret bindings prepared for ${SERVICE}: ${#SECRETS_BINDINGS[@]}"
 SECRETS_CSV="$(IFS=,; echo "${SECRETS_BINDINGS[*]}")"
+
+APP_ENV_VARS="NODE_ENV=production,TRUST_PROXY=1,DISTRIBUTED_DEPLOYMENT=${DISTRIBUTED_DEPLOYMENT},ALLOWED_ORIGINS=${ALLOWED_ORIGINS}"
+if [[ -n "${FEEDBACK_WEBHOOK_URL:-}" ]]; then
+  APP_ENV_VARS="${APP_ENV_VARS},FEEDBACK_WEBHOOK_URL=${FEEDBACK_WEBHOOK_URL}"
+fi
 
 DEPLOY_ARGS=(
   "${SERVICE}"
@@ -177,7 +194,7 @@ DEPLOY_ARGS=(
   "--memory=2Gi"
   "--cpu=2"
   "--timeout=${CLOUD_RUN_TIMEOUT_SEC}"
-  "--update-env-vars=NODE_ENV=production,TRUST_PROXY=1,DISTRIBUTED_DEPLOYMENT=${DISTRIBUTED_DEPLOYMENT}"
+  "--update-env-vars=${APP_ENV_VARS}"
   "--update-secrets=${SECRETS_CSV}"
 )
 

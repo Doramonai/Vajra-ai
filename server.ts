@@ -94,6 +94,11 @@ import { createFeedbackRouter } from './src/server/routes/feedback.ts';
 import { createI18nTranslateRouter } from './src/server/routes/i18nTranslate.ts';
 import { sendCrashAlert } from './src/server/crashAlert.ts';
 import {
+  extractUrlsFromMessage,
+  fetchPublicUrls,
+  type UrlPreviewMetadata,
+} from './src/server/urlReader.ts';
+import {
   logSecurityEvent,
   sanitizeObjectDeep,
   validateBody,
@@ -173,6 +178,7 @@ import {
   MAX_AUDIO_BASE64_CHARS,
   MAX_VIDEO_BASE64_CHARS,
   PRIMARY_LIVE_MODEL,
+  DUPLEX_LIVE_MODEL,
   FALLBACK_LIVE_MODEL,
   BACKUP_LIVE_MODEL,
   LIVE_TRANSCRIBE_MODEL,
@@ -848,9 +854,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// Slowloris & connection-exhaustion protection (keep requestTimeout above 480s DEFAULT_CHAT_REQUEST_DEADLINE_MS)
+// Slowloris & connection-exhaustion protection (keep requestTimeout above 960s DEFAULT_CHAT_REQUEST_DEADLINE_MS)
 server.headersTimeout = 15000;
-server.requestTimeout = 540_000;
+server.requestTimeout = 1_020_000;
 server.keepAliveTimeout = 65000;
 
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -2200,8 +2206,12 @@ export function buildGeminiThinkingConfig(
     resolvedLevel = ThinkingLevel.HIGH;
   } else if (rawUpper === 'MEDIUM' && requestedThinkingLevel !== undefined) {
     resolvedLevel = ThinkingLevel.MEDIUM;
+  } else if (rawUpper === 'LOW' && requestedThinkingLevel !== undefined) {
+    resolvedLevel = ThinkingLevel.LOW;
   } else if (isDeepThinkingMode) {
     resolvedLevel = ThinkingLevel.HIGH;
+  } else if (modelName === 'gemini-3.6-flash') {
+    resolvedLevel = ThinkingLevel.MEDIUM;
   } else {
     // Non-flash-lite models (including gemini-4-*) never drop below LOW (never MINIMAL)
     resolvedLevel = ThinkingLevel.LOW;
@@ -2297,6 +2307,7 @@ const CASCADE_MODELS = [
   'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
   'gemini-3.8-flash',
   'gemini-flash-latest',
 ];
@@ -2682,6 +2693,15 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     name: 'Gemini 3.8 Flash',
     tier: 'gemini',
     role: 'Flagship Multimodal & Heavy Files Engine',
+    roleCategory: 'chat',
+    modalities: ['text', 'image', 'pdf', 'video'],
+    status: 'active',
+  },
+  {
+    id: 'gemini-3.6-flash',
+    name: 'Gemini 3.6 Flash',
+    tier: 'gemini',
+    role: 'Efficient Agentic Multimodal & Coding Backup',
     roleCategory: 'chat',
     modalities: ['text', 'image', 'pdf', 'video'],
     status: 'active',
@@ -5646,7 +5666,7 @@ export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000;
 export const STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS = 180_000;
 export const PER_MODEL_HARD_CAP_MS = 360_000;
 export const PER_TIER_BUDGET_MS = 480_000;
-export const DEFAULT_CHAT_REQUEST_DEADLINE_MS = 480_000;
+export const DEFAULT_CHAT_REQUEST_DEADLINE_MS = 960_000;
 export const PROVIDER_CONNECT_TIMEOUT_MS = 90_000;
 export const PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 90_000;
 export const PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 150_000;
@@ -7333,6 +7353,7 @@ app.use(
   createI18nTranslateRouter({
     burstRateLimitMiddleware,
     jsonParser: jsonParser256kb,
+    getAuthenticatedUserId,
     getNvidiaApiKey: () => resolveNvidiaApiKey(),
     getGeminiApiKey: () => resolveGeminiApiKey(),
     getCloudflareCredentials: () => resolveCloudflareCredentials(),
@@ -9260,6 +9281,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     let marketContext: string | null = null;
     let tavilyContext: string | null = null;
     let ddgContext: string | null = null;
+    let urlReaderContext: string | null = null;
+    let urlPreviews: UrlPreviewMetadata[] = [];
     let researchSources: Array<{ title: string; url: string }> = [];
     let verifiedNewsArticles: NewsArticleRecord[] = [];
     let newsVerificationContext: string | null = null;
@@ -9883,6 +9906,60 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     };
 
+    const urlReaderTask = async () => {
+      if (isShortCasualChat) return;
+      const detectedUrls = extractUrlsFromMessage(textPrompt);
+      if (detectedUrls.length === 0) return;
+      const urlStart = Date.now();
+      emitProcessStep({
+        id: 'url-reader',
+        phase: 'search',
+        label: `वेबपेज पढ़ा जा रहा है (${detectedUrls.length})`,
+        status: 'running',
+      });
+      try {
+        const fetched = await fetchPublicUrls(detectedUrls);
+        if (fetched.metadata.length > 0) {
+          urlPreviews = fetched.metadata;
+          if (isStreamingRequested && !isClientDisconnected && !res.writableEnded) {
+            try {
+              res.write(`data: ${JSON.stringify({ type: 'url_metadata', urlPreviews })}\n\n`);
+            } catch {
+              // ignore stream write failure on disconnect
+            }
+          }
+          for (const meta of fetched.metadata) {
+            if (meta.status === 'read' && !researchSources.some((s) => s.url === (meta.finalUrl || meta.url))) {
+              researchSources.push({ title: meta.title || meta.domain, url: meta.finalUrl || meta.url });
+            }
+          }
+        }
+        if (fetched.contextBlock) {
+          urlReaderContext = fetched.contextBlock;
+        }
+        const readCount = fetched.metadata.filter((m) => m.status === 'read').length;
+        emitProcessStep({
+          id: 'url-reader',
+          phase: 'search',
+          label: readCount > 0 ? `${readCount}/${detectedUrls.length} वेबपेज संदर्भ जोड़ा गया` : 'वेबपेज ऑटो-रीड सीमित रहा',
+          detail: fetched.metadata.map((m) => `${m.domain}: ${m.status}`).join(', '),
+          status: 'done',
+          latencyMs: Date.now() - urlStart,
+        });
+      } catch (urlErr: unknown) {
+        const msg = sanitizeErrorMessage(urlErr);
+        console.warn('[URLReader Error]:', msg);
+        emitProcessStep({
+          id: 'url-reader',
+          phase: 'search',
+          label: 'वेबपेज पढ़ने में त्रुटि — उपलब्ध संदर्भ से उत्तर जारी',
+          detail: msg,
+          status: 'done',
+          latencyMs: Date.now() - urlStart,
+        });
+      }
+    };
+
     // Execute all independent lookups concurrently via Promise.allSettled
     const memoryTaskWallStart = Date.now();
     await Promise.allSettled([
@@ -9891,6 +9968,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       wikiTask(),
       marketTask(),
       webSearchTask(),
+      urlReaderTask(),
       memoryAndRagTask(),
     ]);
     const memoryMs = Date.now() - memoryTaskWallStart;
@@ -10022,6 +10100,9 @@ STRICT WIDGET RULES:
 2. Responsive & Dark Theme UI/UX: Enforce \`width: 100%\` responsive sizing (\`ResizeObserver\` / resize listeners for canvases & charts), dark theme styling matching \`#0c0e14\` (cards \`#12151e\`, crisp \`#f1f5f9\` contrast), smooth \`requestAnimationFrame\` animations, and interactive controls (sliders, play/pause, tooltips).
 3. Zero Errors: Double-check all DOM element IDs, CDN URLs, canvas sizing, and event listeners so every button, slider, tooltip, and chart works immediately.
 4. Brief Intro: Write 1–2 concise sentences above the \`\`\`widget\`\`\` block explaining how to use it.
+5. Zero-CDN Offline Reliability: Prefer zero-CDN self-contained HTML/CSS/Canvas/JS so widgets render offline reliably (use external CDNs only when a specialized library is genuinely required).
+6. Object URL Cleanup: Always revoke created object URLs (\`URL.revokeObjectURL\`) cleanly after download triggers.
+7. Embedded Download Fallback: Show an inline copy-to-clipboard / text-preview fallback if browser download is restricted in an embedded iframe.
 
 🌐 [REAL-TIME DATA GROUNDING & URL TOOLS]:
 - Use exact verified live data from context whenever present: Open-Meteo (Weather), Frankfurter ECB API (Currency Exchange Rates), Yahoo Finance & CoinGecko (Gold, Silver, Bitcoin, NIFTY/SENSEX), Wikipedia REST API, DuckDuckGo + Bing/Google News RSS, and Tavily (when user enabled).
@@ -10408,6 +10489,7 @@ row1_val1,row1_val2,row1_val3
       safeWikipediaContext,
       safeDdgContext,
       safeTavilyContext,
+      urlReaderContext,
       safeLiveVisualSearchContext,
     ]
       .filter(Boolean)
@@ -18611,6 +18693,7 @@ row1_val1,row1_val2,row1_val3
       fallbackReason: didNonStreamFallback ? (nonStreamFallbackReason || 'Health-aware cascade reroute') : undefined,
       latencyMs,
       sources: researchSources,
+      ...(urlPreviews.length > 0 ? { urlPreviews } : {}),
       phoneQuickActions: pendingPhoneQuickActions.length > 0 ? pendingPhoneQuickActions : undefined,
       deviceBridgeCommands: pendingDeviceCommands.length > 0 ? pendingDeviceCommands : undefined,
       securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
@@ -21695,8 +21778,12 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
 
     const ai = getAiClient(effectiveKey);
     const sessionMode = params.mode === 'transcribe' || isTranscribePath ? 'transcribe' : 'voice';
-    const modelToUse =
+    let modelToUse =
       sessionMode === 'transcribe' ? LIVE_TRANSCRIBE_MODEL : params.model || PRIMARY_LIVE_MODEL;
+    if (modelToUse === DUPLEX_LIVE_MODEL && process.env.DUPLEX_INTERACTIONS_ENABLED !== 'true') {
+      console.warn(`[Mitra Live /live-ws] gemini-live-duplex-1 requested but DUPLEX_INTERACTIONS_ENABLED is not true; coercing to ${PRIMARY_LIVE_MODEL} to prevent incompatible legacy BidiGenerateContent invocation.`);
+      modelToUse = PRIMARY_LIVE_MODEL;
+    }
     const defaultQueue =
       sessionMode === 'transcribe'
         ? []

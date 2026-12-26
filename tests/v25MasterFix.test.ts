@@ -98,8 +98,8 @@ test('v25-1. Leaked thought deduplication strips duplicated reasoning and all re
 
 test('v25-2. Timeout hierarchy strictly satisfies connect <= firstChunk < timeout < requestDeadline < server.requestTimeout and >= 60s', () => {
   assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 180_000);
-  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 480_000);
-  assert.equal(appServer.requestTimeout, 540_000);
+  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 960_000);
+  assert.equal(appServer.requestTimeout, 1_020_000);
   assert.ok(DEFAULT_CHAT_REQUEST_DEADLINE_MS < appServer.requestTimeout);
 
   const providers = ['gemini', 'nvidia', 'openrouter', 'cloudflare', 'sarvam', 'groq'] as const;
@@ -165,7 +165,7 @@ test('v25-3. Zero active gemini-4-helium references remain; safe redirect alias 
     );
   }
   assert.equal(resolveModelProviderCompatibility('gemini-4-helium').normalizedId, 'gemini-helium');
-  assert.equal(resolveModelProviderCompatibility('gemini-3.6-flash').normalizedId, 'gemini-3.8-flash');
+  assert.equal(resolveModelProviderCompatibility('gemini-3.6-flash').normalizedId, 'gemini-3.6-flash');
 
   // Verify no stray active references in server.ts or src/lib/litellmRouter.ts
   const root = path.resolve(import.meta.dirname, '..');

@@ -5,6 +5,8 @@ import {
   getVisibleSelectableModels,
   resolveSelectableModelStatus,
   summarizeSelectorStatuses,
+  SERVER_KEY_STATUS_LABEL,
+  CUSTOM_KEY_STATUS_LABEL,
   type ModelSelectorStatusContext,
   type ServerProviderAvailabilityMap,
 } from '../lib/modelSelectorStatus';
@@ -693,18 +695,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setInternalKeyStatus({
         isAdmin: false,
         geminiConfigured: Boolean(hasConfiguredCustomGeminiKey || avail?.gemini),
-        geminiSource: hasConfiguredCustomGeminiKey ? 'Custom Key' : (avail?.gemini ? 'Server Key Active' : ''),
+        geminiSource: hasConfiguredCustomGeminiKey ? 'Custom Key' : (avail?.gemini ? SERVER_KEY_STATUS_LABEL : ''),
         groqConfigured: Boolean(hasConfiguredCustomGroqKey || avail?.groq),
-        groqSource: hasConfiguredCustomGroqKey ? 'Custom Key' : (avail?.groq ? 'Server Key Active' : ''),
+        groqSource: hasConfiguredCustomGroqKey ? 'Custom Key' : (avail?.groq ? SERVER_KEY_STATUS_LABEL : ''),
         nvidiaConfigured: Boolean(hasConfiguredCustomNvidiaKey || avail?.nvidia),
-        nvidiaSource: hasConfiguredCustomNvidiaKey ? 'Custom Key' : (avail?.nvidia ? 'Server Key Active' : ''),
+        nvidiaSource: hasConfiguredCustomNvidiaKey ? 'Custom Key' : (avail?.nvidia ? SERVER_KEY_STATUS_LABEL : ''),
         openrouterConfigured: Boolean(hasConfiguredCustomOpenrouterKey || avail?.openrouter),
-        openrouterSource: hasConfiguredCustomOpenrouterKey ? 'Custom Key' : (avail?.openrouter ? 'Server Key Active' : ''),
+        openrouterSource: hasConfiguredCustomOpenrouterKey ? 'Custom Key' : (avail?.openrouter ? SERVER_KEY_STATUS_LABEL : ''),
         cloudflareConfigured: Boolean(hasConfiguredCustomCloudflare || avail?.cloudflare),
         cloudflareAccountConfigured: Boolean(settings.cloudflareAccountId?.trim() || avail?.cloudflare),
-        cloudflareSource: hasConfiguredCustomCloudflare ? 'Custom Key' : (avail?.cloudflare ? 'Server Key Active' : ''),
+        cloudflareSource: hasConfiguredCustomCloudflare ? 'Custom Key' : (avail?.cloudflare ? SERVER_KEY_STATUS_LABEL : ''),
         sarvamConfigured: Boolean(hasConfiguredCustomSarvamKey || avail?.sarvam),
-        sarvamSource: hasConfiguredCustomSarvamKey ? 'Custom Key' : (avail?.sarvam ? 'Server Key Active' : ''),
+        sarvamSource: hasConfiguredCustomSarvamKey ? 'Custom Key' : (avail?.sarvam ? SERVER_KEY_STATUS_LABEL : ''),
       });
       return;
     }
@@ -1453,7 +1455,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }
 
   return (
-    <div className="h-[100dvh] bg-[#08090C] text-slate-100 flex flex-col overflow-hidden font-sans">
+    <div data-settings-shell className="h-[100dvh] bg-[#08090C] text-slate-100 flex flex-col overflow-hidden font-sans">
       {/* Top Header */}
       <header className="shrink-0 px-4 py-2.5 flex items-center gap-3 border-b border-[#262935] bg-[#08090C] z-20 safe-top">
         <button
@@ -1664,7 +1666,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#08090C] border border-[#262935] focus:border-cyan-400 text-xs font-semibold text-slate-100 focus:outline-none cursor-pointer"
                   >
                     {filteredIndian.length > 0 && (
-                      <optgroup label={`Indian & Regional (${filteredIndian.length})`}>
+                      <optgroup label={`${t('settings.uiLanguageIndianGroup')} (${filteredIndian.length})`}>
                         {filteredIndian.map((lang) => (
                           <option key={lang.code} value={lang.code}>
                             {lang.nameNative} — {lang.nameEn}
@@ -1674,7 +1676,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </optgroup>
                     )}
                     {filteredGlobal.length > 0 && (
-                      <optgroup label={`Global Top (${filteredGlobal.length})`}>
+                      <optgroup label={`${t('settings.uiLanguageGlobalGroup')} (${filteredGlobal.length})`}>
                         {filteredGlobal.map((lang) => (
                           <option key={lang.code} value={lang.code}>
                             {lang.nameNative} — {lang.nameEn}
@@ -1815,7 +1817,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   hasConfiguredCustomGeminiKey
                     ? 'कस्टम की सेव (Custom Key Set)'
                     : unifiedServerAvailability.gemini
-                    ? 'बैकएंड की सक्रिय (Server Key Active)'
+                    ? `बैकएंड की सेट (${SERVER_KEY_STATUS_LABEL})`
                     : 'सेट नहीं (Not Configured)'
                 }
                 hasCustomKey={hasConfiguredCustomGeminiKey}
@@ -1859,7 +1861,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   hasConfiguredCustomGroqKey
                     ? 'कस्टम की सेव (Custom Key Set)'
                     : unifiedServerAvailability.groq
-                    ? 'बैकएंड की सक्रिय (Server Key Active)'
+                    ? `बैकएंड की सेट (${SERVER_KEY_STATUS_LABEL})`
                     : 'सेट नहीं (Not Configured)'
                 }
                 hasCustomKey={hasConfiguredCustomGroqKey}
@@ -1903,7 +1905,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   hasConfiguredCustomNvidiaKey
                     ? 'कस्टम की सेव (Custom Key Set)'
                     : unifiedServerAvailability.nvidia
-                    ? 'बैकएंड की सक्रिय (Server Key Active)'
+                    ? `बैकएंड की सेट (${SERVER_KEY_STATUS_LABEL})`
                     : 'सेट नहीं (Not Configured)'
                 }
                 hasCustomKey={hasConfiguredCustomNvidiaKey}
@@ -1947,7 +1949,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   hasConfiguredCustomCloudflare
                     ? 'कस्टम की सेव (Custom Key Set)'
                     : unifiedServerAvailability.cloudflare
-                    ? 'बैकएंड की सक्रिय (Server Key Active)'
+                    ? `बैकएंड की सेट (${SERVER_KEY_STATUS_LABEL})`
                     : 'सेट नहीं (Not Configured)'
                 }
                 hasCustomKey={hasConfiguredCustomCloudflare}
@@ -1972,7 +1974,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 inputId="cf-token-input"
                 inputLabel="Cloudflare Workers AI API Token:"
                 inputValue={cfApiTokenInput}
-                inputPlaceholder="Enter API key... (cfut_...)"
+                inputPlaceholder="cfut_..."
                 showKey={showCfToken}
                 onInputChange={setCfApiTokenInput}
                 onToggleShowKey={handleToggleShowCfToken}
@@ -2008,7 +2010,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   hasConfiguredCustomOpenrouterKey
                     ? 'कस्टम की सेव (Custom Key Set)'
                     : unifiedServerAvailability.openrouter
-                    ? 'बैकएंड की सक्रिय (Server Key Active)'
+                    ? `बैकएंड की सेट (${SERVER_KEY_STATUS_LABEL})`
                     : 'सेट नहीं (Not Configured)'
                 }
                 hasCustomKey={hasConfiguredCustomOpenrouterKey}
@@ -2016,7 +2018,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 inputId="openrouter-key-input"
                 inputLabel="कस्टम OpenRouter API Key (वैकल्पिक):"
                 inputValue={openrouterKeyInput}
-                inputPlaceholder="Enter OpenRouter API key..."
+                inputPlaceholder="sk-or-v1-..."
                 showKey={showOpenrouterKey}
                 onInputChange={setOpenrouterKeyInput}
                 onToggleShowKey={handleToggleShowOpenrouterKey}
@@ -2057,7 +2059,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   hasConfiguredCustomSarvamKey
                     ? 'कस्टम की सेव (Custom Key Set)'
                     : unifiedServerAvailability.sarvam
-                    ? 'बैकएंड की सक्रिय (Server Key Active)'
+                    ? `बैकएंड की सेट (${SERVER_KEY_STATUS_LABEL})`
                     : 'सेट नहीं (Not Configured)'
                 }
                 hasCustomKey={hasConfiguredCustomSarvamKey}
@@ -2104,7 +2106,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            अपनी प्राथमिकता के अनुसार प्राथमिक मॉडल चुनें, या ऑटो-कास्केड चुनें। नीचे प्रत्येक मॉडल की वास्तविक स्थिति (Server Key Active / Custom Key Set / Health Verified / Not Configured) दिखाई गई है।
+            अपनी प्राथमिकता के अनुसार प्राथमिक मॉडल चुनें, या ऑटो-कास्केड चुनें। नीचे प्रत्येक मॉडल की वास्तविक स्थिति ({SERVER_KEY_STATUS_LABEL} / {CUSTOM_KEY_STATUS_LABEL} / Health Verified / Not Configured) दिखाई गई है।
           </p>
 
           {/* Compact Routing Cascade Summary Strip */}
@@ -2226,9 +2228,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="space-y-4">
             {(
               [
-                { key: 'chat', title: '1. Chat Models (चैट व मल्टीमॉडल)' },
-                { key: 'reasoning', title: '2. Reasoning Models (गहन तर्क व विश्लेषण)' },
-                { key: 'coding', title: '3. Coding Models (प्रोग्रामिंग व डीबगिंग)' },
+                { key: 'chat', title: t('settings.modelGroupChat') },
+                { key: 'reasoning', title: t('settings.modelGroupReasoning') },
+                { key: 'coding', title: t('settings.modelGroupCoding') },
               ] as const
             ).map((group) => {
               const items = AVAILABLE_MODELS.filter(
@@ -2962,12 +2964,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={(e) => void handlePreviewVoice(vId, e)}
-                    className={`px-2 py-1 rounded-lg border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+                    aria-label={isPreviewing ? `${isSarvam ? vp.name : vp.id} बोल रही है` : `सुनें ${isSarvam ? vp.name : vp.id}`}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
                       isPreviewing
                         ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
                         : 'bg-[#151821] border-[#262935] text-slate-300 hover:text-white hover:border-slate-500'
                     }`}
-                    title={`${vp.id} आवाज़ सुनें`}
+                    title={`${isSarvam ? vp.name : vp.id} आवाज़ सुनें`}
                   >
                     {isPreviewing ? (
                       <Loader2 className="w-3 h-3 animate-spin" />

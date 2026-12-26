@@ -580,7 +580,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <button
             type="button"
             onClick={handleGuestContinue}
-            className={`text-xs text-slate-400 ${accentStyles.hoverText} transition-colors flex items-center gap-1.5 cursor-pointer font-medium py-1`}
+            className={`min-h-[44px] px-3 text-xs text-slate-400 ${accentStyles.hoverText} transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer font-medium py-1`}
           >
             <span>लॉगिन किए बिना आगे बढ़ें (Continue as Guest)</span>
             <ChevronRight className="w-3.5 h-3.5" />

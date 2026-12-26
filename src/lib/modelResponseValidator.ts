@@ -258,7 +258,7 @@ export interface SanitizedRequestDiagnostics {
   responseSizeBytes?: number;
   errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT';
   retryAfterMs?: number;
-  finishReason?: string;
+  finishReason?: string | null;
   keySource?: 'custom_key' | 'server_env';
 }
 

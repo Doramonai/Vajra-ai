@@ -252,6 +252,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         ``,
         `3. यूज़र का पूर्ण नियंत्रण और DPDP अनुपालन (1-Click Deletion & DPDP Compliance):`,
         `- आप जब चाहें एक क्लिक से अपनी संपूर्ण चैट और स्थानीय मेमोरी मिटा सकते हैं (DPDP compliant 1-click erasure).`,
+        `- फ़ीडबैक और सपोर्ट संदेश (Feedback Retention & Deletion): वैकल्पिक ईमेल व फ़ीडबैक केवल उत्पाद सुधार व सपोर्ट समाधान के लिए अधिकतम 12 माह तक सुरक्षित (RLS-संरक्षित Supabase डेटाबेस में कॉन्फ़िगर होने पर) रखे जाते हैं; इन्हें ${SUPPORT_EMAIL} पर ईमेल कर किसी भी समय हटवाया जा सकता है।`,
         `- संपर्क / शिकायत निवारण (Contact & Grievance): ${SUPPORT_EMAIL}`,
         `- सभी डेटा आपके निजी खाते और डिवाइस तक सीमित रहता है।`,
       ].join('\n'),
@@ -362,6 +363,12 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
       retention: 'आपके एक क्लिक में हटाने योग्य',
       sharing: 'केवल आपकी अनुमति से संबंधित API कॉल',
     },
+    {
+      type: 'फ़ीडबैक और सपोर्ट संदेश (वैकल्पिक ईमेल सहित)',
+      storage: 'RLS-संरक्षित Supabase डेटाबेस (कॉन्फ़िगर होने पर) या सपोर्ट वेबहुक',
+      retention: 'अधिकतम 12 माह या आपके हटाने के अनुरोध तक',
+      sharing: 'कभी नहीं — केवल आंतरिक सपोर्ट टीम',
+    },
   ];
 
   const faqs = [
@@ -385,6 +392,10 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
       q: 'Google Workspace (Gmail, Docs, Calendar) जोड़ने पर क्या होता है?',
       a: 'यह पूरी तरह वैकल्पिक है। जब आप स्वयं OAuth अनुमति देते हैं, तभी ऐप आपके चुने हुए दस्तावेज़ या ईमेल को आपके सामने दिखाने या ड्राफ्ट बनाने के लिए पढ़ता है। आप किसी भी समय अनुमति वापस ले सकते हैं।',
     },
+    {
+      q: 'मेरे द्वारा भेजे गए फ़ीडबैक या संपर्क ईमेल को कितने समय रखा जाता है और कैसे हटाएँ?',
+      a: `जब आप 5-स्टार फ़ीडबैक या सपोर्ट संदेश भेजते हैं, तो उसे केवल उत्पाद सुधार और आपकी समस्या के समाधान हेतु अधिकतम 12 माह तक सुरक्षित (कॉन्फ़िगर होने पर सख्त RLS वाले Supabase डेटाबेस में) रखा जाता है। किसी भी समय अपना फ़ीडबैक या संपर्क ईमेल स्थायी रूप से हटवाने के लिए ${SUPPORT_EMAIL} पर अपनी Reference ID के साथ ईमेल करें।`,
+    },
   ];
 
   return (
@@ -399,7 +410,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <span className="font-display font-bold text-base sm:text-lg text-white whitespace-nowrap shrink-0 truncate">
+          <span className="font-display font-bold text-sm sm:text-lg leading-tight text-white min-w-0 break-words">
             {brand.fullName} · {t('privacy.title')}
           </span>
         </div>
@@ -930,6 +941,9 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 डेटा, गोपनीयता, या 1-क्लिक डिलीशन से जुड़े किसी भी सवाल या शिकायत के लिए{' '}
                 <strong className="text-white font-semibold">{SUPPORT_DISPLAY_NAME}</strong> से संपर्क करें।
               </p>
+              <div className="text-xs font-semibold text-slate-200">
+                Grievance Desk — तत्व AI Support Team
+              </div>
               <div className="text-xs font-mono text-teal-300 break-all">{SUPPORT_EMAIL}</div>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a

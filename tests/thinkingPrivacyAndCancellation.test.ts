@@ -25,7 +25,12 @@ const repoRoot = process.cwd();
 
 describe('Thinking privacy enforcement across backend, storage, and UI', () => {
   it('server.ts routes thoughts through dedicated type:thought SSE channel and never promotes them into visible text', () => {
-    const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
+    const serverSrc = [
+      fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
+    ].join('\n');
     assert.equal(
       /type:\s*['"]thought_delta['"]/.test(serverSrc),
       false,
@@ -98,13 +103,19 @@ describe('Thinking privacy enforcement across backend, storage, and UI', () => {
             content: 'Hello!',
             timestamp: '2026-01-01T00:00:01.000Z',
             thoughtSummary: 'SECRET INTERNAL CHAIN OF THOUGHT',
+            thought: 'SECRET THOUGHT',
+            rawThought: 'SECRET RAW THOUGHT',
           },
         ],
       };
       await cacheRecentConversations('user-a', [legacySession]);
       const storedRaw = JSON.stringify(Array.from(mem.values()));
       assert.equal(storedRaw.includes('SECRET INTERNAL CHAIN OF THOUGHT'), false);
+      assert.equal(storedRaw.includes('SECRET THOUGHT'), false);
+      assert.equal(storedRaw.includes('SECRET RAW THOUGHT'), false);
       assert.equal(storedRaw.includes('thoughtSummary'), false);
+      assert.equal(storedRaw.includes('thought'), false);
+      assert.equal(storedRaw.includes('rawThought'), false);
 
       // Also simulate pre-existing legacy entry loaded directly from IndexedDB
       mem.set('cached_sessions_user-b', {
@@ -114,6 +125,8 @@ describe('Thinking privacy enforcement across backend, storage, and UI', () => {
       const loaded = await loadCachedConversations('user-b');
       assert.ok(loaded && loaded.length === 1);
       assert.equal('thoughtSummary' in (loaded[0].messages[0] as any), false);
+      assert.equal('thought' in (loaded[0].messages[0] as any), false);
+      assert.equal('rawThought' in (loaded[0].messages[0] as any), false);
     } finally {
       setOfflineQueueAdapterForTests(null);
     }
@@ -218,7 +231,12 @@ describe('Cancellation and timeout safety', () => {
   });
 
   it('server.ts wires clientAbortController.signal to all provider paths and removes dead NVIDIA controller', () => {
-    const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
+    const serverSrc = [
+      fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
+    ].join('\n');
     assert.equal(serverSrc.includes('abortSignal: clientAbortController.signal'), true);
     const linkedMatches = serverSrc.match(/createLinkedAbortController\(/g) || [];
     assert.ok(linkedMatches.length >= 6, `Expected >=6 createLinkedAbortController usages, found ${linkedMatches.length}`);
@@ -237,7 +255,7 @@ describe('Model registry invariants', () => {
     assert.equal(BACKGROUND_ONLY_MODEL_IDS.has('meta-llama/llama-prompt-guard-2-86m'), true);
     assert.equal(ids.includes('gemini-4-helium'), false);
     assert.equal(resolveModelProviderCompatibility('gemini-4-helium').normalizedId, 'gemini-helium');
-    assert.equal(resolveModelProviderCompatibility('gemini-3.6-flash').normalizedId, 'gemini-3.8-flash');
+    assert.equal(resolveModelProviderCompatibility('gemini-3.6-flash').normalizedId, 'gemini-3.6-flash');
     assert.equal(resolveModelProviderCompatibility('meta-llama/llama-prompt-guard-2-86m').supported, false);
   });
 });

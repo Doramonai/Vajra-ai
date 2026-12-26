@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { SupabaseClient } from '../src/lib/supabaseAdmin.ts';
 import {
   DEFAULT_SUPPORT_EMAIL,
   SUPPORT_EMAIL,
@@ -13,7 +15,12 @@ import { createFeedbackRouter } from '../src/server/routes/feedback.ts';
 
 const ROOT = process.cwd();
 
-function createMockApp() {
+function createTempFeedbackContext(options?: { getSupabaseClient?: () => SupabaseClient | null }) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omniagent-feedback-test-'));
+  const tmpPath = path.join(tmpDir, 'feedback.json');
+  const prevPath = process.env.USER_FEEDBACK_PATH;
+  process.env.USER_FEEDBACK_PATH = tmpPath;
+
   const app = express();
   app.use(
     '/api',
@@ -22,9 +29,20 @@ function createMockApp() {
       burstRateLimitMiddleware: (_req, _res, next) => next(),
       requireAdminMiddleware: (_req, _res, next) => next(),
       jsonParser: express.json({ limit: '256kb' }),
+      getSupabaseClient: options?.getSupabaseClient ?? (() => null),
     })
   );
-  return app;
+
+  const cleanup = () => {
+    if (prevPath === undefined) {
+      delete process.env.USER_FEEDBACK_PATH;
+    } else {
+      process.env.USER_FEEDBACK_PATH = prevPath;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  };
+
+  return { app, tmpPath, cleanup };
 }
 
 test('SupportConfig: exports default Gmail address and formats mailto correctly', () => {
@@ -45,7 +63,7 @@ test('SupportConfig: exports default Gmail address and formats mailto correctly'
 });
 
 test('Feedback Router: validates ratings (1-5) and requires non-empty message', async () => {
-  const app = createMockApp();
+  const { app, cleanup } = createTempFeedbackContext();
   const server = app.listen(0);
   const port = (server.address() as { port: number }).port;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -94,11 +112,12 @@ test('Feedback Router: validates ratings (1-5) and requires non-empty message', 
     assert.ok(data.mailtoFallback.includes('5%2F5'));
   } finally {
     server.close();
+    cleanup();
   }
 });
 
 test('Feedback Router: sanitizes secret tokens and handles honeypot cleanly', async () => {
-  const app = createMockApp();
+  const { app, cleanup } = createTempFeedbackContext();
   const server = app.listen(0);
   const port = (server.address() as { port: number }).port;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -132,7 +151,82 @@ test('Feedback Router: sanitizes secret tokens and handles honeypot cleanly', as
     assert.doesNotMatch(secretData.mailtoFallback, /sk-proj-1234567890abcdef/);
   } finally {
     server.close();
+    cleanup();
   }
+});
+
+test('Feedback Router: stores feedback in Supabase when configured without duplicating PII to local disk', async () => {
+  const insertedRows: Array<Record<string, unknown>> = [];
+  const mockSupabase = {
+    from(table: string) {
+      assert.equal(table, 'user_feedback');
+      return {
+        async insert(row: Record<string, unknown>) {
+          insertedRows.push(row);
+          return { error: null };
+        },
+        select() {
+          return {
+            order() {
+              return {
+                async limit() {
+                  return { data: insertedRows, error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+
+  const { app, tmpPath, cleanup } = createTempFeedbackContext({
+    getSupabaseClient: () => mockSupabase,
+  });
+  const server = app.listen(0);
+  const port = (server.address() as { port: number }).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const res = await fetch(`${baseUrl}/api/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-uid': 'supa-user-1' },
+      body: JSON.stringify({
+        rating: 5,
+        category: 'feature',
+        message: 'Great Supabase persistence!',
+        optionalContact: 'bob@example.com',
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(insertedRows.length, 1);
+    assert.equal(insertedRows[0]?.user_id, 'supa-user-1');
+    assert.equal(insertedRows[0]?.optional_contact, 'bob@example.com');
+    assert.equal(fs.existsSync(tmpPath), false);
+    assert.equal(fs.existsSync(path.join(ROOT, '.user-feedback.json')), false);
+
+    const listRes = await fetch(`${baseUrl}/api/feedback`);
+    assert.equal(listRes.status, 200);
+    const listData = (await listRes.json()) as { ok: boolean; storageBackend: string; count: number };
+    assert.equal(listData.ok, true);
+    assert.equal(listData.storageBackend, 'supabase');
+    assert.equal(listData.count, 1);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('Phase 1 Security & Privacy: user_feedback migration enforces strict RLS and no repo-root PII file exists', () => {
+  const migrationPath = path.join(ROOT, 'supabase/migrations/003_user_feedback_rls.sql');
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.user_feedback/i);
+  assert.match(sql, /ENABLE ROW LEVEL SECURITY/i);
+  assert.match(sql, /FORCE ROW LEVEL SECURITY/i);
+  assert.match(sql, /TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.user_feedback FROM anon/i);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.user_feedback FROM authenticated/i);
+  assert.equal(fs.existsSync(path.join(ROOT, '.user-feedback.json')), false);
 });
 
 test('Static UI Audit: FeedbackCard, PrivacyPolicyView, SettingsView, and SidebarDrawer are properly wired', () => {
@@ -151,11 +245,13 @@ test('Static UI Audit: FeedbackCard, PrivacyPolicyView, SettingsView, and Sideba
   assert.match(feedbackCardSrc, /disabled=\{isSubmitting \|\| rating === 0\}/);
   assert.match(feedbackCardSrc, /data-testid="feedback-email-link"/);
 
-  // PrivacyPolicy checks
+  // PrivacyPolicy checks (incl. feedback retention & deletion)
   assert.match(privacySrc, /SUPPORT_EMAIL/);
   assert.match(privacySrc, /SUPPORT_DISPLAY_NAME/);
   assert.match(privacySrc, /FeedbackModal/);
   assert.match(privacySrc, /data-testid="privacy-feedback-btn"/);
+  assert.match(privacySrc, /12 माह/);
+  assert.match(privacySrc, /हटाने के अनुरोध|हटवाया|हटवाने/);
 
   // SettingsView checks
   assert.match(settingsSrc, /<FeedbackCard source="settings" appName=\{settings\.appName\} \/>/);

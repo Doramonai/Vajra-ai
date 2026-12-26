@@ -29,6 +29,20 @@ export interface GroundingSource {
   url: string;
 }
 
+export interface UrlPreviewMeta {
+  url: string;
+  finalUrl?: string;
+  domain: string;
+  title: string;
+  description?: string;
+  canonicalUrl?: string;
+  status: 'read' | 'js_required' | 'blocked' | 'timeout' | 'unsupported_type' | 'too_large' | 'error';
+  charCount: number;
+  cached: boolean;
+  truncated: boolean;
+  note?: string;
+}
+
 export interface AgentResponse {
   text: string;
   mode: AgentMode;
@@ -312,6 +326,7 @@ export interface MobileChatMessage {
   }>;
   generatedImageUrl?: string;
   sources?: Array<{ title: string; url: string }>;
+  urlPreviews?: UrlPreviewMeta[];
   modelName?: string;
   provider?: string;
   modelId?: string;

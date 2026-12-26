@@ -61,7 +61,7 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     tier: 'hybrid',
     category: 'chat',
     capabilities: ['chat', 'reasoning', 'coding', 'multimodal'],
-    desc: 'Chat: Groq → NVIDIA → Gemini → Cloudflare | Vision: NVIDIA → Groq → Cloudflare | Image: Cloudflare → NVIDIA',
+    desc: 'Chat: Groq → NVIDIA → Gemini → CF → OR → Sarvam · Vision & Image auto-route',
   },
   // 1. Primary Chat, Coding & Vision Tier (Groq Cloud — Active Models Only)
   {
@@ -219,6 +219,15 @@ export const AVAILABLE_MODELS: SelectableModelItem[] = [
     capabilities: ['chat', 'multimodal', 'pdf', 'video'],
     supportsVision: true,
     desc: 'Google Gemini 3.8 Flash — High-Speed Flagship Multimodal & Files Engine',
+  },
+  {
+    id: 'gemini-3.6-flash',
+    name: 'Gemini 3.6 Flash',
+    tier: 'gemini',
+    category: 'chat',
+    capabilities: ['chat', 'multimodal', 'coding', 'pdf', 'video'],
+    supportsVision: true,
+    desc: 'Google Gemini 3.6 Flash — Efficient Agentic Multimodal & Coding Engine',
   },
   {
     id: 'gemini-3.5-flash-lite',
@@ -1190,12 +1199,7 @@ export interface ModelProviderCompatibility {
 
 export function resolveModelProviderCompatibility(modelId?: string | null): ModelProviderCompatibility {
   const raw = typeof modelId === 'string' ? modelId.trim() : '';
-  const effectiveRaw =
-    raw === 'gemini-3.6-flash'
-      ? 'gemini-3.8-flash'
-      : raw === 'gemini-4-helium'
-      ? 'gemini-helium'
-      : raw;
+  const effectiveRaw = raw === 'gemini-4-helium' ? 'gemini-helium' : raw;
   if (!effectiveRaw || effectiveRaw === 'auto') {
     return {
       supported: true,

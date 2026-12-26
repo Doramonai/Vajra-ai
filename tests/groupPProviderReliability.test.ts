@@ -311,7 +311,7 @@ test('P4: Timeout hierarchy constants match restored v25 spec', () => {
   assert.equal(STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS, 180_000);
   assert.equal(PER_MODEL_HARD_CAP_MS, 360_000);
   assert.equal(PER_TIER_BUDGET_MS, 480_000);
-  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 480_000);
+  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 960_000);
 });
 
 test('P5: Empty output classifier variants, 6h capability cache persistence, and 50-call >40% demotion/recovery', async () => {

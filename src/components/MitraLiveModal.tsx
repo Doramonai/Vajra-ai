@@ -27,6 +27,7 @@ import {
   ExternalLink,
   Eye,
   MoreHorizontal,
+  Shield,
 } from 'lucide-react';
 import { AppBottomSheet, AppSwitch } from './ui/RadixPrimitives';
 import { ThemeAccent, MITRA_VOICE_PROFILES } from '../types';
@@ -2523,7 +2524,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       : 'Listening · सुन रहे हैं...';
 
   const latestTranscriptLine =
-    transcript.length > 0 ? transcript[transcript.length - 1].text : statusMessage;
+    callPhase === 'error'
+      ? statusMessage || errorMessage || 'कनेक्शन स्थापित नहीं हो सका'
+      : transcript.length > 0
+      ? transcript[transcript.length - 1].text
+      : statusMessage;
 
   const renderMiniPipCard = (isDocumentWindow: boolean) => (
     <div
@@ -2608,7 +2613,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       : callPhase === 'reconnecting'
         ? 'Reconnecting'
         : callPhase === 'error'
-          ? 'Error'
+          ? isAuthRequiredError
+            ? 'Sign In Required'
+            : 'Error'
           : isAiSpeaking
             ? 'Speaking'
             : isMuted
@@ -2666,7 +2673,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 aria-live="polite"
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] border text-xs font-semibold whitespace-nowrap ${
                   callPhase === 'error'
-                    ? 'bg-rose-950/75 border-rose-500/50 text-rose-200'
+                    ? isAuthRequiredError
+                      ? 'bg-sky-950/75 border-sky-500/45 text-sky-200'
+                      : 'bg-rose-950/75 border-rose-500/50 text-rose-200'
                     : callPhase === 'reconnecting' || callPhase === 'connecting' || callPhase === 'initializing'
                       ? 'bg-amber-950/70 border-amber-500/45 text-amber-200'
                       : isMuted
@@ -2675,7 +2684,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 }`}
               >
                 {callPhase === 'error' ? (
-                  <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  isAuthRequiredError ? (
+                    <Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )
                 ) : callPhase === 'connecting' || callPhase === 'initializing' || callPhase === 'reconnecting' ? (
                   <Loader2 className={`w-3.5 h-3.5 shrink-0 ${prefersReducedMotion ? '' : 'animate-spin'}`} aria-hidden="true" />
                 ) : isMuted ? (
@@ -2722,7 +2735,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               <div
                 role="alert"
                 data-testid="live-error-banner"
-                className="w-full max-w-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-3 rounded-[12px] bg-rose-950/80 border border-rose-500/45 text-xs text-rose-100 shrink-0"
+                className={`w-full max-w-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-3 rounded-[12px] border text-xs shrink-0 ${
+                  isAuthRequiredError
+                    ? 'bg-sky-950/75 border-sky-500/45 text-sky-100'
+                    : 'bg-rose-950/80 border-rose-500/45 text-rose-100'
+                }`}
               >
                 <span className="min-w-0 break-words whitespace-normal leading-relaxed">{errorMessage}</span>
                 {isAuthRequiredError && onRequestSignIn ? (
@@ -3055,7 +3072,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                     {t('live.duplexLabel')}
                   </p>
                   <p className="text-caption text-slate-600 dark:text-slate-400">
-                    {t('live.duplexNote')} ({DUPLEX_LIVE_MODEL})
+                    {t('live.duplexNote')} ({DUPLEX_LIVE_MODEL} — requires DUPLEX_INTERACTIONS_ENABLED)
                   </p>
                 </div>
                 <AppSwitch

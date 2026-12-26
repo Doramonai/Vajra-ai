@@ -9,6 +9,7 @@
  */
 
 import { NVIDIA_BACKGROUND_DECISION_MODEL } from './nvidiaGateway.ts';
+import { governedFetch } from './upstreamGovernor.ts';
 
 export const GEMINI_DECISION_MODEL = 'gemini-decision-2';
 export { NVIDIA_BACKGROUND_DECISION_MODEL };
@@ -259,43 +260,51 @@ export async function runBackgroundDecision<T = Record<string, unknown>>(
   // 2. Fallback 1: NVIDIA NIM (nvidia/nemotron-3.5-decision-8b)
   if (resolvedNvidia) {
     const result = await executeWithRemainingBudget(async (signal) => {
-      const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resolvedNvidia}`,
-          'Content-Type': 'application/json',
+      const resp = await governedFetch(
+        'https://integrate.api.nvidia.com/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resolvedNvidia}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: NVIDIA_BACKGROUND_DECISION_MODEL,
+            messages: [
+              { role: 'system', content: systemInstruction },
+              { role: 'user', content: promptContent },
+            ],
+            temperature: 0.05,
+            max_tokens: 280,
+            response_format: { type: 'json_object' },
+          }),
+          signal,
         },
-        body: JSON.stringify({
-          model: NVIDIA_BACKGROUND_DECISION_MODEL,
-          messages: [
-            { role: 'system', content: systemInstruction },
-            { role: 'user', content: promptContent },
-          ],
-          temperature: 0.05,
-          max_tokens: 280,
-          response_format: { type: 'json_object' },
-        }),
-        signal,
-      });
+        { provider: 'nvidia', model: NVIDIA_BACKGROUND_DECISION_MODEL }
+      );
       if (!resp.ok) {
         if (resp.status === 400) {
-          const retryResp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${resolvedNvidia}`,
-              'Content-Type': 'application/json',
+          const retryResp = await governedFetch(
+            'https://integrate.api.nvidia.com/v1/chat/completions',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${resolvedNvidia}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                model: NVIDIA_BACKGROUND_DECISION_MODEL,
+                messages: [
+                  { role: 'system', content: systemInstruction },
+                  { role: 'user', content: promptContent },
+                ],
+                temperature: 0.05,
+                max_tokens: 280,
+              }),
+              signal,
             },
-            body: JSON.stringify({
-              model: NVIDIA_BACKGROUND_DECISION_MODEL,
-              messages: [
-                { role: 'system', content: systemInstruction },
-                { role: 'user', content: promptContent },
-              ],
-              temperature: 0.05,
-              max_tokens: 280,
-            }),
-            signal,
-          });
+            { provider: 'nvidia', model: NVIDIA_BACKGROUND_DECISION_MODEL }
+          );
           if (!retryResp.ok) return null;
           const retryData = (await retryResp.json().catch(() => null)) as {
             choices?: Array<{ message?: { content?: string } }>;

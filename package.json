@@ -27,7 +27,8 @@
     "test:e2e": "tsx tests/browser/e2e.playwright.ts",
     "test:e2e:install": "playwright install chromium",
     "verify:live-pgvector": "tsx scripts/verify-live-pgvector.ts",
-    "verify:live-redis": "tsx scripts/verify-live-redis-failover.ts"
+    "verify:live-redis": "tsx scripts/verify-live-redis-failover.ts",
+    "smoke:providers": "tsx scripts/provider-smoke.ts"
   },
   "dependencies": {
     "@arcjet/node": "^1.17.0",

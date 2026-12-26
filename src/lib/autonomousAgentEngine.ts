@@ -22,6 +22,7 @@ import {
 } from './liveTools.ts';
 import { queryRagMemoryRecords } from '../db/store.ts';
 import { resolveNvidiaApiKey } from './nvidiaGateway.ts';
+import { governedFetch } from './upstreamGovernor.ts';
 import { stripThinkTags } from './cloudflareGateway.ts';
 import { isPlaceholderOrEmptyCredential } from './userProviderSettingsStore.ts';
 import { stripReasoningTags, validateModelText } from './modelResponseValidator.ts';
@@ -995,23 +996,27 @@ async function callModelForText(
       const callStart = Date.now();
       liteLLMRouter.startRequest(modelId);
       try {
-        const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${nvidiaKey}`,
-            'Content-Type': 'application/json',
+        const res = await governedFetch(
+          'https://integrate.api.nvidia.com/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${nvidiaKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: modelId,
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt },
+              ],
+              temperature: 0.3,
+              max_tokens: 2500,
+            }),
+            signal: buildAgentSignal(25000, options.signal),
           },
-          body: JSON.stringify({
-            model: modelId,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPrompt },
-            ],
-            temperature: 0.3,
-            max_tokens: 2500,
-          }),
-          signal: buildAgentSignal(25000, options.signal),
-        });
+          { provider: 'nvidia', model: modelId }
+        );
         if (res.ok) {
           const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
           const content = data?.choices?.[0]?.message?.content;
@@ -2612,19 +2617,23 @@ Observations: ${observedData}`;
   if (nvidiaKey && !options.signal?.aborted) {
     const t0 = Date.now();
     try {
-      const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${nvidiaKey.trim()}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: prompt },
-          ],
-          max_tokens: 512,
-        }),
-        signal: buildAgentSignal(15000, options.signal),
-      });
+      const res = await governedFetch(
+        'https://integrate.api.nvidia.com/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${nvidiaKey.trim()}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: prompt },
+            ],
+            max_tokens: 512,
+          }),
+          signal: buildAgentSignal(15000, options.signal),
+        },
+        { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' }
+      );
       if (res.ok) {
         const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
         const content = data?.choices?.[0]?.message?.content;

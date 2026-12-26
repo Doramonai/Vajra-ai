@@ -63,6 +63,11 @@
   "settings.uiLanguageSearchPlaceholder": "185+ भाषाएँ खोजें...",
   "settings.uiLanguageTier1Label": "इंस्टेंट बिल्ट-इन (36)",
   "settings.uiLanguageTier2Label": "अन्य विश्व भाषाएँ (150+)",
+  "settings.uiLanguageIndianGroup": "भारतीय व क्षेत्रीय",
+  "settings.uiLanguageGlobalGroup": "प्रमुख वैश्विक भाषाएँ",
+  "settings.modelGroupChat": "1. चैट मॉडल्स (चैट व मल्टीमॉडल)",
+  "settings.modelGroupReasoning": "2. रीज़निंग मॉडल्स (गहन तर्क व विश्लेषण)",
+  "settings.modelGroupCoding": "3. कोडिंग मॉडल्स (प्रोग्रामिंग व डीबगिंग)",
   "settings.uiLanguageTranslating": "इंटरफ़ेस का अनुवाद हो रहा है...",
   "settings.uiLanguageCachedBadge": "कैश्ड",
   "settings.uiLanguageNoResults": "कोई मिलती-जुलती भाषा नहीं मिली।"

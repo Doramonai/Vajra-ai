@@ -1195,6 +1195,7 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
     while (node && node.tagName !== 'A') node = node.parentNode;
     if (!node || !node.getAttribute) return;
     var href = (node.getAttribute('href') || '').trim();
+    var normalizedHref = href.replace(/[\\u0000-\\u0020]+/g, '');
     if (!href || href === '#') {
       ev.preventDefault();
       return;
@@ -1208,16 +1209,45 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
       }
       return;
     }
-    if (/^(?:javascript:|data:)/i.test(href)) {
+    if (/^(?:javascript:|vbscript:|data:)/i.test(normalizedHref)) {
       ev.preventDefault();
       return;
     }
-    if (/^(?:https?:\\/\\/|mailto:|tel:)/i.test(href)) {
+    if (/^blob:/i.test(normalizedHref)) {
+      var hasDownload = node.hasAttribute ? node.hasAttribute('download') : (node.getAttribute('download') !== null);
+      if (hasDownload) {
+        var downloadPermissionRestricted = false;
+        try {
+          if (window.frameElement && window.frameElement.getAttribute) {
+            var sandboxAttr = window.frameElement.getAttribute('sandbox');
+            if (sandboxAttr !== null && !/\\ballow-downloads\\b/i.test(sandboxAttr)) {
+              downloadPermissionRestricted = true;
+            }
+          }
+        } catch (sbErr) {
+          downloadPermissionRestricted = true;
+        }
+        if (downloadPermissionRestricted || (typeof node.download !== 'string' && !('download' in node))) {
+          showBanner('Download Fallback: ', 'इस सैंडबॉक्स प्रीव्यू में डायरेक्ट डाउनलोड सीमित है — कृपया कॉपी या टेक्स्ट प्रीव्यू फ़ॉलबैक का उपयोग करें।', '#0f172a', '#f59e0b', '#fef3c7', true);
+        }
+        return;
+      }
+      ev.preventDefault();
+      showBanner('Preview Navigation: ', 'असुरक्षित/बिना download वाला blob लिंक रोका गया।', '#0f172a', '#38bdf8', '#e0f2fe', true);
+      return;
+    }
+    if (/^(?:https?:\\/\\/|mailto:|tel:)/i.test(normalizedHref)) {
+      var targetAttr = (node.getAttribute('target') || '').trim().toLowerCase();
+      if (targetAttr === '_top' || targetAttr === '_parent') {
+        ev.preventDefault();
+        showBanner('Preview Navigation: ', 'बाहरी टॉप-लेवल रीडायरेक्ट रोका गया।', '#0f172a', '#ef4444', '#fecaca', true);
+        return;
+      }
       node.setAttribute('target', '_blank');
       node.setAttribute('rel', 'noopener noreferrer');
       return;
     }
-    // Block relative navigation (about.html, /contact, ./page) that blanks srcDoc into a white screen
+    // Block relative navigation (about.html, /contact, ./page) and protocol-relative redirects that blank srcDoc into a white screen
     ev.preventDefault();
     showBanner('Preview Navigation: ', 'अधूरा/लोकल लिंक ("' + href + '") प्रीव्यू को वाइट स्क्रीन होने से बचाने के लिए रोका गया।', '#0f172a', '#38bdf8', '#e0f2fe', true);
   }, true);

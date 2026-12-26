@@ -266,13 +266,24 @@ export async function loadUiLocale(code: UiLanguageCode): Promise<LocaleLoadResu
         return { code, ok: false, source: 'fallback-en', error: 'Unknown language metadata' };
       }
 
+      const requestHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (typeof window !== 'undefined') {
+        try {
+          const { auth } = await import('../lib/firebase.ts');
+          const idToken = await auth?.currentUser?.getIdToken?.();
+          if (idToken) {
+            requestHeaders['Authorization'] = `Bearer ${idToken}`;
+          }
+        } catch {
+          // Guest mode or unavailable auth — server falls back to cache or Turnstile verification
+        }
+      }
+
       const res = await fetch(apiUrl('/api/i18n/translate-ui'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: requestHeaders,
         body: JSON.stringify({
           targetLang: meta.code,
-          targetLangName: meta.nameEn,
-          targetLangNative: meta.nameNative,
         }),
       });
 

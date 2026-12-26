@@ -1370,6 +1370,7 @@ function AppContent() {
       let detectedFriendlyName = '';
       let detectedLatencyMs: number | undefined = undefined;
       let detectedSources: Array<{ title: string; url: string }> = [];
+      let detectedUrlPreviews: NonNullable<MobileChatMessage['urlPreviews']> = [];
       let detectedImageUrl: string | undefined = undefined;
       let detectedThinkingLevel = settings.thinkingLevel || 'MEDIUM';
       detectedIsFallback = false;
@@ -1394,6 +1395,7 @@ function AppContent() {
             friendlyName: detectedFriendlyName || undefined,
             latencyMs: detectedLatencyMs,
             generatedImageUrl: detectedImageUrl,
+            urlPreviews: detectedUrlPreviews.length > 0 ? [...detectedUrlPreviews] : undefined,
             processSteps: detectedProcessSteps.length > 0 ? [...detectedProcessSteps] : undefined,
             thinkingLevel: detectedThinkingLevel,
             isStreaming: true,
@@ -1454,6 +1456,7 @@ function AppContent() {
         partial?: boolean;
         done?: boolean;
         sources?: Array<{ title: string; url: string }>;
+        urlPreviews?: NonNullable<MobileChatMessage['urlPreviews']>;
         isFallback?: boolean;
         fallbackFrom?: string;
         fallbackReason?: string;
@@ -1550,6 +1553,10 @@ function AppContent() {
           if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
           scheduleStreamUiFlush();
           return;
+        } else if (parsed.type === 'url_metadata' && Array.isArray(parsed.urlPreviews)) {
+          detectedUrlPreviews = parsed.urlPreviews;
+          scheduleStreamUiFlush();
+          return;
         } else if (parsed.type === 'device_bridge_command' || parsed.deviceBridgeCommand) {
           const cmd = parsed.command || parsed.deviceBridgeCommand || parsed.payload || parsed;
           applyDeviceBridgeCommands([cmd]);
@@ -1592,6 +1599,7 @@ function AppContent() {
           if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
           if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
           if (parsed.sources) detectedSources = parsed.sources;
+          if (Array.isArray(parsed.urlPreviews)) detectedUrlPreviews = parsed.urlPreviews;
           if (parsed.imageUrl) detectedImageUrl = parsed.imageUrl;
           if (parsed.thinkingLevel) detectedThinkingLevel = parsed.thinkingLevel;
           if (typeof parsed.isFallback === 'boolean') detectedIsFallback = parsed.isFallback;
@@ -1672,6 +1680,7 @@ function AppContent() {
           detectedFriendlyName = data?.friendlyName || '';
           detectedLatencyMs = data?.latencyMs;
           detectedSources = data?.sources || [];
+          if (Array.isArray(data?.urlPreviews)) detectedUrlPreviews = data.urlPreviews;
           if (data?.imageUrl) detectedImageUrl = data.imageUrl;
           if (data?.thinkingLevel) detectedThinkingLevel = data.thinkingLevel;
           if (typeof data?.isFallback === 'boolean') detectedIsFallback = data.isFallback;
@@ -1728,6 +1737,7 @@ function AppContent() {
             fallbackReason: detectedFallbackReason,
             latencyMs: detectedLatencyMs,
             sources: detectedSources,
+            urlPreviews: detectedUrlPreviews.length > 0 ? detectedUrlPreviews : undefined,
             thinkingLevel: detectedThinkingLevel,
             processSteps: detectedProcessSteps.length > 0 ? detectedProcessSteps : undefined,
             generatedImageUrl: detectedImageUrl,

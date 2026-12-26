@@ -76,13 +76,12 @@ describe('Master Production Readiness Fixes', () => {
 
   it('does not unconditionally force thought-suppression flags on user-facing chat payloads across all 6 providers', () => {
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
+    const chatRouterSrc = fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8');
+    const chatStreamSrc = fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8');
+    const chatNonStreamSrc = fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8');
     // Cover ALL 6 providers' user-facing streaming, non-streaming, fallback, and continuation paths
-    const lines = serverSrc.split('\n');
-    const nextRouteIdx = lines.findIndex(
-      (line, idx) => idx > 11300 && /^app\.(post|get)\('\/api\//.test(line)
-    );
-    assert.ok(nextRouteIdx > 18500, `Expected next /api/ route after /api/chat handler, got line ${nextRouteIdx}`);
-    const chatHandlerSlice = lines.slice(11300, nextRouteIdx).join('\n');
+    const chatHandlerSlice = [chatRouterSrc, chatStreamSrc, chatNonStreamSrc].join('\n');
+    const combinedServerAndChatSrc = `${serverSrc}\n${chatHandlerSlice}`;
 
     assert.equal(
       /include_reasoning\s*[:=]\s*false/i.test(chatHandlerSlice),
@@ -126,23 +125,25 @@ describe('Master Production Readiness Fixes', () => {
     );
 
     // User-facing Cloudflare chat & continuation calls must not suppress thinking
-    const cfChatSlice = lines.slice(14120, 14530).join('\n');
+    const streamLines = chatStreamSrc.split('\n');
+    const nonStreamLines = chatNonStreamSrc.split('\n');
+    const cfChatSlice = streamLines.slice(3080, 3510).join('\n');
     assert.equal(cfChatSlice.includes('disableThinking: true'), false);
     assert.equal(cfChatSlice.includes('isShortCasualChat || !isDeepThinkingMode'), false);
-    const cfNsSlice = lines.slice(17100, 17215).join('\n');
+    const cfNsSlice = nonStreamLines.slice(1210, 1340).join('\n');
     assert.equal(cfNsSlice.includes('disableThinking: true'), false);
     assert.equal(cfNsSlice.includes('isShortCasualChat || !isDeepThinkingMode'), false);
 
     // Non-streaming NVIDIA must not leak reasoning into visible content
     assert.equal(
-      serverSrc.includes('const reasoningFallback = stripThinkTags(extracted.reasoning)'),
+      combinedServerAndChatSrc.includes('const reasoningFallback = stripThinkTags(extracted.reasoning)'),
       false,
       'NVIDIA non-stream must never dump raw reasoning prose into visible chat content'
     );
 
     // Non-streaming chat must pass thoughtSummary to finalizeChatOutput and return thought field
-    assert.match(serverSrc, /thoughtSummary:\s*nonStreamThought/);
-    assert.match(serverSrc, /thought:\s*nonStreamThought\.trim\(\)/);
+    assert.match(combinedServerAndChatSrc, /thoughtSummary:\s*nonStreamThought/);
+    assert.match(combinedServerAndChatSrc, /thought:\s*nonStreamThought\.trim\(\)/);
 
     // Non-streaming continuation must extract reasoning into nonStreamThought
     assert.match(chatHandlerSlice, /extractInlineThoughtAndCleanText\(ext\.text \|\| '', ext\.reasoning \|\| ''\)/);
@@ -174,7 +175,12 @@ describe('Master Production Readiness Fixes', () => {
     assert.equal(cfgLite.includeThoughts, true);
     assert.ok(cfgLite.thinkingLevel === 'MINIMAL' || cfgLite.thinkingLevel === 'LOW');
 
-    const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
+    const serverSrc = [
+      fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
+    ].join('\n');
     assert.match(serverSrc, /const includeGemThoughts = !isVoiceCall && useThinking;/);
     assert.match(serverSrc, /const includeGemThoughtsNonStream = !isVoiceCall && useThinking;/);
     assert.match(serverSrc, /buildGeminiThinkingConfig\(mName, 'LOW', false, false\)/);

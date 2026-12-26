@@ -170,17 +170,23 @@ describe('Chat Empty Response Fix — SSE & JSON Recovery', () => {
 
   it('server.ts and src/App.tsx enforce SSE anti-buffering, >240s requestTimeout, and non-empty sanitization guards', () => {
     const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+    const chatHandlerSrc = [
+      serverSrc,
+      fs.readFileSync(path.resolve('src/server/chat/chatRouter.ts'), 'utf8'),
+      fs.readFileSync(path.resolve('src/server/chat/chatStreamFlow.ts'), 'utf8'),
+      fs.readFileSync(path.resolve('src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
+    ].join('\n');
     const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
 
     assert.match(serverSrc, /server\.requestTimeout\s*=\s*(?:300_?000|420_?000|540_?000)/);
-    assert.match(serverSrc, /X-Accel-Buffering',\s*'no'/);
-    assert.match(serverSrc, /no-cache,\s*no-transform/);
-    assert.match(serverSrc, /inspectOpenAiCompatHttp200Body/);
-    assert.match(serverSrc, /if\s*\(!safeGroqText\.trim\(\)\)/);
-    assert.match(serverSrc, /if\s*\(!safeNvText\.trim\(\)\)/);
-    assert.match(serverSrc, /if\s*\(!safeGeminiText\.trim\(\)\)/);
-    assert.match(serverSrc, /if\s*\(!safeCfText\.trim\(\)\)/);
-    assert.match(serverSrc, /if\s*\(!safeOrText\.trim\(\)\)/);
+    assert.match(chatHandlerSrc, /X-Accel-Buffering',\s*'no'/);
+    assert.match(chatHandlerSrc, /no-cache,\s*no-transform/);
+    assert.match(chatHandlerSrc, /inspectOpenAiCompatHttp200Body/);
+    assert.match(chatHandlerSrc, /if\s*\(!safeGroqText\.trim\(\)\)/);
+    assert.match(chatHandlerSrc, /if\s*\(!safeNvText\.trim\(\)\)/);
+    assert.match(chatHandlerSrc, /if\s*\(!safeGeminiText\.trim\(\)\)/);
+    assert.match(chatHandlerSrc, /if\s*\(!safeCfText\.trim\(\)\)/);
+    assert.match(chatHandlerSrc, /if\s*\(!safeOrText\.trim\(\)\)/);
 
     assert.match(appSrc, /new SSEParser\(\)/);
     assert.match(appSrc, /parseNonSseChatResponse\(/);

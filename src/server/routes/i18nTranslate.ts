@@ -13,11 +13,25 @@ import express from 'express';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { stripInvisibleUnicode } from '../../lib/securityShield.ts';
+import { governedFetch } from '../../lib/upstreamGovernor.ts';
+import { WORLD_LANGUAGES } from '../../i18n/worldLanguages.ts';
 
 const TRANSLATE_TIMEOUT_MS = 12_000;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_SERVER_CACHE_ENTRIES = 180;
+const DEFAULT_DAILY_LIMIT_PER_IP = 20;
+const MAX_DAILY_LIMIT_ENTRIES = 5000;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const WORLD_LANGUAGES_LOWER_MAP: ReadonlyMap<
+  string,
+  { code: string; nameEn: string; nameNative: string }
+> = new Map(
+  WORLD_LANGUAGES.map((lang) => [
+    lang.code.toLowerCase(),
+    { code: lang.code, nameEn: lang.nameEn, nameNative: lang.nameNative },
+  ])
+);
 
 function loadMasterEnglishMap(): Map<string, string> {
   try {
@@ -68,8 +82,10 @@ const translateUiPayloadSchema = z.object({
     .min(2)
     .max(20)
     .refine(isValidLanguageTag, { message: 'Invalid target language code format' }),
-  targetLangName: z.string().trim().min(1).max(80),
-  targetLangNative: z.string().trim().max(80).optional().default(''),
+  // Accepted for backwards-compatibility with older clients, strictly ignored on server.
+  targetLangName: z.string().max(120).optional(),
+  targetLangNative: z.string().max(120).optional(),
+  turnstileToken: z.string().max(4096).optional(),
   keys: z.array(z.string().trim().min(1).max(80)).max(120).optional(),
 });
 
@@ -92,6 +108,26 @@ function stripJsonCodeFences(raw: string): string {
     return trimmed.slice(firstBrace, lastBrace + 1);
   }
   return trimmed;
+}
+
+function extractNormalizedUrls(text: string): Set<string> {
+  const matches = text.match(/\b(?:https?|ftp):\/\/[^\s"'<>]+|\bwww\.[^\s"'<>]+/gi);
+  return new Set((matches || []).map((m) => m.toLowerCase()));
+}
+
+function hasDangerousScheme(text: string): boolean {
+  return /\b(?:javascript|vbscript|data)\s*:/i.test(text);
+}
+
+function extractNormalizedHtmlTags(text: string): Set<string> {
+  const matches = text.match(/<\/?[a-zA-Z!][^>]{0,200}>/g);
+  return new Set((matches || []).map((m) => m.toLowerCase()));
+}
+
+function hasUnclosedHtmlTagStart(text: string): boolean {
+  return /<(?:script|iframe|img|svg|object|embed|style|link|meta|a|div|span|form|input)\b/i.test(
+    text
+  );
 }
 
 export function sanitizeTranslatedUiMap(
@@ -120,6 +156,40 @@ export function sanitizeTranslatedUiMap(
       continue;
     }
 
+    // Reject URLs, dangerous URI schemes, or HTML tags absent from the English source string
+    if (hasDangerousScheme(cleaned) && !hasDangerousScheme(sourceVal)) {
+      result.set(key, sourceVal);
+      continue;
+    }
+
+    const sourceUrls = extractNormalizedUrls(sourceVal);
+    const candidateUrls = extractNormalizedUrls(cleaned);
+    let hasNewUrl = false;
+    for (const url of candidateUrls) {
+      if (!sourceUrls.has(url)) {
+        hasNewUrl = true;
+        break;
+      }
+    }
+    if (hasNewUrl) {
+      result.set(key, sourceVal);
+      continue;
+    }
+
+    const sourceTags = extractNormalizedHtmlTags(sourceVal);
+    const candidateTags = extractNormalizedHtmlTags(cleaned);
+    let hasNewHtml = false;
+    for (const tag of candidateTags) {
+      if (!sourceTags.has(tag)) {
+        hasNewHtml = true;
+        break;
+      }
+    }
+    if (hasNewHtml || (hasUnclosedHtmlTagStart(cleaned) && !hasUnclosedHtmlTagStart(sourceVal))) {
+      result.set(key, sourceVal);
+      continue;
+    }
+
     const requiredPlaceholders = extractPlaceholders(sourceVal);
     const missingPlaceholder = requiredPlaceholders.some((ph) => !cleaned.includes(ph));
     if (missingPlaceholder) {
@@ -142,6 +212,9 @@ export type UiAiTranslatorFn = (params: {
 export interface I18nTranslateRouterDeps {
   burstRateLimitMiddleware: express.RequestHandler;
   jsonParser: express.RequestHandler;
+  getAuthenticatedUserId?: (req: express.Request) => string;
+  verifyTurnstileToken?: (token: string, remoteIp?: string) => Promise<boolean>;
+  dailyLimitPerIp?: number;
   translateWithAi?: UiAiTranslatorFn;
   getNvidiaApiKey?: () => string;
   getGeminiApiKey?: () => string;
@@ -196,20 +269,24 @@ function createDefaultAiTranslator(deps: I18nTranslateRouterDeps): UiAiTranslato
     const nvidiaKey = (deps.getNvidiaApiKey?.() || process.env.NVIDIA_API_KEY || '').trim();
     if (nvidiaKey) {
       try {
-        const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPayload },
-            ],
-            temperature: 0.1,
-            max_tokens: 4096,
-          }),
-          signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
-        });
+        const res = await governedFetch(
+          'https://integrate.api.nvidia.com/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${nvidiaKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPayload },
+              ],
+              temperature: 0.1,
+              max_tokens: 4096,
+            }),
+            signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
+          },
+          { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' }
+        );
         if (res.ok) {
           const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
           const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
@@ -259,25 +336,29 @@ function createDefaultAiTranslator(deps: I18nTranslateRouterDeps): UiAiTranslato
     const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
     if (openRouterKey) {
       try {
-        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${openRouterKey}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://tattva-ai.local',
-            'X-Title': 'Tattva AI i18n',
+        const res = await governedFetch(
+          'https://openrouter.ai/api/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${openRouterKey}`,
+              'Content-Type': 'application/json',
+              'HTTP-Referer': 'https://tattva-ai.local',
+              'X-Title': 'Tattva AI i18n',
+            },
+            body: JSON.stringify({
+              model: 'openrouter/free',
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPayload },
+              ],
+              temperature: 0.1,
+              max_tokens: 4096,
+            }),
+            signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
           },
-          body: JSON.stringify({
-            model: 'openrouter/free',
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPayload },
-            ],
-            temperature: 0.1,
-            max_tokens: 4096,
-          }),
-          signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
-        });
+          { provider: 'openrouter', model: 'openrouter/free' }
+        );
         if (res.ok) {
           const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
           const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
@@ -331,13 +412,75 @@ function createDefaultAiTranslator(deps: I18nTranslateRouterDeps): UiAiTranslato
   };
 }
 
+export async function verifyTurnstileTokenStrict(
+  token: string,
+  remoteIp?: string
+): Promise<boolean> {
+  const secretKey = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+  const cleanToken = String(token || '').trim();
+  if (!secretKey || !cleanToken) {
+    return false;
+  }
+
+  try {
+    const formData = new URLSearchParams();
+    formData.append('secret', secretKey);
+    formData.append('response', cleanToken);
+    if (remoteIp && remoteIp.trim()) {
+      formData.append('remoteip', remoteIp.trim());
+    }
+
+    const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: formData,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!verifyRes.ok) return false;
+    const outcome = (await verifyRes.json()) as { success?: boolean } | null;
+    return Boolean(outcome?.success);
+  } catch {
+    return false;
+  }
+}
+
 export function createI18nTranslateRouter(deps: I18nTranslateRouterDeps): express.Router {
   const router = express.Router();
   const translator = deps.translateWithAi || createDefaultAiTranslator(deps);
+  const dailyLimitPerIp =
+    typeof deps.dailyLimitPerIp === 'number' && deps.dailyLimitPerIp > 0
+      ? Math.floor(deps.dailyLimitPerIp)
+      : DEFAULT_DAILY_LIMIT_PER_IP;
+  const verifyTurnstileToken = deps.verifyTurnstileToken || verifyTurnstileTokenStrict;
   const memoryCache = new Map<
     string,
     { translations: Record<string, string>; provider: string; cachedAt: number }
   >();
+  const dailyIpUsage = new Map<string, { day: string; count: number }>();
+
+  function getUtcDayKey(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function consumeDailyIpQuota(ip: string): boolean {
+    const today = getUtcDayKey();
+    const cleanIp = ip.trim() || 'unknown';
+    if (dailyIpUsage.size >= MAX_DAILY_LIMIT_ENTRIES) {
+      for (const [k, v] of dailyIpUsage.entries()) {
+        if (v.day !== today) dailyIpUsage.delete(k);
+      }
+      if (dailyIpUsage.size >= MAX_DAILY_LIMIT_ENTRIES) {
+        const oldestKey = dailyIpUsage.keys().next().value;
+        if (oldestKey) dailyIpUsage.delete(oldestKey);
+      }
+    }
+    const existing = dailyIpUsage.get(cleanIp);
+    const currentCount = existing && existing.day === today ? existing.count : 0;
+    if (currentCount >= dailyLimitPerIp) {
+      return false;
+    }
+    dailyIpUsage.set(cleanIp, { day: today, count: currentCount + 1 });
+    return true;
+  }
 
   router.post(
     '/i18n/translate-ui',
@@ -355,7 +498,7 @@ export function createI18nTranslateRouter(deps: I18nTranslateRouterDeps): expres
         });
       }
 
-      const { targetLang, targetLangName, keys } = parsed.data;
+      const { targetLang, keys, turnstileToken } = parsed.data;
       const normalizedLang = targetLang.toLowerCase();
 
       if (normalizedLang === 'en') {
@@ -367,6 +510,16 @@ export function createI18nTranslateRouter(deps: I18nTranslateRouterDeps): expres
         });
       }
 
+      // Derive authoritative language name exclusively from server catalog; ignore client-supplied names
+      const langMeta = WORLD_LANGUAGES_LOWER_MAP.get(normalizedLang);
+      if (!langMeta) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Unsupported target language code.',
+          fallbackToEnglish: true,
+        });
+      }
+
       const subsetMap = new Map<string, string>();
       if (keys && keys.length > 0) {
         for (const k of keys) {
@@ -375,22 +528,60 @@ export function createI18nTranslateRouter(deps: I18nTranslateRouterDeps): expres
         }
       }
       const effectiveSourceMap = subsetMap.size > 0 ? subsetMap : MASTER_EN_DICTIONARY_MAP;
-      const cacheKey = `${normalizedLang}:${subsetMap.size > 0 ? [...subsetMap.keys()].sort().join(',') : 'ALL'}`;
+      const cacheKey = `${langMeta.code.toLowerCase()}:${subsetMap.size > 0 ? [...subsetMap.keys()].sort().join(',') : 'ALL'}`;
 
       const cached = memoryCache.get(cacheKey);
       if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
         return res.json({
           ok: true,
-          targetLang,
+          targetLang: langMeta.code,
           cached: true,
           provider: cached.provider,
           translations: cached.translations,
         });
       }
 
+      // Cache miss: require either a verified signed-in user or a verified Turnstile token
+      const verifiedUid = deps.getAuthenticatedUserId?.(req)?.trim() || '';
+      if (!verifiedUid) {
+        const headerToken =
+          typeof req.headers['cf-turnstile-response'] === 'string'
+            ? req.headers['cf-turnstile-response'].trim()
+            : '';
+        const candidateToken = headerToken || String(turnstileToken || '').trim();
+        if (!candidateToken) {
+          return res.status(401).json({
+            ok: false,
+            code: 'AUTH_OR_TURNSTILE_REQUIRED',
+            error: 'Sign in or complete human verification to generate a new language translation.',
+            fallbackToEnglish: true,
+          });
+        }
+        const remoteIp = String(req.ip || req.socket?.remoteAddress || '');
+        const turnstileOk = await verifyTurnstileToken(candidateToken, remoteIp);
+        if (!turnstileOk) {
+          return res.status(403).json({
+            ok: false,
+            code: 'TURNSTILE_VERIFICATION_FAILED',
+            error: 'Human verification failed or expired.',
+            fallbackToEnglish: true,
+          });
+        }
+      }
+
+      const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+      if (!consumeDailyIpQuota(clientIp)) {
+        return res.status(429).json({
+          ok: false,
+          code: 'I18N_DAILY_LIMIT_EXCEEDED',
+          error: 'Daily on-demand translation limit reached. Please try again tomorrow.',
+          fallbackToEnglish: true,
+        });
+      }
+
       const aiResult = await translator({
-        targetLang,
-        targetLangName,
+        targetLang: langMeta.code,
+        targetLangName: langMeta.nameEn,
         sourceEntries: Object.fromEntries(effectiveSourceMap.entries()),
       });
 
@@ -428,7 +619,7 @@ export function createI18nTranslateRouter(deps: I18nTranslateRouterDeps): expres
 
       return res.json({
         ok: true,
-        targetLang,
+        targetLang: langMeta.code,
         cached: false,
         provider: aiResult.provider,
         translations: translationsRecord,
