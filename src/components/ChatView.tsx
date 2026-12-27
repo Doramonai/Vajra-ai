@@ -202,29 +202,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
     return detectInChatArtifacts(rawText, Boolean(msg.isStreaming));
   }, [rawText, msg.isStreaming]);
 
-  const suggestedPrompt = React.useMemo(() => {
-    if (renderedImg || isUser) return null;
-    const rawContent = deferredContent || '';
-    const quoteMatch = rawContent.match(/>\s*[*"“]([^"”*]{15,})[*"”]/);
-    if (quoteMatch) {
-      return quoteMatch[1].trim();
-    }
-    const labelMatch = rawContent.match(
-      /(?:Cinematic AI Prompt|AI Image Generation Prompt|AI Prompt|इमेज प्रॉम्प्ट|Prompt)[*:\s\n>]+["*“]([^"”*]{15,})["*”]/i
-    );
-    if (labelMatch) {
-      return labelMatch[1].trim();
-    }
-    if (prevMsg && prevMsg.role === 'user' && !prevMsg.documentName) {
-      const prevText = prevMsg.content || '';
-      const isRefusal = /text-based communication|चूँकि मैं अभी|Midjourney|DALL-E|Stable Diffusion/i.test(rawContent);
-      const hasVisualIntent = /tiger|lion|sunset|sunrise|robot|portrait|scenery|art|drawing|painting|चित्र|तस्वीर|फोटो|इमेज/i.test(prevText);
-      if (isRefusal || hasVisualIntent) {
-        return prevText.replace(/^["'“](.*)["'”]$/, '$1').trim();
-      }
-    }
-    return null;
-  }, [renderedImg, isUser, deferredContent, prevMsg]);
+
 
   return (
     <div
@@ -501,26 +479,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             />
           )}
 
-          {/* Suggested Image Prompt Generator */}
-          {suggestedPrompt && (
-            <div className="mt-3.5 p-3 rounded-2xl bg-gradient-to-r from-violet-950/70 via-indigo-950/60 to-[#0e111a] border border-violet-500/40 shadow-xl animate-fadeIn">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-300 mb-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-                <span>सुझाया गया AI चित्र प्रॉम्प्ट तैयार है:</span>
-              </div>
-              <p className="text-[11px] text-slate-300 italic line-clamp-3 mb-2.5 font-mono bg-black/40 p-2 rounded-xl border border-white/5">
-                "{suggestedPrompt}"
-              </p>
-              <button
-                type="button"
-                onClick={() => onGenerateImage(suggestedPrompt)}
-                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md shadow-violet-600/30 transition-all flex items-center justify-center gap-2 active:scale-95 cursor-pointer"
-              >
-                <Wand2 className="w-3.5 h-3.5" />
-                <span>🎨 अभी यह चित्र जनरेट करें (Render Image Now)</span>
-              </button>
-            </div>
-          )}
+
 
           {/* Search Grounding Sources / Citations */}
           <SearchSources sources={msg.sources || []} urlPreviews={msg.urlPreviews} />
@@ -2522,11 +2481,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={onBackToLanding}
-            className="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
+            className="flex min-w-[44px] min-h-[44px] items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
             title="मुख्य पृष्ठ (Landing)"
             aria-label="Back to landing page"
           >
-            <ArrowLeft className="w-5 h-5" aria-hidden="true" />
+            <ArrowLeft className="w-5 h-5 rtl:rotate-180" aria-hidden="true" />
           </button>
 
           <button

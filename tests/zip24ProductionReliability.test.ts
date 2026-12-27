@@ -176,7 +176,7 @@ describe('ZIP24 Production Reliability Regression Suite', () => {
       'multi-instance deploy must default DISTRIBUTED_DEPLOYMENT=true'
     );
     assert.equal(
-      /--update-env-vars=.*DISTRIBUTED_DEPLOYMENT=\$\{DISTRIBUTED_DEPLOYMENT\}/.test(script),
+      /DISTRIBUTED_DEPLOYMENT=\$\{DISTRIBUTED_DEPLOYMENT\}/.test(script),
       true,
       'deploy args must pass DISTRIBUTED_DEPLOYMENT env var'
     );

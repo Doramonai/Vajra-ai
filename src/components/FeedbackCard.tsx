@@ -25,6 +25,7 @@ import {
   buildSupportMailtoUrl,
 } from '../lib/supportConfig';
 import { useI18n } from '../i18n';
+import type { TranslationKey } from '../i18n/types';
 
 export type FeedbackCategory = 'appreciation' | 'feature' | 'bug' | 'privacy_support';
 
@@ -37,7 +38,7 @@ export interface FeedbackCardProps {
 
 const APP_VERSION = '2026.12';
 
-function getRatingLabel(star: number, t?: (key: any) => string): string {
+function getRatingLabel(star: number, t?: (key: TranslationKey, params?: Record<string, string | number>) => string): string {
   switch (star) {
     case 1:
       return t ? (t('feedback.rating1') || 'बहुत सुधार चाहिए') : 'बहुत सुधार चाहिए';
@@ -54,14 +55,14 @@ function getRatingLabel(star: number, t?: (key: any) => string): string {
   }
 }
 
-const CATEGORIES: Array<{ id: FeedbackCategory; labelKey: string; fallbackLabel: string }> = [
+const CATEGORIES: Array<{ id: FeedbackCategory; labelKey: TranslationKey; fallbackLabel: string }> = [
   { id: 'appreciation', labelKey: 'feedback.catAppreciation', fallbackLabel: 'तारीफ़ / Appreciation' },
   { id: 'feature', labelKey: 'feedback.catFeature', fallbackLabel: 'नया फ़ीचर (Feature Request)' },
   { id: 'bug', labelKey: 'feedback.catBug', fallbackLabel: 'बग / एरर (Bug Report)' },
   { id: 'privacy_support', labelKey: 'feedback.catPrivacySupport', fallbackLabel: 'प्राइवेसी / सपोर्ट (Privacy / Support)' },
 ];
 
-function getCategoryLabel(id: FeedbackCategory, t?: (key: any) => string): string {
+function getCategoryLabel(id: FeedbackCategory, t?: (key: TranslationKey, params?: Record<string, string | number>) => string): string {
   const item = CATEGORIES.find((c) => c.id === id) || CATEGORIES[0];
   return t ? (t(item.labelKey) || item.fallbackLabel) : item.fallbackLabel;
 }

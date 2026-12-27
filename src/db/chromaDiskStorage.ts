@@ -213,7 +213,7 @@ export function restoreCollectionsBackup(
   mode: 'merge' | 'replace' = 'merge',
   helpers: {
     writeSafetyBackupFile: (label: string) => string | null;
-    getOrCreateCollection: (name: string, meta?: any) => ChromaCollection<Record<string, unknown>>;
+    getOrCreateCollection: (name: string, meta?: Record<string, unknown>) => ChromaCollection<Record<string, unknown>>;
     flushSync: () => void;
     onRepair?: () => void;
   }

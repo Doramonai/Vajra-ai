@@ -496,7 +496,7 @@ describe('GROUP D: Self-Healing Closed Loop, DAG Property/Trace, and Live Featur
     });
 
     it('enables enableAffectiveDialog only on supported native-audio models and omits it on gemini-4-live / gemini-3.8-live / transcribe', () => {
-      assert.equal(supportsAffectiveDialogModel('gemini-2.5-flash-native-audio-preview-12-2025'), true);
+      assert.equal(supportsAffectiveDialogModel('gemini-2.5-flash-native-audio-preview'), true);
       assert.equal(supportsAffectiveDialogModel('gemini-4-live'), false);
       assert.equal(supportsAffectiveDialogModel('gemini-3.8-live'), false);
       assert.equal(supportsAffectiveDialogModel('gemini-3.8-live-extended-thinking'), false);
@@ -504,7 +504,7 @@ describe('GROUP D: Self-Healing Closed Loop, DAG Property/Trace, and Live Featur
 
       const supportedCfg = buildLiveSessionConfig({
         sessionMode: 'voice',
-        model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+        model: 'gemini-2.5-flash-native-audio-preview',
         functionDeclarations: LIVE_FUNCTION_DECLARATIONS,
         liveAffectiveDialogEnv: 'true',
       });

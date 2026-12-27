@@ -2801,10 +2801,10 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     status: 'active',
   },
   {
-    id: 'gemini-2.5-flash-native-audio-preview-12-2025',
-    name: 'Gemini 2.5 Flash Native Audio (Backup Live WS)',
+    id: 'gemini-live-1',
+    name: 'Gemini Live 1 (Backup Live WS)',
     tier: 'gemini',
-    role: 'Native Audio Live WebSocket Backup Tier (Non-Chat)',
+    role: 'Live WebSocket Backup Tier (Non-Chat)',
     roleCategory: 'background-voice',
     modalities: ['audio', 'video', 'live-ws'],
     status: 'active',

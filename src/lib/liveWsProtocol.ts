@@ -4,7 +4,7 @@ export const LIVE_TRANSLATE_MODEL = 'gemini-4-live-translate';
 export const LIVE_TRANSCRIBE_MODEL = 'gemini-transcribe-live-1';
 export const PRE_RECORDED_TRANSCRIBE_MODEL = 'gemini-transcribe-1';
 export const FALLBACK_LIVE_MODEL = 'gemini-3.8-live';
-export const BACKUP_LIVE_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
+export const BACKUP_LIVE_MODEL = 'gemini-3.8-live';
 export const LEGACY_LIVE_TRANSCRIBE_FALLBACK = 'gemini-3.5-transcribe-live';
 
 export const ALLOWED_LIVE_VOICES = [

@@ -108,7 +108,7 @@ test('normalizeLiveModel maps non-live models like gemini-4-hydrogen safely to g
   assert.equal(res.model, PRIMARY_LIVE_MODEL);
   assert.equal(res.coercedFrom, 'gemini-4-hydrogen');
 
-  const legacyAudio = normalizeLiveModel('gemini-2.5-flash-native-audio-preview-12-2025');
+  const legacyAudio = normalizeLiveModel('gemini-live-1');
   assert.equal(legacyAudio.model, BACKUP_LIVE_MODEL);
 
   const thinkingLive = normalizeLiveModel('gemini-3.8-live-extended-thinking');

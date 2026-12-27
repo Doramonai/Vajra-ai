@@ -264,7 +264,7 @@ describe('Widget Preview & DevLab Coding Hardening Regression', () => {
   it('includes offline zero-CDN, URL.revokeObjectURL, and download-fallback rules in server.ts STRICT WIDGET RULES', () => {
     const serverSrc = [
       fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8'),
-      fs.readFileSync(path.join(ROOT, 'src/server/chat/chatRouter.ts'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
     ].join('\n');
     assert.match(serverSrc, /zero-CDN self-contained HTML\/CSS\/Canvas\/JS/i);
     assert.match(serverSrc, /URL\.revokeObjectURL/);

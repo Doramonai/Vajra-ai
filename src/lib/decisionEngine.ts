@@ -236,7 +236,7 @@ export async function runBackgroundDecision<T = Record<string, unknown>>(
           input: imageParts.length > 0 ? { text: stateText, images: imageParts } : stateText,
           questions: geminiQuestions,
         };
-        const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
+        const resp = await governedFetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -245,7 +245,7 @@ export async function runBackgroundDecision<T = Record<string, unknown>>(
           },
           body: JSON.stringify(bodyPayload),
           signal,
-        });
+        }, { provider: 'gemini', model: GEMINI_DECISION_MODEL });
         if (!resp.ok) return null;
         const data = (await resp.json().catch(() => null)) as { answers?: unknown } | null;
         if (data?.answers && typeof data.answers === 'object' && Object.keys(data.answers).length > 0) {
@@ -326,7 +326,7 @@ export async function runBackgroundDecision<T = Record<string, unknown>>(
   // 3. Fallback 2: Fast JSON classification via Groq (openai/gpt-oss-20b) or Gemini (gemini-3.5-flash-lite)
   if (resolvedGroq) {
     const result = await executeWithRemainingBudget(async (signal) => {
-      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      const resp = await governedFetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resolvedGroq}`,
@@ -343,7 +343,7 @@ export async function runBackgroundDecision<T = Record<string, unknown>>(
           response_format: { type: 'json_object' },
         }),
         signal,
-      });
+      }, { provider: 'groq', model: 'openai/gpt-oss-20b' });
       if (!resp.ok) return null;
       const data = (await resp.json().catch(() => null)) as {
         choices?: Array<{ message?: { content?: string } }>;
@@ -356,7 +356,7 @@ export async function runBackgroundDecision<T = Record<string, unknown>>(
 
   if (resolvedGemini) {
     const result = await executeWithRemainingBudget(async (signal) => {
-      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`, {
+      const resp = await governedFetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -371,7 +371,7 @@ export async function runBackgroundDecision<T = Record<string, unknown>>(
           },
         }),
         signal,
-      });
+      }, { provider: 'gemini', model: 'gemini-3.5-flash-lite' });
       if (!resp.ok) return null;
       const data = (await resp.json().catch(() => null)) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;

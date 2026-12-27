@@ -748,11 +748,11 @@ export const SPECIALIZED_SYSTEM_MODELS: InternalSpecializedModelItem[] = [
     userSelectableInChat: false,
   },
   {
-    id: 'gemini-2.5-flash-native-audio-preview-12-2025',
-    name: 'Gemini 2.5 Flash Native Audio (Backup)',
+    id: 'gemini-live-1',
+    name: 'Gemini Live 1 (Backup)',
     category: 'voice-live',
     provider: 'Google Gemini Live WS',
-    desc: 'नेटिव ऑडियो लाइव वॉइस बैकअप इंजन',
+    desc: 'लाइव वॉइस बैकअप इंजन',
     userSelectableInChat: false,
   },
   {
