@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import { getErrorCode, getErrorMessage } from '../utils/errorHelpers.ts';
 
 const adminApp = !getApps().length
   ? initializeApp({
@@ -27,7 +28,7 @@ try {
   defaultAdminDb = null;
 }
 
-let testAdminDb: any = null;
+let testAdminDb: Firestore | null = null;
 
 export const adminDb = defaultAdminDb;
 
@@ -63,7 +64,7 @@ export function isFirestoreRuntimeConfigured(): boolean {
   );
 }
 
-export function getAdminDb(): any {
+export function getAdminDb(): Firestore | null {
   if (testAdminDb !== null && isTestEnvironment()) {
     return testAdminDb;
   }
@@ -73,18 +74,18 @@ export function getAdminDb(): any {
   return defaultAdminDb;
 }
 
-export function setAdminDbForTests(mockDb: any): void {
+export function setAdminDbForTests(mockDb: Firestore | unknown): void {
   if (!isTestEnvironment()) {
     throw new Error('Test adminDb override is forbidden outside test execution.');
   }
-  testAdminDb = mockDb;
+  testAdminDb = mockDb as Firestore | null;
 }
 
 export interface VerifiedFirebaseToken {
   uid: string;
   email: string | null;
   emailVerified: boolean;
-  claims: Record<string, any>;
+  claims: Record<string, unknown>;
 }
 
 type TokenVerifierFn = (
@@ -118,7 +119,7 @@ function mapDecodedToken(decoded: DecodedIdToken): VerifiedFirebaseToken {
     uid: decoded.uid.trim(),
     email: typeof decoded.email === 'string' && decoded.email.trim() ? decoded.email.trim() : null,
     emailVerified: Boolean(decoded.email_verified),
-    claims: decoded as Record<string, any>,
+    claims: decoded as Record<string, unknown>,
   };
 }
 
@@ -159,8 +160,8 @@ export function classifyFirebaseTokenError(err: unknown): {
   requiresReauth: boolean;
   message: string;
 } {
-  const rawCode = String((err as any)?.code || '');
-  const msg = String((err as any)?.message || err || '');
+  const rawCode = getErrorCode(err) || '';
+  const msg = getErrorMessage(err, '') || String(err || '');
 
   if (
     rawCode === 'auth/id-token-expired' ||

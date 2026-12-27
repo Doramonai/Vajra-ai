@@ -235,11 +235,16 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     }
   };
 
+  const handleExecuteDecompositionRef = useRef(handleExecuteDecomposition);
+  handleExecuteDecompositionRef.current = handleExecuteDecomposition;
+  const hasResultRef = useRef(Boolean(result));
+  hasResultRef.current = Boolean(result);
+
   // Run initial preset on first render if no result
   useEffect(() => {
     isMountedRef.current = true;
-    if (!result) {
-      handleExecuteDecomposition(COMPLEX_PRESETS[0].instruction);
+    if (!hasResultRef.current) {
+      handleExecuteDecompositionRef.current(COMPLEX_PRESETS[0].instruction);
     }
     return () => {
       isMountedRef.current = false;

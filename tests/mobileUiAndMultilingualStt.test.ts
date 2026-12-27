@@ -179,7 +179,7 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
 
   // 1. Success path with auto-detection and confidence
   let capturedUrl = '';
-  let capturedBody: any = null;
+  let capturedBody: { config?: { model?: string; languageCodes?: string[]; features?: { enableAutomaticPunctuation?: boolean } } } | null = null;
   let capturedKeyHeader = '';
   const okResult = await transcribeWithGoogleCloudSttV2(
     { audioBuffer: fakeAudio, audioMime: 'audio/webm', language: 'auto', durationSec: 3.5 },
@@ -187,7 +187,7 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
       configOverride: fakeConfig,
       fetchImpl: async (url, init) => {
         capturedUrl = String(url);
-        capturedBody = JSON.parse(String(init?.body || '{}'));
+        capturedBody = JSON.parse(String(init?.body || '{}')) as typeof capturedBody;
         capturedKeyHeader = (init?.headers as Record<string, string>)['x-goog-api-key'] || '';
         return new Response(
           JSON.stringify({
@@ -204,9 +204,9 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
     }
   );
   assert.equal(capturedUrl, 'https://us-speech.googleapis.com/v2/projects/my-gcp-project/locations/us/recognizers/_:recognize');
-  assert.equal(capturedBody.config.model, 'chirp_3');
-  assert.deepEqual(capturedBody.config.languageCodes, ['auto']);
-  assert.equal(capturedBody.config.features.enableAutomaticPunctuation, true);
+  assert.equal(capturedBody?.config?.model, 'chirp_3');
+  assert.deepEqual(capturedBody?.config?.languageCodes, ['auto']);
+  assert.equal(capturedBody?.config?.features?.enableAutomaticPunctuation, true);
   assert.equal(capturedKeyHeader, 'secret-test-key-never-logged');
   assert.equal(okResult.text, 'नमस्ते, कल meeting 10 बजे है।');
   assert.equal(okResult.detectedLanguageCode, 'hi-IN');
@@ -239,7 +239,7 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
           fetchImpl: async () => new Response(JSON.stringify({ results: [] }), { status: 200 }),
         }
       ),
-    (err: any) => err instanceof GoogleCloudSttError && err.code === 'EMPTY_TRANSCRIPT' && err.retryable
+    (err: unknown) => err instanceof GoogleCloudSttError && err.code === 'EMPTY_TRANSCRIPT' && err.retryable
   );
 
   // 4. Rate limit (429) -> retryable RATE_LIMITED
@@ -252,7 +252,7 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
           fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'quota' } }), { status: 429 }),
         }
       ),
-    (err: any) => err instanceof GoogleCloudSttError && err.code === 'RATE_LIMITED' && err.retryable
+    (err: unknown) => err instanceof GoogleCloudSttError && err.code === 'RATE_LIMITED' && err.retryable
   );
 
   // 5. Unsupported language -> retryable UNSUPPORTED_LANGUAGE
@@ -269,7 +269,7 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
             ),
         }
       ),
-    (err: any) => err instanceof GoogleCloudSttError && err.code === 'UNSUPPORTED_LANGUAGE' && err.retryable
+    (err: unknown) => err instanceof GoogleCloudSttError && err.code === 'UNSUPPORTED_LANGUAGE' && err.retryable
   );
 
   // 6. Auth failure (403) -> non-retryable AUTH_FAILED (does not leak API key)
@@ -282,7 +282,7 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
           fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'denied' } }), { status: 403 }),
         }
       ),
-    (err: any) =>
+    (err: unknown) =>
       err instanceof GoogleCloudSttError &&
       err.code === 'AUTH_FAILED' &&
       !err.retryable &&
@@ -296,6 +296,6 @@ test('Part B — transcribeWithGoogleCloudSttV2 uses chirp_3 V2 schema and handl
         { audioBuffer: fakeAudio, audioMime: 'audio/webm' },
         { env: {} as NodeJS.ProcessEnv }
       ),
-    (err: any) => err instanceof GoogleCloudSttError && err.code === 'NOT_CONFIGURED'
+    (err: unknown) => err instanceof GoogleCloudSttError && err.code === 'NOT_CONFIGURED'
   );
 });

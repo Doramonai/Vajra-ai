@@ -208,7 +208,7 @@ export class SemanticCacheManager {
   }
 
   private extractNumericSignature(text: string): string {
-    const matches = (text || '').match(/\b\d+(?:\.\d+)?\b/g) || [];
+    const matches = (text || '').match(/\b(?:\d+\.\d+|\d+)\b/g) || [];
     return [...matches].sort().join('|');
   }
 

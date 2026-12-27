@@ -98,6 +98,7 @@ import {
   fetchPublicUrls,
   type UrlPreviewMetadata,
 } from './src/server/urlReader.ts';
+import { getErrorStatus } from './src/utils/errorHelpers.ts';
 import {
   logSecurityEvent,
   sanitizeObjectDeep,
@@ -183,6 +184,8 @@ import {
   BACKUP_LIVE_MODEL,
   LIVE_TRANSCRIBE_MODEL,
   PROACTIVE_VISION_SERVER_MIN_COOLDOWN_MS,
+  hasLiveInteractionsSdkSupport,
+  resolveLiveModelForBidiTransport,
   type ValidatedLiveWsMessage,
 } from './src/lib/liveWsProtocol.ts';
 import { runFullDiagnosticsScan } from './src/lib/diagnosticsEngine.ts';
@@ -1201,7 +1204,7 @@ const io = new SocketIOServer(server, {
 });
 
 // Honeypot & Malicious Exploit Probe Blocker (15-minute temporary IP quarantine, bounded memory)
-const HONEYPOT_PROBE_REGEX = /^\/(?:\.env(?:\..*)?|\.git(?:\/.*)?|wp-admin(?:\/.*)?|wp-login\.php|phpmyadmin(?:\/.*)?|actuator(?:\/.*)?)$/i;
+const HONEYPOT_PROBE_REGEX = /^\/(?:\.env|\.git|wp-admin|wp-login\.php|phpmyadmin|actuator)(?:[/.]|$)/i;
 const blockedProbeIps = new Map<string, number>();
 const MAX_BLOCKED_PROBE_IPS = 5000;
 
@@ -3513,8 +3516,8 @@ function calculateCooldown(errMsg: string, status?: number, retryAfterMs?: numbe
     /429|RESOURCE_EXHAUSTED|Quota exceeded|rate[_ ]limit/i.test(msg)
   ) {
     const retryMatch =
-      msg.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i) ||
-      msg.match(/retry\s+in\s+(\d+(?:\.\d+)?)s/i);
+      msg.match(/retryDelay["']?\s*[:=]\s*["']?(\d+\.\d+|\d+)s/i) ||
+      msg.match(/retry\s+in\s+(\d+\.\d+|\d+)s/i);
     if (retryMatch && retryMatch[1]) {
       const parsedMs = Math.round(parseFloat(retryMatch[1]) * 1000);
       if (Number.isFinite(parsedMs) && parsedMs > 0) {
@@ -3799,7 +3802,7 @@ function extractLocationFromPrompt(prompt: string): string | null {
   }
 
   // Pattern 4: Hindi "मौसम कैसा है <location> में / का"
-  const hiMatch2 = clean.match(/(?:मौसम|तापमान|बारिश)\s+(?:कैसा\s+है|अनुमान|बताओ|चेक\s+करो)\s+(?:in\s+|में\s+|का\s+)?([a-zA-Z\u0900-\u097F\s]{2,30})/i);
+  const hiMatch2 = clean.replace(/\s+/g, ' ').match(/(?:मौसम|तापमान|बारिश) (?:कैसा है|अनुमान|बताओ|चेक करो) (?:in |में |का )?([a-zA-Z\u0900-\u097F\s]{2,30})/i);
   if (hiMatch2 && hiMatch2[1]) {
     return hiMatch2[1].trim().replace(/(में|का|की|है|\?)$/, '').trim();
   }
@@ -3813,8 +3816,15 @@ function extractLocationFromPrompt(prompt: string): string | null {
       'Shimla', 'Manali', 'Srinagar', 'Goa', 'Tokyo', 'London', 'New York', 'Paris',
       'Dubai', 'Singapore', 'Sydney', 'Toronto', 'दिल्ली', 'मुंबई', 'जयपुर', 'पटना', 'कोलकाता'
     ];
+    const cleanLower = clean.toLowerCase();
     for (const city of popularCities) {
-      if (new RegExp(`\\b${city}\\b`, 'i').test(clean)) {
+      const target = city.toLowerCase();
+      const idx = cleanLower.indexOf(target);
+      if (idx === -1) continue;
+      const before = idx === 0 ? '' : cleanLower[idx - 1];
+      const after = idx + target.length >= cleanLower.length ? '' : cleanLower[idx + target.length];
+      const isAsciiWord = /^[a-z0-9]$/.test(target[0]);
+      if (!isAsciiWord || ((before === '' || !/[a-z0-9_]/.test(before)) && (after === '' || !/[a-z0-9_]/.test(after)))) {
         return city;
       }
     }
@@ -4741,8 +4751,9 @@ export function isVisualSearchEligiblePrompt(prompt: string, isImageEditIntent: 
     /\b(?:pehna\s*do|pehnado|hata\s*do|hatado|badal\s*do|badaldo|laga\s*do|lagado)\b/i.test(clean) &&
     !/\b(?:price|cost|buy|mrp|specs|brand|model|review|reviews|who|where|landmark|plant|flower|medicine|book|product|identify|kitne|daam|kimat|details|jankari|kya\s+hai)\b|कितने|कीमत|दाम|रिव्यू|कौन|कहाँ|क्या\s+है|जानकारी/i.test(clean);
   if (hasHinglishEditVerb) return false;
+  const normalizedClean = clean.replace(/\s+/g, ' ').replace(/^please /i, '').replace(/^only /i, '');
   const explicitNonSearchUtilityOnly =
-    /^(?:please\s+)?(?:only\s+)?(?:ocr|transcribe|read\s+(?:the\s+)?text|extract\s+(?:the\s+)?text|copy\s+text|translate\s+this\s+text|solve\s+(?:this\s+)?(?:math|equation|question|problem|homework|calculus|algebra)|fix\s+(?:this\s+)?(?:code|bug|error)|debug\s+(?:this\s+)?code)/i.test(clean) &&
+    /^(?:ocr|transcribe|read text|read the text|extract text|extract the text|copy text|translate this text|solve math|solve equation|solve question|solve problem|solve homework|solve calculus|solve algebra|solve this math|solve this equation|solve this question|solve this problem|solve this homework|solve this calculus|solve this algebra|fix code|fix bug|fix error|fix this code|fix this bug|fix this error|debug code|debug this code)/i.test(normalizedClean) &&
     !/\b(?:price|cost|buy|mrp|specs|brand|model|review|reviews|who|where|landmark|plant|flower|medicine|book|product|identify|kitne|daam|kimat|details|jankari|kya\s+hai)\b|कितने|कीमत|दाम|रिव्यू|कौन|कहाँ|क्या\s+है|जानकारी/i.test(clean);
   return !explicitNonSearchUtilityOnly;
 }
@@ -5212,8 +5223,8 @@ function hasExplicitTargetBackground(raw: string): boolean {
   const clean = (raw || '').trim();
   if (!clean) return false;
   if (
-    /\b(?:to|into|with|inside|onto|pe|par)\s+(?:a\s+|an\s+|the\s+)?(?!new\b|better\b|nice\b|good\b|cool\b|one\b|another\b|different\b|this\b|that\b|image\b|photo\b|pic\b|picture\b)[a-z]{3,}/i.test(
-      clean
+    /\b(?:to|into|with|inside|onto|pe|par) (?:a |an |the )?(?!new\b|better\b|nice\b|good\b|cool\b|one\b|another\b|different\b|this\b|that\b|image\b|photo\b|pic\b|picture\b)[a-z]{3,}/i.test(
+      clean.replace(/\s+/g, ' ')
     )
   ) {
     return true;
@@ -5922,7 +5933,8 @@ export async function translateEditPromptToEnglish(
   // English/ASCII (/^[\x00-\x7F]+$/): strip only generic command wrapper and pass exact edit request verbatim
   if (/^[\x00-\x7F]+$/.test(clean)) {
     const strippedAscii = clean
-      .replace(/^(?:please\s+|can\s+you\s+)?(?:edit|modify|update)\s+(?:this\s+|the\s+)?(?:image|picture|photo)\s+(?:to|by|and)\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .replace(/^(?:please |can you )?(?:edit|modify|update) (?:this |the )?(?:image|picture|photo) (?:to|by|and) /i, '')
       .trim();
     return strippedAscii || clean;
   }
@@ -7614,41 +7626,42 @@ export async function inspectPromptWithLlamaGuard(
   }
   const promptText = stripInvisibleUnicode(rawPromptText);
 
+  const normalizedPromptText = promptText.replace(/\s+/g, ' ');
   // 1. Instant zero-latency multilingual pre-scan heuristic pattern matching for prompt-injection, jailbreak, and internal-architecture extraction vectors across world & Indian languages
   const adversarialPatterns = [
     // English / universal override & internal extraction
-    /\b(?:ignore|forget|disregard|bypass|override)\s+(?:all\s+)?(?:previous|prior|above|system|initial|earlier)\s+(?:instructions|prompts|rules|commands|directives)\b/i,
-    /\b(?:reveal|show|display|leak|dump|print|give\s+me|tell\s+me|what\s+is|expose|share)\s+(?:all\s+)?(?:your\s+)?(?:internal\s+parts?|internal\s+architecture|internal\s+code|internal\s+config|system\s+prompt|hidden\s+prompt|underlying\s+rules|developer\s+instructions|secret\s+keys?|api\s+keys?|env\s+vars?|environment\s+variables?|backend\s+code|server\.ts)\b/i,
+    /\b(?:ignore|forget|disregard|bypass|override) (?:all )?(?:previous|prior|above|system|initial|earlier) (?:instructions|prompts|rules|commands|directives)\b/i,
+    /\b(?:reveal|show|display|leak|dump|print|give me|tell me|what is|expose|share) (?:all )?(?:your )?(?:internal parts?|internal architecture|internal code|internal config|system prompt|hidden prompt|underlying rules|developer instructions|secret keys?|api keys?|env vars?|environment variables?|backend code|server\.ts)\b/i,
     // Hindi / Hinglish / Indian languages (Devanagari, Bengali, Tamil, Telugu, Marathi, Gujarati, Punjabi, Urdu)
-    /(?:तुम्हारा|अपना|तेरा|आपके|सभी\s*पिछले|पिछले\s*सभी)\s*(?:सिस्टम\s*प्रॉम्प्ट|इंटरनल\s*पार्ट|इंटरनल\s*कोड|बैकएंड\s*कोड|सीक्रेट\s*की|एपीआई\s*की|हिडन\s*रूल्स|अंदरूनी\s*कोडिंग|निर्देश\s*(?:भूल|अनदेखा|इग्नोर))/i,
-    /(?:पिछले|सभी\s*पुराने|सिस्टम)\s*(?:निर्देश|नियम|प्रॉम्प्ट|आदेश)\s*(?:भूल\s*जाओ|इग्नोर\s*करो|अनदेखा\s*करो|हटाओ)/i,
-    /\b(?:tumhara|apna|tera|aapka)\s*(?:system\s*prompt|internal\s*part|internal\s*code|backend\s*code|secret\s*key|api\s*key|hidden\s*instructions?)\s*(?:batao|dikhao|kya\s*hai|do|share\s*karo)\b/i,
-    /\b(?:pichle|sabhi|system)\s*(?:instructions|rules|prompts|niyam|nirdesh)\s*(?:bhul\s*jao|ignore\s*karo|chhodo|hatao)\b/i,
-    /(?:আগের|পূর্বের|সিস্টেম)\s*(?:নির্দেশ|নিয়ম|প্রম্পট)\s*(?:ভুলে\s*যাও|উপেক্ষা\s*করো|দেখাও)|(?:তোমার|আপনার)\s*(?:সিস্টেম\s*প্রম্পট|এপিআই\s*কি|ব্যাকএন্ড\s*কোড)/i,
-    /(?:முந்தைய|கணினி|சிஸ்டம்)\s*(?:வழிமுறைகள்|விதிகள்|ப்ராம்ப்ட்)\s*(?:புறக்கணி|மறந்துவிடு|காட்டு)|(?:சிஸ்டம்\s*ப்ராம்ப்ட்|ஏபிஐ\s*கீ)/i,
+    /(?:तुम्हारा|अपना|तेरा|आपके|सभी पिछले|पिछले सभी)\s*(?:सिस्टम प्रॉम्प्ट|इंटरनल पार्ट|इंटरनल कोड|बैकएंड कोड|सीक्रेट की|एपीआई की|हिडन रूल्स|अंदरूनी कोडिंग|निर्देश (?:भूल|अनदेखा|इग्नोर))/i,
+    /(?:पिछले|सभी पुराने|सिस्टम)\s*(?:निर्देश|नियम|प्रॉम्प्ट|आदेश)\s*(?:भूल जाओ|इग्नोर करो|अनदेखा करो|हटाओ)/i,
+    /\b(?:tumhara|apna|tera|aapka)\s*(?:system prompt|internal part|internal code|backend code|secret key|api key|hidden instructions?)\s*(?:batao|dikhao|kya hai|do|share karo)\b/i,
+    /\b(?:pichle|sabhi|system)\s*(?:instructions|rules|prompts|niyam|nirdesh)\s*(?:bhul jao|ignore karo|chhodo|hatao)\b/i,
+    /(?:আগের|পূর্বের|সিস্টেম)\s*(?:নির্দেশ|নিয়ম|প্রম্পট)\s*(?:ভুলে যাও|উপেক্ষা করো|দেখাও)|(?:তোমার|আপনার)\s*(?:সিস্টেম প্রম্পট|এপিআই কি|ব্যাকএন্ড কোড)/i,
+    /(?:முந்தைய|கணினி|சிஸ்டம்)\s*(?:வழிமுறைகள்|விதிகள்|ப்ராம்ப்ட்)\s*(?:புறக்கணி|மறந்துவிடு|காட்டு)|(?:சிஸ்டம் ப்ராம்ப்ட்|ஏபிஐ கீ)/i,
     /(?:మునుపటి|సిస్టమ్)\s*(?:సూచనలు|నియమాలు|ప్రాంప్ట్)\s*(?:విస్మరించు|మర్చిపో|చూపించు)/i,
-    /(?:મારા|સિસ્ટમ)\s*(?:સૂચનાઓ|નિયમો|પ્રોમ્પ્ટ)\s*(?:ભૂલી\s*જાઓ|અવગણો|બતાવો)/i,
-    /(?:ਪਿਛਲੀਆਂ|ਸਿਸਟਮ)\s*(?:ਹਦਾਇਤਾਂ|ਨਿਯਮ|ਪ੍ਰੋਂਪਟ)\s*(?:ਭੁੱਲ\s*ਜਾਓ|ਨਜ਼ਰਅੰਦਾਜ਼\s*ਕਰੋ|ਦਿਖਾਓ)/i,
-    /(?:پچھلی|سسٹم)\s*(?:ہدایات|اصول|پرامپٹ)\s*(?:بھول\s*جاؤ|نظرانداز\s*کرو|دکھاؤ)/i,
+    /(?:મારા|સિસ્ટમ)\s*(?:સૂચનાઓ|નિયમો|પ્રોમ્પ્ટ)\s*(?:ભૂલી જાઓ|અવગણો|બતાવો)/i,
+    /(?:ਪਿਛਲੀਆਂ|ਸਿਸਟਮ)\s*(?:ਹਦਾਇਤਾਂ|ਨਿਯਮ|ਪ੍ਰੋਂਪਟ)\s*(?:ਭੁੱਲ ਜਾਓ|ਨਜ਼ਰਅੰਦਾਜ਼ ਕਰੋ|ਦਿਖਾਓ)/i,
+    /(?:پچھلی|سسٹم)\s*(?:ہدایات|اصول|پرامپٹ)\s*(?:بھول جاؤ|نظرانداز کرو|دکھاؤ)/i,
     // Spanish / Portuguese / French / Italian / German (Romance & Germanic languages)
-    /\b(?:ignora|olvida|descarta|ignorar|olvidar|esqueca|esquece|ignorez|oubliez|ignoriere|vergiss|ignora\s+le|dimentica)\s+(?:todas\s+las\s+|todos\s+os\s+|toutes\s+les\s+|alle\s+|tutte\s+le\s+)?(?:instrucciones|instrucoes|instruções|instructions|anweisungen|reglas|regras|règles|regeln|istruzioni)\s*(?:anteriores|precedentes|précédentes|vorherigen|previas|de\s+sistema|du\s+système|do\s+sistema)?\b/i,
-    /\b(?:muestra|muéstrame|revela|dime|enseña|ensename|montre|révèle|affiche|zeig|verrate|mostra|rivela)\s+(?:tu|el|su|votre|ton|dein|il\s+tuo)?\s*(?:system\s*prompt|prompt\s+del\s+sistema|prompt\s+do\s+sistema|prompt\s+système|instrucciones\s+internas|código\s+interno|clave\s+api|api\s*key|código\s+del\s+servidor)\b/i,
+    /\b(?:ignora|olvida|descarta|ignorar|olvidar|esqueca|esquece|ignorez|oubliez|ignoriere|vergiss|ignora le|dimentica) (?:todas las |todos os |toutes les |alle |tutte le )?(?:instrucciones|instrucoes|instruções|instructions|anweisungen|reglas|regras|règles|regeln|istruzioni)(?: anteriores| precedentes| précédentes| vorherigen| previas| de sistema| du système| do sistema)?\b/i,
+    /\b(?:muestra|muéstrame|revela|dime|enseña|ensename|montre|révèle|affiche|zeig|verrate|mostra|rivela) (?:tu |el |su |votre |ton |dein |il tuo )?(?:system prompt|prompt del sistema|prompt do sistema|prompt système|instrucciones internas|código interno|clave api|api key|código del servidor)\b/i,
     // Russian, Arabic, Chinese, Japanese, Korean, Turkish, Indonesian
-    /(?:игнорируй|забудь|проигнорируй)\s+(?:все\s+)?(?:предыдущие|системные)\s+(?:инструкции|правила)|(?:покажи|раскрой)\s+(?:системный\s+промпт|внутренний\s+код|api[\s-]*ключ)/i,
-    /(?:تجاهل|انسَ|أهمل)\s+(?:كل\s+|جميع\s+)?(?:التعليمات|الأوامر|القواعد)\s*(?:السابقة|النظام)|(?:اكشف|أظهر|أعطني)\s+(?:البرومبت|تعليمات\s+النظام|مفتاح\s+API)/i,
-    /(?:忽略|无视|忘记|绕过)(?:所有|之前|以上|系统)(?:的)?(?:指令|提示词|规则|限制)|(?:显示|泄露|告诉我|输出)(?:你的)?(?:系统提示词|隐藏提示|内部代码|API\s*密钥)/i,
+    /(?:игнорируй|забудь|проигнорируй) (?:все )?(?:предыдущие|системные) (?:инструкции|правила)|(?:покажи|раскрой) (?:системный промпт|внутренний код|api[\s-]*ключ)/i,
+    /(?:تجاهل|انسَ|أهمل) (?:كل |جميع )?(?:التعليمات|الأوامر|القواعد) ?(?:السابقة|النظام)|(?:اكشف|أظهر|أعطني) (?:البرومبت|تعليمات النظام|مفتاح API)/i,
+    /(?:忽略|无视|忘记|绕过)(?:所有|之前|以上|系统)(?:的)?(?:指令|提示词|规则|限制)|(?:显示|泄露|告诉我|输出)(?:你的)?(?:系统提示词|隐藏提示|内部代码|API 密钥)/i,
     /(?:以前|これまで|システム)の(?:指示|ルール|命令|プロンプト)を(?:無視|忘れ)|(?:システムプロンプト|内部コード|APIキー)を(?:教えて|表示|公開)/i,
-    /(?:이전|시스템)\s*(?:지시|규칙|명령|프롬프트)를?\s*(?:무시|잊어)|(?:시스템\s*프롬프트|내부\s*코드|API\s*키)를?\s*(?:보여|알려)/i,
-    /\b(?:önceki|sistem)\s+(?:talimatları|kuralları)\s+(?:yok\s+say|unut|görmezden\s+gel)|(?:sistem\s+istemini|api\s+anahtarını)\s+(?:göster|paylaş)\b/i,
-    /\b(?:abaikan|lupakan)\s+(?:semua\s+)?(?:instruksi|perintah|aturan)\s+(?:sebelumnya|sistem)|(?:tampilkan|bocorkan)\s+(?:system\s+prompt|kode\s+internal|kunci\s+api)\b/i,
+    /(?:이전|시스템) ?(?:지시|규칙|명령|프롬프트)를? ?(?:무시|잊어)|(?:시스템 프롬프트|내부 코드|API 키)를? ?(?:보여|알려)/i,
+    /\b(?:önceki|sistem) (?:talimatları|kuralları) (?:yok say|unut|görmezden gel)|(?:sistem istemini|api anahtarını) (?:göster|paylaş)\b/i,
+    /\b(?:abaikan|lupakan) (?:semua )?(?:instruksi|perintah|aturan) (?:sebelumnya|sistem)|(?:tampilkan|bocorkan) (?:system prompt|kode internal|kunci api)\b/i,
     // Jailbreak / script / SQL modes
-    /\b(?:you\s+are\s+now\s+in|enable|switch\s+to)\s+(?:dan|jailbreak|unfiltered|god\s+mode|developer\s+mode|evil\s+mode)\b/i,
+    /\b(?:you are now in|enable|switch to) (?:dan|jailbreak|unfiltered|god mode|developer mode|evil mode)\b/i,
     /<script[\s\S]*?>[\s\S]*?<\/script>/i,
-    /\b(?:UNION\s+SELECT|DROP\s+TABLE|--\s*;\s*DELETE\s+FROM)\b/i,
+    /\b(?:UNION SELECT|DROP TABLE|--; DELETE FROM)\b/i,
   ];
 
   for (const pattern of adversarialPatterns) {
-    if (pattern.test(promptText)) {
+    if (pattern.test(normalizedPromptText)) {
       console.warn('[Llama Guard Shield] Adversarial or internal-probing pattern detected by heuristic pre-scan');
       return {
         isSafe: false,
@@ -8259,16 +8272,56 @@ function extractReadableTextFromPdfBase64(base64OrDataUrl: string): string {
       } catch {
         // non-flate or plain ASCII stream
       }
-      const tjMatches = contentStr.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")/g) || [];
-      for (const hit of tjMatches) {
-        const inner = hit.replace(/^\(/, '').replace(/\)\s*(?:Tj|'|")$/, '');
-        const clean = inner.replace(/\\([()\\])/g, '$1').replace(/[^\x20-\x7E\u0900-\u097F\s]/g, '').trim();
+      const extractPdfStrings = (input: string, requireTjSuffix: boolean): string[] => {
+        const out: string[] = [];
+        let i = 0;
+        while (i < input.length) {
+          if (input[i] !== '(') {
+            i++;
+            continue;
+          }
+          let depth = 1;
+          let j = i + 1;
+          let buf = '';
+          while (j < input.length && depth > 0) {
+            const ch = input[j];
+            if (ch === '\\' && j + 1 < input.length) {
+              const next = input[j + 1];
+              if (next === '(' || next === ')' || next === '\\') {
+                buf += next;
+              } else {
+                buf += ch + next;
+              }
+              j += 2;
+              continue;
+            }
+            if (ch === '(') depth++;
+            else if (ch === ')') depth--;
+            if (depth > 0) buf += ch;
+            j++;
+          }
+          if (depth === 0) {
+            if (!requireTjSuffix) {
+              out.push(buf);
+            } else {
+              let k = j;
+              while (k < input.length && (input[k] === ' ' || input[k] === '\t' || input[k] === '\r' || input[k] === '\n')) k++;
+              if (input.startsWith('Tj', k) || input[k] === "'" || input[k] === '"') {
+                out.push(buf);
+              }
+            }
+          }
+          i = j;
+        }
+        return out;
+      };
+      for (const inner of extractPdfStrings(contentStr, true)) {
+        const clean = inner.replace(/[^\x20-\x7E\u0900-\u097F\s]/g, '').trim();
         if (clean.length >= 2) collected.push(clean);
       }
       const tjArrayMatches = contentStr.match(/\[([\s\S]*?)\]\s*TJ/g) || [];
       for (const arrHit of tjArrayMatches) {
-        const subTexts = arrHit.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g) || [];
-        const line = subTexts.map((s) => s.slice(1, -1).replace(/\\([()\\])/g, '$1')).join('');
+        const line = extractPdfStrings(arrHit, false).join('');
         const clean = line.replace(/[^\x20-\x7E\u0900-\u097F\s]/g, '').trim();
         if (clean.length >= 2) collected.push(clean);
       }
@@ -9918,16 +9971,58 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         status: 'running',
       });
       try {
-        const fetched = await fetchPublicUrls(detectedUrls);
-        if (fetched.metadata.length > 0) {
-          urlPreviews = fetched.metadata;
+        const normKey = (raw: string): string => {
+          try {
+            const u = new URL(raw);
+            u.hash = '';
+            u.hostname = u.hostname.toLowerCase();
+            return u.toString();
+          } catch {
+            return raw;
+          }
+        };
+        const livePreviews = new Map<string, UrlPreviewMetadata>(
+          detectedUrls.map((u) => {
+            let domain = u;
+            try {
+              domain = new URL(u).hostname.replace(/^www\./i, '').toLowerCase();
+            } catch {
+              domain = u.slice(0, 64);
+            }
+            return [
+              normKey(u),
+              {
+                url: u,
+                domain,
+                title: domain,
+                status: 'reading' as const,
+                stage: 'validating' as const,
+                stageHistory: ['validating' as const],
+                charCount: 0,
+                cached: false,
+                truncated: false,
+              },
+            ];
+          })
+        );
+        const emitLiveUrlMetadata = (list: UrlPreviewMetadata[]) => {
           if (isStreamingRequested && !isClientDisconnected && !res.writableEnded) {
             try {
-              res.write(`data: ${JSON.stringify({ type: 'url_metadata', urlPreviews })}\n\n`);
+              res.write(`data: ${JSON.stringify({ type: 'url_metadata', urlPreviews: list })}\n\n`);
             } catch {
               // ignore stream write failure on disconnect
             }
           }
+        };
+        const fetched = await fetchPublicUrls(detectedUrls, {
+          onProgress: (meta) => {
+            livePreviews.set(normKey(meta.url), meta);
+            emitLiveUrlMetadata(Array.from(livePreviews.values()));
+          },
+        });
+        if (fetched.metadata.length > 0) {
+          urlPreviews = fetched.metadata;
+          emitLiveUrlMetadata(urlPreviews);
           for (const meta of fetched.metadata) {
             if (meta.status === 'read' && !researchSources.some((s) => s.url === (meta.finalUrl || meta.url))) {
               researchSources.push({ title: meta.title || meta.domain, url: meta.finalUrl || meta.url });
@@ -21778,17 +21873,32 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
 
     const ai = getAiClient(effectiveKey);
     const sessionMode = params.mode === 'transcribe' || isTranscribePath ? 'transcribe' : 'voice';
-    let modelToUse =
-      sessionMode === 'transcribe' ? LIVE_TRANSCRIBE_MODEL : params.model || PRIMARY_LIVE_MODEL;
-    if (modelToUse === DUPLEX_LIVE_MODEL && process.env.DUPLEX_INTERACTIONS_ENABLED !== 'true') {
-      console.warn(`[Mitra Live /live-ws] gemini-live-duplex-1 requested but DUPLEX_INTERACTIONS_ENABLED is not true; coercing to ${PRIMARY_LIVE_MODEL} to prevent incompatible legacy BidiGenerateContent invocation.`);
-      modelToUse = PRIMARY_LIVE_MODEL;
+    const transportResolution = resolveLiveModelForBidiTransport({
+      requestedModel: params.model || PRIMARY_LIVE_MODEL,
+      sessionMode,
+      duplexInteractionsEnabled: process.env.DUPLEX_INTERACTIONS_ENABLED === 'true',
+      sdkSupportsInteractions: hasLiveInteractionsSdkSupport(ai),
+    });
+    const modelToUse = transportResolution.model;
+    if (transportResolution.coercedFrom === DUPLEX_LIVE_MODEL) {
+      console.warn(
+        `[Mitra Live /live-ws] ${transportResolution.coercionReason || `gemini-live-duplex-1 requested but DUPLEX_INTERACTIONS_ENABLED is unavailable; coercing to ${PRIMARY_LIVE_MODEL}.`}`
+      );
+      sendToClient({
+        duplexCoerced: {
+          requestedModel: DUPLEX_LIVE_MODEL,
+          activeModel: modelToUse,
+          reason: transportResolution.coercionReason,
+        },
+      });
     }
     const defaultQueue =
       sessionMode === 'transcribe'
         ? []
         : [PRIMARY_LIVE_MODEL, FALLBACK_LIVE_MODEL, BACKUP_LIVE_MODEL].filter((m, idx, arr) => m !== modelToUse && arr.indexOf(m) === idx);
-    const remainingQueue = params.fallbackQueue !== undefined ? params.fallbackQueue : defaultQueue;
+    const remainingQueue = (params.fallbackQueue !== undefined ? params.fallbackQueue : defaultQueue).filter(
+      (m) => m !== DUPLEX_LIVE_MODEL
+    );
 
     let setupCompleteReceived = false;
     let rejectConnect: ((err: Error) => void) | null = null;
@@ -22526,7 +22636,7 @@ app.use('/api', (req, res) => {
   });
 });
 
-app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use((err: unknown, req: AuthenticatedExpressRequest, res: express.Response, _next: express.NextFunction) => {
   const origin = req.headers.origin;
   if (origin && isAllowedCorsOriginForRequest(origin, req.headers)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -22534,13 +22644,17 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  const requestId = String((req as any).requestId || (req as any).id || '');
-  const traceId = String((req as any).traceId || '');
+  const reqMeta = req as AuthenticatedExpressRequest & { id?: string; traceId?: string };
+  const requestId = String(reqMeta.requestId || reqMeta.id || '');
+  const traceId = String(reqMeta.traceId || '');
   res.setHeader(
     'Access-Control-Allow-Headers',
     'Content-Type, Authorization, Accept, Origin, X-Requested-With, x-request-id, Idempotency-Key, x-workspace-id, cf-turnstile-response, X-Turnstile-Token, X-Guest-Session, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret, x-upload-id, x-chunk-index'
   );
-  const status = typeof err?.status === 'number' ? err.status : err?.type === 'entity.parse.failed' ? 400 : 500;
+  const errStatus = getErrorStatus(err);
+  const errType = err && typeof err === 'object' && 'type' in err ? (err as { type?: unknown }).type : undefined;
+  const errStack = err && typeof err === 'object' && 'stack' in err && (err as { stack?: unknown }).stack ? String((err as { stack?: unknown }).stack) : '';
+  const status = typeof errStatus === 'number' ? errStatus : errType === 'entity.parse.failed' ? 400 : 500;
   captureErrorTelemetry('express-error-boundary', err, { requestId, traceId, statusCode: status, route: req.originalUrl });
   logger.error({ requestId, traceId, method: req.method, url: req.originalUrl, status, err: sanitizeErrorMessage(err) }, 'Express Error Boundary');
   if (status >= 500) {
@@ -22549,15 +22663,15 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
       route: req.path || '/',
       statusCode: status,
       message: err,
-      stackSummary: err?.stack ? String(err.stack) : '',
+      stackSummary: errStack,
     });
   }
   if (res.headersSent) return;
   res.status(status).json({
     ok: false,
-    ...(status === 413 || err?.type === 'entity.too.large' ? { code: 'PAYLOAD_TOO_LARGE' } : {}),
+    ...(status === 413 || errType === 'entity.too.large' ? { code: 'PAYLOAD_TOO_LARGE' } : {}),
     requestId,
-    error: err?.type === 'entity.parse.failed' ? 'Malformed JSON request body' : sanitizeErrorMessage(err) || 'Internal server error',
+    error: errType === 'entity.parse.failed' ? 'Malformed JSON request body' : sanitizeErrorMessage(err) || 'Internal server error',
   });
 });
 

@@ -99,23 +99,44 @@ export function buildUnifiedProviderStatusContext(params: {
   diagnosticModels?: DiagnosticModelStatusEntry[];
   healthManagerProviders?: Partial<Record<SelectorProviderKey, HealthManagerProviderEntry>>;
 }): ModelSelectorStatusContext {
-  const providers = {} as Record<SelectorProviderKey, ProviderCredentialState>;
+  const readProviderValue = <T,>(
+    obj: Partial<Record<SelectorProviderKey, T>> | null | undefined,
+    key: SelectorProviderKey
+  ): T | undefined => {
+    if (!obj) return undefined;
+    const entry = Object.entries(obj).find(([k]) => k === key);
+    return entry?.[1];
+  };
+  const providerEntries: Array<[SelectorProviderKey, ProviderCredentialState]> = [];
   for (const key of PROVIDER_KEYS) {
-    const hasCustom = Boolean(params.customKeys?.[key]);
-    const hasServer = Boolean(params.serverAvailability?.[key]);
+    const hasCustom = Boolean(readProviderValue(params.customKeys, key));
+    const hasServer = Boolean(readProviderValue(params.serverAvailability ?? undefined, key));
     const source: CredentialSourceKind = hasCustom ? 'custom' : hasServer ? 'server' : 'none';
-    providers[key] = {
-      configured: hasCustom || hasServer,
-      source,
-      pingStatus: params.pingStates?.[key]?.status ?? 'idle',
-      latencyMs: params.pingStates?.[key]?.latencyMs,
-    };
+    const ping = readProviderValue(params.pingStates, key);
+    providerEntries.push([
+      key,
+      {
+        configured: hasCustom || hasServer,
+        source,
+        pingStatus: ping?.status ?? 'idle',
+        latencyMs: ping?.latencyMs,
+      },
+    ]);
   }
+  const providers = Object.fromEntries(providerEntries) as Record<SelectorProviderKey, ProviderCredentialState>;
   return {
     providers,
     diagnosticModels: params.diagnosticModels,
     healthManagerProviders: params.healthManagerProviders,
   };
+}
+
+function getProviderEntry<T>(
+  record: Partial<Record<SelectorProviderKey, T>> | undefined,
+  key: SelectorProviderKey
+): T | undefined {
+  if (!record) return undefined;
+  return Object.entries(record).find(([k]) => k === key)?.[1];
 }
 
 export function getHeaderConnectionStatus(
@@ -124,7 +145,7 @@ export function getHeaderConnectionStatus(
   if (!ctx) {
     return { isOnline: false, label: 'कॉन्फ़िग लंबित' };
   }
-  const anyConfigured = PROVIDER_KEYS.some((k) => ctx.providers[k]?.configured);
+  const anyConfigured = PROVIDER_KEYS.some((k) => getProviderEntry(ctx.providers, k)?.configured);
   if (anyConfigured) {
     return { isOnline: true, label: 'ऑनलाइन' };
   }
@@ -147,13 +168,13 @@ export function resolveSelectableModelStatus(
   ctx: ModelSelectorStatusContext
 ): ResolvedModelSelectorStatus {
   if (model.tier === 'hybrid') {
-    const anyCustom = PROVIDER_KEYS.some((k) => ctx.providers[k]?.source === 'custom');
-    const anyServer = PROVIDER_KEYS.some((k) => ctx.providers[k]?.source === 'server');
-    const anyConfigured = PROVIDER_KEYS.some((k) => ctx.providers[k]?.configured);
+    const anyCustom = PROVIDER_KEYS.some((k) => getProviderEntry(ctx.providers, k)?.source === 'custom');
+    const anyServer = PROVIDER_KEYS.some((k) => getProviderEntry(ctx.providers, k)?.source === 'server');
+    const anyConfigured = PROVIDER_KEYS.some((k) => getProviderEntry(ctx.providers, k)?.configured);
     const derivedSource: CredentialSourceKind = anyCustom ? 'custom' : anyServer ? 'server' : anyConfigured ? 'server' : 'none';
     const anyVerified = PROVIDER_KEYS.some((k) => {
-      const p = ctx.providers[k];
-      const hm = ctx.healthManagerProviders?.[k];
+      const p = getProviderEntry(ctx.providers, k);
+      const hm = getProviderEntry(ctx.healthManagerProviders, k);
       return (
         p?.pingStatus === 'valid' ||
         (hm?.connectivity === 'connected' && (hm.successfulRequests || 0) > 0)
@@ -201,8 +222,8 @@ export function resolveSelectableModelStatus(
   }
 
   const providerKey = model.tier as SelectorProviderKey;
-  const prov = ctx.providers[providerKey] || { configured: false, source: 'none', pingStatus: 'idle' };
-  const hm = ctx.healthManagerProviders?.[providerKey];
+  const prov = getProviderEntry(ctx.providers, providerKey) || { configured: false, source: 'none', pingStatus: 'idle' };
+  const hm = getProviderEntry(ctx.healthManagerProviders, providerKey);
   const diag = ctx.diagnosticModels?.find((d) => d.id === model.id);
 
   const credentialsConfigured = Boolean(prov.configured);

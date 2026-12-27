@@ -353,16 +353,20 @@ function decryptPayloadWithKey(
 
   const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   const parsed = JSON.parse(decrypted);
-  const result: StoredProviderCredentials = {};
+  const parsedMap = new Map<string, unknown>(
+    parsed && typeof parsed === 'object' ? Object.entries(parsed) : []
+  );
+  const resultEntries: Array<[string, string]> = [];
 
   for (const field of CREDENTIAL_FIELDS) {
-    const val = parsed?.[field];
+    const val = parsedMap.get(field);
     if (typeof val === 'string' && val.trim().length > 0) {
-      result[field] = val.trim();
+      resultEntries.push([field, val.trim()]);
     }
   }
-  if (typeof parsed?.updatedAt === 'string') {
-    result.updatedAt = parsed.updatedAt;
+  const result: StoredProviderCredentials = Object.fromEntries(resultEntries);
+  if (typeof parsedMap.get('updatedAt') === 'string') {
+    result.updatedAt = String(parsedMap.get('updatedAt'));
   } else if (typeof envelope.updatedAt === 'string') {
     result.updatedAt = envelope.updatedAt;
   }
@@ -442,7 +446,7 @@ export function rotateLocalSettingsFileKeys(overridePath?: string): {
       failed += 1;
       continue;
     }
-    store.records[uid] = encryptPayload(uid, recovered);
+    store.records = setRecordValue(store.records, uid, encryptPayload(uid, recovered));
     reencrypted += 1;
     changed = true;
   }
@@ -469,6 +473,59 @@ function getErrMessage(err: unknown): string {
   return String(err || '');
 }
 
+function getRecordValue<T>(record: Record<string, T>, key: string): T | undefined {
+  return new Map(Object.entries(record)).get(key);
+}
+
+function setRecordValue<T>(record: Record<string, T>, key: string, value: T): Record<string, T> {
+  const map = new Map(Object.entries(record));
+  map.set(key, value);
+  return Object.assign(Object.create(null) as Record<string, T>, Object.fromEntries(map));
+}
+
+function deleteRecordValue<T>(record: Record<string, T>, key: string): { next: Record<string, T>; deleted: boolean } {
+  const map = new Map(Object.entries(record));
+  const deleted = map.delete(key);
+  return {
+    next: Object.assign(Object.create(null) as Record<string, T>, Object.fromEntries(map)),
+    deleted,
+  };
+}
+
+function mergeCredentialPatch(
+  existing: StoredProviderCredentials,
+  patch: UserProviderCredentialsInput | null | undefined
+): StoredProviderCredentials {
+  const existingMap = new Map<string, unknown>(Object.entries(existing || {}));
+  const patchMap = new Map<string, unknown>(
+    patch && typeof patch === 'object' ? Object.entries(patch) : []
+  );
+  const nextMap = new Map<string, string>();
+  for (const field of CREDENTIAL_FIELDS) {
+    if (patchMap.has(field) && patchMap.get(field) !== undefined) {
+      const val = patchMap.get(field);
+      if (val === null) continue;
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (trimmed.length > 512) {
+          throw new Error(`Credential field ${field} exceeds maximum allowed length.`);
+        }
+        if (trimmed.length > 0 && !isPlaceholderOrEmptyCredential(trimmed)) {
+          nextMap.set(field, trimmed);
+        }
+      }
+    } else {
+      const existingVal = existingMap.get(field);
+      if (typeof existingVal === 'string' && !isPlaceholderOrEmptyCredential(existingVal)) {
+        nextMap.set(field, existingVal.trim());
+      }
+    }
+  }
+  const next: StoredProviderCredentials = Object.fromEntries(nextMap);
+  next.updatedAt = new Date().toISOString();
+  return next;
+}
+
 function readSettingsFile(
   filePath: string,
   options: { throwOnCorrupt?: boolean } = {}
@@ -486,15 +543,19 @@ function readSettingsFile(
     if (!parsed || typeof parsed !== 'object' || (parsed.records !== undefined && typeof parsed.records !== 'object')) {
       throw new Error('Malformed provider settings store schema');
     }
-    const records: Record<string, EncryptedRecordEnvelope> = Object.create(null);
+    const recordsMap = new Map<string, EncryptedRecordEnvelope>();
     if (parsed.records && typeof parsed.records === 'object') {
       for (const [key, value] of Object.entries(parsed.records)) {
         const uid = normalizeUid(key);
         if (uid && value && typeof value === 'object') {
-          records[uid] = value as EncryptedRecordEnvelope;
+          recordsMap.set(uid, value as EncryptedRecordEnvelope);
         }
       }
     }
+    const records: Record<string, EncryptedRecordEnvelope> = Object.assign(
+      Object.create(null) as Record<string, EncryptedRecordEnvelope>,
+      Object.fromEntries(recordsMap)
+    );
     return {
       schemaVersion: typeof parsed?.schemaVersion === 'number' ? parsed.schemaVersion : 1,
       records,
@@ -524,12 +585,13 @@ function writeSettingsFileAtomic(filePath: string, store: PersistedSettingsFile)
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
 
-  const safeRecords: Record<string, EncryptedRecordEnvelope> = {};
+  const safeRecordsMap = new Map<string, EncryptedRecordEnvelope>();
   for (const [k, v] of Object.entries(store.records)) {
     if (normalizeUid(k)) {
-      safeRecords[k] = v;
+      safeRecordsMap.set(k, v);
     }
   }
+  const safeRecords: Record<string, EncryptedRecordEnvelope> = Object.fromEntries(safeRecordsMap);
 
   const serialized = JSON.stringify(
     {
@@ -759,9 +821,7 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
     }
     const filePath = this.filePathGetter();
     const store = readSettingsFile(filePath);
-    return Object.prototype.hasOwnProperty.call(store.records, safeUid)
-      ? store.records[safeUid]
-      : null;
+    return getRecordValue(store.records, safeUid) ?? null;
   }
 
   async set(uid: string, record: EncryptedRecordEnvelope): Promise<void> {
@@ -775,7 +835,7 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
     await withFileWriteLock(() => {
       const filePath = this.filePathGetter();
       const store = readSettingsFile(filePath, { throwOnCorrupt: true });
-      store.records[safeUid] = record;
+      store.records = setRecordValue(store.records, safeUid, record);
       writeSettingsFileAtomic(filePath, store);
     });
   }
@@ -791,8 +851,9 @@ export class FileProviderSettingsRepository implements ProviderSettingsRepositor
     await withFileWriteLock(() => {
       const filePath = this.filePathGetter();
       const store = readSettingsFile(filePath, { throwOnCorrupt: true });
-      if (Object.prototype.hasOwnProperty.call(store.records, safeUid)) {
-        delete store.records[safeUid];
+      const result = deleteRecordValue(store.records, safeUid);
+      if (result.deleted) {
+        store.records = result.next;
         writeSettingsFileAtomic(filePath, store);
       }
     });
@@ -1028,31 +1089,7 @@ export async function saveUserProviderCredentialsAsync(
   return await withUidWriteLock(uid, async () => {
     const existing = await readExistingCredentialsForUpdateAsync(uid);
 
-    const next: StoredProviderCredentials = {};
-    for (const field of CREDENTIAL_FIELDS) {
-      if (patch && Object.prototype.hasOwnProperty.call(patch, field) && patch[field] !== undefined) {
-        const val = patch[field];
-        if (val === null) {
-          continue;
-        }
-        if (typeof val === 'string') {
-          const trimmed = val.trim();
-          if (trimmed.length > 512) {
-            throw new Error(`Credential field ${field} exceeds maximum allowed length.`);
-          }
-          if (trimmed.length > 0 && !isPlaceholderOrEmptyCredential(trimmed)) {
-            next[field] = trimmed;
-          }
-        }
-      } else if (
-        typeof existing[field] === 'string' &&
-        !isPlaceholderOrEmptyCredential(existing[field])
-      ) {
-        next[field] = existing[field]!.trim();
-      }
-    }
-
-    next.updatedAt = new Date().toISOString();
+    const next = mergeCredentialPatch(existing, patch);
     const encrypted = encryptPayload(uid, next);
     await saveProviderSettingsRecord(uid, encrypted);
 
@@ -1075,9 +1112,7 @@ export function getUserProviderCredentials(rawUid: string): StoredProviderCreden
 
   const filePath = getSettingsFilePath();
   const store = readSettingsFile(filePath);
-  const envelope = Object.prototype.hasOwnProperty.call(store.records, uid)
-    ? store.records[uid]
-    : undefined;
+  const envelope = getRecordValue(store.records, uid);
 
   if (!envelope) {
     return {};
@@ -1117,9 +1152,7 @@ export function getUserProviderCredentialStatus(rawUid: string): {
 
   const filePath = getSettingsFilePath();
   const store = readSettingsFile(filePath);
-  const envelope = Object.prototype.hasOwnProperty.call(store.records, uid)
-    ? store.records[uid]
-    : undefined;
+  const envelope = getRecordValue(store.records, uid);
 
   if (!envelope) {
     return { hasStoredRecord: false, decrypted: false };
@@ -1168,9 +1201,9 @@ export function saveUserProviderCredentials(
   let existing: StoredProviderCredentials = {};
   if (inMemoryCache.has(uid)) {
     existing = inMemoryCache.get(uid)!.creds;
-  } else if (Object.prototype.hasOwnProperty.call(store.records, uid)) {
+  } else if (getRecordValue(store.records, uid)) {
     try {
-      existing = decryptPayload(uid, store.records[uid]);
+      existing = decryptPayload(uid, getRecordValue(store.records, uid)!);
     } catch (err: unknown) {
       if (err instanceof ProviderSettingsConfigError) throw err;
       try {
@@ -1189,34 +1222,9 @@ export function saveUserProviderCredentials(
     }
   }
 
-  const next: StoredProviderCredentials = {};
-  for (const field of CREDENTIAL_FIELDS) {
-    if (patch && Object.prototype.hasOwnProperty.call(patch, field) && patch[field] !== undefined) {
-      const val = patch[field];
-      if (val === null) {
-        // explicitly cleared
-        continue;
-      }
-      if (typeof val === 'string') {
-        const trimmed = val.trim();
-        if (trimmed.length > 512) {
-          throw new Error(`Credential field ${field} exceeds maximum allowed length.`);
-        }
-        if (trimmed.length > 0 && !isPlaceholderOrEmptyCredential(trimmed)) {
-          next[field] = trimmed;
-        }
-      }
-    } else if (
-      typeof existing[field] === 'string' &&
-      !isPlaceholderOrEmptyCredential(existing[field])
-    ) {
-      next[field] = existing[field]!.trim();
-    }
-  }
-
-  next.updatedAt = new Date().toISOString();
+  const next = mergeCredentialPatch(existing, patch);
   const encrypted = encryptPayload(uid, next);
-  store.records[uid] = encrypted;
+  store.records = setRecordValue(store.records, uid, encrypted);
   writeSettingsFileAtomic(filePath, store);
   setBoundedCredentialCache(uid, { envelope: encrypted, creds: next });
 
@@ -1283,7 +1291,7 @@ export function rotateUserProviderEncryptionKey(options: {
   }
 
   let count = 0;
-  const newRecords: Record<string, EncryptedRecordEnvelope> = {};
+  const newRecordsMap = new Map<string, EncryptedRecordEnvelope>();
 
   for (const [uid, envelope] of Object.entries(store.records)) {
     try {
@@ -1309,23 +1317,23 @@ export function rotateUserProviderEncryptionKey(options: {
       const newCiphertext = Buffer.concat([cipher.update(JSON.stringify(parsed), 'utf8'), cipher.final()]);
       const newTag = cipher.getAuthTag();
 
-      newRecords[uid] = {
+      newRecordsMap.set(uid, {
         alg: 'aes-256-gcm',
         iv: newIv.toString('base64'),
         tag: newTag.toString('base64'),
         ciphertext: newCiphertext.toString('base64'),
         updatedAt: envelope.updatedAt || new Date().toISOString(),
-      };
+      });
       count++;
     } catch (err: unknown) {
       console.warn(`[ProviderSettingsStore] Failed to re-encrypt UID ${uid} during key rotation:`, getErrMessage(err) || err);
-      newRecords[uid] = envelope;
+      newRecordsMap.set(uid, envelope);
     }
   }
 
   const updatedStore: PersistedSettingsFile = {
     schemaVersion: 1,
-    records: newRecords,
+    records: Object.assign(Object.create(null) as Record<string, EncryptedRecordEnvelope>, Object.fromEntries(newRecordsMap)),
   };
   writeSettingsFileAtomic(filePath, updatedStore);
 

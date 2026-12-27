@@ -19,8 +19,9 @@ import { liteLLMRouter } from '../src/lib/litellmRouter';
 
 function installMemoryLocalStorage() {
   const store = new Map<string, string>();
-  const prevStorage = (globalThis as any).localStorage;
-  (globalThis as any).localStorage = {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevStorage = g.localStorage;
+  g.localStorage = {
     getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
     setItem: (k: string, v: string) => {
       store.set(k, String(v));
@@ -34,9 +35,9 @@ function installMemoryLocalStorage() {
   };
   return () => {
     if (prevStorage === undefined) {
-      delete (globalThis as any).localStorage;
+      delete g.localStorage;
     } else {
-      (globalThis as any).localStorage = prevStorage;
+      g.localStorage = prevStorage;
     }
   };
 }
@@ -208,7 +209,7 @@ describe('LiteLLM Smart Router — Circuit Breaker Recovery & Tier Guard', () =>
     assert.notEqual(listDuringCooldown[0], targetId);
 
     // Simulate cooldown expiry directly via router telemetry map
-    const mapEntry = (liteLLMRouter as any).telemetryMap.get(targetId);
+    const mapEntry = (liteLLMRouter as unknown as { telemetryMap: Map<string, { cooldownUntil: number; circuitState: string }> }).telemetryMap.get(targetId)!;
     mapEntry.cooldownUntil = Date.now() - 1000;
 
     // Now getEligibleModels should probe it immediately as HALF_OPEN first

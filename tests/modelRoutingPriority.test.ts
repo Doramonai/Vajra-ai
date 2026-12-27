@@ -58,7 +58,7 @@ const savedEnv: Record<string, string | undefined> = {};
 
 let recordedCalls: RecordedCall[] = [];
 let failingProviders = new Set<RecordedCall['provider']>();
-let sarvamModelsMockPayload: any = null;
+let sarvamModelsMockPayload: Record<string, unknown> | null = null;
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -71,10 +71,10 @@ function classifyProviderRequest(url: string, init?: RequestInit): {
   provider: RecordedCall['provider'] | 'background-guard' | 'sarvam-models' | 'other';
   model: string;
 } {
-  let parsedBody: any = {};
+  let parsedBody: Record<string, unknown> = {};
   if (typeof init?.body === 'string') {
     try {
-      parsedBody = JSON.parse(init.body);
+      parsedBody = JSON.parse(init.body) as Record<string, unknown>;
     } catch {
       parsedBody = {};
     }
@@ -122,7 +122,7 @@ function installFetchMock() {
 
     // Allow local test HTTP calls through to our Express test server
     if (baseUrl && url.startsWith(baseUrl)) {
-      return originalFetch(input as any, init);
+      return originalFetch(input, init);
     }
 
     const classified = classifyProviderRequest(url, init);
@@ -543,11 +543,11 @@ describe('OmniAgent Model Routing Priority, Compatibility & Selector Status Regr
     const res = await originalFetch(`${baseUrl}/api/sarvam/models`, {
       headers: { 'x-sarvam-api-key': 'sk_test_sarvam_key_12345' },
     });
-    const catalogJson: any = await res.json();
+    const catalogJson = (await res.json()) as { ok?: boolean; nativeModels?: string[]; hostedOpenWeightModels?: string[] };
     assert.equal(res.status, 200);
     assert.equal(catalogJson.ok, true);
     assert.deepEqual(catalogJson.nativeModels, ['sarvam-105b', 'sarvam-105b-conversations']);
-    assert.ok(catalogJson.hostedOpenWeightModels.includes('gemma4'));
+    assert.ok(catalogJson.hostedOpenWeightModels?.includes('gemma4'));
   });
 
   it('12. Model Selector status distinguishes Listed, Credentials Configured, Health Verified, and Temporarily Unavailable without hiding unconfigured models', () => {

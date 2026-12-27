@@ -120,6 +120,9 @@ interface LiveInitResponse {
   wsPath?: string;
   primaryModel: string;
   fallbackModel: string;
+  duplexMode?: boolean;
+  duplexInteractionsEnabled?: boolean;
+  duplexStatusNote?: string;
   availableVoices?: GeminiLiveVoice[];
   memoriesCount?: number;
   recalledMemories?: string[];
@@ -272,6 +275,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const [isAuthRequiredError, setIsAuthRequiredError] = useState<boolean>(false);
   const [activeModel, setActiveModel] = useState<string>(PRIMARY_LIVE_MODEL);
   const [duplexModeEnabled, setDuplexModeEnabled] = useState<boolean>(false);
+  const [duplexInteractionsAvailable, setDuplexInteractionsAvailable] = useState<boolean>(false);
+  const [duplexUnavailableNote, setDuplexUnavailableNote] = useState<string>(
+    'Duplex Mode (gemini-live-duplex-1) is disabled unless DUPLEX_INTERACTIONS_ENABLED=true and Live Interactions transport is supported; using Gemini Live 1.'
+  );
   const [liveTranslateEnabled, setLiveTranslateEnabled] = useState<boolean>(false);
   const [selectedVoice, setSelectedVoice] = useState<GeminiLiveVoice>(() =>
     getInitialSavedVoice(preferredVoice)
@@ -895,7 +902,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         appendOrMergeTranscript('system', `⚠️ फ़ोन एक्शन त्रुटि: ${actErr?.message || 'Unknown error'}`, false);
       }
     },
-    [appendOrMergeTranscript]
+    [appendOrMergeTranscript, brand.englishName]
   );
 
   const executeLiveDeviceBridgeCommand = useCallback(
@@ -1218,6 +1225,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         const msg = await parseWsMessageData(event.data);
         if (!msg || msg.type === 'pong') return;
 
+        if (msg.duplexCoerced) {
+          const coercedModel = msg.duplexCoerced.activeModel || PRIMARY_LIVE_MODEL;
+          setDuplexModeEnabled(false);
+          setDuplexInteractionsAvailable(false);
+          if (msg.duplexCoerced.reason) {
+            setDuplexUnavailableNote(msg.duplexCoerced.reason);
+          }
+          primaryModelRef.current = coercedModel;
+          activeModelRef.current = coercedModel;
+          setActiveModel(coercedModel);
+          setStatusMessage(`${coercedModel} सक्रिय (Duplex मोड उपलब्ध नहीं है)`);
+          return;
+        }
+
         if (msg.switchingModel) {
           fallbackTriedRef.current = true;
           activeModelRef.current = msg.switchingModel;
@@ -1487,7 +1508,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
       };
     },
-    [appendOrMergeTranscript, customGeminiKey, ensureAudioPipeline, executeBrowserPhoneQuickAction]
+    [appendOrMergeTranscript, brand.englishShortName, customGeminiKey, ensureAudioPipeline, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand]
   );
 
   const speakHybridReply = useCallback(async (textToSpeak: string, voiceId: GeminiLiveVoice, epoch?: number) => {
@@ -1928,6 +1949,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             ? data.error
             : data.error?.message || `${brand.liveName} इनिशियलाइज़ करने में विफल रहा।`;
         throw new Error(errMsg);
+      }
+
+      const canUseDuplex = Boolean(data.duplexInteractionsEnabled);
+      setDuplexInteractionsAvailable(canUseDuplex);
+      if (typeof data.duplexStatusNote === 'string' && data.duplexStatusNote.trim()) {
+        setDuplexUnavailableNote(data.duplexStatusNote.trim());
+      }
+      if (!canUseDuplex) {
+        setDuplexModeEnabled(false);
       }
 
       wsPathRef.current = data.wsPath || '/live-ws';
@@ -3066,18 +3096,39 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             </div>
 
             <div className="pt-2 border-t border-slate-200 dark:border-[#222634] space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div
+                className="flex items-center justify-between gap-2"
+                title={!duplexInteractionsAvailable ? duplexUnavailableNote : undefined}
+              >
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    {t('live.duplexLabel')}
-                  </p>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {t('live.duplexLabel')}
+                    </p>
+                    {!duplexInteractionsAvailable && (
+                      <span
+                        data-testid="duplex-unavailable-status"
+                        className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                      >
+                        Unavailable in current SDK
+                      </span>
+                    )}
+                  </div>
                   <p className="text-caption text-slate-600 dark:text-slate-400">
-                    {t('live.duplexNote')} ({DUPLEX_LIVE_MODEL} — requires DUPLEX_INTERACTIONS_ENABLED)
+                    {duplexInteractionsAvailable
+                      ? `${t('live.duplexNote')} (${DUPLEX_LIVE_MODEL})`
+                      : duplexUnavailableNote}
                   </p>
                 </div>
                 <AppSwitch
-                  checked={duplexModeEnabled}
+                  checked={duplexInteractionsAvailable && duplexModeEnabled}
+                  disabled={!duplexInteractionsAvailable}
+                  title={!duplexInteractionsAvailable ? duplexUnavailableNote : `${DUPLEX_LIVE_MODEL} (DUPLEX_INTERACTIONS_ENABLED)`}
                   onCheckedChange={(checked) => {
+                    if (!duplexInteractionsAvailable) {
+                      setDuplexModeEnabled(false);
+                      return;
+                    }
                     setDuplexModeEnabled(checked);
                     if (checked) setLiveTranslateEnabled(false);
                     const nextModel = checked ? DUPLEX_LIVE_MODEL : PRIMARY_LIVE_MODEL;

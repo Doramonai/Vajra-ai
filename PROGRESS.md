@@ -288,3 +288,31 @@
   - `PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 150_000` (`server.ts:5671`)
   - `TRANSLATE_TIMEOUT_MS = 12_000` (`src/server/routes/i18nTranslate.ts:19`)
 - **STOPPED AFTER PHASE 3** — awaiting `'continue'` before Phase 4.
+
+## Omniagent v31 Audit — Phase 1 Re-Verification & Hardening (`2026-12-27`)
+- **1.1 `/api/i18n/translate-ui` (`src/server/routes/i18nTranslate.ts`, `tests/phase4Upgrades.test.ts`):**
+  - **COMPLETE:** Verified server-side language lookup from `WORLD_LANGUAGES`, `400` on unknown/invalid tags, client `targetLangName` / `targetLangNative` strictly ignored, cache-miss gating via verified user (`verifyFirebaseAuthMiddleware` mounted at `server.ts:1728` before router at `server.ts:7353`) or Turnstile (`401`/`403`), and per-IP daily limit (`429`).
+  - **Hardened:** Extended `sanitizeTranslatedUiMap` to also reject protocol-relative URLs (linear parser, zero unsafe-regex findings) and `mailto:` / `tel:` schemes absent from the English source string; added assertions in `tests/phase4Upgrades.test.ts`. Verified `src/i18n/locales/en.json` contains zero URLs/HTML tags.
+- **1.2 `.user-feedback.json` & Privacy (`src/server/routes/feedback.ts`, `supabase/migrations/003_user_feedback_rls.sql`, `src/components/PrivacyPolicyView.tsx`, `tests/phase2FeedbackAndPrivacy.test.ts`):**
+  - **COMPLETE:** Confirmed `.user-feedback.json*` is absent from repo root (`ls -la .user-feedback.json*` → not found) and ignored in `.gitignore:22` and `.dockerignore:10`. Every feedback test uses a temp `USER_FEEDBACK_PATH` cleaned up in `finally`. Supabase persistence (`public.user_feedback`) uses idempotent RLS migration (`ENABLE` + `FORCE ROW LEVEL SECURITY`, `service_role`-only, `REVOKE ALL` from `PUBLIC`/`anon`/`authenticated`). Privacy policy documents 12-month retention and deletion via `tattva.mitra.vajra.ai.support@gmail.com`.
+  - **Live Supabase migration:** `WRITTEN-NOT-RUN` (no Supabase DB credentials in sandbox).
+- **Evidence (Phase 1):**
+  - `npx tsx --test tests/phase1FeedbackPrivacyProtection.test.ts tests/phase2FeedbackAndPrivacy.test.ts tests/phase4Upgrades.test.ts && npm run typecheck` → **`13 / 13 pass (0 fail)`**, `tsc --noEmit` exit `0`.
+  - `compile_applet` → **Build succeeded**.
+  - `lint_applet` → **0 new violations** in Phase 1 files; reported **27 pre-existing cross-session violations** outside Phase 1 (`src/db/chromaDiskStorage.ts`: 23, `src/lib/offlineCache.ts`: 2, `tests/thinkingPrivacyAndCancellation.test.ts`: 2).
+  - Note for Phase 2: `bun.lock` (`178922B`, regenerated `Dec 27 08:01`) exists on disk; `Dockerfile`, `ops/Dockerfile`, and `ops/app.Dockerfile` (`1379B` each) are present.
+- **Timeouts Proof (100% unchanged):**
+  - `server.headersTimeout = 15000` (`server.ts:858`)
+  - `server.requestTimeout = 1_020_000` (`server.ts:859`)
+  - `server.keepAliveTimeout = 65000` (`server.ts:860`)
+  - `STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000` (`server.ts:5665`)
+  - `STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS = 180_000` (`server.ts:5666`)
+  - `PER_MODEL_HARD_CAP_MS = 360_000` (`server.ts:5667`)
+  - `PER_TIER_BUDGET_MS = 480_000` (`server.ts:5668`)
+  - `DEFAULT_CHAT_REQUEST_DEADLINE_MS = 960_000` (`server.ts:5669`)
+  - `PROVIDER_CONNECT_TIMEOUT_MS = 90_000` (`server.ts:5670`)
+  - `PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 90_000` (`server.ts:5671`)
+  - `PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 150_000` (`server.ts:5672`)
+  - `TRANSLATE_TIMEOUT_MS = 12_000` (`src/server/routes/i18nTranslate.ts:19`)
+- **STOPPED AFTER PHASE 1** — awaiting `'continue'` before Phase 2.
+

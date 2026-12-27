@@ -353,7 +353,7 @@ export function parseRetryAfterHeaderMs(headersOrValue: Headers | Record<string,
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
 
-  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+  if (/^\d+\.\d+$/.test(trimmed) || /^\d+$/.test(trimmed)) {
     const sec = Number.parseFloat(trimmed);
     if (Number.isFinite(sec) && sec > 0) {
       return Math.max(1_000, Math.min(120_000, Math.round(sec * 1000)));
@@ -484,7 +484,7 @@ export function extractOpenAiChoiceContent(
   const rawCalls = Array.isArray(node?.tool_calls) ? node.tool_calls : [];
   const toolCalls: NormalizedToolCall[] = [];
   for (let i = 0; i < rawCalls.length; i++) {
-    const tc = rawCalls[i];
+    const tc = rawCalls.at(i);
     const fnName = String(tc?.function?.name || tc?.name || '');
     const fnArgs =
       typeof tc?.function?.arguments === 'string'
@@ -569,7 +569,7 @@ export function extractGeminiResponseContent(resp: unknown): {
   const toolCalls: NormalizedToolCall[] = [];
 
   for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
+    const p = parts.at(i);
     if (!p) continue;
     if (p.functionCall?.name) {
       toolCalls.push({
@@ -598,7 +598,7 @@ export function extractGeminiResponseContent(resp: unknown): {
 
   if (toolCalls.length === 0 && Array.isArray(typedResp?.functionCalls)) {
     for (let i = 0; i < typedResp.functionCalls.length; i++) {
-      const fc = typedResp.functionCalls[i];
+      const fc = typedResp.functionCalls.at(i);
       if (fc?.name) {
         toolCalls.push({
           id: String(fc.id || `gemini_call_${i}`),
@@ -638,10 +638,9 @@ export const REASONING_TAG_NAMES = [
   'scratchpad',
 ] as const;
 
-const REASONING_TAG_PATTERN = REASONING_TAG_NAMES.join('|');
-const CLOSED_REASONING_BLOCK_RE = new RegExp(`<(${REASONING_TAG_PATTERN})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, 'gi');
-const UNCLOSED_REASONING_BLOCK_RE = new RegExp(`<(${REASONING_TAG_PATTERN})\\b[^>]*>[\\s\\S]*$`, 'gi');
-const ORPHAN_REASONING_CLOSE_RE = new RegExp(`<\\/(?:${REASONING_TAG_PATTERN})>`, 'gi');
+const CLOSED_REASONING_BLOCK_RE = /<(think|thought|reasoning|analysis|internal_thought|chain_of_thought|scratchpad)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const UNCLOSED_REASONING_BLOCK_RE = /<(think|thought|reasoning|analysis|internal_thought|chain_of_thought|scratchpad)\b[^>]*>[\s\S]*$/gi;
+const ORPHAN_REASONING_CLOSE_RE = /<\/(?:think|thought|reasoning|analysis|internal_thought|chain_of_thought|scratchpad)>/gi;
 
 /**
  * Strips all known reasoning wrapper tags (<think>, <thought>, <reasoning>,
@@ -721,17 +720,17 @@ function matchPrefixNormalized(text: string, candidate: string): number {
   let ti = 0;
   let ci = 0;
   // Skip leading whitespace in text
-  while (ti < text.length && /\s/.test(text[ti])) ti++;
+  while (ti < text.length && /\s/.test(text.charAt(ti))) ti++;
   // Skip leading whitespace in candidate
-  while (ci < candidate.length && /\s/.test(candidate[ci])) ci++;
+  while (ci < candidate.length && /\s/.test(candidate.charAt(ci))) ci++;
 
   while (ci < candidate.length) {
     if (ti >= text.length) return -1;
-    const tc = text[ti];
-    const cc = candidate[ci];
+    const tc = text.charAt(ti);
+    const cc = candidate.charAt(ci);
     if (/\s/.test(tc) && /\s/.test(cc)) {
-      while (ti < text.length && /\s/.test(text[ti])) ti++;
-      while (ci < candidate.length && /\s/.test(candidate[ci])) ci++;
+      while (ti < text.length && /\s/.test(text.charAt(ti))) ti++;
+      while (ci < candidate.length && /\s/.test(candidate.charAt(ci))) ci++;
       continue;
     }
     if (tc !== cc) {
@@ -758,11 +757,11 @@ export function isPartialPrefixOfThought(text: string, accumulatedThought: strin
     let ci = 0;
     let matched = true;
     while (ti < trimmedVis.length && ci < candidate.length) {
-      const tc = trimmedVis[ti];
-      const cc = candidate[ci];
+      const tc = trimmedVis.charAt(ti);
+      const cc = candidate.charAt(ci);
       if (/\s/.test(tc) && /\s/.test(cc)) {
-        while (ti < trimmedVis.length && /\s/.test(trimmedVis[ti])) ti++;
-        while (ci < candidate.length && /\s/.test(candidate[ci])) ci++;
+        while (ti < trimmedVis.length && /\s/.test(trimmedVis.charAt(ti))) ti++;
+        while (ci < candidate.length && /\s/.test(candidate.charAt(ci))) ci++;
         continue;
       }
       if (tc !== cc) {

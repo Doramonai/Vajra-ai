@@ -111,12 +111,40 @@ function stripJsonCodeFences(raw: string): string {
 }
 
 function extractNormalizedUrls(text: string): Set<string> {
+  const urls = new Set<string>();
   const matches = text.match(/\b(?:https?|ftp):\/\/[^\s"'<>]+|\bwww\.[^\s"'<>]+/gi);
-  return new Set((matches || []).map((m) => m.toLowerCase()));
+  if (matches) {
+    for (const m of matches) {
+      urls.add(m.toLowerCase());
+    }
+  }
+  let idx = text.indexOf('//');
+  while (idx !== -1) {
+    const prev = idx > 0 ? text.charAt(idx - 1) : '';
+    const validBoundary = idx === 0 || ' \t\n\r"\'(<'.includes(prev);
+    if (validBoundary) {
+      let end = idx + 2;
+      while (end < text.length && !' \t\n\r"\'<>'.includes(text.charAt(end))) {
+        end += 1;
+      }
+      const candidate = text.slice(idx, end);
+      const authority = candidate.slice(2).split('/')[0] || '';
+      if (
+        authority.includes('.') &&
+        !authority.startsWith('.') &&
+        !authority.endsWith('.') &&
+        /^[a-z0-9.-]+$/i.test(authority)
+      ) {
+        urls.add(candidate.toLowerCase());
+      }
+    }
+    idx = text.indexOf('//', idx + 2);
+  }
+  return urls;
 }
 
 function hasDangerousScheme(text: string): boolean {
-  return /\b(?:javascript|vbscript|data)\s*:/i.test(text);
+  return /\b(?:javascript|vbscript|data|mailto|tel)\s*:/i.test(text);
 }
 
 function extractNormalizedHtmlTags(text: string): Set<string> {

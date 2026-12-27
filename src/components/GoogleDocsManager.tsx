@@ -281,12 +281,14 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
   // ============================================================================
   // 1. INITIALIZE AUTH & LOAD INITIAL DOCS
   // ============================================================================
+  const fetchDocsRef = useRef<(token?: string) => Promise<void> | void>(() => {});
+
   useEffect(() => {
     const unsubscribe = subscribeToAuth((token, user) => {
       setCurrentUser(user);
       if (token) {
         setAccessToken(token);
-        fetchDocs(token);
+        fetchDocsRef.current(token);
       } else {
         setAccessToken(null);
         setDocs([]);
@@ -496,6 +498,7 @@ export const GoogleDocsManager: React.FC<GoogleDocsManagerProps> = ({
       setLoadingDocs(false);
     }
   };
+  fetchDocsRef.current = fetchDocs;
 
   const handleSignIn = async () => {
     setIsLoggingIn(true);

@@ -208,10 +208,10 @@ describe('OmniAgent Fixes Verification Suite', () => {
     );
 
     const origFetch = globalThis.fetch;
-    let capturedBody: any = null;
+    let capturedBody: Record<string, unknown> | null = null;
     try {
-      globalThis.fetch = (async (_url: any, init: any) => {
-        capturedBody = JSON.parse(String(init?.body || '{}'));
+      globalThis.fetch = (async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
         return new Response(
           JSON.stringify({ choices: [{ message: { content: 'OK' } }] }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -225,9 +225,9 @@ describe('OmniAgent Fixes Verification Suite', () => {
         { disableThinking: true, maxTokens: 256 }
       );
 
-      assert.equal(capturedBody.reasoning_effort, 'none');
-      assert.deepEqual(capturedBody.chat_template_kwargs, { enable_thinking: false });
-      assert.equal(capturedBody.max_tokens, 256);
+      assert.equal(capturedBody?.reasoning_effort, 'none');
+      assert.deepEqual(capturedBody?.chat_template_kwargs, { enable_thinking: false });
+      assert.equal(capturedBody?.max_tokens, 256);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -265,10 +265,10 @@ describe('OmniAgent Fixes Verification Suite', () => {
 
   it('7. Sarvam gemma4 converts HTTP(S) image_url inputs to base64 data URIs before calling Sarvam API', async () => {
     const origFetch = globalThis.fetch;
-    let outboundPayload: any = null;
+    let outboundPayload: { messages?: Array<{ content?: unknown }> } | null = null;
     try {
-      globalThis.fetch = (async (_url: any, init: any) => {
-        outboundPayload = JSON.parse(String(init?.body || '{}'));
+      globalThis.fetch = (async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        outboundPayload = JSON.parse(String(init?.body || '{}')) as { messages?: Array<{ content?: unknown }> };
         return new Response(JSON.stringify({ choices: [{ message: { content: 'Cat detected' } }] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },

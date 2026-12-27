@@ -59,7 +59,7 @@ export function isAnimation3DIntent(prompt: string): boolean {
 
   // Explicit playable 3D / arcade / runner game intents (English + Hindi + Transliterated Hinglish)
   const gameBuildMarker =
-    /\b(?:3d\s*game|runner\s*game|arcade\s*game|temple\s*run|generate\s+(?:a\s+|an\s+|me\s+)?game|game\s+generator|create\s+(?:a\s+|me\s+)?game|build\s+(?:a\s+|me\s+)?game|make\s+(?:a\s+|me\s+)?game|playable\s+game|game\s+banao|game\s+generate)\b/i;
+    /\b(?:3d\s*game|runner\s*game|arcade\s*game|temple\s*run|generate (?:a |an |me )?game|game generator|create (?:a |me )?game|build (?:a |me )?game|make (?:a |me )?game|playable game|game banao|game generate)\b/i;
   const hindiGameBuildMarker =
     /(?:गेम\s*(?:जनरेट|जेनरेट|बनाओ|बना\s*दो|बना\s*दे|बनाएं|बनाइए|चाहिए)|(?:जनरेटर|जेनरेटर)\s*गेम|टेंपल\s*रन|दौड़ने\s*वाला\s*गेम|3\s*डी\s*गेम)/i;
 
@@ -71,7 +71,7 @@ export function isAnimation3DIntent(prompt: string): boolean {
   if (gameBuildMarker.test(lower) || hindiGameBuildMarker.test(clean)) {
     const staticGameArtOnly =
       /\b(?:image|photo|picture|wallpaper|poster|logo|concept\s*art)\b/i.test(lower) &&
-      !/(?:generate\s+(?:a\s+|me\s+)?game|create\s+(?:a\s+)?game|build\s+(?:a\s+)?game|playable|गेम\s*(?:जनरेट|जेनरेट|बनाओ)|(?:जनरेटर|जेनरेटर)\s*गेम)/i.test(clean);
+      !/(?:generate (?:a |me )?game|create (?:a )?game|build (?:a )?game|playable|गेम\s*(?:जनरेट|जेनरेट|बनाओ)|(?:जनरेटर|जेनरेटर)\s*गेम)/i.test(clean);
     return !staticGameArtOnly;
   }
 
@@ -105,10 +105,14 @@ export function isAppBuildIntent(prompt: string): boolean {
   }
 
   const appMarkers =
-    /\b(?:(?:build|create|generate|make|develop)\s+(?:an?\s+|me\s+)?(?:[\w-]+\s+){0,3}(?:app|application|website|web\s*app|webapp|dashboard|saas|portal|android\s*apk|mobile\s*app|clone|platform|software)|(?:app|website|web\s*app|dashboard)\s+(?:generator|stack|banao|bana\s*do|generate)|generator\s+app|app\s+for\s+me|full[\s-]?stack|react\s+project|express\s+server|landing\s*page\s+app|dev\s*lab)\b/i;
+    /\b(?:app generator|website generator|web app generator|dashboard generator|app stack|website stack|web app stack|dashboard stack|app banao|website banao|web app banao|dashboard banao|app bana do|website bana do|generator app|app for me|full[\s-]?stack|react project|express server|landing page app|dev lab)\b/i;
+  const appVerbRe = /\b(?:build|create|generate|make|develop)\s/i;
+  const appNounRe = /\b(?:app|application|website|web app|webapp|dashboard|saas|portal|android apk|mobile app|clone|platform|software)\b/i;
+  const matchesAppVerbWithModifier =
+    appVerbRe.test(lower) && appNounRe.test(lower) && lower.split(/\s+/).length <= 16;
   const hindiAppMarkers =
     /(?:फुल[\s-]?स्टैक|वेब\s*ऐप|वेब\s*एप|मोबाइल\s*(?:ऐप|एप)|एंड्रॉइड\s*(?:ऐप|एप|एपीके)|(?:ऐप|एप)\s*(?:बनाओ|बना\s*दो|बना\s*दे|बनाएं|जनरेट|जेनरेट|स्टैक)|(?:जनरेटर|जेनरेटर)\s*(?:ऐप|एप)|वेबसाइट\s*(?:बनाओ|बना\s*दो|जनरेट|जेनरेट)|डैशबोर्ड\s*(?:बनाओ|बना\s*दो)|ऐप\s+स्टैक)/i;
-  return appMarkers.test(lower) || hindiAppMarkers.test(clean);
+  return appMarkers.test(lower) || matchesAppVerbWithModifier || hindiAppMarkers.test(clean);
 }
 
 export function isInteractiveCalculatorToolIntent(prompt: string): boolean {
@@ -118,9 +122,9 @@ export function isInteractiveCalculatorToolIntent(prompt: string): boolean {
   if (isGraphOrChartIntent(clean) || is3DGraphOrSurfaceIntent(clean)) return false;
 
   const toolKeywords =
-    /\b(?:emi|sip|bmi|gst|cagr|amortization)\s*(?:calculator|tool|widget|app)?\b|\b(?:scientific|loan|mortgage|tax|discount|percentage|age|calorie|currency|unit)\s+(?:calculator|converter)\b|\b(?:create|build|make|give|open|show)\s+(?:me\s+)?(?:a|an)?\s*(?:calculator|converter)\b|\bcalculator\b|\bconverter\b/i;
+    /\b(?:emi|sip|bmi|gst|cagr|amortization)(?: calculator| tool| widget| app)?\b|\b(?:scientific|loan|mortgage|tax|discount|percentage|age|calorie|currency|unit) (?:calculator|converter)\b|\b(?:create|build|make|give|open|show) (?:me )?(?:a |an )?(?:calculator|converter)\b|\bcalculator\b|\bconverter\b/i;
   const hindiToolKeywords =
-    /(?:कैलकुलेटर|कन्वर्टर|कनवर्टर)\s*(?:बनाओ|बना\s*दो|दो|चाहिए|विजेट)?/i;
+    /(?:कैलकुलेटर|कन्वर्टर|कनवर्टर)(?: बनाओ| बना दो| दो| चाहिए| विजेट)?/i;
 
   // Exclude direct arithmetic like "calculate 15% of 2400" unless "calculator" noun is present
   if (/\b(?:calculator|converter)\b|कैलकुलेटर|कन्वर्टर|कनवर्टर/i.test(clean)) return true;
@@ -135,14 +139,17 @@ export function isCalculationIntent(prompt: string): boolean {
   // Do not treat plotting/graphing requests as plain calculations
   if (isGraphOrChartIntent(clean) || is3DGraphOrSurfaceIntent(clean)) return false;
 
-  const mathExpr = /^\s*(?:what\s+is\s+)?[\d(][\d\s+\-*/().%^]+[\d)]\s*=?\s*\??\s*$/i;
+  const mathExpr = /^\s*(?:what is )?[\d(][\d\s+\-*/().%^]+[\d)]\s*=?\s*\??\s*$/i;
   if (mathExpr.test(clean)) return true;
 
   const calcKeywords =
-    /\b(?:calculate|compute|calculator|converter|emi|sip|bmi|gst|cagr|compound\s*interest|simple\s*interest|amortization|percentage|percent\s+of|kitna\s+hoga|hisab|square\s+root|sqrt|factorial|derivative|integral|differentiate|integrate|standard\s+deviation|variance|solve\s+(?:for|equation|this)?|simplify|factorize|evaluate|convert\s+\d+(?:\.\d+)?\s*(?:usd|inr|eur|gbp|km|m|cm|kg|g|miles|lbs|c|f))\b/i;
+    /\b(?:calculate|compute|calculator|converter|emi|sip|bmi|gst|cagr|compound interest|simple interest|amortization|percentage|percent of|kitna hoga|hisab|square root|sqrt|factorial|derivative|integral|differentiate|integrate|standard deviation|variance|solve for|solve equation|solve this|solve|simplify|factorize|evaluate)\b/i;
+  const unitConvertDecRe = /\bconvert \d+\.\d+ (?:usd|inr|eur|gbp|km|m|cm|kg|g|miles|lbs|c|f)\b/i;
+  const unitConvertRe = /\bconvert \d+ (?:usd|inr|eur|gbp|km|m|cm|kg|g|miles|lbs|c|f)\b/i;
+  const unitConvertCompactRe = /\bconvert \d+(?:usd|inr|eur|gbp|km|m|cm|kg|g|miles|lbs|c|f)\b/i;
   const hindiCalcKeywords =
     /(?:कैलकुलेटर|कन्वर्टर|गणना|हिसाब\s*(?:लगाओ|करो|बताओ|दो)|कितने\s*प्रतिशत|कितना\s*(?:ब्याज|प्रतिशत|होगा)|ब्याज\s*निकालो|समीकरण\s*हल|अवकलन|समाकलन|गुणा|भाग|जोड़|घटाना)/i;
-  return calcKeywords.test(lower) || hindiCalcKeywords.test(clean);
+  return calcKeywords.test(lower) || unitConvertDecRe.test(lower) || unitConvertRe.test(lower) || unitConvertCompactRe.test(lower) || hindiCalcKeywords.test(clean);
 }
 
 export function isLiveDataSearchIntent(prompt: string): boolean {
@@ -180,10 +187,11 @@ export function isImageGenerationIntent(prompt: string): boolean {
   if (englishActionWord.test(lower) && englishImageWord.test(lower) && !nonVisualTaskExclusion.test(lower)) {
     return true;
   }
-  if (/^(?:please\s+)?(?:draw|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?\w+/i.test(lower) && !nonVisualTaskExclusion.test(lower)) {
+  const normalizedStarter = lower.replace(/^please /, '').replace(/^(?:draw|paint|sketch) me /, (m) => m.replace(' me', '')).replace(/^(?:draw|paint|sketch) an? /, (m) => m.split(' ')[0] + ' ');
+  if (/^(?:draw|paint|sketch) \w+/i.test(normalizedStarter) && !nonVisualTaskExclusion.test(lower)) {
     return true;
   }
-  if (/^(?:an?\s+)?(?:image|picture|photo|drawing|illustration|sketch|wallpaper|portrait|logo|poster|banner|card)\s+of\b/i.test(lower) && !nonVisualTaskExclusion.test(lower)) {
+  if (/^(?:image|picture|photo|drawing|illustration|sketch|wallpaper|portrait|logo|poster|banner|card) of\b/i.test(lower.replace(/^an? /, '')) && !nonVisualTaskExclusion.test(lower)) {
     return true;
   }
   if (/\b(?:image|picture|photo|poster|banner)\s+(?:of|generator)\b/i.test(lower) && !nonVisualTaskExclusion.test(lower)) {
@@ -223,16 +231,16 @@ export function isImageGenerationIntent(prompt: string): boolean {
 
   if (hindiImageWord.test(clean) && (hindiActionWord.test(clean) || /दीवाली|दिवाली|होली|त्योहार|पोस्टर|बैनर/.test(clean)) && !/(?:एनिमेशन|एनीमेशन|सिमुलेशन|गेम|ऐप|एप|चार्ट|ग्राफ)/.test(clean)) return true;
   if (/(?:की\s*फोटो|का\s*चित्र|की\s*तस्वीर|की\s*इमेज|का\s*स्केच|की\s*पेंटिंग|का\s*दृश्य|का\s*पोस्टर|का\s*बैनर)/i.test(clean)) return true;
-  if (/^(?:एक\s*)?(?:चित्र|फोटो|तस्वीर|इमेज|पेंटिंग|पोस्टर|बैनर)\s+/i.test(clean)) return true;
+  if (/^(?:एक )?(?:चित्र|फोटो|तस्वीर|इमेज|पेंटिंग|पोस्टर|बैनर) /i.test(clean)) return true;
   if (/(?:चित्र|फोटो|तस्वीर|पोस्टर|बैनर)\s*$/i.test(clean)) return true;
 
   // 4. Hinglish (Roman Hindi) intent triggers
   const hinglishImageWord = /\b(?:photo|pic|picture|image|drawing|painting|sketch|tasveer|chitra|wallpaper|scene|poster|posters|banner|banners|flyer|flyers|card|cards)\b/i;
-  const hinglishActionWord = /\b(?:banao|bana\s*do|bana\s*de|dikhao|bhejo|create\s*karo|generate\s*karo|chahiye|lao)\b/i;
+  const hinglishActionWord = /\b(?:banao|bana do|bana de|dikhao|bhejo|create karo|generate karo|chahiye|lao)\b/i;
 
   if (hinglishImageWord.test(lower) && (hinglishActionWord.test(lower) || /diwali|holi|festival|poster|banner/.test(lower)) && !nonVisualTaskExclusion.test(lower)) return true;
-  if (/\b(?:ki\s*photo|ka\s*photo|ki\s*pic|ka\s*pic|ki\s*image|ka\s*image|ki\s*drawing|ka\s*chitra|ki\s*tasveer|ka\s*poster|ka\s*banner)\b/i.test(lower)) return true;
-  if (/^(?:ek\s+)?(?:photo|pic|image|drawing|sketch|poster|banner)\b/i.test(lower) && !nonVisualTaskExclusion.test(lower)) return true;
+  if (/\b(?:ki photo|ka photo|ki pic|ka pic|ki image|ka image|ki drawing|ka chitra|ki tasveer|ka poster|ka banner)\b/i.test(lower)) return true;
+  if (/^(?:ek )?(?:photo|pic|image|drawing|sketch|poster|banner)\b/i.test(lower) && !nonVisualTaskExclusion.test(lower)) return true;
 
   return false;
 }

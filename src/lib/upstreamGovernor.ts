@@ -243,7 +243,7 @@ function extractModelFromInit(init?: RequestInit, urlStr?: string): string {
     }
   }
   if (urlStr) {
-    const match = urlStr.match(/\/models\/([^:?/]+(?::[^:?/]+)?)/i);
+    const match = urlStr.match(/\/models\/([^?/]+)/i);
     if (match?.[1]) return match[1];
   }
   return 'unknown';

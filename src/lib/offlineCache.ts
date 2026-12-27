@@ -87,35 +87,41 @@ function generateId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function normalizeQueuedItem(raw: any): OfflineQueuedMessage | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : '';
+function normalizeQueuedItem(raw: unknown): OfflineQueuedMessage | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : '';
   if (!id) return null;
-  const createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString();
+  const createdAt = typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString();
   const status: OfflineMessageStatus =
-    raw.status === 'sending' || raw.status === 'failed' || raw.status === 'delivered'
-      ? raw.status
+    r.status === 'sending' || r.status === 'failed' || r.status === 'delivered'
+      ? r.status
       : 'queued';
+  const attempts =
+    typeof r.attempts === 'number' && Number.isFinite(r.attempts) && r.attempts >= 0
+      ? Math.floor(r.attempts)
+      : 0;
+  const maxAttempts =
+    typeof r.maxAttempts === 'number' && Number.isFinite(r.maxAttempts) && r.maxAttempts > 0
+      ? Math.floor(r.maxAttempts)
+      : DEFAULT_MAX_ATTEMPTS;
   return {
     id,
     idempotencyKey:
-      typeof raw.idempotencyKey === 'string' && raw.idempotencyKey.trim()
-        ? raw.idempotencyKey.trim()
+      typeof r.idempotencyKey === 'string' && r.idempotencyKey.trim()
+        ? r.idempotencyKey.trim()
         : `idem-${id}`,
-    sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : 'default',
-    prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
-    attachments: Array.isArray(raw.attachments) ? raw.attachments : undefined,
-    crossVerify: raw.crossVerify === true ? true : undefined,
+    sessionId: typeof r.sessionId === 'string' ? r.sessionId : 'default',
+    prompt: typeof r.prompt === 'string' ? r.prompt : '',
+    attachments: Array.isArray(r.attachments) ? (r.attachments as OfflineQueuedAttachment[]) : undefined,
+    crossVerify: r.crossVerify === true ? true : undefined,
     status,
-    attempts: Number.isFinite(raw.attempts) && raw.attempts >= 0 ? Math.floor(raw.attempts) : 0,
-    maxAttempts:
-      Number.isFinite(raw.maxAttempts) && raw.maxAttempts > 0
-        ? Math.floor(raw.maxAttempts)
-        : DEFAULT_MAX_ATTEMPTS,
-    nextRetryAt: typeof raw.nextRetryAt === 'number' && Number.isFinite(raw.nextRetryAt) ? raw.nextRetryAt : undefined,
-    lastError: typeof raw.lastError === 'string' ? raw.lastError : undefined,
+    attempts,
+    maxAttempts,
+    nextRetryAt: typeof r.nextRetryAt === 'number' && Number.isFinite(r.nextRetryAt) ? r.nextRetryAt : undefined,
+    lastError: typeof r.lastError === 'string' ? r.lastError : undefined,
     createdAt,
-    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : createdAt,
+    updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : createdAt,
   };
 }
 
@@ -124,19 +130,16 @@ export function computeOfflineRetryDelayMs(attempts: number): number {
   return Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * Math.pow(2, safeAttempt - 1));
 }
 
-function stripLegacyThoughtsDeep(val: any): any {
+function stripLegacyThoughtsDeep(val: unknown): unknown {
   if (!val || typeof val !== 'object') return val;
   if (Array.isArray(val)) {
     return val.map(stripLegacyThoughtsDeep);
   }
-  const cloned: Record<string, any> = {};
-  for (const [k, v] of Object.entries(val)) {
-    if (k === 'thought' || k === 'rawThought' || k === 'thoughtSummary') {
-      continue;
-    }
-    cloned[k] = stripLegacyThoughtsDeep(v);
-  }
-  return cloned;
+  return Object.fromEntries(
+    Object.entries(val as Record<string, unknown>)
+      .filter(([k]) => k !== 'thought' && k !== 'rawThought' && k !== 'thoughtSummary')
+      .map(([k, v]) => [k, stripLegacyThoughtsDeep(v)])
+  );
 }
 
 function stripLegacyThoughts(sessions: ChatSession[]): ChatSession[] {

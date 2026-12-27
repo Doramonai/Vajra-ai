@@ -50,13 +50,15 @@ interface PrivacyPolicyViewProps {
 
 type PolicyFilter = 'all' | 'security' | 'ai_clarity' | 'user_control';
 
+type RawPermissionState = PermissionState | 'prompt_on_tap' | 'checking' | 'default';
+
 interface DeviceSnapshot {
   localStorageKb: number;
   sessionCount: number;
   hasCustomKeys: boolean;
-  accountMode: string;
-  micPermission: string;
-  cameraPermission: string;
+  signedInEmail: string | null;
+  micPermission: RawPermissionState;
+  cameraPermission: RawPermissionState;
 }
 
 const ACCENT_STYLES: Record<
@@ -103,17 +105,17 @@ function readLocalDeviceSnapshot(): DeviceSnapshot {
   let totalBytes = 0;
   let sessionCount = 0;
   let hasCustomKeys = false;
-  let accountMode = 'लोकल गेस्ट मोड (बिना लॉगिन)';
+  let signedInEmail: string | null = null;
 
   try {
     if (auth.currentUser?.email) {
-      accountMode = `साइन-इन (${auth.currentUser.email})`;
+      signedInEmail = auth.currentUser.email;
     } else {
       const savedUser = localStorage.getItem('tattva_authenticated_user');
       if (savedUser) {
         const parsedUser = JSON.parse(savedUser);
         if (parsedUser?.email) {
-          accountMode = `साइन-इन (${parsedUser.email})`;
+          signedInEmail = String(parsedUser.email);
         }
       }
     }
@@ -164,17 +166,10 @@ function readLocalDeviceSnapshot(): DeviceSnapshot {
     localStorageKb: Math.max(0.1, Number((totalBytes / 1024).toFixed(1))),
     sessionCount,
     hasCustomKeys,
-    accountMode,
-    micPermission: 'जाँच जारी...',
-    cameraPermission: 'जाँच जारी...',
+    signedInEmail,
+    micPermission: 'checking',
+    cameraPermission: 'checking',
   };
-}
-
-function formatPermissionLabel(state: PermissionState | string): string {
-  if (state === 'granted') return 'सक्रिय (अनुमति प्राप्त)';
-  if (state === 'denied') return 'बंद (Blocked)';
-  if (state === 'prompt') return 'केवल पूछने पर';
-  return 'डिफ़ॉल्ट सुरक्षित';
 }
 
 export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
@@ -199,20 +194,20 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
   useEffect(() => {
     let active = true;
     const inspectPermissions = async () => {
-      let micState = 'केवल टैप करने पर';
-      let camState = 'केवल टैप करने पर';
+      let micState: RawPermissionState = 'prompt_on_tap';
+      let camState: RawPermissionState = 'prompt_on_tap';
       if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
         try {
           const micRes = await navigator.permissions.query({ name: 'microphone' as PermissionName });
-          micState = formatPermissionLabel(micRes.state);
+          micState = micRes.state;
         } catch {
-          micState = 'केवल पूछने पर';
+          micState = 'prompt';
         }
         try {
           const camRes = await navigator.permissions.query({ name: 'camera' as PermissionName });
-          camState = formatPermissionLabel(camRes.state);
+          camState = camRes.state;
         } catch {
-          camState = 'केवल पूछने पर';
+          camState = 'prompt';
         }
       }
       if (active) {
@@ -229,34 +224,37 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
     };
   }, []);
 
+  const formatPermissionText = (state: RawPermissionState): string => {
+    if (state === 'checking') return t('privacy.snapChecking');
+    if (state === 'granted') return t('privacy.snapPermGranted');
+    if (state === 'denied') return t('privacy.snapPermDenied');
+    if (state === 'prompt' || state === 'prompt_on_tap') return t('privacy.snapPermPrompt');
+    return t('privacy.snapPermDefault');
+  };
+
+  const verbatimRetentionNotice =
+    `फ़ीडबैक और सपोर्ट संदेश (Feedback Retention & Deletion): वैकल्पिक ईमेल व फ़ीडबैक केवल उत्पाद सुधार व सपोर्ट समाधान के लिए अधिकतम 12 माह तक सुरक्षित (RLS-संरक्षित Supabase डेटाबेस में कॉन्फ़िगर होने पर) रखे जाते हैं; इन्हें ${SUPPORT_EMAIL} पर ईमेल कर किसी भी समय हटवाया जा सकता है।`;
+
   const charterPlainText = useMemo(
     () =>
       [
-        `${brand.fullName} (${brand.englishName}) — 2026 आधुनिक गोपनीयता नीति और सुरक्षा चार्टर`,
-        `अंतिम अद्यतन: दिसंबर 2026 | TLS 1.3 / HTTPS | Helmet CSP & Clickjacking Protection | Strict Same-Origin CORS | DNS Fail-Closed SSRF Guard`,
-        ``,
-        `हमारा मूल सिद्धांत: आपकी बातचीत, आपकी फ़ोटो और आपके विचार केवल आपके हैं। ${brand.fullName} को मजबूत "Zero-Retention & Strict Data Isolation" सुरक्षा के साथ सुसज्जित किया गया है।`,
-        ``,
-        `1. परिवहन और API सुरक्षा (Transport & API Security):`,
-        `- सभी इनबाउंड और आउटबाउंड संचार TLS 1.3 / HTTPS, Strict Same-Origin CORS, Helmet CSP & Clickjacking Protection, DNS Fail-Closed SSRF Guard, Honeypot Probe Blocker, और Streaming Secret DLP Redaction के साथ सुरक्षित हैं।`,
-        `- खाता और डेटा आइसोलेशन: Firebase Strict Token Verification और सख्त per-user memory isolation (isStrictUserOwner).`,
-        `- अपलोड की गई फ़ोटो, PDF और दस्तावेज़ केवल RAM में क्षणिक (ephemeral) रूप से प्रोसेस होते हैं और डेटाबेस में बिना एन्क्रिप्शन के कभी स्टोर नहीं होते।`,
-        `- कस्टम API कुंजियाँ केवल क्लाइंट मेमोरी में सुरक्षित रहती हैं और सर्वर लॉग्स में कभी नहीं आतीं।`,
-        ``,
-        `2. पारदर्शी AI रूटर और 6-इंजन आर्किटेक्चर (6-Tier Smart AI Routing):`,
-        `- Gemini, Groq, NVIDIA NIM, Cloudflare Workers AI, OpenRouter और Sarvam AI (हिंदी/Indic) के साथ स्मार्ट रूटिंग।`,
-        `- Cloudflare Turnstile: विज्ञापन ट्रैकिंग के बिना केवल दुर्भावनापूर्ण बॉट सत्यापन हेतु अनुरोध जांचे जाते हैं।`,
-        `- तत्व Live और Proactive Vision: ऑटो-विज़न डिफ़ॉल्ट रूप से बंद (OFF) रहता है; चालू करने पर केवल लो-फ़्रीक्वेंसी संपीड़ित फ़्रेम प्रोसेस होते हैं और कभी स्टोर नहीं होते। म्यूट/एंड कॉल पर तुरंत बंद।`,
-        `- BYOK और रेट-लिमिट: उपयोगकर्ता की कुंजियाँ कभी लॉग या साझा नहीं होतीं; आईपी पते केवल क्षणिक इन-मेमोरी रेट-लिमिटिंग के लिए प्रयुक्त होते हैं।`,
-        `- उपयोगकर्ता का वास्तविक प्रॉम्प्ट किसी भी बाहरी विज्ञापन ब्रोकर या थर्ड-पार्टी को नहीं बेचा जाता।`,
-        ``,
-        `3. यूज़र का पूर्ण नियंत्रण और DPDP अनुपालन (1-Click Deletion & DPDP Compliance):`,
-        `- आप जब चाहें एक क्लिक से अपनी संपूर्ण चैट और स्थानीय मेमोरी मिटा सकते हैं (DPDP compliant 1-click erasure).`,
-        `- फ़ीडबैक और सपोर्ट संदेश (Feedback Retention & Deletion): वैकल्पिक ईमेल व फ़ीडबैक केवल उत्पाद सुधार व सपोर्ट समाधान के लिए अधिकतम 12 माह तक सुरक्षित (RLS-संरक्षित Supabase डेटाबेस में कॉन्फ़िगर होने पर) रखे जाते हैं; इन्हें ${SUPPORT_EMAIL} पर ईमेल कर किसी भी समय हटवाया जा सकता है।`,
-        `- संपर्क / शिकायत निवारण (Contact & Grievance): ${SUPPORT_EMAIL}`,
-        `- सभी डेटा आपके निजी खाते और डिवाइस तक सीमित रहता है।`,
+        `${brand.fullName} (${brand.englishName}) — ${t('privacy.title')}`,
+        `${t('privacy.badgeUpdated')} | ${t('privacy.badgeTls')} | ${t('privacy.badgeZeroSale')}`,
+        '',
+        t('privacy.heroSubtitle', { brand: brand.fullName }),
+        '',
+        `1. ${t('privacy.p1Title')}: ${t('privacy.p1Body')}`,
+        `2. ${t('privacy.p2Title')}: ${t('privacy.p2Body')}`,
+        `3. ${t('privacy.p3Title')}: ${t('privacy.p3Body')}`,
+        `4. ${t('privacy.p4Title')}: ${t('privacy.p4Body')}`,
+        `5. ${t('privacy.p5Title')}: ${t('privacy.p5Body')}`,
+        `6. ${t('privacy.p8Title', { liveName: brand.liveName })}: ${t('privacy.p8Body')}`,
+        '',
+        `Feedback Retention & Deletion (12-Month Supabase RLS Notice): ${t('privacy.faq6A', { email: SUPPORT_EMAIL })}`,
+        verbatimRetentionNotice,
+        `Contact & Grievance: ${SUPPORT_EMAIL}`,
       ].join('\n'),
-    [brand.fullName, brand.englishName]
+    [brand.fullName, brand.englishName, brand.liveName, t, verbatimRetentionNotice]
   );
 
   const handleCopyCharter = async () => {
@@ -303,100 +301,70 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
     activeFilter === 'all' || activeFilter === cat;
 
   const filterTabs: Array<{ id: PolicyFilter; label: string }> = [
-    { id: 'all', label: 'सभी स्तंभ' },
-    { id: 'security', label: 'डेटा सुरक्षा' },
-    { id: 'ai_clarity', label: 'AI प्रोसेसिंग स्पष्टता' },
-    { id: 'user_control', label: 'यूज़र नियंत्रण' },
+    { id: 'all', label: t('privacy.filterAll') },
+    { id: 'security', label: t('privacy.filterSecurity') },
+    { id: 'ai_clarity', label: t('privacy.filterAiClarity') },
+    { id: 'user_control', label: t('privacy.filterUserControl') },
   ];
 
   const aiJourneySteps = [
-    {
-      step: '01',
-      title: 'आपका प्रश्न या मीडिया',
-      desc: 'आप चैट, फोटो, PDF या लाइव कैमरे के ज़रिए सवाल पूछते हैं। सेंसिटिव API कुंजियाँ आपके डिवाइस से बाहर उजागर नहीं होतीं।',
-    },
-    {
-      step: '02',
-      title: 'TLS 1.3 प्रॉक्सी व सुरक्षा जांच',
-      desc: 'सर्वर प्रॉक्सी Prompt-Injection सुरक्षा जांच करता है और केवल ज़रूरी संदर्भ को एन्क्रिप्टेड चैनल से आगे भेजता है।',
-    },
-    {
-      step: '03',
-      title: 'पारदर्शी AI व मुफ्त वेब पहचान',
-      desc: 'AI केवल अस्थायी मेमोरी में उत्तर तैयार करता है। फोटो/लाइव कैमरे की वेब सर्च में आपकी फोटो नहीं, बल्कि केवल पहचाने गए विषय का नाम खोजा जाता है।',
-    },
-    {
-      step: '04',
-      title: 'तुरंत सफाई और आपका नियंत्रण',
-      desc: 'उत्तर मिलने के बाद फाइल बाइट्स सर्वर RAM से मिट जाते हैं और चैट का नियंत्रण केवल आपके ब्राउज़र व आपकी सेटिंग्स में रहता है।',
-    },
+    { step: '01', title: t('privacy.step1Title'), desc: t('privacy.step1Desc') },
+    { step: '02', title: t('privacy.step2Title'), desc: t('privacy.step2Desc') },
+    { step: '03', title: t('privacy.step3Title'), desc: t('privacy.step3Desc') },
+    { step: '04', title: t('privacy.step4Title'), desc: t('privacy.step4Desc') },
   ];
 
   const dataLifecycleRows = [
     {
-      type: 'चैट बातचीत और सत्र',
-      storage: 'मुख्यतः आपका ब्राउज़र (साइन-इन पर सिंक वैकल्पिक)',
-      retention: 'जब तक आप स्वयं डिलीट न करें',
-      sharing: 'कभी नहीं (Zero-Sale नीति)',
+      type: t('privacy.row1Type'),
+      storage: t('privacy.row1Storage'),
+      retention: t('privacy.row1Retention'),
+      sharing: t('privacy.row1Sharing'),
     },
     {
-      type: 'अपलोड की गई फ़ोटो, स्क्रीनशॉट व PDF',
-      storage: 'तात्कालिक सर्वर मेमोरी (RAM)',
-      retention: 'विश्लेषण समाप्त होते ही तुरंत मुक्त',
-      sharing: 'केवल अनुरोधित AI मॉडल प्रदाता',
+      type: t('privacy.row2Type'),
+      storage: t('privacy.row2Storage'),
+      retention: t('privacy.row2Retention'),
+      sharing: t('privacy.row2Sharing'),
     },
     {
-      type: 'लाइव कैमरा फ्रेम और वॉइस ऑडियो',
-      storage: 'रीयल-टाइम स्ट्रीम (कोई डिस्क रिकॉर्डिंग नहीं)',
-      retention: 'कॉल समाप्त होते ही तुरंत समाप्त',
-      sharing: 'कोई स्थायी आर्काइव नहीं',
+      type: t('privacy.row3Type'),
+      storage: t('privacy.row3Storage'),
+      retention: t('privacy.row3Retention'),
+      sharing: t('privacy.row3Sharing'),
     },
     {
-      type: 'फोटो-टू-सर्च और लाइव कैमरा लुकअप',
-      storage: 'केवल विषय का नाम (DuckDuckGo / Wiki)',
-      retention: 'स्टेटलेस — कोई यूज़र प्रोफाइलिंग नहीं',
-      sharing: 'आपकी तस्वीर सर्च इंजन को कभी नहीं जाती',
+      type: t('privacy.row4Type'),
+      storage: t('privacy.row4Storage'),
+      retention: t('privacy.row4Retention'),
+      sharing: t('privacy.row4Sharing'),
     },
     {
-      type: 'कस्टम API कुंजियाँ व OAuth टोकन',
-      storage: 'आपके डिवाइस की स्थानीय सेटिंग्स',
-      retention: 'आपके एक क्लिक में हटाने योग्य',
-      sharing: 'केवल आपकी अनुमति से संबंधित API कॉल',
+      type: t('privacy.row5Type'),
+      storage: t('privacy.row5Storage'),
+      retention: t('privacy.row5Retention'),
+      sharing: t('privacy.row5Sharing'),
     },
     {
-      type: 'फ़ीडबैक और सपोर्ट संदेश (वैकल्पिक ईमेल सहित)',
-      storage: 'RLS-संरक्षित Supabase डेटाबेस (कॉन्फ़िगर होने पर) या सपोर्ट वेबहुक',
-      retention: 'अधिकतम 12 माह या आपके हटाने के अनुरोध तक',
-      sharing: 'कभी नहीं — केवल आंतरिक सपोर्ट टीम',
+      type: t('privacy.row6Type'),
+      storage: t('privacy.row6Storage'),
+      retention: t('privacy.row6Retention'),
+      sharing: t('privacy.row6Sharing'),
     },
   ];
 
   const faqs = [
-    {
-      q: 'जब मैं कोई फ़ोटो या डॉक्यूमेंट अपलोड करता हूँ, तो AI उसे कैसे प्रोसेस करता है?',
-      a: 'आपकी फ़ोटो या PDF को सुरक्षित TLS 1.3 कनेक्शन के ज़रिए केवल आपके प्रश्न का उत्तर निकालने के लिए अस्थायी मेमोरी (RAM) में पढ़ा जाता है। फाइल के बाइट्स सर्वर पर स्थायी रूप से सेव नहीं किए जाते और जवाब तैयार होते ही मेमोरी से साफ़ हो जाते हैं।',
-    },
-    {
-      q: 'अगर मैं लाइव कैमरे में कोई चीज़ दिखाकर दाम या जानकारी पूछूँ, तो क्या मेरी वीडियो सेव होती है?',
-      a: 'नहीं। लाइव कैमरा और माइक केवल आपके दबाने पर ही चालू होते हैं और कोई वीडियो या ऑडियो फाइल डिस्क पर रिकॉर्ड नहीं होती। इसके अलावा, वेब से कीमत या जानकारी खोजने के लिए आपकी फ़ोटो नहीं, बल्कि केवल उस वस्तु का पहचाना गया नाम मुफ्त DuckDuckGo या Wikipedia पर खोजा जाता है।',
-    },
-    {
-      q: 'क्या मेरी निजी चैट्स का इस्तेमाल विज्ञापन दिखाने या डेटा बेचने के लिए किया जाता है?',
-      a: 'बिल्कुल नहीं। हमारा सीधा सिद्धांत है: आपका डेटा कभी बेचा नहीं जाता (Never Sold)। न तो हम थर्ड-पार्टी विज्ञापन ट्रैकर चलाते हैं और न ही किसी डेटा ब्रोकर को आपकी बातचीत साझा करते हैं।',
-    },
-    {
-      q: 'मेरा इस ऐप पर कितना नियंत्रण है? क्या मैं सब कुछ मिटा सकता हूँ?',
-      a: 'आपका नियंत्रण 100% है। आप इसी पेज से देख सकते हैं कि आपके ब्राउज़र में कितना डेटा सेव है, एक क्लिक में पूरी चैट हिस्ट्री मिटा सकते हैं, Settings में अपनी API कुंजियाँ बदल या हटा सकते हैं, और चाहें तो बिना किसी लॉगिन के केवल लोकल मोड में भी उपयोग कर सकते हैं।',
-    },
-    {
-      q: 'Google Workspace (Gmail, Docs, Calendar) जोड़ने पर क्या होता है?',
-      a: 'यह पूरी तरह वैकल्पिक है। जब आप स्वयं OAuth अनुमति देते हैं, तभी ऐप आपके चुने हुए दस्तावेज़ या ईमेल को आपके सामने दिखाने या ड्राफ्ट बनाने के लिए पढ़ता है। आप किसी भी समय अनुमति वापस ले सकते हैं।',
-    },
-    {
-      q: 'मेरे द्वारा भेजे गए फ़ीडबैक या संपर्क ईमेल को कितने समय रखा जाता है और कैसे हटाएँ?',
-      a: `जब आप 5-स्टार फ़ीडबैक या सपोर्ट संदेश भेजते हैं, तो उसे केवल उत्पाद सुधार और आपकी समस्या के समाधान हेतु अधिकतम 12 माह तक सुरक्षित (कॉन्फ़िगर होने पर सख्त RLS वाले Supabase डेटाबेस में) रखा जाता है। किसी भी समय अपना फ़ीडबैक या संपर्क ईमेल स्थायी रूप से हटवाने के लिए ${SUPPORT_EMAIL} पर अपनी Reference ID के साथ ईमेल करें।`,
-    },
+    { q: t('privacy.faq1Q'), a: t('privacy.faq1A') },
+    { q: t('privacy.faq2Q'), a: t('privacy.faq2A') },
+    { q: t('privacy.faq3Q'), a: t('privacy.faq3A') },
+    { q: t('privacy.faq4Q'), a: t('privacy.faq4A') },
+    { q: t('privacy.faq5Q'), a: t('privacy.faq5A') },
+    { q: t('privacy.faq6Q'), a: t('privacy.faq6A', { email: SUPPORT_EMAIL }) },
   ];
+
+  const accountModeText = snapshot.signedInEmail
+    ? t('privacy.snapSignedIn', { email: snapshot.signedInEmail })
+    : t('privacy.snapGuestMode');
 
   return (
     <div className="h-[100dvh] bg-[#08090C] text-slate-100 flex flex-col overflow-hidden">
@@ -406,9 +374,9 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           <button
             onClick={onBack}
             className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#151821] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-            aria-label="वापस जाएं"
+            aria-label={t('app.back')}
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
           </button>
           <span className="font-display font-bold text-sm sm:text-lg leading-tight text-white min-w-0 break-words">
             {brand.fullName} · {t('privacy.title')}
@@ -417,16 +385,16 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
 
         <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-400">
           <a href="#ai-journey" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-            AI प्रोसेसिंग फ्लो
+            {t('privacy.navAiFlow')}
           </a>
           <a href="#device-audit" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-            डिवाइस स्थिति
+            {t('privacy.navDeviceStatus')}
           </a>
           <a href="#privacy-pillars" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-            मुख्य सुरक्षा स्तंभ
+            {t('privacy.navPillars')}
           </a>
           <a href="#user-controls" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-            आपके अधिकार
+            {t('privacy.navYourRights')}
           </a>
         </nav>
 
@@ -436,7 +404,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 ${accent.button}`}
           >
             {copiedSummary ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copiedSummary ? 'चार्टर कॉपी हुआ' : 'सारांश कॉपी करें'}</span>
+            <span>{copiedSummary ? t('privacy.charterCopied') : t('privacy.copySummary')}</span>
           </button>
         </div>
       </header>
@@ -447,21 +415,21 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           {/* Hero Trust Commitment */}
           <section className="space-y-5 border-b border-[#262935] pb-9">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span className={`font-semibold ${accent.text}`}>पारदर्शी और आधुनिक गोपनीयता चार्टर</span>
+              <span className={`font-semibold ${accent.text}`}>{t('privacy.badgeCharter')}</span>
               <span aria-hidden="true">·</span>
-              <span>अद्यतन: दिसंबर 2026</span>
+              <span>{t('privacy.badgeUpdated')}</span>
               <span aria-hidden="true">·</span>
-              <span>Zero-Sale गारंटी</span>
+              <span>{t('privacy.badgeZeroSale')}</span>
               <span aria-hidden="true">·</span>
-              <span>TLS 1.3 एंड-टू-एंड परिवहन सुरक्षा</span>
+              <span>{t('privacy.badgeTls')}</span>
             </div>
 
             <h1 className="font-display text-2xl sm:text-4xl font-bold text-white tracking-tight leading-tight text-balance">
-              आपकी जानकारी आपकी ही अमानत है — न कोई छुपी रिकॉर्डिंग, न डेटा की बिक्री।
+              {t('privacy.heroTitle')}
             </h1>
 
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-3xl">
-              हमारा मानना है कि भरोसेमंद AI वही है जो साफ-साफ बताए कि आपके शब्दों, तस्वीरों और आवाज़ के साथ क्या होता है। {brand.fullName} में आपकी निजी बातचीत आपके डिवाइस पर रहती है, अपलोड की गई फाइलें काम पूरा होते ही मेमोरी से मिट जाती हैं, और हर अनुमति का बटन पूरी तरह आपके हाथ में रहता है।
+              {t('privacy.heroSubtitle', { brand: brand.fullName })}
             </p>
 
             {/* Three Core Trust Commitments */}
@@ -469,28 +437,28 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1">
                 <div className="flex items-center gap-2 text-xs font-semibold text-white">
                   <Lock className={`w-4 h-4 ${accent.text}`} />
-                  <span>डेटा सुरक्षा प्रथम</span>
+                  <span>{t('privacy.commitSecurityTitle')}</span>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  TLS 1.3 एन्क्रिप्शन, Prompt-Injection शील्ड और सैंडबॉक्स्ड विजेट आइसोलेशन।
+                  {t('privacy.commitSecurityDesc')}
                 </p>
               </div>
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1">
                 <div className="flex items-center gap-2 text-xs font-semibold text-white">
                   <Cpu className={`w-4 h-4 ${accent.text}`} />
-                  <span>स्पष्ट AI प्रोसेसिंग</span>
+                  <span>{t('privacy.commitAiTitle')}</span>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  हर फाइल केवल तात्कालिक RAM में पढ़ी जाती है — कोई स्थायी मीडिया आर्काइव नहीं।
+                  {t('privacy.commitAiDesc')}
                 </p>
               </div>
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1">
                 <div className="flex items-center gap-2 text-xs font-semibold text-white">
                   <UserCheck className={`w-4 h-4 ${accent.text}`} />
-                  <span>100% यूज़र नियंत्रण</span>
+                  <span>{t('privacy.commitControlTitle')}</span>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  1-क्लिक डेटा सफ़ाई, वैकल्पिक लॉगिन और अपनी कुंजियों पर पूरा अधिकार।
+                  {t('privacy.commitControlDesc')}
                 </p>
               </div>
             </div>
@@ -500,10 +468,10 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           <section id="ai-journey" className="space-y-5">
             <div>
               <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                01. AI-आधारित प्रोसेसिंग की स्पष्टता: आपके डेटा की 4-चरणीय यात्रा
+                {t('privacy.sec1Heading')}
               </h2>
               <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                जब आप कोई सवाल पूछते हैं, फोटो भेजते हैं या लाइव कैमरा चालू करते हैं, तो पर्दे के पीछे ठीक यही होता है:
+                {t('privacy.sec1Sub')}
               </p>
             </div>
 
@@ -516,10 +484,10 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className={`font-mono text-xs font-semibold tabular-nums ${accent.text}`}>
-                        चरण {item.step}
+                        {t('privacy.stepLabel', { step: item.step })}
                       </span>
                       {idx < aiJourneySteps.length - 1 && (
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-500 hidden lg:block" />
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-500 hidden lg:block rtl:rotate-180" />
                       )}
                     </div>
                     <h3 className="font-display text-sm font-semibold text-white">{item.title}</h3>
@@ -534,53 +502,57 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           <section id="device-audit" className="space-y-4">
             <div>
               <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                02. आपके डिवाइस की लाइव गोपनीयता स्थिति
+                {t('privacy.sec2Heading')}
               </h2>
               <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                यह जांच सीधे आपके ब्राउज़र में होती है ताकि आप अपनी आँखों से देख सकें कि अभी यहाँ क्या संग्रहीत है।
+                {t('privacy.sec2Sub')}
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>स्थानीय ब्राउज़र डेटा</span>
+                  <span>{t('privacy.snapLocalData')}</span>
                   <Database className={`w-4 h-4 ${accent.text}`} />
                 </div>
                 <div className="font-mono text-xl font-semibold text-white tabular-nums">
                   {snapshot.localStorageKb} KB
                 </div>
-                <p className="text-xs text-slate-400">{snapshot.accountMode}</p>
+                <p className="text-xs text-slate-400 break-words">{accountModeText}</p>
               </div>
 
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>सहेजे गए चैट सत्र</span>
+                  <span>{t('privacy.snapSavedSessions')}</span>
                   <FileText className={`w-4 h-4 ${accent.text}`} />
                 </div>
                 <div className="font-mono text-xl font-semibold text-white tabular-nums">
                   {typeof sessionCount === 'number' ? sessionCount : snapshot.sessionCount}
                 </div>
-                <p className="text-xs text-slate-400">नीचे 1-क्लिक में साफ़ करें</p>
+                <p className="text-xs text-slate-400">{t('privacy.snapClearBelow')}</p>
               </div>
 
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>माइक्रोफ़ोन स्थिति</span>
+                  <span>{t('privacy.snapMicStatus')}</span>
                   <Mic className={`w-4 h-4 ${accent.text}`} />
                 </div>
-                <div className="text-sm font-semibold text-white pt-1">{snapshot.micPermission}</div>
-                <p className="text-xs text-slate-400">बिना टैप के रिकॉर्डिंग बंद</p>
+                <div className="text-sm font-semibold text-white pt-1">
+                  {formatPermissionText(snapshot.micPermission)}
+                </div>
+                <p className="text-xs text-slate-400">{t('privacy.snapMicNote')}</p>
               </div>
 
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>कैमरा व API कुंजियाँ</span>
+                  <span>{t('privacy.snapCamKeys')}</span>
                   <Camera className={`w-4 h-4 ${accent.text}`} />
                 </div>
-                <div className="text-sm font-semibold text-white pt-1">{snapshot.cameraPermission}</div>
+                <div className="text-sm font-semibold text-white pt-1">
+                  {formatPermissionText(snapshot.cameraPermission)}
+                </div>
                 <p className="text-xs text-slate-400">
-                  {snapshot.hasCustomKeys ? 'कस्टम कुंजियाँ स्थानीय रूप से सुरक्षित' : 'सर्वर प्रॉक्सी द्वारा सुरक्षित'}
+                  {snapshot.hasCustomKeys ? t('privacy.snapKeysCustom') : t('privacy.snapKeysProxy')}
                 </p>
               </div>
             </div>
@@ -590,12 +562,12 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           <section id="privacy-pillars" className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#262935] pb-4">
               <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                03. डेटा सुरक्षा, AI और आपके नियंत्रण के स्तंभ
+                {t('privacy.sec3Heading')}
               </h2>
               <div
                 className="flex items-center gap-1 p-1 rounded-lg bg-[#111318] border border-[#262935] overflow-x-auto no-scrollbar"
                 role="tablist"
-                aria-label="नीति श्रेणियाँ"
+                aria-label={t('privacy.filterLabel')}
               >
                 {filterTabs.map((tab) => {
                   const isActive = activeFilter === tab.id;
@@ -624,15 +596,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Lock className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      TLS 1.3 परिवहन सुरक्षा और ज़ीरो-लीक प्रॉक्सी
+                      {t('privacy.p1Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    आपके ब्राउज़र और हमारे सर्वर के बीच का सारा डेटा TLS 1.3 एन्क्रिप्शन से सुरक्षित रहता है। सभी AI API अनुरोध सर्वर-साइड प्रॉक्सी से होकर जाते हैं, निजी संदेश सर्वर लॉग्स में प्रिंट नहीं होते, और संदिग्ध Prompt Injection हमलों को सुरक्षा गार्ड स्वतः रोक देता है।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    संदेश सामग्री लॉगिंग: बंद · सैंडबॉक्स्ड विजेट आइसोलेशन: सक्रिय
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p1Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p1Meta')}</div>
                 </article>
               )}
 
@@ -641,15 +609,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <KeyRound className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      फाइल, मीडिया और API कुंजी सुरक्षा
+                      {t('privacy.p2Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    जब आप फोटो, स्क्रीनशॉट या PDF अपलोड करते हैं, तो उन्हें केवल उत्तर तैयार करने तक सर्वर RAM में पढ़ा जाता है और तुरंत हटा दिया जाता है। यदि आप Settings में अपनी कस्टम API कुंजियाँ जोड़ते हैं, तो वे केवल आपके ब्राउज़र में सहेजी जाती हैं।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    स्थायी फोटो/PDF स्टोरेज: शून्य · थर्ड-पार्टी डेटा बिक्री: निषिद्ध
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p2Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p2Meta')}</div>
                 </article>
               )}
 
@@ -658,15 +622,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Server className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      मल्टी-मॉडल AI रूटिंग की पूरी पारदर्शिता
+                      {t('privacy.p3Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    आपके अनुरोध की प्रकृति (सामान्य चैट, कोडिंग, या फोटो विश्लेषण) के अनुसार केवल आवश्यक प्रॉम्प्ट को Gemini, Groq, NVIDIA NIM, Cloudflare Workers AI, OpenRouter या Sarvam AI (Indic भाषा मॉडल) तक भेजा जाता है। किस चरण पर कौन-सा मॉडल चला, यह चैट के प्रोसेस स्टेप्स में साफ दिखता है।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    छुपा डेटा संग्रहण: नहीं · विज्ञापन प्रोफाइलिंग: शून्य · 6-प्राइवेट प्रोवाइडर कैस्केड
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p3Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p3Meta')}</div>
                 </article>
               )}
 
@@ -675,15 +635,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <ShieldCheck className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      Cloudflare Turnstile (बॉट सुरक्षा)
+                      {t('privacy.p4Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    गेस्ट उपयोगकर्ताओं के लिए स्वचालित स्पैम और डीडीओएस (DDoS) से बचाव हेतु Cloudflare Turnstile बॉट सुरक्षा का उपयोग किया जाता है। यह चैट सबमिट करने से पहले सुरक्षित सत्यापन करता है — बिना किसी विज्ञापन ट्रैकिंग, कुकीज़ या व्यक्तिगत डेटा संग्रहण के।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    विज्ञापन ट्रैकिंग: शून्य · कुकी-रहित प्राइवेसी-फर्स्ट बॉट सत्यापन
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p4Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p4Meta')}</div>
                 </article>
               )}
 
@@ -692,15 +648,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Lock className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      BYOK (अपनी API कुंजी), Rate-Limit और थर्ड-पार्टी AI
+                      {t('privacy.p5Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    उपयोगकर्ता द्वारा जोड़ी गई कस्टम API कुंजियाँ (BYOK) सुरक्षित रूप से रखी जाती हैं, वे कभी सर्वर लॉग में नहीं लिखी जातीं और न ही अन्य उपयोगकर्ताओं के साथ साझा की जाती हैं। स्पैम से बचाव के लिए आईपी पते केवल क्षणिक रूप से इन-मेमोरी रेट-लिमिटिंग के लिए प्रयुक्त होते हैं। फ़्री-टियर थर्ड-पार्टी AI प्रोवाइडर्स अपने संबंधित प्राइवेसी नियमों के तहत प्रॉम्प्ट प्रोसेस करते हैं।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    BYOK की-शेयरिंग: शून्य · आईपी संग्रहण: केवल इन-मेमोरी रेट-लिमिट · स्वतंत्र प्राइवेसी नीतियाँ
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p5Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p5Meta')}</div>
                 </article>
               )}
 
@@ -709,15 +661,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Search className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      फोटो-टू-सर्च और लाइव कैमरा वेब लुकअप
+                      {t('privacy.p6Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    फोटो या लाइव कैमरे से किसी उत्पाद की कीमत या विवरण खोजते समय आपकी असली तस्वीर या चेहरा किसी सर्च इंजन को नहीं भेजा जाता। केवल पहचाने गए उत्पाद या विषय का नाम मुफ्त DuckDuckGo व Wikipedia पर खोजा जाता है — बिना किसी अवांछित पेड क्रेडिट खर्च के।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    लाइव कैमरा वेब सर्च: मुफ्त DuckDuckGo + Wikipedia · तस्वीर साझाकरण: बंद
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p6Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p6Meta')}</div>
                 </article>
               )}
 
@@ -726,15 +674,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Camera className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      कैमरा, माइक और वैकल्पिक Workspace नियंत्रण
+                      {t('privacy.p7Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    माइक्रोफ़ोन, कैमरा और Google Workspace (Gmail, Docs, Calendar, Drive) की अनुमति केवल आपके स्पष्ट क्लिक पर सक्रिय होती है। लाइव कॉल बंद करते ही हार्डवेयर स्ट्रीम तुरंत रुक जाती है और आप किसी भी समय अपनी अनुमति रद्द कर सकते हैं।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    बैकग्राउंड निगरानी: असंभव · स्वैच्छिक OAuth जुड़ाव
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p7Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p7Meta')}</div>
                 </article>
               )}
 
@@ -743,15 +687,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Camera className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      {brand.liveName} और Proactive Vision
+                      {t('privacy.p8Title', { liveName: brand.liveName })}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    ऑटो-विज़न (Auto-Vision) सुविधा डिफ़ॉल्ट रूप से बंद (OFF) रहती है। केवल जब आप इसे स्वयं चालू (ON) करते हैं, तभी लो-फ़्रीक्वेंसी संपीड़ित (compressed) कैमरा फ़्रेम मॉडल को लाइव संदर्भ के लिए भेजे जाते हैं। म्यूट करने या कॉल समाप्त (End Call) करते ही कैमरा तुरंत बंद हो जाता है और ऐप द्वारा किसी भी फ़्रेम को स्थायी रूप से स्टोर नहीं किया जाता।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    डिफ़ॉल्ट स्थिति: बंद (OFF) · कैमरा फ़्रेम संग्रहण: शून्य · म्यूट/कॉल कटने पर तुरंत बंद
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p8Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p8Meta')}</div>
                 </article>
               )}
 
@@ -760,15 +700,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Eye className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      अधिकार: देखें, कॉपी करें या 1 क्लिक में मिटाएँ
+                      {t('privacy.p9Title')}
                     </h3>
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                    आप बिना साइन-इन किए भी ऐप का उपयोग कर सकते हैं ताकि सारा इतिहास केवल आपके ब्राउज़र में रहे। आप अपनी चैट हिस्ट्री, सेटिंग्स और कुंजियों को एक क्लिक में पूरी तरह साफ़ करने या ऐप का उपयोग बंद करने के लिए सदैव स्वतंत्र हैं।
-                  </p>
-                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">
-                    डेटा स्वामित्व: 100% आपका · लॉक-इन प्रतिबंध: शून्य
-                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p9Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p9Meta')}</div>
                 </article>
               )}
             </div>
@@ -778,10 +714,10 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           <section className="space-y-4">
             <div>
               <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                04. डेटा लाइफसाइकिल तालिका: क्या, कहाँ और कितनी देर तक?
+                {t('privacy.sec4Heading')}
               </h2>
               <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                हर प्रकार के डेटा के साथ हमारा व्यवहार एक नज़र में:
+                {t('privacy.sec4Sub')}
               </p>
             </div>
 
@@ -794,11 +730,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 >
                   <div className="font-semibold text-white">{row.type}</div>
                   <div className="grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-2">
-                    <span className="text-slate-400">संग्रहण स्थान</span>
+                    <span className="text-slate-400">{t('privacy.colStorage')}</span>
                     <span className="text-slate-200 break-words">{row.storage}</span>
-                    <span className="text-slate-400">अवधि</span>
+                    <span className="text-slate-400">{t('privacy.colRetention')}</span>
                     <span className="text-slate-200 break-words">{row.retention}</span>
-                    <span className="text-slate-400">साझाकरण नीति</span>
+                    <span className="text-slate-400">{t('privacy.colSharing')}</span>
                     <span className={`font-medium break-words ${accent.text}`}>{row.sharing}</span>
                   </div>
                 </div>
@@ -810,10 +746,10 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
               <table className="w-full min-w-[600px] text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-[#262935] text-slate-400 font-medium">
-                    <th className="py-3.5 px-4 whitespace-nowrap">डेटा प्रकार</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">संग्रहण स्थान</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">अवधि (Retention)</th>
-                    <th className="py-3.5 px-4 whitespace-nowrap">साझाकरण नीति</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">{t('privacy.colType')}</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">{t('privacy.colStorage')}</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">{t('privacy.colRetention')}</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">{t('privacy.colSharing')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#262935] text-slate-200">
@@ -839,11 +775,11 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 <div className="flex items-center gap-2">
                   <ShieldCheck className={`w-5 h-5 ${accent.text}`} />
                   <h2 className="font-display text-base sm:text-lg font-semibold text-white">
-                    05. आपका त्वरित गोपनीयता नियंत्रण केंद्र
+                    {t('privacy.sec5Heading')}
                   </h2>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-300 max-w-xl">
-                  केवल पढ़िए मत — यहीं से अपनी गोपनीयता को नियंत्रित कीजिए। आप चार्टर डाउनलोड कर सकते हैं, सेटिंग्स बदल सकते हैं, या स्थानीय इतिहास साफ़ कर सकते हैं।
+                  {t('privacy.sec5Sub')}
                 </p>
               </div>
 
@@ -853,7 +789,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   className="min-h-[44px] px-4 py-2 rounded-lg border border-[#262935] bg-[#151821] hover:bg-[#1c202c] text-xs font-semibold text-slate-200 transition-colors cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
                 >
                   <Download className="w-4 h-4" />
-                  <span>चार्टर डाउनलोड (.txt)</span>
+                  <span>{t('privacy.downloadCharter')}</span>
                 </button>
 
                 {onOpenSettings && (
@@ -882,13 +818,13 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                       onClick={handleConfirmClearHistory}
                       className="min-h-[44px] px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      हाँ, अभी हटाएँ
+                      {t('app.confirmYesDelete')}
                     </button>
                     <button
                       onClick={() => setConfirmClear(false)}
                       className="min-h-[44px] px-3 py-2 rounded-lg border border-[#262935] bg-[#151821] hover:bg-[#1c202c] text-xs font-medium text-slate-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      रद्द करें
+                      {t('app.cancel')}
                     </button>
                   </div>
                 )}
@@ -898,7 +834,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             {/* Expandable FAQ Accordion */}
             <div className="space-y-3">
               <h3 className="font-display text-base sm:text-lg font-semibold text-white">
-                06. आपके मन के ज़रूरी सवाल (Privacy FAQ)
+                {t('privacy.sec6Heading')}
               </h3>
               <div className="divide-y divide-[#262935] rounded-xl border border-[#262935] bg-[#111318] overflow-hidden">
                 {faqs.map((item, idx) => {
@@ -938,13 +874,20 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 </h3>
               </div>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
-                डेटा, गोपनीयता, या 1-क्लिक डिलीशन से जुड़े किसी भी सवाल या शिकायत के लिए{' '}
-                <strong className="text-white font-semibold">{SUPPORT_DISPLAY_NAME}</strong> से संपर्क करें।
+                {t('privacy.contactSub', { name: SUPPORT_DISPLAY_NAME })}
               </p>
               <div className="text-xs font-semibold text-slate-200">
-                Grievance Desk — तत्व AI Support Team
+                {t('privacy.grievanceDesk', { brand: brand.fullName })}
               </div>
               <div className="text-xs font-mono text-teal-300 break-all">{SUPPORT_EMAIL}</div>
+              <div className="p-3 rounded-lg bg-[#0d1016] border border-[#222634] space-y-1">
+                <div className="text-[11px] font-semibold text-teal-300">
+                  {t('privacy.retentionNoticeLabel')}
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {verbatimRetentionNotice}
+                </p>
+              </div>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
                   href={buildSupportMailtoUrl({
@@ -966,7 +909,9 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 </button>
               </div>
               <p className="text-xs text-slate-300">
-                शिकायत अधिकारी (Grievance Officer): {CONFIGURED_GRIEVANCE_OFFICER || 'नियुक्त शिकायत अधिकारी (DPDP अधिनियम 2023 के अंतर्गत कॉन्फ़िगरेबल)'} · प्रतिक्रिया समय: 48 घंटे के भीतर
+                {t('privacy.grievanceOfficerLabel', {
+                  officer: CONFIGURED_GRIEVANCE_OFFICER || t('privacy.grievanceOfficerDefault'),
+                })}
               </p>
             </div>
           </section>
@@ -974,7 +919,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           {/* Clean Institutional Footer */}
           <footer className="pt-6 border-t border-[#262935] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
             <span>© 2026 {brand.fullName} ({brand.englishName}) · Personal AI Companion</span>
-            <span>किसी भी गोपनीयता प्रश्न या डेटा नियंत्रण के लिए Settings देखें या संपर्क करें।</span>
+            <span>{t('privacy.footerRight')}</span>
           </footer>
         </div>
       </main>

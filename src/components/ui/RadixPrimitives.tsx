@@ -207,6 +207,7 @@ export interface AppSwitchProps {
   label: string;
   id?: string;
   disabled?: boolean;
+  title?: string;
 }
 
 export const AppSwitch: React.FC<AppSwitchProps> = ({
@@ -215,6 +216,7 @@ export const AppSwitch: React.FC<AppSwitchProps> = ({
   label,
   id,
   disabled = false,
+  title,
 }) => {
   return (
     <Switch.Root
@@ -222,6 +224,7 @@ export const AppSwitch: React.FC<AppSwitchProps> = ({
       checked={checked}
       onCheckedChange={onCheckedChange}
       disabled={disabled}
+      title={title}
       aria-label={label}
       className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border border-slate-300 dark:border-[#2d3345] bg-slate-200 dark:bg-[#1a1e2a] transition-colors data-[state=checked]:bg-gradient-to-r data-[state=checked]:from-indigo-600 data-[state=checked]:to-teal-500 data-[state=checked]:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
     >

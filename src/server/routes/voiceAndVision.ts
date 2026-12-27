@@ -51,6 +51,8 @@ import {
   LIVE_TRANSLATE_MODEL,
   PRE_RECORDED_TRANSCRIBE_MODEL,
   PRIMARY_LIVE_MODEL,
+  hasLiveInteractionsSdkSupport,
+  isDuplexInteractionsAvailable,
   normalizeLiveVoice,
 } from '../../lib/liveWsProtocol.ts';
 import {
@@ -1416,8 +1418,23 @@ ${deps.buildCoreAgentConstitution(liveIdentity, { isVoiceMode: true })}
 - Visual Honesty: Describe what is actually visible in the frame clearly and helpfully.
 - Current Live IST Anchor: ${istDate}.${inventoryBlock}${memoryBlock}`;
 
-      const duplexMode = body.duplexMode === true;
+      const duplexFlagEnabled = process.env.DUPLEX_INTERACTIONS_ENABLED === 'true';
+      const sdkSupportsInteractions = hasLiveInteractionsSdkSupport(
+        new GoogleGenAI({ apiKey: activeGeminiKey || 'capability-probe' })
+      );
+      const duplexInteractionsEnabled = isDuplexInteractionsAvailable({
+        featureFlagEnabled: duplexFlagEnabled,
+        sdkSupportsInteractions,
+      });
+      const duplexStatusNote = duplexInteractionsEnabled
+        ? 'Duplex Live Interactions ready.'
+        : !duplexFlagEnabled
+          ? 'Duplex mode is disabled (requires DUPLEX_INTERACTIONS_ENABLED=true and Live Interactions SDK); using Gemini Live 1.'
+          : 'Duplex mode unavailable on installed @google/genai SDK (Live Interactions transport missing); using Gemini Live 1.';
+
+      const requestedDuplexMode = body.duplexMode === true;
       const translateMode = body.translateMode === true;
+      const duplexMode = Boolean(requestedDuplexMode && !translateMode && duplexInteractionsEnabled);
       const selectedPrimaryModel = translateMode
         ? LIVE_TRANSLATE_MODEL
         : duplexMode
@@ -1436,6 +1453,8 @@ ${deps.buildCoreAgentConstitution(liveIdentity, { isVoiceMode: true })}
         duplexModel: DUPLEX_LIVE_MODEL,
         duplexApiVersion: 'v1beta',
         duplexMode,
+        duplexInteractionsEnabled,
+        duplexStatusNote,
         translateModel: LIVE_TRANSLATE_MODEL,
         translateMode,
         fallbackModel: FALLBACK_LIVE_MODEL,

@@ -130,7 +130,7 @@ export const normalizeAlarmTimeTo24H = (rawTime: unknown, fallback: string = '07
   const hasPmHint = /\bpm\b|शाम|दोपहर|रात/i.test(lower);
   const hasAmHint = /\bam\b|सुबह|प्रातः|सवेरे/i.test(lower);
 
-  const match = lower.match(/(\d{1,2})(?:\s*[:.]\s*(\d{1,2}))?/);
+  const match = lower.match(/(\d{1,2})\s*[:.]\s*(\d{1,2})/) || lower.match(/(\d{1,2})/);
   if (!match) return fallback;
 
   let hour = Number(match[1]);

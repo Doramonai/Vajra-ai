@@ -113,7 +113,7 @@ export function isAiStudioDevProxyOrigin(urlStr: string): boolean {
   if (!urlStr) return false;
   try {
     const parsed = new URL(urlStr);
-    return /^ais-dev-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/i.test(parsed.hostname);
+    return /^ais-dev-[a-z0-9.-]+\.run\.app$/i.test(parsed.hostname);
   } catch {
     return false;
   }

@@ -1495,9 +1495,9 @@ export class LiteLLMSmartRouter {
 
     const lower = prompt.toLowerCase();
     const codingKeywords =
-      /\b(?:code|function|class|algorithm|typescript|javascript|python|sql|react|component|bug|error|syntax|compile|refactor|regex|css|html|query|loop|array|json|api|interface|async|await|website|webapp|web\s*app|dashboard|calculator|portfolio|widget|canvas|svg|script|program|build|create\s+(?:an?\s+)?app|debug|fix\s+(?:this|my|the)?\s*code)\b|(?:कोड|कोडिंग|वेबसाइट|ऐप|एप्प|गेम|प्रोग्राम|स्क्रिप्ट|डैशबोर्ड|कैलकुलेटर)/i;
+      /\b(?:code|function|class|algorithm|typescript|javascript|python|sql|react|component|bug|error|syntax|compile|refactor|regex|css|html|query|loop|array|json|api|interface|async|await|website|webapp|web app|dashboard|calculator|portfolio|widget|canvas|svg|script|program|build|create app|create an app|create a app|debug|fix code|fix this code|fix my code|fix the code)\b|(?:कोड|कोडिंग|वेबसाइट|ऐप|एप्प|गेम|प्रोग्राम|स्क्रिप्ट|डैशबोर्ड|कैलकुलेटर)/i;
 
-    if (codingKeywords.test(lower)) {
+    if (codingKeywords.test(lower.replace(/\s+/g, ' '))) {
       return 'coding';
     }
 

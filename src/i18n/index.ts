@@ -353,9 +353,19 @@ export function applyUiLanguageToDocument(code: UiLanguageCode): void {
   document.documentElement.dir = dir;
 }
 
-export function translate(code: UiLanguageCode, key: TranslationKey): string {
+export function translate(
+  code: UiLanguageCode,
+  key: TranslationKey,
+  params?: Record<string, string | number>
+): string {
   const dictMap = LOADED_DICTIONARIES_MAP.get(code) ?? readTier2FromLocalStorage(code);
-  return dictMap?.get(key) || EN_MAP.get(key) || key;
+  let text = dictMap?.get(key) || EN_MAP.get(key) || key;
+  if (params) {
+    for (const [paramKey, paramVal] of Object.entries(params)) {
+      text = text.replaceAll(`{${paramKey}}`, String(paramVal));
+    }
+  }
+  return text;
 }
 
 export interface I18nContextValue {
@@ -364,7 +374,7 @@ export interface I18nContextValue {
   isTranslatingLanguage: boolean;
   translationNotice: string | null;
   setUiLanguage: (code: UiLanguageCode) => void;
-  t: (key: TranslationKey) => string;
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string;
   languages: readonly UiLanguageMeta[];
   tier2Languages: readonly UiLanguageMeta[];
   allLanguages: readonly UiLanguageMeta[];
@@ -376,7 +386,7 @@ const I18nContext = createContext<I18nContextValue>({
   isTranslatingLanguage: false,
   translationNotice: null,
   setUiLanguage: () => {},
-  t: (key) => EN_MAP.get(key) || key,
+  t: (key, params) => translate('en', key, params),
   languages: UI_LANGUAGES,
   tier2Languages: WORLD_LANGUAGES,
   allLanguages: ALL_UI_LANGUAGES,
@@ -429,9 +439,9 @@ export const I18nProvider: React.FC<{
   }, []);
 
   const t = useCallback(
-    (key: TranslationKey) => {
+    (key: TranslationKey, params?: Record<string, string | number>) => {
       void localeRevision;
-      return translate(uiLanguage, key);
+      return translate(uiLanguage, key, params);
     },
     [localeRevision, uiLanguage]
   );

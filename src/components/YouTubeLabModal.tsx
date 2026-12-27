@@ -92,9 +92,15 @@ function extractDirectVideoId(input: string): string | null {
   if (!raw) return null;
   if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
   const match = raw.match(
-    /(?:youtube\.com\/(?:watch\?(?:[^&\s]*&)*v=|embed\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
+    /(?:youtube\.com\/(?:embed\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
   );
-  return match?.[1] || null;
+  if (match?.[1]) return match[1];
+  const watchMatch = raw.match(/youtube\.com\/watch\?([^\s"'<>]+)/i);
+  if (watchMatch?.[1]) {
+    const vMatch = watchMatch[1].match(/(?:^|&)v=([a-zA-Z0-9_-]{11})(?:&|$)/);
+    if (vMatch?.[1]) return vMatch[1];
+  }
+  return null;
 }
 
 function readSettingsContext(): { headers: Record<string, string>; primaryModel: string; preferredLanguage: string; appName: string } {
@@ -221,23 +227,27 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
     }
   };
 
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
+  const videosCountRef = useRef(videos.length);
+  videosCountRef.current = videos.length;
+
   // Auto-load trending videos when modal opens
   useEffect(() => {
     if (!isOpen) return;
     if (initialQuery && initialQuery.trim()) {
       setQuery(initialQuery.trim());
       setActiveCategoryId('');
-      runSearch(initialQuery.trim(), true);
+      runSearchRef.current(initialQuery.trim(), true);
       hasAutoLoadedRef.current = true;
       return;
     }
-    if (!hasAutoLoadedRef.current && videos.length === 0) {
+    if (!hasAutoLoadedRef.current && videosCountRef.current === 0) {
       hasAutoLoadedRef.current = true;
       const defaultCat = YOUTUBE_CATEGORIES[0];
       setActiveCategoryId(defaultCat.id);
-      runSearch(defaultCat.query, true);
+      runSearchRef.current(defaultCat.query, true);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialQuery]);
 
   useEffect(() => {

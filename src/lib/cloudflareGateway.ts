@@ -939,7 +939,7 @@ export async function callCloudflareChatModel(
   // Auto-accept Cloudflare Model Agreement once on HTTP 403/400 (e.g., Llama 3.2 11B Vision / code 5016)
   if ((res.status === 403 || res.status === 400) && !options.signal?.aborted) {
     const errClone = await res.clone().text().catch(() => '');
-    if (/5016|model agreement|prompt\s*['"]?agree['"]?|agree\s+to\s+(?:the\s+)?(?:terms|license)|license\s+agreement/i.test(errClone)) {
+    if (/5016|model agreement|prompt\s*['"]?agree['"]?|agree to terms|agree to the terms|agree to license|agree to the license|license agreement/i.test(errClone.replace(/\s+/g, ' '))) {
       const directAgreeUrl = buildCloudflareAiUrl(creds.accountId, modelId);
       await fetch(directAgreeUrl, {
         method: 'POST',

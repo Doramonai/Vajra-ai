@@ -583,7 +583,7 @@ export async function transcribeNvidiaRivaAsr(
       }
 
       const transcripts = extractAllStringsFromProtobuf(res.messageBuf, 4)
-        .filter((s) => s.length >= 2 && !/^[a-z]{2}(?:-[A-Z]{2})?$/.test(s));
+        .filter((s) => s.length >= 2 && !/^[a-z]{2}$/.test(s) && !/^[a-z]{2}-[A-Z]{2}$/.test(s));
       const cleanText = transcripts.join(' ').replace(/\s+/g, ' ').trim();
       if (cleanText) {
         console.info(`[NVIDIA ASR] Transcribed cleanly via ${asr.id} (${asr.name})`);
@@ -598,13 +598,17 @@ export async function transcribeNvidiaRivaAsr(
 
 export function stripGenerationCommandPrefix(prompt: string): string {
   const cleaned = (prompt || '')
-    .replace(
-      /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|draw|make|paint|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|pic|illustration|artwork)\s+(?:of|about|showing|depicting)\s+/i,
-      ''
-    )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:please|can you|could you) /i, '')
+    .replace(/^(?:generate|create|draw|make|paint|render) me /i, '')
+    .replace(/^(?:generate|create|draw|make|paint|render) /i, '')
+    .replace(/^(?:an|a) /i, '')
+    .replace(/^(?:image|picture|photo|pic|illustration|artwork) (?:of|about|showing|depicting) /i, '')
     .replace(/^(?:चित्र|फोटो|तस्वीर|इमेज)\s*(?:बनाओ|बनाइए|बनाएं|बना\s*दो|जनरेट\s*करो|दिखाओ)\s*(?:की|का|के)?\s*/i, '')
     .trim();
-  return cleaned || (prompt || '').trim();
+  const safeClean = cleaned || (prompt || '').trim();
+  return safeClean;
 }
 
 /**

@@ -7,11 +7,6 @@ REGION="${GCP_REGION:-asia-south1}"
 SERVICE="${CLOUD_RUN_SERVICE:-omniagent}"
 IMAGE="${CONTAINER_IMAGE:-}"
 BUILD_TAG="${IMAGE_TAG:-$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
-if [[ -z "${IMAGE}" ]]; then
-  IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/omniagent/server:${BUILD_TAG}"
-  echo "[Build] CONTAINER_IMAGE unset; building repository Dockerfile into ${IMAGE}..."
-  gcloud builds submit --project="${PROJECT_ID}" --tag "${IMAGE}" .
-fi
 CANARY_PERCENT="${CANARY_PERCENT:-10}"
 PROMOTE_TO_100="${PROMOTE_TO_100:-false}"
 PROBE_RETRIES="${PROBE_RETRIES:-6}"
@@ -24,9 +19,18 @@ if ! [[ "${CANARY_PERCENT}" =~ ^[0-9]+$ ]] || [[ "${CANARY_PERCENT}" -lt 1 ]] ||
   exit 1
 fi
 
-if [[ -z "${ALLOWED_ORIGINS:-}" ]]; then
-  echo "[Error] ALLOWED_ORIGINS is unset or empty. Production deployment requires an explicit origin allow-list." >&2
+# Match scripts/validate-deploy-config.ts: trim whitespace and fail fast before build/deploy in production
+TRIMMED_ALLOWED_ORIGINS="$(printf '%s' "${ALLOWED_ORIGINS:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+if [[ -z "${TRIMMED_ALLOWED_ORIGINS}" ]] || [[ "${TRIMMED_ALLOWED_ORIGINS}" == "*" ]]; then
+  echo "[Error] ALLOWED_ORIGINS is unset, empty, or wildcard ('*'). Production deployment requires an explicit origin allow-list." >&2
   exit 1
+fi
+ALLOWED_ORIGINS="${TRIMMED_ALLOWED_ORIGINS}"
+
+if [[ -z "${IMAGE}" ]]; then
+  IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/omniagent/server:${BUILD_TAG}"
+  echo "[Build] CONTAINER_IMAGE unset; building repository Dockerfile into ${IMAGE}..."
+  gcloud builds submit --project="${PROJECT_ID}" --tag "${IMAGE}" .
 fi
 
 # Resolve the highest-percent serving revision (never blindly index traffic[0])
@@ -163,8 +167,9 @@ for spec in "${OPTIONAL_SECRET_SPECS[@]}"; do
   fi
 done
 
-if [[ "${HAS_WEBHOOK_SECRET}" != "true" ]] && [[ -z "${FEEDBACK_WEBHOOK_URL:-}" ]]; then
-  echo "[Webhook] WARNING: FEEDBACK_WEBHOOK_URL is not configured; crash alerts and feedback webhooks will be skipped."
+TRIMMED_FEEDBACK_WEBHOOK_URL="$(printf '%s' "${FEEDBACK_WEBHOOK_URL:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+if [[ "${HAS_WEBHOOK_SECRET}" != "true" ]] && [[ -z "${TRIMMED_FEEDBACK_WEBHOOK_URL}" ]]; then
+  echo "[Webhook] WARNING: FEEDBACK_WEBHOOK_URL is not configured (neither in Secret Manager nor env); skipping binding so deploys continue cleanly."
 fi
 
 if [[ "${DISTRIBUTED_DEPLOYMENT}" == "true" ]]; then
@@ -177,9 +182,11 @@ fi
 echo "[Secrets] Total secret bindings prepared for ${SERVICE}: ${#SECRETS_BINDINGS[@]}"
 SECRETS_CSV="$(IFS=,; echo "${SECRETS_BINDINGS[*]}")"
 
-APP_ENV_VARS="NODE_ENV=production,TRUST_PROXY=1,DISTRIBUTED_DEPLOYMENT=${DISTRIBUTED_DEPLOYMENT},ALLOWED_ORIGINS=${ALLOWED_ORIGINS}"
-if [[ -n "${FEEDBACK_WEBHOOK_URL:-}" ]]; then
-  APP_ENV_VARS="${APP_ENV_VARS},FEEDBACK_WEBHOOK_URL=${FEEDBACK_WEBHOOK_URL}"
+# Use gcloud alternate delimiter '^|^' so comma-separated ALLOWED_ORIGINS values pass safely
+APP_ENV_VARS="^|^NODE_ENV=production|TRUST_PROXY=1|DISTRIBUTED_DEPLOYMENT=${DISTRIBUTED_DEPLOYMENT}|ALLOWED_ORIGINS=${ALLOWED_ORIGINS}"
+if [[ "${HAS_WEBHOOK_SECRET}" != "true" ]] && [[ -n "${TRIMMED_FEEDBACK_WEBHOOK_URL}" ]]; then
+  echo "[Webhook] Passing FEEDBACK_WEBHOOK_URL from environment."
+  APP_ENV_VARS="${APP_ENV_VARS}|FEEDBACK_WEBHOOK_URL=${TRIMMED_FEEDBACK_WEBHOOK_URL}"
 fi
 
 DEPLOY_ARGS=(

@@ -27,6 +27,7 @@ export const URL_READER_CACHE_MAX_ENTRIES = 50;
 export const URL_READER_USER_AGENT = 'TatvaAI-URLReader/1.0';
 
 export type UrlReadStatus =
+  | 'reading'
   | 'read'
   | 'js_required'
   | 'blocked'
@@ -34,6 +35,8 @@ export type UrlReadStatus =
   | 'unsupported_type'
   | 'too_large'
   | 'error';
+
+export type UrlReadStage = 'validating' | 'fetching' | 'extracting' | 'complete';
 
 export interface UrlPreviewMetadata {
   url: string;
@@ -43,6 +46,8 @@ export interface UrlPreviewMetadata {
   description?: string;
   canonicalUrl?: string;
   status: UrlReadStatus;
+  stage?: UrlReadStage;
+  stageHistory?: UrlReadStage[];
   charCount: number;
   cached: boolean;
   truncated: boolean;
@@ -59,6 +64,7 @@ export interface UrlReaderOptions {
   timeoutMs?: number;
   maxBodyBytes?: number;
   skipCache?: boolean;
+  onProgress?: (meta: UrlPreviewMetadata) => void;
 }
 
 const SKIP_BINARY_EXTENSIONS = new Set([
@@ -524,6 +530,31 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
   const maxBodyBytes = options.maxBodyBytes ?? URL_READER_MAX_BODY_BYTES;
   const fetchImpl = options.fetchFn ?? fetch;
   const domain = getDomainLabel(rawUrl);
+  const stageHistory: UrlReadStage[] = [];
+  const emitStage = (stage: UrlReadStage, status: UrlReadStatus = 'reading', finalUrl?: string) => {
+    if (!stageHistory.includes(stage)) {
+      stageHistory.push(stage);
+    }
+    if (!options.onProgress) return;
+    try {
+      options.onProgress({
+        url: rawUrl,
+        ...(finalUrl ? { finalUrl } : {}),
+        domain,
+        title: domain,
+        status,
+        stage,
+        stageHistory: [...stageHistory],
+        charCount: 0,
+        cached: false,
+        truncated: false,
+      });
+    } catch {
+      // non-fatal progress callback error
+    }
+  };
+
+  emitStage('validating', 'reading');
 
   const initialValidation = await validateAndResolvePublicUrl(rawUrl, options.dnsLookupFn);
   if (initialValidation.safe === false) {
@@ -543,12 +574,17 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
   const cacheKey = normalizeUrlForCache(initialValidation.url.toString());
   if (!options.skipCache) {
     const cached = getCachedResult(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      emitStage('complete', cached.status, cached.finalUrl);
+      return cached;
+    }
   }
 
   let currentUrl = initialValidation.url;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  emitStage('fetching', 'reading', currentUrl.toString());
 
   try {
     let response: Response | null = null;
@@ -686,6 +722,7 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
       };
     }
 
+    emitStage('extracting', 'reading', finalUrl);
     const { text: rawBody, tooLarge } = await readBodyWithByteLimit(response, maxBodyBytes, controller);
     if (tooLarge) {
       return {
@@ -709,6 +746,10 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
 
     const truncatedInfo = truncateText(extracted.text, URL_READER_MAX_CHARS_PER_URL);
     const isJsOnly = !isPlainText && extracted.text.length < URL_READER_JS_REQUIRED_MIN_CHARS;
+    const finalStatus: UrlReadStatus = isJsOnly ? 'js_required' : 'read';
+    if (!stageHistory.includes('complete')) {
+      stageHistory.push('complete');
+    }
 
     const result: UrlReadResult = {
       url: cacheKey,
@@ -717,7 +758,9 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
       title: extracted.title || finalDomain,
       ...(extracted.description ? { description: extracted.description } : {}),
       ...(extracted.canonicalUrl ? { canonicalUrl: extracted.canonicalUrl } : {}),
-      status: isJsOnly ? 'js_required' : 'read',
+      status: finalStatus,
+      stage: 'complete',
+      stageHistory: [...stageHistory],
       charCount: truncatedInfo.text.length,
       cached: false,
       truncated: truncatedInfo.truncated,

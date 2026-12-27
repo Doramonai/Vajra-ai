@@ -81,57 +81,147 @@ export function transformBrowserJsxCode(rawJsx: string): string {
       })
       .filter((item) => /^[A-Za-z_$][\w$]*$/.test(item.imported) && /^[A-Za-z_$][\w$]*$/.test(item.local));
 
+  const declaredIdentifiers = new Set<string>();
+  const declRe = /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)\b/g;
+  let declMatch: RegExpExecArray | null;
+  while ((declMatch = declRe.exec(src)) !== null) {
+    if (declMatch[1]) declaredIdentifiers.add(declMatch[1]);
+  }
+  const destructuredDeclared = new Set<string>();
+  const varLineRe = /\b(?:const|let|var)\s+([^;\n]+)/g;
+  let varMatch: RegExpExecArray | null;
+  while ((varMatch = varLineRe.exec(src)) !== null) {
+    const idRe = /\b([A-Za-z_$][\w$]*)\b/g;
+    let idMatch: RegExpExecArray | null;
+    while ((idMatch = idRe.exec(varMatch[1])) !== null) {
+      if (idMatch[1]) destructuredDeclared.add(idMatch[1]);
+    }
+  }
+  const isDeclared = (name: string): boolean => declaredIdentifiers.has(name);
+
   const addShimConst = (localName: string, expr: string) => {
     if (!localName || declaredGlobals.has(localName)) return;
-    if (new RegExp(`\\b(?:const|let|var|function|class)\\s+${localName}\\b`).test(src)) return;
+    if (isDeclared(localName)) return;
     declaredGlobals.add(localName);
     shimLines.push(`const ${localName} = ${expr};`);
   };
 
+  // Helper to match single-line ES module import statements without backtracking regexes
+  const stripModuleImport = (
+    source: string,
+    moduleMatcher: (specifier: string) => boolean,
+    onMatch: (nsAlias: string | undefined, defAlias: string | undefined, named: string | undefined) => void
+  ): string => {
+    const lines = source.split('\n');
+    const kept: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines.at(i) ?? '';
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('import ')) {
+        kept.push(line);
+        continue;
+      }
+      // Handle multi-line `import { ... } from '...'` blocks cleanly
+      let combined = line;
+      let j = i;
+      while (
+        !combined.includes(' from ') &&
+        !/^import\s+['"][^'"]+['"];?$/.test(combined.trim()) &&
+        j + 1 < lines.length &&
+        j - i < 20
+      ) {
+        j++;
+        combined += '\n' + (lines.at(j) ?? '');
+      }
+      const flat = combined.trim();
+      const sideEffectMatch = flat.match(/^import\s+['"]([^'"]+)['"];?$/);
+      if (sideEffectMatch) {
+        if (moduleMatcher(sideEffectMatch[1])) {
+          i = j;
+          continue;
+        }
+        kept.push(combined);
+        i = j;
+        continue;
+      }
+      const fromIdx = flat.lastIndexOf(' from ');
+      if (fromIdx === -1) {
+        kept.push(combined);
+        i = j;
+        continue;
+      }
+      const rawSpec = flat.slice(fromIdx + 6).trim().replace(/;$/, '');
+      const specMatch = rawSpec.match(/^['"]([^'"]+)['"]$/);
+      if (!specMatch || !moduleMatcher(specMatch[1])) {
+        kept.push(combined);
+        i = j;
+        continue;
+      }
+      let clause = flat.slice(6, fromIdx).trim();
+      if (clause.startsWith('type ')) {
+        i = j;
+        continue;
+      }
+      let nsAlias: string | undefined;
+      let defAlias: string | undefined;
+      let named: string | undefined;
+      const braceStart = clause.indexOf('{');
+      const braceEnd = clause.lastIndexOf('}');
+      if (braceStart !== -1 && braceEnd > braceStart) {
+        named = clause.slice(braceStart + 1, braceEnd);
+        clause = clause.slice(0, braceStart).replace(/,\s*$/, '').trim();
+      }
+      if (clause.startsWith('* as ')) {
+        nsAlias = clause.slice(5).trim();
+      } else if (clause) {
+        const cleanDef = clause.replace(/,\s*$/, '').trim();
+        if (/^[A-Za-z_$][\w$]*$/.test(cleanDef)) {
+          defAlias = cleanDef;
+        }
+      }
+      onMatch(nsAlias, defAlias, named);
+      i = j;
+    }
+    return kept.join('\n');
+  };
+
   // Extract named React hook imports before stripping import statement
-  const reactImportRegex = /(?:^|\n)\s*import\s+(?:React\s*,?\s*)?(?:\{([^}]+)\})?\s+from\s+['"]react['"];?/g;
-  src = src.replace(reactImportRegex, (_full, namedGroup) => {
-    if (namedGroup) {
-      parseNamedSpecifiers(namedGroup).forEach(({ imported }) => {
+  src = stripModuleImport(src, (spec) => spec === 'react', (_ns, _def, named) => {
+    if (named) {
+      parseNamedSpecifiers(named).forEach(({ imported }) => {
         usesHooks.push(imported);
       });
     }
-    return '';
   });
 
-  // Strip ReactDOM / CSS / Chart.js / D3 / GSAP / Framer Motion / Lucide ES module imports
-  // so Babel Standalone never compiles ESM imports to `require(...)`
-  src = src.replace(/(?:^|\n)\s*import\s+[\s\S]*?\s+from\s+['"]react-dom(?:\/client)?['"];?/g, '');
-  src = src.replace(/(?:^|\n)\s*import\s+['"][^'"]+\.css['"];?/g, '');
+  // Strip ReactDOM / CSS imports so Babel Standalone never compiles ESM imports to `require(...)`
+  src = stripModuleImport(src, (spec) => spec === 'react-dom' || spec === 'react-dom/client', () => {});
+  src = stripModuleImport(src, (spec) => spec.endsWith('.css'), () => {});
 
   // D3 imports -> window.d3
-  src = src.replace(
-    /(?:^|\n)\s*import\s+(?:\*\s+as\s+([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)(?:\s*,\s*\{([^}]+)\})?|\{([^}]+)\})\s+from\s+['"]d3(?:\/[^'"]+|-[^'"]+)?['"];?/g,
-    (_full, nsAlias, defAlias, defNamed, onlyNamed) => {
+  src = stripModuleImport(
+    src,
+    (spec) => spec === 'd3' || spec.startsWith('d3/') || spec.startsWith('d3-'),
+    (nsAlias, defAlias, named) => {
       const rootAlias = nsAlias || defAlias;
-      if (rootAlias) {
-        addShimConst(rootAlias, 'window.d3');
-      }
-      const named = defNamed || onlyNamed;
+      if (rootAlias) addShimConst(rootAlias, 'window.d3');
       if (named) {
         for (const { imported, local } of parseNamedSpecifiers(named)) {
           addShimConst(local, `(window.d3 && window.d3.${imported})`);
         }
       }
-      return '';
     }
   );
-  src = src.replace(/(?:^|\n)\s*import\s+['"]d3(?:\/[^'"]+|-[^'"]+)?['"];?/g, '');
 
   // GSAP imports -> window.gsap
-  src = src.replace(
-    /(?:^|\n)\s*import\s+(?:\*\s+as\s+([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)(?:\s*,\s*\{([^}]+)\})?|\{([^}]+)\})\s+from\s+['"]gsap(?:\/[^'"]+)?['"];?/g,
-    (_full, nsAlias, defAlias, defNamed, onlyNamed) => {
+  src = stripModuleImport(
+    src,
+    (spec) => spec === 'gsap' || spec.startsWith('gsap/'),
+    (nsAlias, defAlias, named) => {
       const rootAlias = nsAlias || defAlias;
       if (rootAlias) {
         addShimConst(rootAlias, rootAlias === 'gsap' ? 'window.gsap' : '(window.gsap || {})');
       }
-      const named = defNamed || onlyNamed;
       if (named) {
         for (const { imported, local } of parseNamedSpecifiers(named)) {
           if (imported === 'gsap') {
@@ -141,20 +231,16 @@ export function transformBrowserJsxCode(rawJsx: string): string {
           }
         }
       }
-      return '';
     }
   );
-  src = src.replace(/(?:^|\n)\s*import\s+['"]gsap(?:\/[^'"]+)?['"];?/g, '');
 
   // Chart.js imports -> window.Chart
-  src = src.replace(
-    /(?:^|\n)\s*import\s+(?:\*\s+as\s+([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)(?:\s*,\s*\{([^}]+)\})?|\{([^}]+)\})\s+from\s+['"]chart\.js(?:\/[^'"]+)?['"];?/g,
-    (_full, nsAlias, defAlias, defNamed, onlyNamed) => {
+  src = stripModuleImport(
+    src,
+    (spec) => spec === 'chart.js' || spec.startsWith('chart.js/'),
+    (nsAlias, defAlias, named) => {
       const rootAlias = nsAlias || defAlias;
-      if (rootAlias) {
-        addShimConst(rootAlias, 'window.Chart');
-      }
-      const named = defNamed || onlyNamed;
+      if (rootAlias) addShimConst(rootAlias, 'window.Chart');
       if (named) {
         for (const { imported, local } of parseNamedSpecifiers(named)) {
           if (imported === 'Chart') {
@@ -166,10 +252,8 @@ export function transformBrowserJsxCode(rawJsx: string): string {
           }
         }
       }
-      return '';
     }
   );
-  src = src.replace(/(?:^|\n)\s*import\s+['"]chart\.js(?:\/[^'"]+)?['"];?/g, '');
 
   // Framer Motion (`framer-motion` / `motion/react`) -> lightweight React HTML/SVG shims
   let needsMotionProxy = false;
@@ -177,10 +261,10 @@ export function transformBrowserJsxCode(rawJsx: string): string {
   const animatePresenceAliases = new Set<string>();
   const motionHookNames = new Set<string>();
 
-  src = src.replace(
-    /(?:^|\n)\s*import\s+(?:\*\s+as\s+([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)(?:\s*,\s*\{([^}]+)\})?|\{([^}]+)\})\s+from\s+['"](?:framer-motion|motion\/react)['"];?/g,
-    (_full, _nsAlias, _defAlias, defNamed, onlyNamed) => {
-      const named = defNamed || onlyNamed;
+  src = stripModuleImport(
+    src,
+    (spec) => spec === 'framer-motion' || spec === 'motion/react',
+    (_ns, _def, named) => {
       if (named) {
         for (const { imported, local } of parseNamedSpecifiers(named)) {
           if (imported === 'motion' || imported === 'm') {
@@ -193,38 +277,33 @@ export function transformBrowserJsxCode(rawJsx: string): string {
           }
         }
       }
-      return '';
     }
   );
-  src = src.replace(/(?:^|\n)\s*import\s+['"](?:framer-motion|motion\/react)['"];?/g, '');
 
   // Recharts imports -> window.Recharts with safe fallback React components
   let needsRechartsShim = false;
   const rechartsAliases: Array<{ imported: string; local: string }> = [];
   const rechartsNamespaces = new Set<string>();
-  src = src.replace(
-    /(?:^|\n)\s*import\s+(?:\*\s+as\s+([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)(?:\s*,\s*\{([^}]+)\})?|\{([^}]+)\})\s+from\s+['"]recharts(?:\/[^'"]+)?['"];?/g,
-    (_full, nsAlias, defAlias, defNamed, onlyNamed) => {
+  src = stripModuleImport(
+    src,
+    (spec) => spec === 'recharts' || spec.startsWith('recharts/'),
+    (nsAlias, defAlias, named) => {
       needsRechartsShim = true;
       const rootAlias = nsAlias || defAlias;
-      if (rootAlias) {
-        rechartsNamespaces.add(rootAlias);
-      }
-      const named = defNamed || onlyNamed;
+      if (rootAlias) rechartsNamespaces.add(rootAlias);
       if (named) {
         for (const spec of parseNamedSpecifiers(named)) {
           rechartsAliases.push(spec);
         }
       }
-      return '';
     }
   );
-  src = src.replace(/(?:^|\n)\s*import\s+['"]recharts(?:\/[^'"]+)?['"];?/g, '');
 
   // canvas-confetti imports -> window.confetti safe wrapper
-  src = src.replace(
-    /(?:^|\n)\s*import\s+(?:\*\s+as\s+([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)(?:\s*,\s*\{([^}]+)\})?|\{([^}]+)\})\s+from\s+['"]canvas-confetti['"];?/g,
-    (_full, nsAlias, defAlias, defNamed, onlyNamed) => {
+  src = stripModuleImport(
+    src,
+    (spec) => spec === 'canvas-confetti',
+    (nsAlias, defAlias, named) => {
       const rootAlias = nsAlias || defAlias;
       if (rootAlias) {
         addShimConst(
@@ -232,7 +311,6 @@ export function transformBrowserJsxCode(rawJsx: string): string {
           `(...args) => (typeof window !== 'undefined' && typeof window.confetti === 'function' ? window.confetti(...args) : Promise.resolve())`
         );
       }
-      const named = defNamed || onlyNamed;
       if (named) {
         for (const { imported, local } of parseNamedSpecifiers(named)) {
           if (imported === 'default' || imported === 'confetti') {
@@ -245,26 +323,20 @@ export function transformBrowserJsxCode(rawJsx: string): string {
           }
         }
       }
-      return '';
     }
   );
-  src = src.replace(/(?:^|\n)\s*import\s+['"]canvas-confetti['"];?/g, '');
 
   const lucideImports: Array<{ imported: string; local: string }> = [];
-  src = src.replace(/(?:^|\n)\s*import\s+\{([^}]+)\}\s+from\s+['"]lucide-react['"];?/g, (_full, icons) => {
-    parseNamedSpecifiers(icons).forEach(({ imported, local }) => {
-      lucideImports.push({ imported, local });
-    });
-    return '';
+  src = stripModuleImport(src, (spec) => spec === 'lucide-react', (_ns, _def, named) => {
+    if (named) {
+      parseNamedSpecifiers(named).forEach(({ imported, local }) => {
+        lucideImports.push({ imported, local });
+      });
+    }
   });
 
   // Catch-all guard: strip any remaining unrecognized ESM imports so Babel never emits `require(...)`
-  src = src.replace(/(?:^|\n)\s*import\s+['"][^'"]+['"];?/g, '');
-  src = src.replace(
-    /(?:^|\n)\s*import\s+(?:type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?|\{[^}]*\})\s+from\s+['"][^'"]+['"];?/g,
-    ''
-  );
-  src = src.replace(/(?:^|\n)\s*import\s+[^\r\n;'"]+\s+from\s+['"][^'"]+['"];?/g, '');
+  src = stripModuleImport(src, () => true, () => {});
 
   // Convert `export default function Name` or `export default Name` cleanly
   let detectedRootName = 'App';
@@ -289,7 +361,7 @@ export function transformBrowserJsxCode(rawJsx: string): string {
 
   // Ensure standard React hooks are destructured from window.React
   const standardHooks = ['useState', 'useEffect', 'useRef', 'useMemo', 'useCallback', 'useReducer', 'useContext', 'Fragment'];
-  const allHooks = Array.from(new Set([...standardHooks, ...usesHooks])).filter((h) => h && !new RegExp(`\\b(?:const|let|var)\\s+.*\\b${h}\\b`).test(src));
+  const allHooks = Array.from(new Set([...standardHooks, ...usesHooks])).filter((h) => h && !destructuredDeclared.has(h));
 
   const lucideShims = lucideImports.length > 0
     ? [
@@ -331,7 +403,7 @@ const __createLucideSvg = (iconName) => (props) => {
 };`,
         ...lucideImports
           .filter((item, idx, arr) => arr.findIndex((x) => x.local === item.local) === idx)
-          .filter((item) => !new RegExp(`\\b(?:const|let|var|function|class)\\s+${item.local}\\b`).test(src))
+          .filter((item) => !isDeclared(item.local))
           .map(({ imported, local }) => `const ${local} = __createLucideSvg('${imported}');`),
       ].join('\n')
     : '';
@@ -358,18 +430,18 @@ const __createMotionProxy = () => new Proxy({}, {
   }
 });`);
     for (const alias of motionAliases) {
-      if (!new RegExp(`\\b(?:const|let|var|function|class)\\s+${alias}\\b`).test(src)) {
+      if (!isDeclared(alias)) {
         motionShimBlocks.push(`const ${alias} = __createMotionProxy();`);
       }
     }
   }
   for (const apAlias of animatePresenceAliases) {
-    if (!new RegExp(`\\b(?:const|let|var|function|class)\\s+${apAlias}\\b`).test(src)) {
+    if (!isDeclared(apAlias)) {
       motionShimBlocks.push(`const ${apAlias} = (props) => React.createElement(React.Fragment, null, props ? props.children : null);`);
     }
   }
   for (const hk of motionHookNames) {
-    if (!new RegExp(`\\b(?:const|let|var|function|class)\\s+${hk}\\b`).test(src)) {
+    if (!isDeclared(hk)) {
       motionShimBlocks.push(`const ${hk} = () => ({ start: () => Promise.resolve(), stop: () => {}, set: () => {}, current: true });`);
     }
   }
@@ -395,14 +467,14 @@ const __createMotionProxy = () => new Proxy({}, {
   return () => null;
 };`);
     for (const nsAlias of rechartsNamespaces) {
-      if (!new RegExp(`\\b(?:const|let|var|function|class)\\s+${nsAlias}\\b`).test(src)) {
+      if (!isDeclared(nsAlias)) {
         rechartsShimBlocks.push(`const ${nsAlias} = new Proxy({}, { get: (_t, prop) => __getRechartsComp(String(prop)) });`);
       }
     }
     const seenRechartsLocals = new Set<string>();
     for (const { imported, local } of rechartsAliases) {
       if (seenRechartsLocals.has(local)) continue;
-      if (new RegExp(`\\b(?:const|let|var|function|class)\\s+${local}\\b`).test(src)) continue;
+      if (isDeclared(local)) continue;
       seenRechartsLocals.add(local);
       rechartsShimBlocks.push(`const ${local} = __getRechartsComp('${imported}');`);
     }
@@ -487,7 +559,7 @@ export function prepareRunnableHtmlDocument(
   }
 
   // Strip stray closing backticks if model appended ``` inside raw HTML
-  code = code.replace(/^```(?:html|xml|svg|widget[^\r\n]*)?\r?\n?/i, '').replace(/\r?\n?```\s*$/i, '').trim();
+  code = code.replace(/^```[^\n]*\n/i, '').replace(/\r?\n?```$/i, '').trim();
 
   // Rewrite inline event attributes before embedding so inherited `script-src-attr 'none'` never kills buttons
   code = rewriteInlineEventHandlers(code);
@@ -535,7 +607,7 @@ export function prepareRunnableHtmlDocument(
     ? '<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>\n'
     : '';
 
-  const hasD3ScriptTag = /<script\b[^>]*src=["'][^"']*d3(?:\.v\d+)?(?:\.min)?\.js[^"']*["']/i.test(code) || /cdn\.jsdelivr\.net\/npm\/d3|d3js\.org\/d3/i.test(code);
+  const hasD3ScriptTag = /<script\b[^>]*src=["'][^"']*d3\.min\.js[^"']*["']/i.test(code) || /<script\b[^>]*src=["'][^"']*d3\.js[^"']*["']/i.test(code) || /<script\b[^>]*src=["'][^"']*d3\.v\d+\.min\.js[^"']*["']/i.test(code) || /cdn\.jsdelivr\.net\/npm\/d3|d3js\.org\/d3/i.test(code);
   const d3CdnTag =
     /\bd3\./.test(code) && !hasD3ScriptTag
       ? '<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>\n'

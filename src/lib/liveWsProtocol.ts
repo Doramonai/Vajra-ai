@@ -141,6 +141,79 @@ export function normalizeLiveModel(
   return { model: trimmed };
 }
 
+export interface LiveInteractionsCapability {
+  featureFlagEnabled: boolean;
+  sdkSupportsInteractions: boolean;
+}
+
+export interface LiveTransportResolution {
+  model: string;
+  transport: 'bidi_live';
+  coercedFrom?: string;
+  coercionReason?: string;
+}
+
+/**
+ * Runtime check verifying whether the active @google/genai client exposes
+ * Live Interactions (`ai.interactions.connect`), which is required by
+ * `gemini-live-duplex-1` and absent on @google/genai <= 2.32.x.
+ */
+export function hasLiveInteractionsSdkSupport(aiClient: unknown): boolean {
+  if (!aiClient || typeof aiClient !== 'object') return false;
+  const interactions = (aiClient as { interactions?: { connect?: unknown } }).interactions;
+  return typeof interactions?.connect === 'function';
+}
+
+export function isDuplexInteractionsAvailable(capability: LiveInteractionsCapability): boolean {
+  return Boolean(capability.featureFlagEnabled && capability.sdkSupportsInteractions);
+}
+
+/**
+ * Guarantees `gemini-live-duplex-1` NEVER enters the incompatible legacy
+ * `BidiGenerateContent` (`ai.live.connect`) path. When Live Interactions
+ * transport or the feature flag is unavailable, coerces honestly to
+ * `PRIMARY_LIVE_MODEL` (`gemini-live-1`), while keeping `gemini-live-1` and
+ * `gemini-4-live-translate` untouched.
+ */
+export function resolveLiveModelForBidiTransport(input: {
+  requestedModel: unknown;
+  sessionMode: 'voice' | 'transcribe';
+  duplexInteractionsEnabled: boolean;
+  sdkSupportsInteractions: boolean;
+}): LiveTransportResolution {
+  if (input.sessionMode === 'transcribe') {
+    return {
+      model: LIVE_TRANSCRIBE_MODEL,
+      transport: 'bidi_live',
+    };
+  }
+
+  const normalized = normalizeLiveModel(input.requestedModel, input.sessionMode);
+  if (normalized.model === DUPLEX_LIVE_MODEL) {
+    const interactionsReady = isDuplexInteractionsAvailable({
+      featureFlagEnabled: input.duplexInteractionsEnabled,
+      sdkSupportsInteractions: input.sdkSupportsInteractions,
+    });
+    const reason = !input.duplexInteractionsEnabled
+      ? `${DUPLEX_LIVE_MODEL} requires DUPLEX_INTERACTIONS_ENABLED=true; coercing to ${PRIMARY_LIVE_MODEL} to prevent incompatible legacy BidiGenerateContent invocation.`
+      : !input.sdkSupportsInteractions
+        ? `${DUPLEX_LIVE_MODEL} requires @google/genai Live Interactions transport (interactions.connect unavailable in current SDK); coercing to ${PRIMARY_LIVE_MODEL}.`
+        : `${DUPLEX_LIVE_MODEL} cannot use legacy BidiGenerateContent ai.live.connect(); coercing to ${PRIMARY_LIVE_MODEL} until an Interactions session adapter is active.`;
+    return {
+      model: PRIMARY_LIVE_MODEL,
+      transport: 'bidi_live',
+      coercedFrom: DUPLEX_LIVE_MODEL,
+      coercionReason: interactionsReady ? reason : reason,
+    };
+  }
+
+  return {
+    model: normalized.model,
+    transport: 'bidi_live',
+    ...(normalized.coercedFrom ? { coercedFrom: normalized.coercedFrom } : {}),
+  };
+}
+
 export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResult {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, reason: 'Message must be a JSON object.' };

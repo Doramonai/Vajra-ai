@@ -110,10 +110,10 @@ function normalizePackageName(specifier: string): string | null {
 export function extractNpmPackagesFromCode(source: string): string[] {
   const found = new Set<string>();
   const text = source || '';
-  const importRegex = /(?:import\s+(?:[\s\S]*?\s+from\s+)?|import\s*\(|require\s*\()\s*['"]([^'"]+)['"]/g;
+  const importRegex = /(?:from\s+|import\s*\(|require\s*\()\s*['"]([^'"]+)['"]|(?:^|\n)\s*import\s+['"]([^'"]+)['"]/g;
   let m: RegExpExecArray | null;
   while ((m = importRegex.exec(text)) !== null) {
-    const pkg = normalizePackageName(m[1]);
+    const pkg = normalizePackageName(m[1] || m[2] || '');
     if (!pkg || pkg === 'react' || pkg === 'react-dom' || SERVER_ONLY_PACKAGES.has(pkg)) continue;
     if (/^[a-z0-9@][a-z0-9._/-]*$/i.test(pkg)) {
       found.add(pkg);

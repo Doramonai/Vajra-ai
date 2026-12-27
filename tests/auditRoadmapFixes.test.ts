@@ -61,9 +61,11 @@ describe('Audit Roadmap Fixes — Security & Reliability', () => {
     process.env.TURNSTILE_SECRET_KEY = 'turnstile-test-secret';
     try {
       let calledNext = false;
+      type TurnstileReq = Parameters<typeof verifyTurnstileIfConfigured>[0];
+      type TurnstileRes = Parameters<typeof verifyTurnstileIfConfigured>[1];
       await verifyTurnstileIfConfigured(
-        { authenticatedUser: { uid: 'user-123' }, headers: {}, body: {}, path: '/api/chat', ip: '1.2.3.4' } as any,
-        { status: () => ({ json: () => {} }) } as any,
+        { authenticatedUser: { uid: 'user-123' }, headers: {}, body: {}, path: '/api/chat', ip: '1.2.3.4' } as unknown as TurnstileReq,
+        { status: () => ({ json: () => {} }) } as unknown as TurnstileRes,
         () => {
           calledNext = true;
         }
@@ -76,19 +78,19 @@ describe('Audit Roadmap Fixes — Security & Reliability', () => {
       }) as typeof fetch;
 
       let statusCode = 0;
-      let payload: any = null;
+      let payload: Record<string, unknown> | null = null;
       await verifyTurnstileIfConfigured(
-        { headers: { 'cf-turnstile-response': 'tok_abc' }, body: {}, path: '/api/chat', ip: '1.2.3.4' } as any,
+        { headers: { 'cf-turnstile-response': 'tok_abc' }, body: {}, path: '/api/chat', ip: '1.2.3.4' } as unknown as TurnstileReq,
         {
           status(code: number) {
             statusCode = code;
             return {
-              json(data: any) {
+              json(data: Record<string, unknown>) {
                 payload = data;
               },
             };
           },
-        } as any,
+        } as unknown as TurnstileRes,
         () => {
           assert.fail('Should fail closed in production on Turnstile upstream error');
         }

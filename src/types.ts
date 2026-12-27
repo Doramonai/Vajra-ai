@@ -29,6 +29,8 @@ export interface GroundingSource {
   url: string;
 }
 
+export type UrlPreviewStage = 'validating' | 'fetching' | 'extracting' | 'complete';
+
 export interface UrlPreviewMeta {
   url: string;
   finalUrl?: string;
@@ -36,7 +38,9 @@ export interface UrlPreviewMeta {
   title: string;
   description?: string;
   canonicalUrl?: string;
-  status: 'read' | 'js_required' | 'blocked' | 'timeout' | 'unsupported_type' | 'too_large' | 'error';
+  status: 'reading' | 'read' | 'js_required' | 'blocked' | 'timeout' | 'unsupported_type' | 'too_large' | 'error';
+  stage?: UrlPreviewStage;
+  stageHistory?: UrlPreviewStage[];
   charCount: number;
   cached: boolean;
   truncated: boolean;

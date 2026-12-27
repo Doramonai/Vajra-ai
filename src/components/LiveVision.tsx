@@ -562,10 +562,11 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
 
     // Cleanup on component unmount
     useEffect(() => {
+      const transport = transportRef.current;
       return () => {
         if (frameLoopRef.current) clearInterval(frameLoopRef.current);
         if (autoPerceptionTimerRef.current) clearInterval(autoPerceptionTimerRef.current);
-        transportRef.current.reset();
+        transport.reset();
         stopMediaStreamSafely(activeStreamRef.current);
         activeStreamRef.current = null;
       };

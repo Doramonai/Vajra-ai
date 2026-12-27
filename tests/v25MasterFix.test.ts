@@ -199,18 +199,18 @@ test('v25-5. Kimi K3.1 Pro sends reasoning_effort=low on normal chat and strips 
     throw new Error('Unauthorized');
   });
 
-  const nvBodies: any[] = [];
-  const groqBodies: any[] = [];
+  const nvBodies: Array<Record<string, unknown>> = [];
+  const groqBodies: Array<Record<string, unknown>> = [];
 
   try {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (baseUrl && url.startsWith(baseUrl)) {
-        return originalFetch(input as any, init);
+        return originalFetch(input, init);
       }
 
       if (url.startsWith('https://integrate.api.nvidia.com/')) {
-        const body = JSON.parse(String(init?.body || '{}'));
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
         nvBodies.push(body);
         if (nvBodies.length === 1) {
           return new Response(JSON.stringify({ error: { message: 'Unsupported parameter: reasoning_effort' } }), {
@@ -230,7 +230,7 @@ test('v25-5. Kimi K3.1 Pro sends reasoning_effort=low on normal chat and strips 
       }
 
       if (url.startsWith('https://api.groq.com/')) {
-        const body = JSON.parse(String(init?.body || '{}'));
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
         if (body.model !== 'openai/gpt-oss-120b') {
           return new Response(
             JSON.stringify({ choices: [{ message: { content: 'safe' }, finish_reason: 'stop' }] }),
@@ -255,7 +255,7 @@ test('v25-5. Kimi K3.1 Pro sends reasoning_effort=low on normal chat and strips 
         });
       }
 
-      return originalFetch(input as any, init);
+      return originalFetch(input, init);
     }) as typeof fetch;
 
     srv = http.createServer(app);

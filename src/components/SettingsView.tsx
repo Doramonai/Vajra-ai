@@ -829,9 +829,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const loadProviderSettingsStatusRef = useRef(loadProviderSettingsStatus);
+  loadProviderSettingsStatusRef.current = loadProviderSettingsStatus;
+
   // Load backend key status & health snapshot on mount and when custom keys or auth user change
   useEffect(() => {
-    void loadProviderSettingsStatus();
+    void loadProviderSettingsStatusRef.current();
   }, [
     user?.id,
     user?.provider,
@@ -1770,8 +1773,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="text-[11px] text-slate-400 truncate">
                   {isFirebaseSignedIn
-                    ? 'कस्टम API कुंजियाँ (Gemini, Groq, NVIDIA, Cloudflare, OpenRouter, Sarvam)'
-                    : 'वैकल्पिक: अपनी खुद की API कुंजी जोड़ने के लिए खोलें (डिफ़ॉल्ट बंद)'}
+                    ? t('settings.advancedKeysSignedIn')
+                    : t('settings.advancedKeysOptional')}
                 </div>
               </div>
             </div>
@@ -1786,7 +1789,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="p-3 sm:p-4 pt-2 space-y-4 border-t border-[#1e2230]">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#1b1f2b]">
                 <span className="text-[11px] text-slate-300">
-                  नई कुंजी सेव करने पर कूलडाउन स्वतः रीसेट होता है।
+                  {t('settings.cooldownHint')}
                 </span>
                 <button
                   type="button"
@@ -2097,34 +2100,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
               <Cpu className="w-4 h-4 text-violet-400 shrink-0" />
-              <span>मॉडल लिस्ट (Model List)</span>
+              <span>{t('settings.modelListTitle')}</span>
             </div>
             <span className="text-[11px] font-mono text-slate-300 tabular-nums" data-testid="settings-model-summary">
-              {selectorSummary.listed} Listed · {selectorSummary.verified} Verified · {selectorSummary.configured} Active · {selectorSummary.unavailable} Unavailable
-              {isFirebaseSignedIn ? ` · ${SPECIALIZED_SYSTEM_MODELS.length} Background` : ''}
+              {selectorSummary.listed} {t('settings.modelListed')} · {selectorSummary.verified} {t('settings.modelVerified')} · {selectorSummary.configured} {t('settings.modelActive')} · {selectorSummary.unavailable} {t('settings.modelUnavailable')}
+              {isFirebaseSignedIn ? ` · ${SPECIALIZED_SYSTEM_MODELS.length} ${t('settings.modelBackground')}` : ''}
             </span>
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            अपनी प्राथमिकता के अनुसार प्राथमिक मॉडल चुनें, या ऑटो-कास्केड चुनें। नीचे प्रत्येक मॉडल की वास्तविक स्थिति ({SERVER_KEY_STATUS_LABEL} / {CUSTOM_KEY_STATUS_LABEL} / Health Verified / Not Configured) दिखाई गई है।
+            {t('settings.modelListHint')}
           </p>
 
           {/* Compact Routing Cascade Summary Strip */}
           <div className="rounded-xl bg-[#08090C] border border-[#262935] divide-y divide-[#1b1f2a] text-[11px]">
             <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-slate-400 font-medium">Chat, Coding & Docs</span>
+              <span className="text-slate-400 font-medium">{t('settings.routeChatCoding')}</span>
               <span className="font-mono text-slate-200">Groq → NVIDIA → Gemini → Cloudflare → OpenRouter → Sarvam</span>
             </div>
             <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-slate-400 font-medium">Indian Regional Priority</span>
+              <span className="text-slate-400 font-medium">{t('settings.routeRegional')}</span>
               <span className="font-mono text-emerald-300">Sarvam (105B / Saaras / Bulbul) → Groq → NVIDIA → Gemini</span>
             </div>
             <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-slate-400 font-medium">Vision (Image Analysis)</span>
+              <span className="text-slate-400 font-medium">{t('settings.routeVision')}</span>
               <span className="font-mono text-slate-200">Groq → NVIDIA → Gemini → Cloudflare → OpenRouter</span>
             </div>
             <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-slate-400 font-medium">Image Gen & Strict Edit</span>
+              <span className="text-slate-400 font-medium">{t('settings.routeImageGen')}</span>
               <span className="font-mono text-amber-300">Cloudflare → NVIDIA → Gemini</span>
             </div>
           </div>
@@ -2133,7 +2136,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="pt-2 border-t border-[#1e2230] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-200">
-                रीज़निंग थिंकिंग लेवल (Reasoning Depth)
+                {t('settings.reasoningDepthTitle')}
               </span>
               <span className="text-[11px] font-mono text-violet-300 font-semibold">
                 {settings.thinkingLevel || 'MEDIUM'}
@@ -2141,8 +2144,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <p className="text-[11px] text-slate-400">
               {settings.primaryModel === 'gemini-helium'
-                ? 'Gemini Helium के लिए सभी 5 थिंकिंग लेवल (Minimal → X-High, डिफ़ॉल्ट High) सक्रिय हैं:'
-                : 'Gemini Helium, Gemini 4 Hydrogen व समर्थित मॉडल्स के लिए तर्क की गहराई खुद चुनें:'}
+                ? t('settings.reasoningDepthHelium')
+                : t('settings.reasoningDepthDefault')}
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1">
               {(
@@ -2178,7 +2181,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="pt-2 border-t border-[#1e2230] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-slate-300">
-                प्रोवाइडर फ़िल्टर (Provider Filter)
+                {t('settings.providerFilterLabel')}
               </span>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                 {(() => {

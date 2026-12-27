@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Brain,
   Database,
@@ -69,12 +69,6 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
     emerald: 'text-emerald-400 border-emerald-500/30 bg-emerald-950/20',
   }[themeAccent];
 
-  useEffect(() => {
-    if (isOpen) {
-      analyzeMemoryContext();
-    }
-  }, [isOpen, messages]);
-
   const handleDownloadChromaBackup = async () => {
     setIsDownloadingDb(true);
     const fbHeaders = await getFirebaseAuthHeaders();
@@ -84,7 +78,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
     setTimeout(() => setDbDownloadMsg(null), 4500);
   };
 
-  const analyzeMemoryContext = async () => {
+  const analyzeMemoryContext = useCallback(async () => {
     setIsAnalyzing(true);
     try {
       const fbHeaders = await getFirebaseAuthHeaders();
@@ -148,7 +142,13 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
     } finally {
       setIsAnalyzing(false);
     }
-  };
+  }, [brand.shortName, messages]);
+
+  useEffect(() => {
+    if (isOpen) {
+      analyzeMemoryContext();
+    }
+  }, [isOpen, analyzeMemoryContext]);
 
   return (
     <AnimatePresence>

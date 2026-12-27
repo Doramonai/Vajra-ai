@@ -239,6 +239,21 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
     }
   }, [tempUnit, weather, updateMapMarker]);
 
+  const initialWeatherCoordsRef = useRef<{ lat: number; lon: number }>({
+    lat: weather?.latitude ?? 28.6139,
+    lon: weather?.longitude ?? 77.209,
+  });
+  initialWeatherCoordsRef.current = {
+    lat: weather?.latitude ?? 28.6139,
+    lon: weather?.longitude ?? 77.209,
+  };
+  const loadWeatherByCoordsRef = useRef(loadWeatherByCoords);
+  loadWeatherByCoordsRef.current = loadWeatherByCoords;
+  const loadWeatherByQueryRef = useRef(loadWeatherByQuery);
+  loadWeatherByQueryRef.current = loadWeatherByQuery;
+  const initialLocationRef = useRef(initialLocation);
+  initialLocationRef.current = initialLocation;
+
   // Initialize Leaflet Map when modal opens
   useEffect(() => {
     if (!isOpen) {
@@ -254,8 +269,8 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
     if (!mapContainerRef.current || mapInstanceRef.current) return;
 
-    const initialLat = weather?.latitude ?? 28.6139;
-    const initialLon = weather?.longitude ?? 77.209;
+    const initialLat = initialWeatherCoordsRef.current.lat;
+    const initialLon = initialWeatherCoordsRef.current.lon;
 
     const map = L.map(mapContainerRef.current, {
       center: [initialLat, initialLon],
@@ -270,7 +285,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
     }).addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
-      loadWeatherByCoords(e.latlng.lat, e.latlng.lng);
+      loadWeatherByCoordsRef.current(e.latlng.lat, e.latlng.lng);
     });
 
     mapInstanceRef.current = map;
@@ -281,7 +296,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
     if (!initializedRef.current) {
       initializedRef.current = true;
-      loadWeatherByQuery(initialLocation || 'Delhi');
+      loadWeatherByQueryRef.current(initialLocationRef.current || 'Delhi');
     }
 
     return () => {

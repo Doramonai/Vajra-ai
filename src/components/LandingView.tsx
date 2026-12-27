@@ -4,6 +4,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { UserProfileMenu } from './UserProfileMenu';
 import { ThemeAccent } from '../types';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 import {
   MessageSquare,
   Image as ImageIcon,
@@ -47,7 +48,6 @@ interface LandingViewProps {
   onOpenAuthModal?: () => void;
 }
 
-
 export const LandingView: React.FC<LandingViewProps> = ({
   appName,
   themeAccent,
@@ -66,12 +66,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onOpenClassroom,
   onOpenDevLab,
   onCycleTheme,
-
   onSetTheme,
   onOpenAuthModal,
 }) => {
   void onCycleTheme;
   const brand = resolveActiveBrandIdentity(appName);
+  const { t } = useI18n();
 
   const accentClasses = {
     text: 'text-indigo-600 dark:text-teal-400',
@@ -85,26 +85,26 @@ export const LandingView: React.FC<LandingViewProps> = ({
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col relative overflow-hidden font-sans">
       {/* Subtle Top Bar */}
       <header className="sticky top-0 z-30 px-4 py-3 flex items-center justify-between border-b border-slate-200 dark:border-[#262935] bg-white/90 dark:bg-[#08090C]/90 safe-top">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <RobotAvatar size="sm" accent={themeAccent} pulse={false} />
-          <div className="flex items-center gap-1.5">
-            <span className="font-display font-bold text-base sm:text-lg tracking-tight text-slate-900 dark:text-white">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="font-display font-bold text-base sm:text-lg tracking-tight text-slate-900 dark:text-white truncate">
               {brand.fullName}
             </span>
-            <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-teal-300 font-mono">
+            <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-teal-300 font-mono shrink-0">
               {brand.englishShortName}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-2.5">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           {onToggleColorMode && (
             <button
               type="button"
               onClick={onToggleColorMode}
-              aria-label={colorMode === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              aria-label={colorMode === 'light' ? t('app.switchToDark') : t('app.switchToLight')}
               className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-[12px] bg-slate-100 dark:bg-[#111318] border border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-200 hover:border-teal-500 transition-colors cursor-pointer"
-              title={colorMode === 'light' ? 'Dark Mode' : 'Light Mode'}
+              title={colorMode === 'light' ? t('nav.darkMode') : t('nav.lightMode')}
             >
               {colorMode === 'light' ? (
                 <Moon className="w-4 h-4" aria-hidden="true" />
@@ -119,38 +119,38 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <button
               type="button"
               onClick={() => onSetTheme?.('violet')}
-              aria-label="Indigo Teal accent theme"
+              aria-label={t('landing.themeIndigo')}
               className={`w-4 h-4 rounded-full bg-indigo-600 transition-transform cursor-pointer ${
                 themeAccent === 'violet' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
-              title="Indigo Teal थीम"
+              title={t('landing.themeIndigo')}
             />
             <button
               type="button"
               onClick={() => onSetTheme?.('amber')}
-              aria-label="Warm Amber accent theme"
+              aria-label={t('landing.themeAmber')}
               className={`w-4 h-4 rounded-full bg-orange-500 transition-transform cursor-pointer ${
                 themeAccent === 'amber' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
-              title="Warm Amber थीम"
+              title={t('landing.themeAmber')}
             />
             <button
               type="button"
               onClick={() => onSetTheme?.('cyan')}
-              aria-label="Teal Cyan accent theme"
+              aria-label={t('landing.themeCyan')}
               className={`w-4 h-4 rounded-full bg-teal-500 transition-transform cursor-pointer ${
                 themeAccent === 'cyan' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
-              title="Teal Cyan थीम"
+              title={t('landing.themeCyan')}
             />
             <button
               type="button"
               onClick={() => onSetTheme?.('emerald')}
-              aria-label="Emerald Matrix accent theme"
+              aria-label={t('landing.themeEmerald')}
               className={`w-4 h-4 rounded-full bg-emerald-500 transition-transform cursor-pointer ${
                 themeAccent === 'emerald' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
               }`}
-              title="Emerald Matrix थीम"
+              title={t('landing.themeEmerald')}
             />
           </div>
 
@@ -164,9 +164,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
           <button
             type="button"
             onClick={() => onStartChat()}
-            className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-bold text-white shadow-sm transition-all active:scale-95 cursor-pointer ${accentClasses.btn}`}
+            className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-bold text-white shadow-sm transition-all active:scale-95 cursor-pointer whitespace-nowrap ${accentClasses.btn}`}
           >
-            शुरू करें
+            {t('landing.startBtn')}
           </button>
         </div>
       </header>
@@ -182,21 +182,21 @@ export const LandingView: React.FC<LandingViewProps> = ({
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white dark:bg-[#151821] border border-slate-200 dark:border-[#262935] text-xs text-slate-700 dark:text-slate-300 mt-4 mb-3">
           <Sparkles className={`w-3.5 h-3.5 ${accentClasses.text}`} aria-hidden="true" />
           <span className="font-medium text-xs">
-            6-Tier Smart AI Engine • हिंदी-फर्स्ट • Auto Failover
+            {t('landing.engineBadge')}
           </span>
         </div>
 
         {/* Bold Headline */}
         <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight font-display">
-          आपका काम। <br />
+          {t('landing.heroTitlePrefix')} <br />
           <span className={`bg-gradient-to-r ${accentClasses.gradientText} bg-clip-text text-transparent`}>
-            {brand.fullName} के साथ।
+            {t('landing.heroTitleWith', { brand: brand.fullName })}
           </span>
         </h1>
 
         {/* Subtitle */}
         <p className="mt-3 text-sm text-slate-600 dark:text-slate-300 max-w-xs sm:max-w-sm hindi-prose">
-          सोचने, समझने और बनाने में मदद। Hindi, Hinglish या English में—जैसे आपको पसंद हो।
+          {t('landing.heroSubtitle')}
         </p>
 
         {/* Primary Action Button */}
@@ -205,8 +205,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
           onClick={() => onStartChat()}
           className={`mt-6 w-full sm:w-auto min-w-[240px] min-h-[48px] px-6 py-3 rounded-[16px] text-sm font-bold text-white flex items-center justify-center gap-2 shadow-lg transition-all active:scale-[0.98] cursor-pointer ${accentClasses.btn}`}
         >
-          <span>{brand.fullName} से बात करें</span>
-          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          <span>{t('landing.talkWithBrand', { brand: brand.fullName })}</span>
+          <ArrowRight className="w-4 h-4 rtl:rotate-180" aria-hidden="true" />
         </button>
 
         {/* Privacy Note Link */}
@@ -215,14 +215,14 @@ export const LandingView: React.FC<LandingViewProps> = ({
           onClick={onOpenPrivacy}
           className="mt-3 min-h-[36px] text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors underline underline-offset-4 cursor-pointer"
         >
-          जानें कि आपका data कैसे सुरक्षित रहता है
+          {t('landing.privacyHowLink')}
         </button>
 
         {/* 4 Interactive Capability Cards */}
         <div className="mt-8 w-full space-y-3 text-left">
           <button
             type="button"
-            onClick={() => onStartChat('चलो कुछ नया सोचते हैं या प्लान करते हैं! मुझे एक उपयोगी योजना तैयार करके दो।', 'chat')}
+            onClick={() => onStartChat(t('landing.cardTalkPrompt'), 'chat')}
             className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
@@ -232,12 +232,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
-                    बात करो
+                    {t('landing.cardTalkTitle')}
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors rtl:rotate-180" aria-hidden="true" />
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
-                  Questions, writing, planning और ideas पर clear, useful जवाब।
+                  {t('landing.cardTalkDesc')}
                 </p>
               </div>
             </div>
@@ -245,7 +245,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onStartChat('कृपया इस फोटो का गहन विश्लेषण करें और उसमें मौजूद हर महत्वपूर्ण चीज़ को समझाएं।', 'photo')}
+            onClick={() => onStartChat(t('landing.cardShowPrompt'), 'photo')}
             className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
@@ -255,12 +255,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
-                    दिखाओ
+                    {t('landing.cardShowTitle')}
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors rtl:rotate-180" aria-hidden="true" />
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
-                  Photo share करो और उसमें मौजूद चीज़ों को समझो (Multimodal Vision)।
+                  {t('landing.cardShowDesc')}
                 </p>
               </div>
             </div>
@@ -268,7 +268,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onStartChat('कृपया इस दस्तावेज या नोट्स को पढ़कर इसका स्पष्ट सार, मुख्य बिंदु और निष्कर्ष बताएं।', 'doc')}
+            onClick={() => onStartChat(t('landing.cardReadPrompt'), 'doc')}
             className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
@@ -278,12 +278,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
-                    पढ़वाओ
+                    {t('landing.cardReadTitle')}
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors rtl:rotate-180" aria-hidden="true" />
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
-                  PDF, notes और वीडियो फ्रेम से summary और answers लो।
+                  {t('landing.cardReadDesc')}
                 </p>
               </div>
             </div>
@@ -291,7 +291,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onStartChat('कृपया इस प्रोजेक्ट के लिए पूरा कोड, आर्किटेक्चर और चरणबद्ध चेकलिस्ट तैयार करो।', 'code')}
+            onClick={() => onStartChat(t('landing.cardBuildPrompt'), 'code')}
             className={`w-full text-left p-4 rounded-[16px] glass-card-interactive cursor-pointer group ${accentClasses.borderGlow}`}
           >
             <div className="flex items-start gap-3.5">
@@ -301,12 +301,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-teal-300 transition-colors">
-                    बनाओ
+                    {t('landing.cardBuildTitle')}
                   </h3>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors" aria-hidden="true" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors rtl:rotate-180" aria-hidden="true" />
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 hindi-prose">
-                  Coding, drafts, checklists और step-by-step plans तैयार करो।
+                  {t('landing.cardBuildDesc')}
                 </p>
               </div>
             </div>
@@ -392,7 +392,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             className="px-3 py-2 min-h-[40px] rounded-[12px] bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] hover:border-slate-400 dark:hover:border-slate-600 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Settings className="w-3.5 h-3.5 text-slate-600 dark:text-amber-400" aria-hidden="true" />
-            <span>सेटिंग्स (Settings)</span>
+            <span>{t('app.settings')}</span>
           </button>
           {onOpenDevLab && (
             <button
@@ -401,7 +401,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               className="px-3 py-2 min-h-[40px] rounded-[12px] bg-teal-50 dark:bg-teal-950/60 border border-teal-400/60 hover:border-teal-500 text-xs font-semibold text-teal-800 dark:text-teal-200 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Rocket className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
-              <span>डेवलपमेंट लैब्स (Development Labs)</span>
+              <span>{t('landing.devLabsBtn')}</span>
             </button>
           )}
           <button
@@ -410,7 +410,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             className="px-3 py-2 min-h-[40px] rounded-[12px] bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-500/40 hover:border-indigo-500 text-xs font-semibold text-indigo-800 dark:text-indigo-200 flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Cpu className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-            <span>रीजनिंग स्टूडियो (Studio)</span>
+            <span>{t('landing.studioBtn')}</span>
           </button>
         </div>
 
@@ -424,7 +424,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              <span>Privacy-First · OWASP Hardened · Made for India</span>
+              <span>{t('landing.footerSafety')}</span>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -433,7 +433,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               onClick={onOpenPrivacy}
               className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors underline underline-offset-2 cursor-pointer"
             >
-              गोपनीयता नीति (Privacy Policy)
+              {t('app.privacy')}
             </button>
             <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
             <button
@@ -441,7 +441,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               onClick={onOpenSettings}
               className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors underline underline-offset-2 cursor-pointer"
             >
-              सेटिंग्स (Settings)
+              {t('app.settings')}
             </button>
           </div>
         </div>
@@ -449,7 +449,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         {/* Footer */}
         <footer className="mt-6 text-center text-caption">
           6-Engine AI Cascade · Groq · NVIDIA · Gemini · Cloudflare · OpenRouter · Sarvam AI <br />
-          {brand.fullName} ({brand.englishName}) · A thoughtful personal AI companion for everyday work
+          {brand.fullName} ({brand.englishName}) · {t('landing.footerTagline')}
         </footer>
       </main>
     </div>

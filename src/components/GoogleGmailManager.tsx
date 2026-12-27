@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   GmailMessageSummary,
   GmailMessageDetail,
@@ -114,14 +114,17 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
     },
   }[themeAccent];
 
+  const loadEmailsRef = useRef<() => Promise<void> | void>(() => {});
+  const loadProfileRef = useRef<() => Promise<void> | void>(() => {});
+
   // Auth Listener
   useEffect(() => {
     const unsubscribe = subscribeToAuth((token) => {
       const hasToken = Boolean(token);
       setIsAuthenticated(hasToken);
       if (hasToken) {
-        loadEmails();
-        loadProfile();
+        loadEmailsRef.current();
+        loadProfileRef.current();
       } else {
         setMessages([]);
         setUserProfile(null);
@@ -155,6 +158,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
       // ignore
     }
   };
+  loadProfileRef.current = loadProfile;
 
   const loadEmails = async (overrideFolder?: MailFolder, overrideSearch?: string) => {
     setIsLoadingList(true);
@@ -195,6 +199,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
       setIsLoadingList(false);
     }
   };
+  loadEmailsRef.current = loadEmails;
 
   const handleSelectMessage = async (msg: GmailMessageSummary) => {
     setIsLoadingDetail(true);

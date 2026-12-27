@@ -38,16 +38,16 @@ function stripJsStringsAndComments(code: string): string {
   let i = 0;
   const n = code.length;
   while (i < n) {
-    const ch = code[i];
-    const next = code[i + 1];
+    const ch = code.charAt(i);
+    const next = code.charAt(i + 1);
     if (ch === '/' && next === '/') {
-      while (i < n && code[i] !== '\n') i++;
+      while (i < n && code.charAt(i) !== '\n') i++;
       continue;
     }
     if (ch === '/' && next === '*') {
       i += 2;
-      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) {
-        if (code[i] === '\n') out += '\n';
+      while (i < n && !(code.charAt(i) === '*' && code.charAt(i + 1) === '/')) {
+        if (code.charAt(i) === '\n') out += '\n';
         i++;
       }
       i += 2;
@@ -57,12 +57,12 @@ function stripJsStringsAndComments(code: string): string {
       const quote = ch;
       i++;
       while (i < n) {
-        if (code[i] === '\\') {
+        if (code.charAt(i) === '\\') {
           i += 2;
           continue;
         }
-        if (code[i] === '\n') out += '\n';
-        if (code[i] === quote) {
+        if (code.charAt(i) === '\n') out += '\n';
+        if (code.charAt(i) === quote) {
           i++;
           break;
         }
@@ -79,16 +79,17 @@ function stripJsStringsAndComments(code: string): string {
 function checkBalancedBraces(content: string, filePath: string, issues: ProjectValidationIssue[]) {
   const cleaned = stripJsStringsAndComments(content);
   const stack: Array<{ ch: string; line: number }> = [];
-  const pairs: Record<string, string> = { '{': '}', '[': ']', '(': ')' };
-  const closers: Record<string, string> = { '}': '{', ']': '[', ')': '(' };
+  const getExpectedOpen = (ch: string): string | null =>
+    ch === '}' ? '{' : ch === ']' ? '[' : ch === ')' ? '(' : null;
 
   for (let i = 0; i < cleaned.length; i++) {
-    const ch = cleaned[i];
-    if (ch in pairs) {
+    const ch = cleaned.charAt(i);
+    if (ch === '{' || ch === '[' || ch === '(') {
       stack.push({ ch, line: findLineNumber(cleaned, i) });
-    } else if (ch in closers) {
-      const expectedOpen = closers[ch];
-      const top = stack[stack.length - 1];
+    } else {
+      const expectedOpen = getExpectedOpen(ch);
+      if (!expectedOpen) continue;
+      const top = stack.at(-1);
       if (!top) {
         issues.push({
           severity: 'error',
@@ -103,7 +104,7 @@ function checkBalancedBraces(content: string, filePath: string, issues: ProjectV
           severity: 'error',
           file: filePath,
           line: findLineNumber(cleaned, i),
-          message: `Mismatched delimiter "${ch}": expected closing "${pairs[top.ch]}" for "${top.ch}" opened on line ${top.line}.`,
+          message: `Mismatched delimiter "${ch}": expected closing "${top.ch === '{' ? '}' : top.ch === '[' ? ']' : ')'}" for "${top.ch}" opened on line ${top.line}.`,
         });
         return;
       }
@@ -223,10 +224,17 @@ export function validateDevLabProject(
       checkBalancedBraces(content, p, errors);
 
       const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
-      const relImportRegex = /\bimport\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
+      const relImportRegex = /\bfrom\s+['"](\.[^'"]+)['"]/g;
+      const relBareImportRegex = /\bimport\s+['"](\.[^'"]+)['"]/g;
+      const matches: Array<{ spec: string; index: number }> = [];
       let im: RegExpExecArray | null;
       while ((im = relImportRegex.exec(content)) !== null) {
-        const spec = im[1];
+        matches.push({ spec: im[1], index: im.index });
+      }
+      while ((im = relBareImportRegex.exec(content)) !== null) {
+        matches.push({ spec: im[1], index: im.index });
+      }
+      for (const { spec, index } of matches) {
         const parts = (dir ? `${dir}/${spec}` : spec).split('/');
         const stack: string[] = [];
         for (const seg of parts) {
@@ -250,7 +258,7 @@ export function validateDevLabProject(
           warnings.push({
             severity: 'warning',
             file: p,
-            line: findLineNumber(content, im.index),
+            line: findLineNumber(content, index),
             message: `Relative import "${spec}" not found in generated files.`,
           });
         }

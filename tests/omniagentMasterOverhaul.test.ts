@@ -70,8 +70,8 @@ test('Sidebar & Model Catalog: getConsumerEngineDisplayLabel resolves friendly n
 });
 
 test('Model Isolation: background models are strictly excluded from selectable chat models', () => {
-  assert.equal(AVAILABLE_MODELS.length, 50);
-  assert.equal(SPECIALIZED_SYSTEM_MODELS.length, 62);
+  assert.equal(AVAILABLE_MODELS.length, 51);
+  assert.equal(SPECIALIZED_SYSTEM_MODELS.length, 67);
 
   const selectableIds = new Set(AVAILABLE_MODELS.map((m) => m.id));
   for (const bgId of BACKGROUND_ONLY_MODEL_IDS) {
@@ -113,10 +113,10 @@ test('SSRF Redirect Hardening: safeFetchPublicUrl strips sensitive headers on cr
     const urlStr = url.toString();
     const headersObj: Record<string, string> = {};
     if (init?.headers) {
-      if (typeof (init.headers as any).entries === 'function') {
-        for (const [k, v] of (init.headers as any).entries()) {
+      if (init.headers instanceof Headers) {
+        init.headers.forEach((v, k) => {
           headersObj[k.toLowerCase()] = v;
-        }
+        });
       } else {
         for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
           headersObj[k.toLowerCase()] = v;
@@ -155,7 +155,7 @@ test('SSRF Redirect Hardening: safeFetchPublicUrl strips sensitive headers on cr
       body: JSON.stringify({ query: 'test' }),
     },
     {
-      fetchImpl: mockFetch as any,
+      fetchImpl: mockFetch as typeof fetch,
       allowDnsFailureForOfflineTest: true,
       dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
     }
@@ -296,9 +296,9 @@ test('Python Bridge: executes validator cleanly or fails safely with bounded tim
   try {
     const res = await runPythonValidator('verify_grounding', { text: 'Test claim', source: 'Test source' }, { timeoutMs: 8000 });
     assert.ok(typeof res === 'object');
-  } catch (err: any) {
+  } catch (err: unknown) {
     // If python3 or script is unavailable, error is caught gracefully without unhandled rejection
-    assert.ok(typeof err?.message === 'string');
+    assert.ok(typeof (err instanceof Error ? err.message : '') === 'string');
   }
 });
 

@@ -102,17 +102,22 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
         language: json.language || 'Hindi/Hinglish',
         segments: json.segments || [],
       });
-    } catch (err: any) {
-      setError(err?.message || 'ऑडियो नोट्स बनाने में विफल। कृपया पुनः प्रयास करें।');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'ऑडियो नोट्स बनाने में विफल। कृपया पुनः प्रयास करें।');
     } finally {
       setLoading(false);
     }
   };
 
+  const generateScriptRef = useRef(generateScript);
+  generateScriptRef.current = generateScript;
+  const dataTitleRef = useRef<string | undefined>(undefined);
+  dataTitleRef.current = data?.title;
+
   // Trigger on open with initialContent
   useEffect(() => {
-    if (isOpen && initialContent && (!data || data.title !== initialTitle)) {
-      generateScript(initialContent, initialTitle);
+    if (isOpen && initialContent && dataTitleRef.current !== initialTitle) {
+      generateScriptRef.current(initialContent, initialTitle);
     }
   }, [isOpen, initialContent, initialTitle]);
 

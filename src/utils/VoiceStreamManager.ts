@@ -216,9 +216,9 @@ export function downmixToMono(channels: readonly Float32Array[]): Float32Array {
   for (let i = 0; i < length; i++) {
     let sum = 0;
     for (let c = 0; c < channels.length; c++) {
-      sum += channels[c][i] || 0;
+      sum += channels.at(c)?.at(i) || 0;
     }
-    mono[i] = sum * inv;
+    mono.fill(sum * inv, i, i + 1);
   }
   return mono;
 }
@@ -281,7 +281,7 @@ export class StreamingPcmChunker {
 
     if (safeSourceRate === this.targetRate) {
       for (let i = 0; i < channelData.length; i++) {
-        pushSample(channelData[i]);
+        pushSample(channelData.at(i) ?? 0);
       }
       return emitted;
     }
@@ -292,7 +292,7 @@ export class StreamingPcmChunker {
       const low = Math.floor(pos);
       const high = low + 1 < channelData.length ? low + 1 : low;
       const frac = pos - low;
-      const interpolated = channelData[low] * (1 - frac) + channelData[high] * frac;
+      const interpolated = (channelData.at(low) ?? 0) * (1 - frac) + (channelData.at(high) ?? 0) * frac;
       pushSample(interpolated);
       pos += ratio;
     }
@@ -323,9 +323,11 @@ export function resampleFloat32(
     const low = Math.floor(srcIndex);
     const high = Math.min(low + 1, input.length - 1);
     const frac = srcIndex - low;
-    const a = Number.isFinite(input[low]) ? input[low] : 0;
-    const b = Number.isFinite(input[high]) ? input[high] : 0;
-    output[i] = a * (1 - frac) + b * frac;
+    const lowVal = input.at(low) ?? 0;
+    const highVal = input.at(high) ?? 0;
+    const a = Number.isFinite(lowVal) ? lowVal : 0;
+    const b = Number.isFinite(highVal) ? highVal : 0;
+    output.fill(a * (1 - frac) + b * frac, i, i + 1);
   }
 
   return output;
@@ -340,10 +342,11 @@ export function float32ToPcm16(samples: Float32Array): { pcm16: Int16Array; rmsV
   let sumSquares = 0;
 
   for (let i = 0; i < samples.length; i++) {
-    const raw = Number.isFinite(samples[i]) ? samples[i] : 0;
+    const sample = samples.at(i) ?? 0;
+    const raw = Number.isFinite(sample) ? sample : 0;
     const clamped = Math.max(-1, Math.min(1, raw));
     sumSquares += clamped * clamped;
-    pcm16[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+    pcm16.fill(clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff), i, i + 1);
   }
 
   const rmsVolume = samples.length > 0 ? Math.sqrt(sumSquares / samples.length) : 0;
@@ -380,7 +383,7 @@ export function base64ToPcm16(base64: string): Int16Array {
     const alignedLen = binary.length - (binary.length % 2);
     const bytes = new Uint8Array(alignedLen);
     for (let i = 0; i < alignedLen; i++) {
-      bytes[i] = binary.charCodeAt(i);
+      bytes.fill(binary.charCodeAt(i), i, i + 1);
     }
     return new Int16Array(bytes.buffer);
   }
@@ -412,12 +415,13 @@ export function extractWaveformSamples(
     const end = Math.max(start + 1, Math.min(samples.length, Math.floor((b + 1) * step)));
     let peak = 0;
     for (let i = start; i < end; i++) {
-      const val = isInt16 ? samples[i] / 32768 : samples[i];
+      const sample = samples.at(i) ?? 0;
+      const val = isInt16 ? sample / 32768 : sample;
       if (Math.abs(val) > Math.abs(peak)) {
         peak = val;
       }
     }
-    out[b] = Math.max(-1, Math.min(1, peak));
+    out.fill(Math.max(-1, Math.min(1, peak)), b, b + 1);
   }
   return out;
 }
@@ -574,7 +578,7 @@ export class VoiceStreamManager {
 
     for (let i = 0; i < binCount; i++) {
       const freq = i * binHz;
-      const val = freqData[i] / 255.0;
+      const val = (freqData.at(i) ?? 0) / 255.0;
       totalSum += val;
 
       // Vocal formant region (~250Hz - 3400Hz)
@@ -1104,7 +1108,7 @@ export class VoiceStreamManager {
 
     const float32 = new Float32Array(pcm16.length);
     for (let i = 0; i < pcm16.length; i++) {
-      float32[i] = pcm16[i] / 32768.0;
+      float32.fill((pcm16.at(i) ?? 0) / 32768.0, i, i + 1);
     }
 
     this.playbackQueue.push({ float32, sampleRate: inputSampleRate });
@@ -1181,15 +1185,16 @@ export class VoiceStreamManager {
 
       // Soft clamp samples to prevent harsh digital clipping/buzz
       for (let i = 0; i < channel.length; i++) {
-        if (channel[i] > 0.98) channel[i] = 0.98;
-        else if (channel[i] < -0.98) channel[i] = -0.98;
+        const s = channel.at(i) ?? 0;
+        if (s > 0.98) channel.fill(0.98, i, i + 1);
+        else if (s < -0.98) channel.fill(-0.98, i, i + 1);
       }
 
       // Gentle 3ms zero-crossing fade-in on stream start to eliminate click/pop artifacts
       if (isFreshStreamStart && !firstBatchScheduled) {
         const fadeSamples = Math.min(channel.length, Math.max(16, Math.round(targetRate * 0.003)));
         for (let i = 0; i < fadeSamples; i++) {
-          channel[i] *= i / fadeSamples;
+          channel.fill((channel.at(i) ?? 0) * (i / fadeSamples), i, i + 1);
         }
       }
       firstBatchScheduled = true;

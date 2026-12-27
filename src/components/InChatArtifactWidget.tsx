@@ -259,7 +259,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [artifact.id, artifact.quiz?.timeLimitSec]);
+  }, [artifact.id, artifact.type, artifact.quiz?.timeLimitSec]);
 
   const primaryColor =
     themeAccent === 'cyan'

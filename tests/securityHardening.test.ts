@@ -134,10 +134,11 @@ test('Prototype Pollution Guard: Recursively strips __proto__, constructor, and 
 
   assert.equal(cleaned.name, 'test');
   assert.equal(cleaned.nested.count, 42);
-  assert.equal((cleaned as any).__proto__?.polluted, undefined);
-  assert.equal((cleaned as any).constructor?.isAdmin, undefined);
-  assert.equal((cleaned as any).nested?.prototype, undefined);
-  assert.equal((Object.prototype as any).polluted, undefined);
+  const cleanedRec = cleaned as unknown as Record<string, unknown>;
+  assert.equal((cleanedRec.__proto__ as Record<string, unknown> | undefined)?.polluted, undefined);
+  assert.equal((cleanedRec.constructor as Record<string, unknown> | undefined)?.isAdmin, undefined);
+  assert.equal((cleanedRec.nested as Record<string, unknown> | undefined)?.prototype, undefined);
+  assert.equal((Object.prototype as unknown as Record<string, unknown>).polluted, undefined);
 });
 
 // 5. Path Traversal Guard

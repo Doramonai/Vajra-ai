@@ -137,10 +137,19 @@ export function extractYouTubeVideoId(urlOrId: string): string | null {
   if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) {
     return raw;
   }
-  const match = raw.match(
-    /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?(?:[^&\s"'<>]*&)*v=|embed\/|shorts\/|live\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([a-zA-Z0-9_-]{11})(?![a-zA-Z0-9_-])/i
+  const stripped = raw.replace(/^https?:\/\//i, '').replace(/^(?:www|m|music)\./i, '');
+  const match = stripped.match(
+    /^(?:youtube\.com\/(?:embed\/|shorts\/|live\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([a-zA-Z0-9_-]{11})(?![a-zA-Z0-9_-])/i
   );
-  return match?.[1] && /^[a-zA-Z0-9_-]{11}$/.test(match[1]) ? match[1] : null;
+  if (match?.[1] && /^[a-zA-Z0-9_-]{11}$/.test(match[1])) {
+    return match[1];
+  }
+  const watchMatch = raw.match(/youtube\.com\/watch\?([^\s"'<>]+)/i);
+  if (watchMatch?.[1]) {
+    const vMatch = watchMatch[1].match(/(?:^|&)v=([a-zA-Z0-9_-]{11})(?:&|$)/);
+    if (vMatch?.[1]) return vMatch[1];
+  }
+  return null;
 }
 
 /**
@@ -260,7 +269,7 @@ export function detectInChatArtifacts(
   // 2. Check for explicit fenced code blocks: ```widget, ```slides, ```presentation, ```gmail, ```email, ```pdf, ```youtube
   // Note: If streaming has finished (!isStreaming), also recover unclosed ```widget blocks at EOF.
   // Use `(?:^|\n)```(?!\w)` as closing delimiter so an accidental nested ````html inside ````widget doesn't truncate the match to empty!
-  const customFencedRegex = /```(widget(?:[:\s]+[^\r\n]+)?|youtube(?:[:\s]+[^\r\n]+)?|quiz(?:[:\s]+[^\r\n]+)?|csv(?:[:\s]+[^\r\n]+)?|slides|presentation|gmail|email|pdf)\r?\n([\s\S]*?)(?:\r?\n?```(?=[ \t]*(?:\r?\n|$))|$)/gi;
+  const customFencedRegex = /```(widget[: ][^\r\n]+|widget|youtube[: ][^\r\n]+|youtube|quiz[: ][^\r\n]+|quiz|csv[: ][^\r\n]+|csv|slides|presentation|gmail|email|pdf)\r?\n([\s\S]*?)(?:\r?\n```(?=[ \t]*(?:\r?\n|$))|$)/gi;
   while ((match = customFencedRegex.exec(rawText)) !== null) {
     const isClosed = /```[ \t]*$/i.test(match[0]);
     if (!isClosed && isStreaming) {
@@ -427,7 +436,9 @@ export function detectInChatArtifacts(
   // 3. Heuristic: Slide Deck Detection (if model wrote "Slide 1:", "Slide 2:" or "## Slide 1" etc.)
   if (artifacts.length === 0) {
     const slideMatches = workingText.match(
-      /(?:^|\n)(?:#{1,3}\s*|\*{1,2}\s*)?(?:स्लाइड|Slide)\s*(?:[0-9\u0966-\u096F]+|[0-9]+[️⃣\s]*)*[:\s\-–—]+([^\n]+)/gi
+      /(?:^|\n)(?:स्लाइड|Slide)\s+[0-9\u0966-\u096F]*[:\-–—\s]+([^\n]+)/gi
+    ) || workingText.match(
+      /(?:^|\n)(?:#{1,3}|\*{1,2})\s*(?:स्लाइड|Slide)\s+[0-9\u0966-\u096F]*[:\-–—\s]+([^\n]+)/gi
     );
     if (slideMatches && slideMatches.length >= 2) {
       const slides = parseSlidesFromText(workingText, 'गूगल स्लाइड प्रस्तुति (Google Slides Deck)');
@@ -441,9 +452,10 @@ export function detectInChatArtifacts(
         });
 
         // Strip the raw slide text so it doesn't double-render in chat
-        const firstMatchIndex = workingText.search(
-          /(?:^|\n)(?:#{1,3}\s*|\*{1,2}\s*)?(?:स्लाइड|Slide)\s*(?:[0-9\u0966-\u096F]+|[0-9]+[️⃣\s]*)*[:\s\-–—]+/i
-        );
+        const plainIdx = workingText.search(/(?:^|\n)(?:स्लाइड|Slide)\s+[0-9\u0966-\u096F]*[:\-–—\s]+/i);
+        const mdIdx = workingText.search(/(?:^|\n)(?:#{1,3}|\*{1,2})\s*(?:स्लाइड|Slide)\s+[0-9\u0966-\u096F]*[:\-–—\s]+/i);
+        const firstMatchIndex =
+          plainIdx >= 0 && mdIdx >= 0 ? Math.min(plainIdx, mdIdx) : Math.max(plainIdx, mdIdx);
         if (firstMatchIndex > 0) {
           const preamble = workingText.slice(0, firstMatchIndex).trim();
           workingText = preamble
@@ -567,13 +579,12 @@ export function detectInChatArtifacts(
   // 7. Heuristic: YouTube URL cards inside normal chat text (skipping code/widget blocks already stripped into workingText)
   if (!isStreaming) {
     const textWithoutCode = workingText.replace(/```[\s\S]*?```/g, ' ');
-    const ytRegex = /(?:\[([^\]]{1,120})\]\()?https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?(?:[^&\s"'<>)]*&)*v=|shorts\/|live\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})(?:[^\s"'<>)]*)?\)?/gi;
-    let ytMatch: RegExpExecArray | null;
-    while ((ytMatch = ytRegex.exec(textWithoutCode)) !== null) {
-      const videoId = ytMatch[2];
-      if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
-      if (artifacts.some((a) => a.type === 'youtube' && a.youtubeVideoId === videoId)) continue;
-      const label = (ytMatch[1] || '').trim();
+    const ytRegex = /https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:shorts\/|live\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})(?:[^\s"'<>)]*)?/gi;
+    const ytWatchRegex = /https?:\/\/(?:www\.|m\.|music\.)?youtube\.com\/watch\?([^\s"'<>)]+)/gi;
+    const addYtMatch = (rawLabel: string | undefined, videoId: string | undefined) => {
+      if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return;
+      if (artifacts.some((a) => a.type === 'youtube' && a.youtubeVideoId === videoId)) return;
+      const label = (rawLabel || '').trim();
       const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
       artifacts.push({
         id: computeArtifactId('youtube', label || videoId, watchUrl, artifacts.length),
@@ -583,6 +594,21 @@ export function detectInChatArtifacts(
         youtubeVideoId: videoId,
         youtubeUrl: watchUrl,
       });
+    };
+    const extractMdLabel = (idx: number): string | undefined => {
+      if (idx < 2 || textWithoutCode.slice(idx - 2, idx) !== '](') return undefined;
+      const openIdx = textWithoutCode.lastIndexOf('[', idx - 3);
+      if (openIdx < 0 || idx - 2 - openIdx > 120) return undefined;
+      return textWithoutCode.slice(openIdx + 1, idx - 2);
+    };
+    let ytMatch: RegExpExecArray | null;
+    while ((ytMatch = ytRegex.exec(textWithoutCode)) !== null) {
+      addYtMatch(extractMdLabel(ytMatch.index), ytMatch[1]);
+    }
+    let ytWatchMatch: RegExpExecArray | null;
+    while ((ytWatchMatch = ytWatchRegex.exec(textWithoutCode)) !== null) {
+      const vMatch = ytWatchMatch[1].match(/(?:^|&)v=([a-zA-Z0-9_-]{11})(?:&|$)/);
+      if (vMatch?.[1]) addYtMatch(extractMdLabel(ytWatchMatch.index), vMatch[1]);
     }
   }
 
@@ -680,9 +706,11 @@ function parseSlidesFromText(text: string, defaultDeckTitle: string): InChatSlid
   const slides: InChatSlide[] = [];
 
   // Split on Slide delimiters, horizontal rules, or Markdown headers
-  const slideChunks = text.split(
-    /(?:^|\n)(?:---|\*\*\*|___|(?:#{1,3}\s*|\*{1,2}\s*)?(?:स्लाइड|Slide)\s*(?:[0-9\u0966-\u096F]+|[0-9]+[️⃣\s]*)*[:\s\-–—]+)/i
-  );
+  const slideChunks = text
+    .replace(/(?:^|\n)(?:---|\*\*\*|___)/g, '\n___SLIDE_SPLIT___')
+    .replace(/(?:^|\n)(?:#{1,3}|\*{1,2})\s*(?:स्लाइड|Slide)\s+[0-9\u0966-\u096F]*[️⃣ ]*[:\-–—\s]+/gi, '\n___SLIDE_SPLIT___')
+    .replace(/(?:^|\n)(?:स्लाइड|Slide)\s+[0-9\u0966-\u096F]*[️⃣ ]*[:\-–—\s]+/gi, '\n___SLIDE_SPLIT___')
+    .split('___SLIDE_SPLIT___');
 
   let slideNumber = 1;
   for (const chunk of slideChunks) {

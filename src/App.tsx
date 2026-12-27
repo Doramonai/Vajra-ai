@@ -2153,6 +2153,11 @@ function AppContent() {
     }
   };
 
+  const handleSendMessageRef = useRef(handleSendMessage);
+  handleSendMessageRef.current = handleSendMessage;
+  const setMessagesRef = useRef(setMessages);
+  setMessagesRef.current = setMessages;
+
   // Auto-flush queued offline messages when connectivity returns (NEVER deletes before confirmed delivery)
   useEffect(() => {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2183,7 +2188,7 @@ function AppContent() {
           const sendingQueue = await markOfflineMessageSending(sessionStorageScope, item.id);
           setOfflineQueue(sendingQueue);
 
-          const result = await handleSendMessage(item.prompt, item.attachments, {
+          const result = await handleSendMessageRef.current(item.prompt, item.attachments, {
             crossVerify: item.crossVerify,
             idempotencyKey: item.idempotencyKey,
             sessionIdOverride: item.sessionId || currentSessionId,
@@ -2193,7 +2198,7 @@ function AppContent() {
             // ONLY remove after confirmed server delivery
             const remaining = await confirmOfflineMessageDelivered(sessionStorageScope, item.id);
             setOfflineQueue(remaining);
-            setMessages(
+            setMessagesRef.current(
               (prev) => prev.filter((m) => m.id !== `offline-pending-${item.id}`),
               undefined,
               true,

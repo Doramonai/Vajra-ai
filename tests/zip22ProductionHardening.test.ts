@@ -151,13 +151,14 @@ describe('ZIP22 Production Hardening Regression Suite', () => {
   it('runtimeStore reports degraded ephemeral_memory on Supabase write failure and preserves increment counts', async () => {
     const store = new HybridRuntimeStore({ disableExternal: true });
     // Force an active failing Supabase mock on the store to confirm write never claims distributed durability
-    (store as any).disableExternal = false;
-    (store as any).supabaseClient = {
+    const storeRec = store as unknown as Record<string, unknown>;
+    storeRec.disableExternal = false;
+    storeRec.supabaseClient = {
       from: () => ({
         upsert: async () => ({ error: { message: 'simulated supabase write outage' } }),
       }),
     };
-    (store as any).supabaseTable = 'runtime_store';
+    storeRec.supabaseTable = 'runtime_store';
 
     const result = await store.setWithStatus('critical-key', { state: 'new' }, 60);
     assert.equal(result.backend, 'memory');
@@ -205,7 +206,7 @@ describe('ZIP22 Production Hardening Regression Suite', () => {
       createClassroomRouter({
         burstRateLimitMiddleware: (_req, _res, next) => next(),
         requireAuthMiddleware: (req, _res, next) => {
-          (req as any).user = { uid: 'uid-cls-1', email: 'student@example.com' };
+          (req as unknown as Record<string, unknown>).user = { uid: 'uid-cls-1', email: 'student@example.com' };
           next();
         },
       })
@@ -306,7 +307,7 @@ describe('ZIP22 Production Hardening Regression Suite', () => {
       createMemoryCrudRouter({
         burstRateLimitMiddleware: (_req, _res, next) => next(),
         requireAuthMiddleware: (req, _res, next) => {
-          (req as any).user = { uid: 'uid-mem-1' };
+          (req as unknown as Record<string, unknown>).user = { uid: 'uid-mem-1' };
           next();
         },
         getAuthenticatedUserId: () => 'uid-mem-1',

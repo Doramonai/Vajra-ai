@@ -321,7 +321,7 @@ export async function executeChatToolCall(
             const m = cleaned.match(pattern);
             if (m?.[1]) recovered.set(key, m[1].trim());
           }
-          const amtMatch = cleaned.match(/["']?amount["']?\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+          const amtMatch = cleaned.match(/["']?amount["']?\s*:\s*([0-9]+\.[0-9]+|[0-9]+)/i);
           if (amtMatch?.[1]) recovered.set('amount', Number(amtMatch[1]));
           args = Object.fromEntries(recovered);
         }

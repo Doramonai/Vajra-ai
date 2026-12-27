@@ -1,3 +1,4 @@
+/// <reference types="node" />
 /**
  * Real Headless Chromium E2E Verification Suite (Playwright)
  * Runs against the real Express + Vite server with isolated temp storage so
@@ -123,7 +124,7 @@ async function run() {
     });
 
     let serverStderr = '';
-    serverProc.stderr?.on('data', (chunk) => {
+    serverProc.stderr?.on('data', (chunk: Buffer | string) => {
       serverStderr += chunk.toString();
     });
 
@@ -181,14 +182,15 @@ async function run() {
 
     // Open SidebarDrawer -> navigate to SettingsView
     await page.locator('button[title*="Menu Drawer"]').click();
-    await page.getByRole('button', { name: /सेटिंग्स \(Settings\)/i }).click();
-    await page.waitForSelector('text=API', { timeout: 15_000 }).catch(async () => {
-      await page.waitForTimeout(800);
-    });
+    await page.getByRole('button', { name: /^(?:सेटिंग्स(?:\s*\(Settings\))?|Settings)$/i }).click();
+    await page.waitForSelector('[data-settings-shell]', { timeout: 15_000 });
     const settingsText = await page.locator('body').innerText();
     assert.ok(
-      settingsText.includes('Gemini') || settingsText.includes('Groq') || settingsText.includes('Settings'),
-      'Settings view should render provider configuration UI'
+      settingsText.includes('सेटिंग्स') ||
+        settingsText.includes('Gemini') ||
+        settingsText.includes('Groq') ||
+        settingsText.includes('Settings'),
+      'Settings view should render settings configuration UI'
     );
     // Secret leak assertion on DOM
     for (const secretPattern of [/AIza[0-9A-Za-z_-]{20,}/, /nvapi-[0-9A-Za-z_-]{20,}/, /sk-or-v1-[0-9A-Za-z]{20,}/, /gsk_[0-9A-Za-z]{20,}/]) {
@@ -409,12 +411,34 @@ async function run() {
     const harnessPage = await widgetCtx.newPage();
     const harnessLogs = await attachErrorCollectors(harnessPage);
     await harnessPage.setContent(threeDoc, { waitUntil: 'domcontentloaded' });
-    await harnessPage.waitForFunction(() => Boolean((window as any).__threeCheckDone), null, { timeout: 25_000 });
+    interface ThreeHarnessResult {
+      ok: boolean;
+      error: string | null;
+      version: string | number | null;
+      hasScene: boolean;
+      hasRenderer: boolean;
+      rendered: boolean;
+      centerPixel?: number[];
+      bgPixel?: number[];
+      nonEmptyPixel: boolean;
+      webglUnavailable: boolean;
+    }
+    type ThreeHarnessWindow = Window & {
+      __threeCheckDone?: boolean;
+      __threeCheckResult?: ThreeHarnessResult;
+      __tattvaCleanup3d?: () => void;
+    };
+    await harnessPage.waitForFunction(
+      () => Boolean((window as ThreeHarnessWindow).__threeCheckDone),
+      null,
+      { timeout: 25_000 }
+    );
     const threeCheck = await harnessPage.evaluate(() => {
+      const win = window as ThreeHarnessWindow;
       const hasImportMap = Boolean(document.querySelector('script[type="importmap"]'));
-      const hasCleanupFn = typeof (window as any).__tattvaCleanup3d === 'function';
-      const result = (window as any).__threeCheckResult;
-      if (hasCleanupFn) (window as any).__tattvaCleanup3d();
+      const hasCleanupFn = typeof win.__tattvaCleanup3d === 'function';
+      const result = win.__threeCheckResult;
+      if (hasCleanupFn) win.__tattvaCleanup3d?.();
       return { hasImportMap, hasCleanupFn, result };
     });
     assert.equal(threeCheck.hasImportMap, true, 'Prepared 3D document must inject Three.js importmap');
@@ -519,9 +543,10 @@ async function run() {
     if (browser) {
       await browser.close().catch(() => {});
     }
-    if (serverProc && serverProc.pid) {
+    const serverPid = serverProc?.pid;
+    if (serverProc && typeof serverPid === 'number' && serverPid > 0) {
       try {
-        process.kill(-serverProc.pid, 'SIGTERM');
+        process.kill(-serverPid, 'SIGTERM');
       } catch {
         try {
           serverProc.kill('SIGTERM');
@@ -531,7 +556,7 @@ async function run() {
       }
       await new Promise((r) => setTimeout(r, 400));
       try {
-        process.kill(-serverProc.pid, 'SIGKILL');
+        process.kill(-serverPid, 'SIGKILL');
       } catch {
         // already exited
       }

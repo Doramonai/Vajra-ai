@@ -769,7 +769,8 @@ export function verifyAgentOutputQuality(params: {
 
   if (params.requireGroundedToolData && params.toolsInvoked.length === 0) {
     checksPerformed.push('tool_grounding');
-    if (/\b(?:i\s+(?:just\s+)?(?:checked|fetched|verified|searched|ran)\s+(?:the\s+)?(?:live|real-time|latest)\b)/i.test(text)) {
+    const normText = text.replace(/\s+/g, ' ');
+    if (/\b(?:i just checked|i checked|i just fetched|i fetched|i just verified|i verified|i just searched|i searched|i just ran|i ran) (?:the )?(?:live|real-time|latest)\b/i.test(normText)) {
       issues.push('Output claims live tool verification even though no tool was executed.');
     }
   }
@@ -1097,8 +1098,13 @@ function extractWeatherLocationsFromPrompt(prompt: string): string[] {
     'patna',
     'lucknow',
   ];
+  const pNorm = pLower.replace(/\s+/g, ' ');
   for (const city of knownCities) {
-    if (new RegExp(`\\b${city.replace(/\s+/g, '\\s+')}\\b`, 'i').test(pLower)) {
+    const idx = pNorm.indexOf(city);
+    if (idx === -1) continue;
+    const before = idx === 0 ? '' : pNorm[idx - 1];
+    const after = idx + city.length >= pNorm.length ? '' : pNorm[idx + city.length];
+    if ((before === '' || !/[a-z0-9_]/.test(before)) && (after === '' || !/[a-z0-9_]/.test(after))) {
       pushLoc(city);
     }
   }
@@ -1142,7 +1148,7 @@ function extractMathExpressionFromPrompt(prompt: string): string | null {
   const withoutUrlsOrZones = (prompt || '')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/[A-Za-z_]+\/[A-Za-z_]+/g, ' ');
-  const pctMatch = withoutUrlsOrZones.match(/(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)/i);
+  const pctMatch = withoutUrlsOrZones.match(/(\d+\.\d+|\d+)\s*%\s*of\s*(\d+\.\d+|\d+)/i);
   if (pctMatch) {
     return `${pctMatch[1]}% of ${pctMatch[2]}`;
   }
@@ -1150,11 +1156,12 @@ function extractMathExpressionFromPrompt(prompt: string): string | null {
   if (fnMatch) {
     return fnMatch[0];
   }
-  const arithMatch = withoutUrlsOrZones.match(
-    /(?:\(\s*)?-?\d+(?:\.\d+)?(?:\s*[+\-*/^%]\s*(?:\(\s*)?-?\d+(?:\.\d+)?(?:\s*\))?)+/
-  );
+  const arithMatch =
+    withoutUrlsOrZones.match(/-?\d+\.\d+\s*[+\-*/^%]\s*-?\d+/) ||
+    withoutUrlsOrZones.match(/-?\d+\s*[+\-*/^%]\s*-?\d+/);
   if (arithMatch) {
-    return arithMatch[0].replace(/\s+/g, ' ').trim();
+    const expanded = withoutUrlsOrZones.slice(arithMatch.index ?? 0).match(/^[0-9+\-*/^%().\s]+/);
+    return (expanded ? expanded[0] : arithMatch[0]).replace(/\s+/g, ' ').trim();
   }
   return null;
 }
@@ -1332,7 +1339,7 @@ export function detectPromptAmbiguity(cleanPrompt: string): {
   const currencyInfo = parseCurrencyPrompt(cleanPrompt);
   if (currencyInfo) {
     const hasExplicitAmount =
-      /\b\d+(?:\.\d+)?\s*(?:usd|inr|eur|gbp|jpy|aud|cad|chf|cny|sgd|aed|rs\.?|rupees?|dollars?|euros?|pounds?)\b/i.test(pLower) ||
+      /\b(?:\d+\.\d+|\d+)\s*(?:usd|inr|eur|gbp|jpy|aud|cad|chf|cny|sgd|aed|rs\.?|rupees?|dollars?|euros?|pounds?)\b/i.test(pLower) ||
       /(?:₹|\$|€|£)\s*\d+/.test(cleanPrompt) ||
       /\b(?:convert|exchange)\s+\d+/i.test(pLower);
     if (!hasExplicitAmount) {
@@ -1559,32 +1566,33 @@ function extractDependentMathDirective(cleanPrompt: string): {
   operand: number;
   label: string;
 } | null {
-  const mulMatch = cleanPrompt.match(
-    /\b(?:multiply(?:\s+(?:the\s+)?(?:result|price|temperature|temp|rate|amount|value|it))?\s+by|times)\s+(-?\d+(?:\.\d+)?)\b/i
+  const norm = cleanPrompt.replace(/\s+/g, ' ');
+  const mulMatch = norm.match(
+    /\b(?:multiply (?:the )?(?:result|price|temperature|temp|rate|amount|value|it) by|multiply by|times) (-?\d+\.\d+|-?\d+)\b/i
   );
   if (mulMatch) {
     return { op: 'multiply', operand: Number(mulMatch[1]), label: `Multiply upstream result by ${mulMatch[1]}` };
   }
-  if (/\b(?:double|twice)\s+(?:the\s+)?(?:temperature|temp|result|price|value|amount|rate)\b/i.test(cleanPrompt)) {
+  if (/\b(?:double|twice) (?:the )?(?:temperature|temp|result|price|value|amount|rate)\b/i.test(norm)) {
     return { op: 'multiply', operand: 2, label: 'Double upstream result (x2)' };
   }
-  if (/\b(?:half|halve)\s+(?:the\s+)?(?:temperature|temp|result|price|value|amount|rate)\b/i.test(cleanPrompt)) {
+  if (/\b(?:half|halve) (?:the )?(?:temperature|temp|result|price|value|amount|rate)\b/i.test(norm)) {
     return { op: 'divide', operand: 2, label: 'Halve upstream result (/2)' };
   }
-  const divMatch = cleanPrompt.match(
-    /\bdivide(?:\s+(?:the\s+)?(?:result|price|temperature|temp|rate|amount|value|it))?\s+by\s+(-?\d+(?:\.\d+)?)\b/i
+  const divMatch = norm.match(
+    /\b(?:divide (?:the )?(?:result|price|temperature|temp|rate|amount|value|it) by|divide by) (-?\d+\.\d+|-?\d+)\b/i
   );
   if (divMatch && Number(divMatch[1]) !== 0) {
     return { op: 'divide', operand: Number(divMatch[1]), label: `Divide upstream result by ${divMatch[1]}` };
   }
-  const addMatch = cleanPrompt.match(
-    /\badd\s+(-?\d+(?:\.\d+)?)\s+to(?:\s+the)?\s+(?:result|price|temperature|temp|rate|amount|value)\b/i
+  const addMatch = norm.match(
+    /\badd (-?\d+\.\d+|-?\d+) to (?:the )?(?:result|price|temperature|temp|rate|amount|value)\b/i
   );
   if (addMatch) {
     return { op: 'add', operand: Number(addMatch[1]), label: `Add ${addMatch[1]} to upstream result` };
   }
-  const subMatch = cleanPrompt.match(
-    /\bsubtract\s+(-?\d+(?:\.\d+)?)\s+from(?:\s+the)?\s+(?:result|price|temperature|temp|rate|amount|value)\b/i
+  const subMatch = norm.match(
+    /\bsubtract (-?\d+\.\d+|-?\d+) from (?:the )?(?:result|price|temperature|temp|rate|amount|value)\b/i
   );
   if (subMatch) {
     return { op: 'subtract', operand: Number(subMatch[1]), label: `Subtract ${subMatch[1]} from upstream result` };

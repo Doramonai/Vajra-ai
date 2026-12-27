@@ -1346,7 +1346,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setInputText(pendingDraft.text);
     }
     onConsumePendingDraft?.();
-  }, [pendingDraft?.nonce]);
+  }, [pendingDraft, onConsumePendingDraft]);
 
   const accentStyles = useMemo(() => ({
     violet: {
@@ -1424,18 +1424,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [streamingMessage?.content, streamingMessage?.processSteps?.length]);
+  }, [streamingMessage]);
 
   // Clean up voice synthesis, recognition, and timers on unmount
   useEffect(() => {
+    const copyTimer = copyTimerRef;
+    const voiceErrTimer = voiceErrTimerRef;
+    const pdfErrTimer = pdfErrTimerRef;
+    const recognitionCtrl = recognitionControllerRef;
     return () => {
       stopSpeech();
-      if (recognitionControllerRef.current) {
-        recognitionControllerRef.current.stop();
+      if (recognitionCtrl.current) {
+        recognitionCtrl.current.stop();
       }
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      if (voiceErrTimerRef.current) clearTimeout(voiceErrTimerRef.current);
-      if (pdfErrTimerRef.current) clearTimeout(pdfErrTimerRef.current);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      if (voiceErrTimer.current) clearTimeout(voiceErrTimer.current);
+      if (pdfErrTimer.current) clearTimeout(pdfErrTimer.current);
     };
   }, []);
 
@@ -1767,17 +1771,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     startBrowserWebSpeechFallback();
   };
 
+  const handleToggleVoiceInputRef = useRef(handleToggleVoiceInput);
+  handleToggleVoiceInputRef.current = handleToggleVoiceInput;
+
   // Keyboard shortcut: Ctrl+M or Alt+M toggles voice-to-text
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.altKey) && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        handleToggleVoiceInput();
+        handleToggleVoiceInputRef.current();
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isListening, voicePhase, sttMode, handsFreeMode]);
+  }, []);
 
 
   // PDF Document Export Handler (memoized)
@@ -2277,7 +2284,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         targetIdx: 1,
       },
       {
-        regex: /(?:turn\s+(?:on|off)|switch\s+(?:on|off)|enable|disable)\s+(?:the\s+|my\s+)?(?:flashlight|torch)|(?:flashlight|torch|टॉर्च|फ्लैशलाइट|लाइट)\s*(?:on|off|toggle|enable|disable|चालू|ऑन|बंद|जलाओ|जला\s*दो|बुझाओ|बुझा\s*दो)/i,
+        regex: /(?:turn (?:on|off)|switch (?:on|off)|enable|disable) (?:the |my )?(?:flashlight|torch)|(?:flashlight|torch|टॉर्च|फ्लैशलाइट|लाइट)\s*(?:on|off|toggle|enable|disable|चालू|ऑन|बंद|जलाओ|जला दो|बुझाओ|बुझा दो)/i,
         type: 'TOGGLE_HARDWARE',
         action: isOffVerb ? 'DISABLE' : 'ENABLE',
         target: 'Flashlight',
@@ -2319,7 +2326,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       },
       {
         // Supports BOTH "alarm lagao 6:30" AND "subah 6:30 ka alarm lagao" / "7 baje alarm set karo"
-        regex: /(?:(?:alarm|wake\s*me\s*up|अलार्म)\s*(?:at|for|set|lagao|laga\s*do|karo|लगाओ|बजाओ|रखो|सेट\s*करो)?\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|बजे)?)|((?:subah|shaam|raat|dopahar|सुबह|शाम|रात|दोपहर)?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|बजे)?)\s*(?:ka|ke|बजे\s*का)?\s*(?:alarm|अलार्म))/i,
+        regex: /\b(?:alarm|wake me up)\b|\bअलार्म\b/i,
         type: 'SET_ALARM',
         action: 'CREATE',
         target: 'Clock',

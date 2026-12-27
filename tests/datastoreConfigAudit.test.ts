@@ -295,12 +295,12 @@ describe('Redis & pgvector Secret Configuration Root-Cause Audit', () => {
       if (!addr || typeof addr === 'string') throw new Error('Bad address');
       const res = await fetch(`http://127.0.0.1:${addr.port}/api/runtime-store/status`);
       assert.equal(res.status, 200);
-      const body: any = await res.json();
+      const body = (await res.json()) as { ok?: boolean; configDiagnostics?: { variables?: Array<{ variable?: string }> } };
       assert.equal(body.ok, true);
       assert.ok(Array.isArray(body.configDiagnostics?.variables));
-      assert.ok(body.configDiagnostics.variables.some((v: any) => v.variable === 'REDIS_URL'));
-      assert.ok(body.configDiagnostics.variables.some((v: any) => v.variable === 'DATABASE_URL'));
-      assert.ok(body.configDiagnostics.variables.some((v: any) => v.variable === 'SUPABASE_URL'));
+      assert.ok(body.configDiagnostics?.variables?.some((v) => v.variable === 'REDIS_URL'));
+      assert.ok(body.configDiagnostics?.variables?.some((v) => v.variable === 'DATABASE_URL'));
+      assert.ok(body.configDiagnostics?.variables?.some((v) => v.variable === 'SUPABASE_URL'));
     } finally {
       server.close();
     }

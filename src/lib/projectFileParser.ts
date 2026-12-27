@@ -60,13 +60,18 @@ export function inferProjectLanguage(filePath: string, hint = ''): string {
 export function parseFencedProjectFiles(output: string): ParsedProjectFile[] {
   if (typeof output !== 'string' || !output.trim()) return [];
   const results = new Map<string, ParsedProjectFile>();
-  const fenceRegex = /```([a-zA-Z0-9_+-]*)(?:[ \t]+(?:file|path|filename)=["']?([^\s"'`]+)["']?|[ \t]+([^\s`]+\.[a-zA-Z0-9]+))?[ \t]*\r?\n([\s\S]*?)```/g;
+  const fenceRegex = /```([^\r\n]*)\r?\n([\s\S]*?)```/g;
 
   let match: RegExpExecArray | null;
   while ((match = fenceRegex.exec(output)) !== null) {
-    const langHint = (match[1] || '').trim().toLowerCase();
-    const rawFile = (match[2] || match[3] || '').trim();
-    const content = (match[4] || '').replace(/\r\n/g, '\n').trim();
+    const header = (match[1] || '').trim();
+    const firstSpace = header.search(/[ \t]/);
+    const langHint = (firstSpace === -1 ? header : header.slice(0, firstSpace)).trim().toLowerCase();
+    const headerRest = firstSpace === -1 ? '' : header.slice(firstSpace).trim();
+    const attrMatch = headerRest.match(/^(?:file|path|filename)=["']?([^\s"'`]+)["']?$/);
+    const bareMatch = !attrMatch && /^[^\s`]+\.[a-zA-Z0-9]+$/.test(headerRest) ? headerRest : '';
+    const rawFile = (attrMatch?.[1] || bareMatch || '').trim();
+    const content = (match[2] || '').replace(/\r\n/g, '\n').trim();
     if (!content) continue;
     if (langHint === 'json' && !rawFile && !content.includes('"dependencies"') && !content.includes('"name"')) {
       continue;

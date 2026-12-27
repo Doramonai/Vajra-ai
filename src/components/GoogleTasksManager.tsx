@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   GoogleTaskList,
   GoogleTaskItem,
@@ -416,13 +416,15 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     },
   }[themeAccent];
 
+  const loadTaskListsRef = useRef<() => Promise<void> | void>(() => {});
+
   // Subscribe to global auth state on mount and across tab/feature switches
   useEffect(() => {
     const unsubscribe = subscribeToAuth((token) => {
       const hasToken = Boolean(token);
       setIsAuthenticated(hasToken);
       if (hasToken) {
-        loadTaskLists();
+        loadTaskListsRef.current();
       } else {
         setTaskLists([]);
         setTasks([]);
@@ -462,6 +464,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       setIsLoadingLists(false);
     }
   };
+  loadTaskListsRef.current = loadTaskLists;
 
   const loadTasksForList = async (listId: string) => {
     setIsLoadingTasks(true);
@@ -593,9 +596,10 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
 
       for (const line of lines) {
         const trimmed = line.trim();
-        // Check for bullet points, to-do keywords, checkboxes
-        const taskRegex = /^[•\-*]\s*(?:\[\s*\]\s*)?(?:TODO|Task|कार्य|करना है|बनाना है|याद रखें)?\s*[:\-]?\s*(.+)/i;
-        const match = trimmed.match(taskRegex);
+        const cleanBullet = trimmed.replace(/^[•\-*]\s*/, '');
+        if (cleanBullet === trimmed) continue;
+        const normalizedTask = cleanBullet.replace(/^\[\s*\]\s*/, '').replace(/^(?:TODO|Task|कार्य|करना है|बनाना है|याद रखें)\s*/i, '').replace(/^[:\-]\s*/, '');
+        const match = normalizedTask ? [trimmed, normalizedTask] : null;
         if (match && match[1].length > 5 && match[1].length < 140) {
           extracted.push({
             title: match[1].replace(/[*_`]/g, '').trim(),

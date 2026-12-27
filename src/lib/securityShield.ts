@@ -979,9 +979,9 @@ export function redactSecretPatterns(input: string): string {
   });
 
   // Redact Luhn-validated payment card numbers (13-19 digits with optional spaces/dashes) first so 12-digit prefixes are not mistaken for Aadhaar
-  masked = masked.replace(/\b(?:\d[ -]?){12,18}\d\b/g, (candidate) => {
+  masked = masked.replace(/\b\d[\d -]{11,22}\d\b/g, (candidate) => {
     const digits = candidate.replace(/\D/g, '');
-    return isValidLuhnNumber(digits) ? '[REDACTED_CARD]' : candidate;
+    return digits.length >= 13 && digits.length <= 19 && isValidLuhnNumber(digits) ? '[REDACTED_CARD]' : candidate;
   });
 
   for (const { regex, replacement } of SECRET_PATTERNS) {
@@ -989,7 +989,7 @@ export function redactSecretPatterns(input: string): string {
   }
 
   for (let i = 0; i < preservedDataUrls.length; i++) {
-    masked = masked.replace(`__DATA_IMG_PLACEHOLDER_${i}__`, preservedDataUrls[i]);
+    masked = masked.replace(`__DATA_IMG_PLACEHOLDER_${i}__`, preservedDataUrls.at(i) ?? '');
   }
   return masked;
 }
@@ -1428,10 +1428,10 @@ export function sanitizeAiOutboundLinks(markdownText: string): string {
   );
 
   for (let i = 0; i < preservedCodeBlocks.length; i++) {
-    text = text.replace(`__OUTBOUND_CODE_BLOCK_${i}__`, preservedCodeBlocks[i]);
+    text = text.replace(`__OUTBOUND_CODE_BLOCK_${i}__`, preservedCodeBlocks.at(i) ?? '');
   }
   for (let i = 0; i < preservedImages.length; i++) {
-    text = text.replace(`__OUTBOUND_DATA_IMG_${i}__`, preservedImages[i]);
+    text = text.replace(`__OUTBOUND_DATA_IMG_${i}__`, preservedImages.at(i) ?? '');
   }
 
   return text;
@@ -1451,8 +1451,8 @@ export function sanitizeErrorMessage(err: unknown, fallback = 'Internal server e
   if (!raw) return fallback;
   const firstLine = raw.split(/\r?\n/)[0] || '';
   const withoutPaths = firstLine
-    .replace(/(?:\/[a-zA-Z0-9._-]+){2,}(?::\d+:\d+)?/g, '[path]')
-    .replace(/[A-Za-z]:\\(?:[^\\\s]+\\)*[^\\\s]+/g, '[path]')
+    .replace(/\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._/-]+/g, '[path]')
+    .replace(/[A-Za-z]:\\[^\s]+/g, '[path]')
     .replace(/\bat\s+[A-Za-z0-9_.<>]+\s+\([^)]+\)/g, '')
     .trim();
   const redacted = redactSecretPatterns(withoutPaths).slice(0, 180).trim();

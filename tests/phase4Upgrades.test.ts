@@ -235,9 +235,11 @@ test('Part 3: sanitizeTranslatedUiMap preserves {placeholders}, strips prototype
     ['app.close', 'Close'],
     ['app.retry', 'Retry'],
     ['app.copy', 'Copy'],
+    ['app.open', 'Open'],
+    ['app.help', 'Help'],
   ]);
   const incoming = JSON.parse(
-    '{"greet":"Namaste {name}, {count} alerts.<script>alert(1)</script>","app.save":"","app.cancel":"Visit https://evil.example/phish","app.close":"<img src=x onerror=alert(1)>Close","app.retry":"javascript:alert(1)","app.copy":"<a href=\\"https://evil.example\\">Copy</a>","__proto__":{"polluted":true},"unknown.key":"evil"}'
+    '{"greet":"Namaste {name}, {count} alerts.<script>alert(1)</script>","app.save":"","app.cancel":"Visit https://evil.example/phish","app.close":"<img src=x onerror=alert(1)>Close","app.retry":"javascript:alert(1)","app.copy":"<a href=\\"https://evil.example\\">Copy</a>","app.open":"Go to //evil.example/phish","app.help":"Contact mailto:evil@evil.example","__proto__":{"polluted":true},"unknown.key":"evil"}'
   );
   const clean = sanitizeTranslatedUiMap(incoming, src);
   assert.equal(clean.get('greet'), 'Namaste {name}, {count} alerts.');
@@ -246,6 +248,8 @@ test('Part 3: sanitizeTranslatedUiMap preserves {placeholders}, strips prototype
   assert.equal(clean.get('app.close'), 'Close');
   assert.equal(clean.get('app.retry'), 'Retry');
   assert.equal(clean.get('app.copy'), 'Copy');
+  assert.equal(clean.get('app.open'), 'Open');
+  assert.equal(clean.get('app.help'), 'Help');
   assert.equal(clean.has('unknown.key'), false);
   assert.equal(clean.has('__proto__'), false);
 

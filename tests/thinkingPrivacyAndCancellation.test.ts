@@ -92,7 +92,7 @@ describe('Thinking privacy enforcement across backend, storage, and UI', () => {
       },
     });
     try {
-      const legacySession: any = {
+      const legacySession = {
         id: 'sess-legacy',
         title: 'Legacy',
         createdAt: '2026-01-01T00:00:00.000Z',
@@ -107,7 +107,7 @@ describe('Thinking privacy enforcement across backend, storage, and UI', () => {
             rawThought: 'SECRET RAW THOUGHT',
           },
         ],
-      };
+      } as unknown as Parameters<typeof cacheRecentConversations>[1][number];
       await cacheRecentConversations('user-a', [legacySession]);
       const storedRaw = JSON.stringify(Array.from(mem.values()));
       assert.equal(storedRaw.includes('SECRET INTERNAL CHAIN OF THOUGHT'), false);
@@ -124,9 +124,10 @@ describe('Thinking privacy enforcement across backend, storage, and UI', () => {
       });
       const loaded = await loadCachedConversations('user-b');
       assert.ok(loaded && loaded.length === 1);
-      assert.equal('thoughtSummary' in (loaded[0].messages[0] as any), false);
-      assert.equal('thought' in (loaded[0].messages[0] as any), false);
-      assert.equal('rawThought' in (loaded[0].messages[0] as any), false);
+      const loadedMsg = loaded[0].messages[0] as unknown as Record<string, unknown>;
+      assert.equal('thoughtSummary' in loadedMsg, false);
+      assert.equal('thought' in loadedMsg, false);
+      assert.equal('rawThought' in loadedMsg, false);
     } finally {
       setOfflineQueueAdapterForTests(null);
     }
