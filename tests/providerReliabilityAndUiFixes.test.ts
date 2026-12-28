@@ -202,15 +202,23 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
     assert.match(sandboxSrc, /sandbox="allow-scripts allow-forms allow-pointer-lock allow-modals"/);
 
     const chatViewSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ChatView.tsx'), 'utf8');
-    assert.match(chatViewSrc, /अधिकतम 10 फ़ाइलें पूरी हो गईं/);
-    assert.match(chatViewSrc, /\{attachedFiles\.length\}\/\{MAX_ATTACHED_FILES\} फ़ाइलें/);
+    const hiLocale = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'src/i18n/locales/hi.json'), 'utf8')) as Record<string, string>;
+    assert.match(chatViewSrc, /MAX_ATTACHED_FILES/);
+    assert.match(chatViewSrc, /t\(['"]chat\.maxFilesReachedTitle['"]/);
+    assert.match(chatViewSrc, /t\(['"]chat\.filesCountBadge['"]/);
+    assert.equal(hiLocale['chat.plusToolsMaxTitle'], 'अधिकतम 10 फ़ाइलें पूरी हो गईं');
+    assert.match(hiLocale['chat.filesCountBadge'] || '', /\{count\}\/\{max\} फ़ाइलें/);
 
     const serverSrc = [
-      fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8'),
-      fs.readFileSync(path.join(process.cwd(), 'src/server/chat/chatRouter.ts'), 'utf8'),
-      fs.readFileSync(path.join(process.cwd(), 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
-      fs.readFileSync(path.join(process.cwd(), 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
-    ].join('\n');
+      'server.ts',
+      'src/server/chat/chatRouter.ts',
+      'src/server/chat/chatStreamFlow.ts',
+      'src/server/chat/chatNonStreamFlow.ts',
+    ]
+      .map((rel) => path.join(process.cwd(), rel))
+      .filter((p) => fs.existsSync(p))
+      .map((p) => fs.readFileSync(p, 'utf8'))
+      .join('\n');
     assert.equal(/maxTokens:\s*isLargeCodeTask\s*\|\|\s*isDeepThinkingMode\s*\?\s*65536\s*:\s*32768/.test(serverSrc), true);
     assert.match(serverSrc, /idleChunkTimeoutMs:\s*STREAM_CHUNK_IDLE_TIMEOUT_MS/);
     assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after \$\{gemTuning\.idleChunkTimeoutMs\}ms/);

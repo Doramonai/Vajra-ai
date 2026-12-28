@@ -30,6 +30,7 @@ import {
 
 import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from '../lib/brandIdentity';
 import { hasNativeCapacitorGooglePlugin, isCapacitorOrAndroidWebView } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -45,6 +46,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   appName = DEFAULT_APP_BRAND_NAME,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const { t } = useI18n();
   const isAndroidApk = isCapacitorOrAndroidWebView();
   const hasNativeGooglePlugin = hasNativeCapacitorGooglePlugin();
   const {
@@ -156,7 +158,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!isAndroidApk && (code.includes('popup') || code.includes('cancelled'))) {
         setShowRedirectHelper(true);
       }
-      setErrorMessage(e?.message || 'Google प्रमाणीकरण विफल रहा');
+      setErrorMessage(e?.message || t('auth.googleAuthFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -169,7 +171,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     clearAuthIssue();
     try {
       const nextUser = await switchGoogleAccount();
-      setSuccessMessage(`खाता सफलतापूर्वक बदला गया: ${nextUser.email || nextUser.displayName}`);
+      setSuccessMessage(t('auth.accountSwitched', { email: nextUser.email || nextUser.displayName || '' }));
       setWorkspaceSession(getWorkspaceSessionInfo());
     } catch (err: unknown) {
       const e = err as { code?: unknown; message?: string };
@@ -177,7 +179,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!isAndroidApk && (code.includes('popup') || code.includes('cancelled'))) {
         setShowRedirectHelper(true);
       }
-      setErrorMessage(e?.message || 'खाता बदलने में त्रुटि हुई');
+      setErrorMessage(e?.message || t('auth.switchAccountError'));
     } finally {
       setIsSubmitting(false);
     }
@@ -190,7 +192,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       await signInWithGoogleRedirect();
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Google Redirect लॉगिन विफल रहा');
+      setErrorMessage(err instanceof Error ? err.message : t('auth.googleRedirectFailed'));
       setIsSubmitting(false);
     }
   };
@@ -204,7 +206,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       await signInWithGithub();
       onClose();
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'GitHub प्रमाणीकरण विफल रहा');
+      setErrorMessage(err instanceof Error ? err.message : t('auth.githubAuthFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -225,13 +227,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       } else if (mode === 'signup') {
         if (password.length < 6) {
-          throw new Error('पासवर्ड कम से कम 6 अक्षरों का होना चाहिए');
+          throw new Error(t('auth.passwordMinLength'));
         }
         await signUpWithEmail(email.trim(), password, displayName);
         onClose();
       }
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'ईमेल प्रमाणीकरण में त्रुटि');
+      setErrorMessage(err instanceof Error ? err.message : t('auth.emailAuthError'));
     } finally {
       setIsSubmitting(false);
     }
@@ -247,9 +249,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     try {
       await resetPassword(email.trim());
-      setSuccessMessage('पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है।');
+      setSuccessMessage(t('auth.resetLinkSent'));
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'पासवर्ड रीसेट लिंक भेजने में विफल');
+      setErrorMessage(err instanceof Error ? err.message : t('auth.resetLinkFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -262,9 +264,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const fresh = await refreshAuthSession(true);
       if (fresh) {
-        setSuccessMessage('Firebase सुरक्षा टोकन सफलतापूर्वक रिफ्रेश किया गया।');
+        setSuccessMessage(t('auth.tokenRefreshed'));
       } else {
-        setErrorMessage('सत्र टोकन रिफ्रेश नहीं हो सका। कृपया पुनः साइन इन करें।');
+        setErrorMessage(t('auth.tokenRefreshFailed'));
       }
     } finally {
       setIsSubmitting(false);
@@ -277,9 +279,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSuccessMessage(null);
     try {
       await resendVerificationEmail();
-      setSuccessMessage('सत्यापन ईमेल आपके पते पर भेज दिया गया है।');
+      setSuccessMessage(t('auth.verificationSent'));
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'सत्यापन ईमेल भेजने में समस्या आई');
+      setErrorMessage(err instanceof Error ? err.message : t('auth.verificationFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -293,9 +295,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSuccessMessage(null);
     try {
       await refreshProfileName(editingName.trim());
-      setSuccessMessage('प्रोफ़ाइल नाम अपडेट हो गया।');
+      setSuccessMessage(t('auth.profileNameUpdated'));
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'नाम अपडेट करने में त्रुटि');
+      setErrorMessage(err instanceof Error ? err.message : t('auth.profileNameUpdateError'));
     } finally {
       setIsSubmitting(false);
     }
@@ -335,11 +337,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
             />
           </svg>
-          <span>किसी भी Google / Gmail से जारी रखें</span>
+          <span>{t('auth.continueWithGoogleAny')}</span>
         </button>
       ) : (
         <p className="text-[11px] leading-relaxed text-amber-200 bg-amber-950/50 border border-amber-500/30 rounded-xl px-3 py-2 text-center">
-          इस APK बिल्ड में Google/GitHub OAuth शामिल नहीं है — ऊपर Email/Password से लॉगिन या नया खाता (Register) उपयोग करें।
+          {t('auth.apkOauthNotice')}
         </p>
       )}
 
@@ -364,7 +366,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             className="text-[11px] text-slate-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
           >
             <RefreshCw className="w-3 h-3" />
-            <span>पॉपअप ब्लॉक हो तो Redirect से लॉगिन करें</span>
+            <span>{t('auth.popupBlockedHint')}</span>
           </button>
         </div>
       )}
@@ -375,7 +377,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     <div className="relative flex items-center justify-center my-3">
       <div className="w-full border-t border-[#262935]" />
       <span className="bg-[#111318] px-3 text-[10px] text-slate-500 font-medium uppercase tracking-wider">
-        {isAndroidApk ? 'या अन्य विकल्प' : 'या ईमेल द्वारा जारी रखें'}
+        {isAndroidApk ? t('auth.orOtherOptions') : t('auth.orByEmail')}
       </span>
     </div>
   );
@@ -384,20 +386,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     <form onSubmit={handleEmailAuth} className="space-y-3 text-xs">
       {isAndroidApk && (
         <div className="flex items-center justify-between text-[11px] text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 rounded-xl px-3 py-1.5">
-          <span className="font-semibold">Email / Password लॉगिन</span>
-          <span className="text-[10px] font-mono text-emerald-200">APK में तुरंत कार्यरत</span>
+          <span className="font-semibold">{t('auth.emailPasswordLogin')}</span>
+          <span className="text-[10px] font-mono text-emerald-200">{t('auth.apkReadyBadge')}</span>
         </div>
       )}
       {mode === 'signup' && (
         <div>
-          <label className="block text-slate-400 mb-1">आपका नाम (Display Name)</label>
+          <label className="block text-slate-400 mb-1">{t('auth.displayNameLabel')}</label>
           <div className="relative flex items-center">
             <User className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
             <input
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="उदा. राहुल शर्मा"
+              placeholder={t('auth.displayNamePlaceholder')}
               className={`w-full bg-[#08090C] border border-[#262935] ${accentStyles.inputFocus} rounded-xl pl-9 pr-3 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none`}
             />
           </div>
@@ -405,7 +407,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       )}
 
       <div>
-        <label className="block text-slate-400 mb-1">ईमेल पता (Email)</label>
+        <label className="block text-slate-400 mb-1">{t('auth.emailLabel')}</label>
         <div className="relative flex items-center">
           <Mail className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
           <input
@@ -422,7 +424,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       <div>
         <div className="flex items-center justify-between mb-1">
-          <label className="text-slate-400">पासवर्ड (Password)</label>
+          <label className="text-slate-400">{t('auth.passwordLabel')}</label>
           {mode === 'signin' && (
             <button
               type="button"
@@ -432,7 +434,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               }}
               className={`min-h-[40px] px-1 inline-flex items-center text-[10px] ${accentStyles.text} cursor-pointer`}
             >
-              पासवर्ड भूल गए?
+              {t('auth.forgotPassword')}
             </button>
           )}
         </div>
@@ -465,10 +467,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       >
         <span>
           {isSubmitting
-            ? 'प्रक्रिया जारी है...'
+            ? t('auth.processing')
             : mode === 'signin'
-            ? 'साइन इन करें (Sign In)'
-            : 'खाता बनाएं (Create Account)'}
+            ? t('auth.signInBtn')
+            : t('auth.registerBtn')}
         </span>
         <ArrowRight className="w-3.5 h-3.5" />
       </button>
@@ -494,15 +496,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="font-bold text-sm text-white flex flex-wrap items-center gap-1.5">
-                <span className="truncate">{isSignedInAccount ? `${brand.fullName} — खाता सुरक्षा` : `${brand.fullName} प्रमाणीकरण`}</span>
+                <span className="truncate">{isSignedInAccount ? t('auth.accountSecurityTitle', { brand: brand.fullName }) : t('auth.authModalTitle', { brand: brand.fullName })}</span>
                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/30 text-emerald-300 font-mono shrink-0">
                   {isSignedInAccount ? user!.provider.toUpperCase() : 'Firebase Active'}
                 </span>
               </h3>
               <p className="text-[10px] text-slate-400 truncate">
                 {isSignedInAccount
-                  ? 'मल्टी-यूज़र आइसोलेशन व लाइव सेशन सुरक्षा'
-                  : `${brand.fullName} • Zero-Trust प्रमाणीकरण व सत्र सुरक्षा`}
+                  ? t('auth.multiUserSubtitle')
+                  : t('auth.zeroTrustSubtitle', { brand: brand.fullName })}
               </p>
             </div>
           </div>
@@ -533,7 +535,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="w-full py-1.5 px-3 rounded-lg bg-rose-900/50 hover:bg-rose-800/60 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Redirect से दूसरा Gmail चुनें</span>
+                    <span>{t('auth.redirectAnotherGmail')}</span>
                   </button>
                 )}
               </div>
@@ -562,7 +564,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-bold text-white truncate">
-                    {user.displayName || 'प्रमाणीकृत उपयोगकर्ता'}
+                    {user.displayName || t('profile.verifiedUser')}
                   </div>
                   <div className="text-xs text-slate-400 truncate font-mono">
                     {user.email || 'No email'}
@@ -570,7 +572,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                     {user.emailVerified ? (
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30 font-medium">
-                        ✓ ईमेल सत्यापित
+                        {t('auth.emailVerifiedBadge')}
                       </span>
                     ) : (
                       <button
@@ -579,7 +581,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         onClick={handleResendVerification}
                         className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-500/40 hover:bg-amber-900/50 cursor-pointer"
                       >
-                        सत्यापन लिंक भेजें
+                        {t('auth.sendVerificationLink')}
                       </button>
                     )}
                     <button
@@ -601,7 +603,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="text"
                   value={editingName}
                   onChange={(e) => setEditingName(e.target.value)}
-                  placeholder="आपका नाम बदलें"
+                  placeholder={t('auth.changeNamePlaceholder')}
                   className={`flex-1 min-w-0 bg-[#111318] border border-[#262935] ${accentStyles.inputFocus} rounded-xl px-3 py-1.5 text-[16px] sm:text-xs text-white focus:outline-none`}
                 />
                 <button
@@ -609,7 +611,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   disabled={isSubmitting || !editingName.trim() || editingName.trim() === (user.displayName || '')}
                   className="px-3 py-1.5 rounded-xl bg-[#1b1f2b] hover:bg-[#252a3a] border border-[#2d3345] text-xs font-semibold text-slate-200 disabled:opacity-40 cursor-pointer"
                 >
-                  सेव करें
+                  {t('common.save')}
                 </button>
               </form>
             </div>
@@ -617,11 +619,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {/* Workspace Link Status */}
             <div className="p-3.5 rounded-2xl bg-[#0b0d12] border border-[#222634] flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
-                <div className="font-semibold text-slate-200">Google Workspace सत्र</div>
+                <div className="font-semibold text-slate-200">{t('auth.workspaceSessionTitle')}</div>
                 <div className="text-[11px] text-slate-400 truncate">
                   {workspaceSession
-                    ? `कनेक्टेड: ${workspaceSession.email || user.email || 'Active'}`
-                    : 'डिस्कनेक्टेड (Docs/Gmail खोलने पर जुड़ेगा)'}
+                    ? t('auth.workspaceConnected', { email: workspaceSession.email || user.email || 'Active' })
+                    : t('auth.workspaceDisconnected')}
                 </div>
               </div>
               {workspaceSession && (
@@ -630,12 +632,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   onClick={async () => {
                     await disconnectWorkspace();
                     setWorkspaceSession(null);
-                    setSuccessMessage('Google Workspace सत्र अलग कर दिया गया है।');
+                    setSuccessMessage(t('auth.workspaceDisconnectedMsg'));
                   }}
                   className="px-2.5 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/30 text-rose-300 text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <Unlink className="w-3 h-3" />
-                  <span>हटाएं</span>
+                  <span>{t('common.remove')}</span>
                 </button>
               )}
             </div>
@@ -649,7 +651,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 className={`w-full py-2.5 px-4 rounded-xl ${accentStyles.btn} font-bold text-xs flex items-center justify-center gap-2 transition-all active:scale-98 disabled:opacity-50 cursor-pointer`}
               >
                 <Users className="w-4 h-4" />
-                <span>दूसरा Google / Gmail खाता चुनें (Switch Account)</span>
+                <span>{t('auth.switchGoogleAccount')}</span>
               </button>
 
               <button
@@ -659,7 +661,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 className="w-full py-2 px-4 rounded-xl bg-[#181a20] hover:bg-[#20232b] border border-[#2a2d3d] text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSubmitting ? 'animate-spin' : ''}`} />
-                <span>सुरक्षा टोकन रिफ्रेश करें (Refresh Session)</span>
+                <span>{t('auth.refreshSessionToken')}</span>
               </button>
 
               <button
@@ -674,8 +676,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <LogOut className="w-3.5 h-3.5" />
                 <span>
                   {user.provider === 'guest'
-                    ? 'अतिथि सत्र बंद करें (Exit Guest Mode)'
-                    : 'सुरक्षित लॉग आउट (Sign Out)'}
+                    ? t('profile.exitGuest')
+                    : t('auth.secureSignOut')}
                 </span>
               </button>
             </div>
@@ -696,7 +698,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   mode === 'signin' ? accentStyles.tabActive : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
               >
-                साइन इन (Sign In)
+                {t('auth.signInBtn')}
               </button>
               <button
                 type="button"
@@ -709,7 +711,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   mode === 'signup' ? accentStyles.tabActive : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
               >
-                नया खाता (Register)
+                {t('auth.registerTab')}
               </button>
               <button
                 type="button"
@@ -722,7 +724,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   mode === 'forgot' ? accentStyles.tabActive : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
               >
-                पासवर्ड रीसेट
+                {t('auth.resetPasswordTab')}
               </button>
             </div>
 
@@ -730,7 +732,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="p-4 sm:p-6 space-y-4 flex-1 min-h-0 max-h-[75dvh] overflow-y-auto custom-scrollbar">
               {user?.provider === 'guest' && (
                 <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-[11px] text-amber-200">
-                  आप अभी अतिथि मोड (Guest Mode) में हैं। क्लाउड मेमोरी व व्यक्तिगत सेटिंग्स सुरक्षित रखने के लिए अपने Google या ईमेल खाते से लॉगिन करें।
+                  {t('auth.guestNotice')}
                 </div>
               )}
 
@@ -748,7 +750,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       className="w-full py-1.5 px-3 rounded-lg bg-rose-900/50 hover:bg-rose-800/60 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      <span>पॉपअप के बिना Google Redirect से साइन इन करें</span>
+                      <span>{t('auth.redirectSignIn')}</span>
                     </button>
                   )}
                 </div>
@@ -765,11 +767,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 /* PASSWORD RESET FLOW */
                 <form onSubmit={handlePasswordReset} className="space-y-3.5 text-xs">
                   <p className="text-slate-400 text-[11px]">
-                    अपना पंजीकृत ईमेल दर्ज करें। हम आपको पासवर्ड रीसेट करने के लिए एक सुरक्षित लिंक भेजेंगे।
+                    {t('auth.forgotInstructions')}
                   </p>
 
                   <div>
-                    <label className="block text-slate-400 mb-1">ईमेल पता (Email)</label>
+                    <label className="block text-slate-400 mb-1">{t('auth.emailLabel')}</label>
                     <div className="relative flex items-center">
                       <Mail className="w-3.5 h-3.5 absolute left-3 text-slate-500" />
                       <input
@@ -788,7 +790,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     disabled={isSubmitting || !email.trim()}
                     className={`w-full py-2.5 rounded-xl ${accentStyles.btn} font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-50`}
                   >
-                    <span>{isSubmitting ? 'भेजा जा रहा है...' : 'रीसेट लिंक भेजें (Send Reset Link)'}</span>
+                    <span>{isSubmitting ? t('auth.sending') : t('auth.sendResetLinkBtn')}</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
 
@@ -797,7 +799,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     onClick={() => setMode('signin')}
                     className="w-full text-center text-[11px] text-slate-400 hover:text-white cursor-pointer pt-1"
                   >
-                    साइन इन पर वापस लौटें
+                    {t('auth.returnToSignIn')}
                   </button>
                 </form>
               ) : (

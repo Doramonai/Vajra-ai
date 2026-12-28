@@ -26,11 +26,15 @@ const repoRoot = process.cwd();
 describe('Thinking privacy enforcement across backend, storage, and UI', () => {
   it('server.ts routes thoughts through dedicated type:thought SSE channel and never promotes them into visible text', () => {
     const serverSrc = [
-      fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
-    ].join('\n');
+      'server.ts',
+      'src/server/chat/chatRouter.ts',
+      'src/server/chat/chatStreamFlow.ts',
+      'src/server/chat/chatNonStreamFlow.ts',
+    ]
+      .map((rel) => path.join(repoRoot, rel))
+      .filter((p) => fs.existsSync(p))
+      .map((p) => fs.readFileSync(p, 'utf8'))
+      .join('\n');
     assert.equal(
       /type:\s*['"]thought_delta['"]/.test(serverSrc),
       false,
@@ -233,11 +237,15 @@ describe('Cancellation and timeout safety', () => {
 
   it('server.ts wires clientAbortController.signal to all provider paths and removes dead NVIDIA controller', () => {
     const serverSrc = [
-      fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
-    ].join('\n');
+      'server.ts',
+      'src/server/chat/chatRouter.ts',
+      'src/server/chat/chatStreamFlow.ts',
+      'src/server/chat/chatNonStreamFlow.ts',
+    ]
+      .map((rel) => path.join(repoRoot, rel))
+      .filter((p) => fs.existsSync(p))
+      .map((p) => fs.readFileSync(p, 'utf8'))
+      .join('\n');
     assert.equal(serverSrc.includes('abortSignal: clientAbortController.signal'), true);
     const linkedMatches = serverSrc.match(/createLinkedAbortController\(/g) || [];
     assert.ok(linkedMatches.length >= 6, `Expected >=6 createLinkedAbortController usages, found ${linkedMatches.length}`);

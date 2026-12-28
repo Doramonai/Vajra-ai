@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAppAuth } from '../context/AuthContext';
 import { ThemeAccent } from '../types';
+import { useI18n } from '../i18n';
 
 interface UserProfileMenuProps {
   onOpenAuthModal: () => void;
@@ -21,6 +22,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
   themeAccent,
 }) => {
   const { user, signOut } = useAppAuth();
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -71,9 +73,9 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
         className={`min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 py-1.5 rounded-xl ${accentStyles.btn} text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-md transition-all active:scale-95 cursor-pointer`}
       >
         <UserIcon className="w-3.5 h-3.5 shrink-0" />
-        <span className="xs:hidden">लॉगिन</span>
-        <span className="hidden xs:inline sm:hidden">साइन इन</span>
-        <span className="hidden sm:inline">साइन इन (Sign In)</span>
+        <span className="xs:hidden">{t('profile.loginShort')}</span>
+        <span className="hidden xs:inline sm:hidden">{t('profile.signIn')}</span>
+        <span className="hidden sm:inline">{t('profile.signIn')}</span>
       </button>
     );
   }
@@ -113,10 +115,10 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
           {/* User Details */}
           <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#08090C] border border-slate-200 dark:border-[#202330] space-y-1">
             <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
-              {user.displayName || 'प्रमाणीकृत उपयोगकर्ता'}
+              {user.displayName || t('profile.verifiedUser')}
             </div>
             <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate font-mono">
-              {user.email || (user.provider === 'guest' ? 'अतिथि सत्र (Guest Session)' : 'अज्ञात ईमेल')}
+              {user.email || (user.provider === 'guest' ? t('profile.guestSession') : t('profile.unknownEmail'))}
             </div>
             <div className="flex items-center gap-1.5 pt-1">
               {user.provider === 'guest' ? (
@@ -144,9 +146,9 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
           >
             <div className="flex items-center gap-2">
               <KeyRound className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>{user.provider === 'guest' ? 'Google / ईमेल से साइन इन करें' : 'खाता बदलें व सुरक्षा'}</span>
+              <span>{user.provider === 'guest' ? t('profile.signInWithProvider') : t('profile.switchAccountSecurity')}</span>
             </div>
-            <span className="text-[10px] text-slate-700 dark:text-slate-300 font-semibold">{user.provider === 'guest' ? 'लॉगिन' : 'देखें'}</span>
+            <span className="text-[10px] text-slate-700 dark:text-slate-300 font-semibold">{user.provider === 'guest' ? t('profile.loginShort') : t('profile.view')}</span>
           </button>
 
           {/* Sign Out Button */}
@@ -161,8 +163,8 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
             <LogOut className="w-3.5 h-3.5" />
             <span>
               {user.provider === 'guest'
-                ? 'अतिथि सत्र बंद करें (Exit Guest Mode)'
-                : 'सुरक्षित लॉग आउट (Sign Out)'}
+                ? t('profile.exitGuest')
+                : t('profile.signOut')}
             </span>
           </button>
         </div>

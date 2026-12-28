@@ -111,9 +111,16 @@ test('All Workspace libs and 8 Google*Manager components share googleDocs hub wi
     'src/components/GoogleTasksManager.tsx',
   ];
 
+  const enLocale = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/i18n/locales/en.json'), 'utf8')) as Record<string, string>;
+  assert.equal(enLocale['ws.common.connectBtn'], 'Connect Google Workspace');
+
   for (const relPath of managerFiles) {
     const content = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
-    assert.match(content, /Connect Google Workspace/, `${relPath} should render Connect Google Workspace CTA`);
+    assert.match(
+      content,
+      /Connect Google Workspace|t\(\s*['"]ws\.common\.connectBtn['"]\s*\)/,
+      `${relPath} should render Connect Google Workspace CTA (literal or i18n key)`
+    );
     assert.match(content, /subscribeToAuth/, `${relPath} should subscribe to shared Workspace auth`);
     assert.doesNotMatch(content, /new GoogleAuthProvider\s*\(/, `${relPath} must not create its own GoogleAuthProvider`);
   }

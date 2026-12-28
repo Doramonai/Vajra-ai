@@ -1,6 +1,6 @@
 import React from 'react';
 import { Activity, Eye, EyeOff, RefreshCw, Save } from 'lucide-react';
-import { CUSTOM_KEY_STATUS_LABEL, SERVER_KEY_STATUS_LABEL } from '../lib/modelSelectorStatus';
+import { useI18n } from '../i18n';
 
 export interface ProviderApiKeyCardProps {
   id: string;
@@ -65,6 +65,7 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
   extraField,
   extraBadges,
 }) => {
+  const { t } = useI18n();
   const isActuallyConfigured = hasCustomKey || hasServerKey;
 
   return (
@@ -102,7 +103,7 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
           </div>
           {isActuallyConfigured && (
             <div className="font-mono text-[11px] text-slate-400 tracking-widest select-none mt-0.5">
-              {hasCustomKey ? `${CUSTOM_KEY_STATUS_LABEL} ••••••••` : `${SERVER_KEY_STATUS_LABEL} ••••••••`}
+              {hasCustomKey ? `${t('settings.customKeyBadgePrefix')} ••••••••` : `${t('settings.serverKeyBadgePrefix')} ••••••••`}
             </div>
           )}
         </div>
@@ -111,10 +112,10 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
             type="button"
             onClick={onRemove}
             className="min-h-[40px] sm:min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-[11px] text-rose-300 font-semibold transition-colors flex items-center gap-1 cursor-pointer shrink-0"
-            title="कस्टम कुंजी हटाएं (Clear saved key)"
+            title={t('settings.clearSavedKeyTitle')}
           >
             <RefreshCw className="w-3 h-3" />
-            <span>Clear</span>
+            <span>{t('settings.clearBtn')}</span>
           </button>
         )}
       </div>
@@ -141,8 +142,8 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
             <button
               type="button"
               onClick={onToggleShowKey}
-              aria-label={showKey ? `Hide ${title} key` : `Show ${title} key`}
-              title={showKey ? 'Hide key' : 'Show key'}
+              aria-label={showKey ? t('settings.hideProviderKeyAria', { provider: title }) : t('settings.showProviderKeyAria', { provider: title })}
+              title={showKey ? t('settings.hideKeyTitle') : t('settings.showKeyTitle')}
               className="min-w-[44px] min-h-[44px] absolute right-0 top-1/2 -translate-y-1/2 flex items-center justify-center text-slate-400 hover:text-white transition-colors cursor-pointer"
             >
               {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -151,11 +152,11 @@ export const ProviderApiKeyCard: React.FC<ProviderApiKeyCardProps> = ({
           <button
             type="button"
             onClick={onSave}
-            aria-label={`Save ${title} API key`}
+            aria-label={t('settings.saveProviderKeyAria', { provider: title })}
             className={`px-3.5 py-2 min-h-[44px] rounded-xl font-bold text-xs shadow-md transition-all flex items-center gap-1.5 active:scale-95 shrink-0 cursor-pointer ${saveButtonClassName}`}
           >
             <Save className="w-3.5 h-3.5" />
-            <span>Save</span>
+            <span>{t('app.save')}</span>
           </button>
         </div>
         {saveMessage && (

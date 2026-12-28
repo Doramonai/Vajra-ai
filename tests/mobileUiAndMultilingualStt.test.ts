@@ -69,11 +69,16 @@ test('Part A — ChatView.tsx header keeps only Account, Live & Settings and rem
 
 test('Part A — SidebarDrawer.tsx contains Satya Check, Model Arena, and Chat Export controls', () => {
   const sidebarSrc = readSource('src/components/SidebarDrawer.tsx');
-  assert.ok(sidebarSrc.includes('सत्य चेक (2-Model Cross-Verify)'), 'Sidebar must contain labelled Satya Check toggle');
+  const hiLocale = JSON.parse(readSource('src/i18n/locales/hi.json')) as Record<string, string>;
+  assert.ok(sidebarSrc.includes("t('sidebar.crossVerifyLabel')"), 'Sidebar must contain labelled Satya Check toggle');
   assert.ok(sidebarSrc.includes('onToggleCrossVerify'), 'Sidebar Satya Check must wire to real onToggleCrossVerify');
-  assert.ok(sidebarSrc.includes('मॉडल एरिना (Model Arena)'), 'Sidebar must contain relocated Model Arena action');
-  assert.ok(sidebarSrc.includes('चैट एक्सपोर्ट (Markdown .md)'), 'Sidebar must contain relocated Markdown export');
-  assert.ok(sidebarSrc.includes('चैट एक्सपोर्ट (HTML .html)'), 'Sidebar must contain relocated HTML export');
+  assert.ok(sidebarSrc.includes("t('sidebar.modelArena')"), 'Sidebar must contain relocated Model Arena action');
+  assert.ok(sidebarSrc.includes("t('sidebar.exportMarkdown')"), 'Sidebar must contain relocated Markdown export');
+  assert.ok(sidebarSrc.includes("t('sidebar.exportHtml')"), 'Sidebar must contain relocated HTML export');
+  assert.ok(hiLocale['sidebar.crossVerifyLabel']?.includes('सत्य'));
+  assert.ok(hiLocale['sidebar.modelArena']?.includes('मॉडल'));
+  assert.ok(hiLocale['sidebar.exportMarkdown']?.includes('Markdown'));
+  assert.ok(hiLocale['sidebar.exportHtml']?.includes('HTML'));
 });
 
 test('Part B — Multilingual STT language catalog includes official Indian & major international languages', () => {

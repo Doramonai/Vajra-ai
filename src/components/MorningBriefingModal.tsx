@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { X, Sun, Volume2, Play, Pause, RotateCcw, CheckSquare, CloudSun, Newspaper, Sparkles, Loader2, Radio } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { triggerBlobDownload } from '../utils/fileDownload';
@@ -7,6 +7,7 @@ import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { authenticatedFetch } from '../lib/firebase';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface BriefingData {
   greeting: string;
@@ -29,13 +30,14 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
   themeAccent = 'cyan',
   appName,
 }) => {
+  const { t } = useI18n();
   const brand = resolveActiveBrandIdentity(appName);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [briefing, setBriefing] = useState<BriefingData | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState<boolean>(false);
 
-  const fetchBriefing = async () => {
+  const fetchBriefing = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -46,11 +48,11 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
       }
       setBriefing(json.briefing);
     } catch (err: any) {
-      setError(err?.message || 'ब्रीफिंग लोड करने में विफल।');
+      setError(err?.message || t('briefing.loadError'));
     } finally {
       setLoading(false);
     }
-  };
+  }, [t]);
 
   useEffect(() => {
     if (isOpen) {
@@ -59,7 +61,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
       stopSpeech();
       setIsPlayingAudio(false);
     }
-  }, [isOpen]);
+  }, [isOpen, fetchBriefing]);
 
   const handleListenBriefing = async () => {
     if (!briefing?.audioScript) return;
@@ -97,9 +99,9 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
             </div>
             <div>
               <h2 id="briefing-title" className="text-base font-bold text-white flex items-center gap-2">
-                <span>🌅 {brand.fullName} • Daily Executive Briefing</span>
+                <span>{t('briefing.title', { brand: brand.fullName })}</span>
               </h2>
-              <p className="text-[11px] text-slate-400">{brand.englishName} Personal Chief-of-Staff Morning Dashboard</p>
+              <p className="text-[11px] text-slate-400">{t('briefing.subtitle', { brand: brand.englishName })}</p>
             </div>
           </div>
 
@@ -114,7 +116,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
                 }`}
               >
                 {isPlayingAudio ? <Pause className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                <span>{isPlayingAudio ? 'रुकें (Stop)' : '🔊 सुनिए (Listen)'}</span>
+                <span>{isPlayingAudio ? t('briefing.stop') : t('briefing.listen')}</span>
               </button>
             )}
             <button
@@ -136,7 +138,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
             <div className="py-16 text-center space-y-3">
               <Loader2 className="w-8 h-8 text-amber-400 animate-spin mx-auto" />
               <p className="text-sm text-slate-300 font-medium">
-                {brand.fullName} चीफ-ऑफ-स्टाफ आपका मॉर्निंग ब्रीफ तैयार कर रहे हैं...
+                {t('briefing.preparing', { brand: brand.fullName })}
               </p>
             </div>
           )}
@@ -148,7 +150,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
                 onClick={fetchBriefing}
                 className="text-xs text-amber-400 hover:underline flex items-center gap-1 font-medium cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> पुनः प्रयास करें
+                <RotateCcw className="w-3.5 h-3.5" /> {t('app.retry')}
               </button>
             </div>
           )}
@@ -157,7 +159,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
             <div className="space-y-4">
               {/* Greeting Card */}
               <div className="p-4 rounded-xl bg-gradient-to-r from-amber-950/40 via-[#131722] to-[#131722] border border-amber-500/30 space-y-1.5">
-                <span className="text-[10px] font-mono text-amber-400 uppercase tracking-wider">Executive Greeting</span>
+                <span className="text-[10px] font-mono text-amber-400 uppercase tracking-wider">{t('briefing.greetingLabel')}</span>
                 <p className="text-sm font-semibold text-white leading-relaxed">{briefing.greeting}</p>
               </div>
 
@@ -167,7 +169,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
                   <CloudSun className="w-4 h-4" />
                 </div>
                 <div>
-                  <h4 className="text-xs font-bold text-cyan-300">आज का मौसम व आउटलुक</h4>
+                  <h4 className="text-xs font-bold text-cyan-300">{t('briefing.weatherHeading')}</h4>
                   <p className="text-slate-300 text-xs mt-0.5">{briefing.weatherSummary}</p>
                 </div>
               </div>
@@ -176,7 +178,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
               <div className="p-4 rounded-xl bg-[#0e1118] border border-[#232838] space-y-2.5">
                 <h4 className="text-xs font-bold text-amber-300 flex items-center gap-2">
                   <CheckSquare className="w-4 h-4" />
-                  <span>आज की मुख्य प्राथमिकताएं (Pending Priorities)</span>
+                  <span>{t('briefing.prioritiesHeading')}</span>
                 </h4>
                 <ul className="space-y-1.5 pl-5 list-disc text-slate-200">
                   {briefing.pendingPriorities.map((item, idx) => (
@@ -189,7 +191,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
               <div className="p-4 rounded-xl bg-[#0e1118] border border-[#232838] space-y-2.5">
                 <h4 className="text-xs font-bold text-emerald-300 flex items-center gap-2">
                   <Newspaper className="w-4 h-4" />
-                  <span>शीर्ष समाचार व ट्रेंड्स (Top Headlines)</span>
+                  <span>{t('briefing.headlinesHeading')}</span>
                 </h4>
                 <ul className="space-y-1.5 pl-5 list-disc text-slate-300">
                   {briefing.topHeadlines.map((h, idx) => (

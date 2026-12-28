@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   ArrowLeft,
   Presentation,
@@ -15,26 +15,19 @@ import {
   CheckCircle2,
   Sparkles,
   Layers,
-  FileText,
   ChevronRight,
-  ChevronLeft,
-  Eye,
-  Sliders,
   ShieldAlert,
-  Copy,
-  Check,
 } from 'lucide-react';
 import { ThemeAccent, ChatSession } from '../types';
 import {
   SlidePresentationItem,
-  GooglePresentationInfo,
   SlideDraft,
   listSlidesPresentations,
-  getPresentation,
   createPresentation,
   deletePresentation,
 } from '../lib/googleSlides';
 import { googleSignIn, getAccessToken, subscribeToAuth } from '../lib/googleDocs';
+import { useI18n } from '../i18n';
 
 interface GoogleSlidesManagerProps {
   themeAccent: ThemeAccent;
@@ -43,109 +36,81 @@ interface GoogleSlidesManagerProps {
   currentSessionId?: string;
 }
 
-const PREMADE_SLIDE_TEMPLATES: {
-  id: string;
-  name: string;
-  desc: string;
-  title: string;
-  slides: SlideDraft[];
-}[] = [
-  {
-    id: 'pitch_deck',
-    name: 'स्टार्टअप पिच डेक (Pitch Deck)',
-    desc: 'निवेशकों और हितधारकों के लिए 5-स्लाइड पेशेवर प्रस्ताव',
-    title: 'इनोवेशन वेंचर्स — निवेशक पिच डेक 2026',
-    slides: [
-      {
-        title: 'समस्या का विवरण (The Problem)',
-        bullets: [
-          'बाजार में उपलब्ध वर्तमान समाधान अत्यधिक धीमे और महंगे हैं।',
-          'उपयोगकर्ताओं को अलग-अलग टूल्स के बीच स्विच करने में समय नष्ट होता है।',
-          'वास्तविक कार्यप्रवाह (Workflow) और AI के बीच तालमेल की कमी।',
-        ],
-      },
-      {
-        title: 'हमारा समाधान (Our Solution)',
-        bullets: [
-          'एकल इंटरफ़ेस में Google Workspace एवं AI टूल्स का पूर्ण एकीकरण।',
-          'Groq LPU द्वारा 300+ टोकन प्रति सेकंड की अल्ट्रा-लो लेटेंसी।',
-          'सुरक्षित Zero-Trust प्रमाणीकरण व क्लाउड ऑटो-सिंक।',
-        ],
-      },
-      {
-        title: 'बाज़ार का आकार व अवसर (Market Opportunity)',
-        bullets: [
-          'वैश्विक एंटरप्राइज AI उत्पादकता बाजार: $150B+ का अवसर।',
-          'भारत एवं वैश्विक दक्षिण में बहुभाषी AI उपयोगकर्ताओं की 40% वार्षिक वृद्धि।',
-          'B2B SaaS एवं फ्री-टियर से पेड-सब्सक्रिप्शन कन्वर्जन रणनीति।',
-        ],
-      },
-      {
-        title: 'उत्पाद आर्किटेक्चर एवं रोडमैप (Product Roadmap)',
-        bullets: [
-          'Q1: हाइब्रिड मॉडल कैस्केड एवं Google Workspace टूल्स का लॉन्च।',
-          'Q2: एंटरप्राइज RBAC एवं टीम कोलैबोरेशन फीचर्स।',
-          'Q3: ऑन-डिवाइस एज मॉडल एवं कस्टम API इंटीग्रेशन।',
-        ],
-      },
-      {
-        title: 'हमारी टीम एवं संपर्क (Team & Next Steps)',
-        bullets: [
-          'अनुभवी AI एवं फुल-स्टैक इंजीनियरों की समर्पित टीम।',
-          'पायलट टेस्टिंग में 98% उपयोगकर्ता संतुष्टि दर।',
-          'निवेश व साझेदारी हेतु संपर्क: contact@tatva-ai.com',
-        ],
-      },
-    ],
-  },
-  {
-    id: 'project_status',
-    name: 'प्रोजेक्ट स्टेटस व समीक्षा (Status Report)',
-    desc: 'टीम रिव्यू, मील के पत्थर और आगामी प्राथमिकताओं की समीक्षा',
-    title: 'त्रैमासिक इंजीनियरिंग व उत्पाद स्थिति रिपोर्ट',
-    slides: [
-      {
-        title: 'परियोजना का संक्षिप्त सार (Executive Summary)',
-        bullets: [
-          'इस तिमाही के सभी प्रमुख विकास लक्ष्य 95% पूरे हुए।',
-          'एप्लिकेशन रिस्पांस टाइम में 4 गुना सुधार दर्ज किया गया।',
-          'नए Workspace इंटीग्रेशन सफलतापूर्वक उत्पादन में तैनात।',
-        ],
-      },
-      {
-        title: 'पूरे किए गए मील के पत्थर (Completed Milestones)',
-        bullets: [
-          'Google Docs, Tasks, एवं Slides API का पूर्ण एकीकरण।',
-          'Google Workspace लाइव सिंक और ऑटो-ड्राफ्ट इंजन।',
-          'रीयल-टाइम टास्क डेडलाइन अलर्ट एवं नोटिफिकेशन इंजन।',
-        ],
-      },
-      {
-        title: 'वर्तमान कार्य व चुनौतियाँ (In-Progress & Risks)',
-        bullets: [
-          'मल्टी-यूज़र टीम शेयरिंग और एक्सेस परमिशन ऑडिट।',
-          'ऑफ़लाइन PWA सिंक परफॉर्मेंस का लोड टेस्टिंग।',
-          'कस्टम डोमेन एवं व्हाइट-लेबलिंग की तकनीकी तैयारी।',
-        ],
-      },
-      {
-        title: 'अगले कदम व प्राथमिकताएं (Next Steps)',
-        bullets: [
-          'बीटा यूज़र्स से विस्तृत फीडबैक एकत्र करना।',
-          'Google Workspace Marketplace पर लिस्टिंग की तैयारी।',
-          'सुरक्षा एवं अनुपालन ऑडिट की शुरुआत।',
-        ],
-      },
-    ],
-  },
-];
-
 export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
   themeAccent,
   onBack,
   sessions,
   currentSessionId,
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const dateLocale = uiLanguage === 'hi-Latn' ? 'en-IN' : uiLanguage || undefined;
+
+  const premadeTemplates = useMemo<
+    {
+      id: string;
+      name: string;
+      desc: string;
+      title: string;
+      slides: SlideDraft[];
+    }[]
+  >(
+    () => [
+      {
+        id: 'pitch_deck',
+        name: t('ws.slides.tpl1Name'),
+        desc: t('ws.slides.tpl1Desc'),
+        title: t('ws.slides.tpl1DeckTitle'),
+        slides: [
+          {
+            title: t('ws.slides.tpl1S1Title'),
+            bullets: [t('ws.slides.tpl1S1B1'), t('ws.slides.tpl1S1B2'), t('ws.slides.tpl1S1B3')],
+          },
+          {
+            title: t('ws.slides.tpl1S2Title'),
+            bullets: [t('ws.slides.tpl1S2B1'), t('ws.slides.tpl1S2B2'), t('ws.slides.tpl1S2B3')],
+          },
+          {
+            title: t('ws.slides.tpl1S3Title'),
+            bullets: [t('ws.slides.tpl1S3B1'), t('ws.slides.tpl1S3B2'), t('ws.slides.tpl1S3B3')],
+          },
+          {
+            title: t('ws.slides.tpl1S4Title'),
+            bullets: [t('ws.slides.tpl1S4B1'), t('ws.slides.tpl1S4B2'), t('ws.slides.tpl1S4B3')],
+          },
+          {
+            title: t('ws.slides.tpl1S5Title'),
+            bullets: [t('ws.slides.tpl1S5B1'), t('ws.slides.tpl1S5B2'), t('ws.slides.tpl1S5B3')],
+          },
+        ],
+      },
+      {
+        id: 'project_status',
+        name: t('ws.slides.tpl2Name'),
+        desc: t('ws.slides.tpl2Desc'),
+        title: t('ws.slides.tpl2DeckTitle'),
+        slides: [
+          {
+            title: t('ws.slides.tpl2S1Title'),
+            bullets: [t('ws.slides.tpl2S1B1'), t('ws.slides.tpl2S1B2'), t('ws.slides.tpl2S1B3')],
+          },
+          {
+            title: t('ws.slides.tpl2S2Title'),
+            bullets: [t('ws.slides.tpl2S2B1'), t('ws.slides.tpl2S2B2'), t('ws.slides.tpl2S2B3')],
+          },
+          {
+            title: t('ws.slides.tpl2S3Title'),
+            bullets: [t('ws.slides.tpl2S3B1'), t('ws.slides.tpl2S3B2'), t('ws.slides.tpl2S3B3')],
+          },
+          {
+            title: t('ws.slides.tpl2S4Title'),
+            bullets: [t('ws.slides.tpl2S4B1'), t('ws.slides.tpl2S4B2'), t('ws.slides.tpl2S4B3')],
+          },
+        ],
+      },
+    ],
+    [t]
+  );
+
   const [activeTab, setActiveTab] = useState<'list' | 'create' | 'preview'>('list');
   const [presentations, setPresentations] = useState<SlidePresentationItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -154,30 +119,20 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Deck Creation State
-  const [deckTitle, setDeckTitle] = useState('नई स्लाइड प्रेजेंटेशन');
-  const [slides, setSlides] = useState<SlideDraft[]>([
+  const [deckTitle, setDeckTitle] = useState(() => t('ws.slides.defaultDeckTitle'));
+  const [slides, setSlides] = useState<SlideDraft[]>(() => [
     {
-      title: 'मुख्य परिचय एवं अवलोकन',
-      bullets: [
-        'इस प्रेजेंटेशन में मुख्य बिंदुओं का विवरण दिया गया है।',
-        'अगले स्लाइड्स में विस्तृत विश्लेषण देखें।',
-      ],
+      title: t('ws.slides.defaultS1Title'),
+      bullets: [t('ws.slides.defaultS1B1'), t('ws.slides.defaultS1B2')],
     },
     {
-      title: 'रणनीतिक प्राथमिकताएं',
-      bullets: [
-        'समय सीमा का पालन और उच्च गुणवत्ता का मानक।',
-        'रीयल-टाइम सहयोग एवं त्वरित क्रियान्वयन।',
-      ],
+      title: t('ws.slides.defaultS2Title'),
+      bullets: [t('ws.slides.defaultS2B1'), t('ws.slides.defaultS2B2')],
     },
   ]);
   const [isCreating, setIsCreating] = useState(false);
   const [aiTopic, setAiTopic] = useState('');
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
-
-  // Active Presentation for Preview
-  const [selectedPresentation, setSelectedPresentation] = useState<GooglePresentationInfo | null>(null);
-  const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
 
   // Destructive Delete Confirmation Modal
   const [deleteTarget, setDeleteTarget] = useState<SlidePresentationItem | null>(null);
@@ -226,6 +181,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
       }
     });
     return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSignIn = async () => {
@@ -238,7 +194,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
         loadPresentations();
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Google साइन-इन विफल रहा');
+      setErrorMsg(err.message || t('ws.common.errSignIn'));
     } finally {
       setIsLoading(false);
     }
@@ -257,7 +213,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
       setPresentations(list);
     } catch (err: any) {
       console.error('Error loading presentations:', err);
-      setErrorMsg(err.message || 'Google Slides लोड करने में त्रुटि');
+      setErrorMsg(err.message || t('ws.slides.errLoad'));
     } finally {
       setIsLoading(false);
     }
@@ -268,8 +224,8 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
     setSlides([
       ...slides,
       {
-        title: `स्लाइड ${slides.length + 1}`,
-        bullets: ['नया मुख्य बिंदु यहां दर्ज करें।'],
+        title: t('ws.slides.slideNumberLabel', { index: slides.length + 1 }),
+        bullets: [t('ws.slides.defaultNewBullet')],
       },
     ]);
   };
@@ -300,50 +256,38 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
       }
 
       if (!promptText) {
-        promptText = 'आधुनिक AI टूल्स और उत्पादकता में सुधार';
+        promptText = t('ws.slides.aiDefaultTopic');
       }
 
-      setDeckTitle(`AI समीक्षा: ${promptText.slice(0, 35)}...`);
+      setDeckTitle(t('ws.slides.aiGeneratedTitle', { topic: promptText.slice(0, 35) }));
       const generatedSlides: SlideDraft[] = [
         {
-          title: 'परियोजना अवलोकन एवं पृष्ठभूमि',
+          title: t('ws.slides.aiS1Title'),
           bullets: [
-            `विषय: ${promptText.slice(0, 50)}...`,
-            'मुख्य हितधारकों एवं उपयोगकर्ताओं के लिए रणनीतिक मूल्य।',
-            'दैनिक कार्यप्रवाह में दक्षता एवं समय की बचत।',
+            t('ws.slides.aiS1B1', { topic: promptText.slice(0, 50) }),
+            t('ws.slides.aiS1B2'),
+            t('ws.slides.aiS1B3'),
           ],
         },
         {
-          title: 'प्रमुख निष्कर्ष एवं तकनीकी विश्लेषण',
-          bullets: [
-            'हाइब्रिड कैस्केड मॉडल द्वारा त्वरित एवं सटीक परिणाम प्राप्त होते हैं।',
-            'Google Workspace के साथ दोतरफा सिंक से डेटा का केंद्रीकरण।',
-            'Zero-Trust सुरक्षा नीतियों द्वारा उपयोगकर्ता गोपनीयता सुरक्षित।',
-          ],
+          title: t('ws.slides.aiS2Title'),
+          bullets: [t('ws.slides.aiS2B1'), t('ws.slides.aiS2B2'), t('ws.slides.aiS2B3')],
         },
         {
-          title: 'व्यावहारिक प्रभाव एवं कार्यान्वयन योजना',
-          bullets: [
-            'चरणबद्ध रोलआउट और निरंतर प्रदर्शन निगरानी।',
-            'टीम के सदस्यों के लिए व्यावहारिक प्रशिक्षण मॉड्यूल।',
-            'सकारात्मक परिणाम और उत्पादकता में 40%+ की वृद्धि।',
-          ],
+          title: t('ws.slides.aiS3Title'),
+          bullets: [t('ws.slides.aiS3B1'), t('ws.slides.aiS3B2'), t('ws.slides.aiS3B3')],
         },
         {
-          title: 'निष्कर्ष एवं अगले कदम',
-          bullets: [
-            'परियोजना को उत्पादन स्तर पर आगे बढ़ाने की सिफारिश।',
-            'नियमित फीडबैक चक्र और निरंतर सुधार।',
-            'साझेदारी व समीक्षा बैठक हेतु संपर्क करें।',
-          ],
+          title: t('ws.slides.aiS4Title'),
+          bullets: [t('ws.slides.aiS4B1'), t('ws.slides.aiS4B2'), t('ws.slides.aiS4B3')],
         },
       ];
 
       setSlides(generatedSlides);
-      setSuccessMsg('AI द्वारा 4-स्लाइड प्रेजेंटेशन सफलतापूर्वक उत्पन्न की गई!');
+      setSuccessMsg(t('ws.slides.aiGeneratedSuccess'));
       setTimeout(() => setSuccessMsg(null), 3500);
-    } catch (err: any) {
-      setErrorMsg('AI प्रेजेंटेशन जनरेट करने में त्रुटि');
+    } catch {
+      setErrorMsg(t('ws.slides.errAiGenerate'));
     } finally {
       setIsGeneratingAi(false);
     }
@@ -352,11 +296,11 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
   // Create presentation via Slides API
   const handleCreatePresentation = async () => {
     if (!deckTitle.trim()) {
-      setErrorMsg('कृपया प्रेजेंटेशन का शीर्षक दर्ज करें');
+      setErrorMsg(t('ws.slides.errTitleRequired'));
       return;
     }
     if (slides.length === 0) {
-      setErrorMsg('प्रेजेंटेशन में कम से कम 1 स्लाइड होनी चाहिए');
+      setErrorMsg(t('ws.slides.errMinSlide'));
       return;
     }
 
@@ -366,15 +310,15 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
 
     try {
       const token = await getAccessToken();
-      if (!token) throw new Error('कृपया पहले Google से साइन इन करें');
+      if (!token) throw new Error(t('ws.common.errAuthRequired'));
 
       const created = await createPresentation(deckTitle, slides, token);
-      setSuccessMsg(`Google Slides प्रेजेंटेशन "${created.title}" सफलतापूर्वक निर्मित हुई!`);
+      setSuccessMsg(t('ws.slides.createdSuccess', { title: created.title }));
       await loadPresentations();
       setActiveTab('list');
     } catch (err: any) {
       console.error('Presentation creation error:', err);
-      setErrorMsg(err.message || 'प्रेजेंटेशन बनाने में विफलता');
+      setErrorMsg(err.message || t('ws.slides.errCreate'));
     } finally {
       setIsCreating(false);
     }
@@ -394,13 +338,29 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
       }
 
       await deletePresentation(deleteTarget.id, token);
-      setSuccessMsg(`प्रेजेंटेशन "${deleteTarget.name}" हटा दी गई है।`);
+      setSuccessMsg(t('ws.slides.deletedSuccess', { name: deleteTarget.name }));
       setDeleteTarget(null);
       await loadPresentations();
     } catch (err: any) {
-      setErrorMsg(err.message || 'प्रेजेंटेशन हटाने में विफल');
+      setErrorMsg(err.message || t('ws.slides.errDelete'));
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const formatDateSafe = (iso: string) => {
+    try {
+      return new Date(iso).toLocaleDateString(dateLocale, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+    } catch {
+      return new Date(iso).toLocaleDateString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
     }
   };
 
@@ -412,7 +372,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="वापस जाएं"
+            aria-label={t('ws.common.back')}
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-5 h-5" aria-hidden="true" />
@@ -423,13 +383,13 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
             </div>
             <div>
               <h1 className="font-bold text-sm sm:text-base text-white flex items-center gap-1.5">
-                <span>Google Slides प्रबंधक</span>
+                <span>{t('ws.slides.title')}</span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-500/30 font-mono">
-                  Slides API Live
+                  {t('ws.slides.apiBadge')}
                 </span>
               </h1>
               <p className="text-[11px] text-slate-400">
-                AI डेक निर्माण, स्लाइड टेम्प्लेट्स एवं Google Drive सिंक
+                {t('ws.slides.subtitle')}
               </p>
             </div>
           </div>
@@ -444,7 +404,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
             }`}
           >
             <Presentation className="w-3.5 h-3.5" />
-            <span>मेरी स्लाइड्स ({presentations.length})</span>
+            <span>{t('ws.slides.tabMySlides', { count: presentations.length })}</span>
           </button>
           <button
             onClick={() => setActiveTab('create')}
@@ -453,7 +413,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>+ नई प्रेजेंटेशन</span>
+            <span>{t('ws.slides.tabNewPresentation')}</span>
           </button>
         </div>
       </header>
@@ -492,9 +452,9 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               <Presentation className="w-7 h-7" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="text-base font-bold text-white">Connect Google Workspace</h2>
+              <h2 className="text-base font-bold text-white">{t('ws.common.connectTitle')}</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                एक बार Google Workspace कनेक्ट करें — Google Slides के साथ Gmail, Calendar, Docs, Drive, Forms, Tasks, Contacts और Classroom सभी एक साथ अनलॉक हो जाते हैं।
+                {t('ws.slides.connectDesc')}
               </p>
             </div>
             <button
@@ -502,7 +462,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               disabled={isLoading}
               className={`px-6 py-3 rounded-2xl ${accentStyles.btn} text-xs font-bold flex items-center justify-center gap-2.5 mx-auto shadow-lg cursor-pointer transition-all active:scale-95 disabled:opacity-60`}
             >
-              <span>{isLoading ? 'प्रमाणीकरण जारी...' : 'Connect Google Workspace'}</span>
+              <span>{isLoading ? t('ws.common.authenticating') : t('ws.common.connectBtn')}</span>
             </button>
           </div>
         )}
@@ -513,7 +473,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
             <div className="flex items-center justify-between bg-[#11131a] p-3.5 rounded-2xl border border-[#202330]">
               <div className="flex items-center gap-2">
                 <Presentation className="w-4 h-4 text-amber-400" />
-                <span className="text-xs font-bold text-white">Google Drive में उपलब्ध प्रेजेंटेशन्स</span>
+                <span className="text-xs font-bold text-white">{t('ws.slides.driveListHeading')}</span>
                 <span className="text-[10px] text-slate-500 font-mono">({presentations.length})</span>
               </div>
               <button
@@ -522,28 +482,28 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                 className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer flex items-center gap-1 text-xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-amber-400' : ''}`} />
-                <span className="hidden sm:inline">रिफ्रेश</span>
+                <span className="hidden sm:inline">{t('ws.common.refresh')}</span>
               </button>
             </div>
 
             {isLoading && presentations.length === 0 ? (
               <div className="p-12 text-center text-slate-400 text-xs italic">
-                Google Slides लोड हो रही हैं...
+                {t('ws.slides.loadingList')}
               </div>
             ) : presentations.length === 0 ? (
               <div className="p-12 text-center rounded-3xl bg-[#11131a] border border-[#202330] space-y-3">
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-950/60 border border-amber-500/30 flex items-center justify-center text-amber-300">
                   <Presentation className="w-6 h-6" />
                 </div>
-                <div className="text-sm font-semibold text-white">कोई प्रेजेंटेशन नहीं मिली</div>
+                <div className="text-sm font-semibold text-white">{t('ws.slides.emptyTitle')}</div>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                  AI द्वारा अभी अपनी पहली Google Slides प्रेजेंटेशन बनाएं!
+                  {t('ws.slides.emptyDesc')}
                 </p>
                 <button
                   onClick={() => setActiveTab('create')}
                   className={`px-4 py-2 rounded-xl ${accentStyles.btn} text-xs font-bold cursor-pointer transition-all`}
                 >
-                  + नई प्रेजेंटेशन बनाएं
+                  {t('ws.slides.createNewBtn')}
                 </button>
               </div>
             ) : (
@@ -566,19 +526,14 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                         <button
                           onClick={() => setDeleteTarget(pres)}
                           className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors cursor-pointer flex-shrink-0"
-                          title="हटाएं"
+                          title={t('ws.common.delete')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
                       <div className="text-[10px] text-slate-400 font-mono">
-                        अंतिम संशोधन:{' '}
-                        {new Date(pres.modifiedTime).toLocaleDateString('hi-IN', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
+                        {t('ws.common.lastModified', { date: formatDateSafe(pres.modifiedTime) })}
                       </div>
                     </div>
 
@@ -590,7 +545,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                         className="px-3 py-1.5 rounded-xl bg-amber-950/50 hover:bg-amber-900/60 border border-amber-500/40 text-amber-300 text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Google Slides में खोलें</span>
+                        <span>{t('ws.slides.openInSlides')}</span>
                       </a>
                     </div>
                   </div>
@@ -607,13 +562,13 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               {/* Title Card */}
               <div className="p-5 rounded-3xl bg-[#11131a] border border-[#202330] space-y-3">
                 <span className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-                  डेक शीर्षक (Presentation Title)
+                  {t('ws.slides.deckTitleLabel')}
                 </span>
                 <input
                   type="text"
                   value={deckTitle}
                   onChange={(e) => setDeckTitle(e.target.value)}
-                  placeholder="उदा. AI उत्पाद रोडमैप 2026..."
+                  placeholder={t('ws.slides.deckTitlePlaceholder')}
                   className="w-full bg-[#08090C] border border-[#262935] focus:border-amber-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none font-semibold"
                 />
               </div>
@@ -623,14 +578,14 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs font-bold text-white flex items-center gap-1.5">
                     <Layers className="w-4 h-4 text-amber-400" />
-                    <span>स्लाइड्स सूची ({slides.length})</span>
+                    <span>{t('ws.slides.slidesListHeading', { count: slides.length })}</span>
                   </span>
                   <button
                     onClick={handleAddSlide}
                     className={`px-3 py-1.5 rounded-xl ${accentStyles.btn} text-xs font-bold flex items-center gap-1 cursor-pointer transition-all`}
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>+ स्लाइड जोड़ें</span>
+                    <span>{t('ws.slides.addSlideBtn')}</span>
                   </button>
                 </div>
 
@@ -649,7 +604,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                             type="text"
                             value={slide.title}
                             onChange={(e) => handleUpdateSlide(sIdx, { title: e.target.value })}
-                            placeholder={`स्लाइड ${sIdx + 1} का शीर्षक...`}
+                            placeholder={t('ws.slides.slideTitlePlaceholder', { index: sIdx + 1 })}
                             className="flex-1 bg-[#08090C] border border-[#202330] rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none"
                           />
                         </div>
@@ -665,7 +620,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
 
                       {/* Bullets text area */}
                       <div className="pl-8 space-y-1">
-                        <label className="text-[10px] text-slate-400">बुलेट पॉइंट्स (प्रत्येक पंक्ति एक बिंदु):</label>
+                        <label className="text-[10px] text-slate-400">{t('ws.slides.bulletsLabel')}</label>
                         <textarea
                           rows={3}
                           value={slide.bullets.join('\n')}
@@ -674,7 +629,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                               bullets: e.target.value.split('\n').filter((b) => b.trim().length > 0),
                             })
                           }
-                          placeholder="बिंदु 1&#10;बिंदु 2..."
+                          placeholder={t('ws.slides.bulletsPlaceholder')}
                           className="w-full bg-[#08090C] border border-[#202330] rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none resize-none font-mono"
                         />
                       </div>
@@ -690,7 +645,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                 className={`w-full py-3.5 rounded-2xl ${accentStyles.btn} font-bold text-xs flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all active:scale-95 disabled:opacity-50`}
               >
                 <Presentation className="w-4 h-4" />
-                <span>{isCreating ? 'Google Slides API द्वारा बनाया जा रहा है...' : 'Google Slides में डेक बनाएं'}</span>
+                <span>{isCreating ? t('ws.slides.creatingDeck') : t('ws.slides.createDeckBtn')}</span>
               </button>
             </div>
 
@@ -700,16 +655,16 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               <div className="p-4 rounded-3xl bg-[#11131a] border border-[#262935] space-y-3">
                 <div className="flex items-center gap-2 text-amber-300 font-bold text-xs">
                   <Sparkles className="w-4 h-4 text-amber-400" />
-                  <span>AI स्लाइड डेक जनरेटर</span>
+                  <span>{t('ws.slides.aiGeneratorTitle')}</span>
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  कोई भी विषय दर्ज करें या सक्रिय चैट के मुख्य बिंदुओं के आधार पर 4-स्लाइड प्रस्तुति बनाएं:
+                  {t('ws.slides.aiGeneratorDesc')}
                 </p>
                 <input
                   type="text"
                   value={aiTopic}
                   onChange={(e) => setAiTopic(e.target.value)}
-                  placeholder="उदा. AI एजेंट और भविष्य..."
+                  placeholder={t('ws.slides.aiTopicPlaceholder')}
                   className="w-full bg-[#08090C] border border-[#202330] rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none"
                 />
                 <button
@@ -718,7 +673,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                   className="w-full py-2.5 rounded-xl bg-amber-950/80 hover:bg-amber-900 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{isGeneratingAi ? 'AI जनरेट कर रहा है...' : 'AI से डेक तैयार करें'}</span>
+                  <span>{isGeneratingAi ? t('ws.slides.aiGenerating') : t('ws.slides.aiGenerateBtn')}</span>
                 </button>
               </div>
 
@@ -726,16 +681,16 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               <div className="p-4 rounded-3xl bg-[#11131a] border border-[#262935] space-y-3">
                 <div className="flex items-center gap-2 text-white font-bold text-xs">
                   <Layers className="w-4 h-4 text-amber-400" />
-                  <span>तैयार टेम्पलेट्स</span>
+                  <span>{t('ws.slides.readyTemplatesHeading')}</span>
                 </div>
                 <div className="space-y-2">
-                  {PREMADE_SLIDE_TEMPLATES.map((tpl) => (
+                  {premadeTemplates.map((tpl) => (
                     <button
                       key={tpl.id}
                       onClick={() => {
                         setDeckTitle(tpl.title);
                         setSlides(tpl.slides);
-                        setSuccessMsg(`टेम्पलेट "${tpl.name}" लागू किया गया!`);
+                        setSuccessMsg(t('ws.slides.templateApplied', { name: tpl.name }));
                         setTimeout(() => setSuccessMsg(null), 3000);
                       }}
                       className="w-full p-2.5 rounded-xl bg-[#08090C] border border-[#202330] hover:border-amber-500/40 text-left transition-all cursor-pointer group space-y-1"
@@ -762,9 +717,9 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
               <ShieldAlert className="w-6 h-6" />
             </div>
             <div className="text-center space-y-1.5">
-              <h3 className="font-bold text-sm text-white">Google Slides हटाएं?</h3>
+              <h3 className="font-bold text-sm text-white">{t('ws.slides.deleteTitle')}</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                क्या आप निश्चित रूप से <strong className="text-white">"{deleteTarget.name}"</strong> को Google Drive से हटाना चाहते हैं? यह क्रिया पूर्ववत नहीं की जा सकती।
+                {t('ws.slides.deleteConfirmText', { name: deleteTarget.name })}
               </p>
             </div>
             <div className="flex items-center gap-2 pt-2">
@@ -773,7 +728,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                 onClick={() => setDeleteTarget(null)}
                 className="flex-1 py-2.5 rounded-xl bg-[#181a24] hover:bg-[#222533] text-xs font-semibold text-slate-300 transition-colors cursor-pointer"
               >
-                रद्द करें (Cancel)
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -781,7 +736,7 @@ export const GoogleSlidesManager: React.FC<GoogleSlidesManagerProps> = ({
                 disabled={isDeleting}
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white transition-all cursor-pointer shadow-lg disabled:opacity-50"
               >
-                {isDeleting ? 'हटाया जा रहा है...' : 'हटाएं (Delete)'}
+                {isDeleting ? t('ws.common.deleting') : t('ws.common.delete')}
               </button>
             </div>
           </div>

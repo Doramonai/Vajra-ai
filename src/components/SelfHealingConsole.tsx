@@ -20,10 +20,11 @@ import {
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { LatencyChart } from './LatencyChart';
-import { getFirebaseAuthHeaders, toSafeIsoHeader } from '../lib/firebase';
+import { authenticatedFetch, getFirebaseAuthHeaders, toSafeIsoHeader } from '../lib/firebase';
 import { downloadFromApi } from '../utils/fileDownload';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface SelfHealingConsoleProps {
   onBack: () => void;
@@ -33,6 +34,7 @@ interface SelfHealingConsoleProps {
 export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
   onBack,
 }) => {
+  const { t } = useI18n();
   const [status, setStatus] = useState<any>(null);
   const [diagnosticsScan, setDiagnosticsScan] = useState<any>(null);
   const [healthSnapshot, setHealthSnapshot] = useState<any>(null);
@@ -78,9 +80,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     setDbDownloadKind(null);
     if (res.ok) {
       const kb = res.sizeBytes ? ` (${(res.sizeBytes / 1024).toFixed(1)} KB)` : '';
-      setDbDownloadNotice({ text: `✅ ${res.filename} डाउनलोड पूर्ण${kb}` });
+      setDbDownloadNotice({ text: t('heal.downloadSuccess', { filename: `${res.filename}${kb}` }) });
     } else {
-      setDbDownloadNotice({ text: `⚠️ डाउनलोड विफल: ${res.error || 'Error'}`, isError: true });
+      setDbDownloadNotice({ text: t('heal.downloadFailed', { error: res.error || 'Error' }), isError: true });
     }
     setTimeout(() => setDbDownloadNotice(null), 5000);
   };
@@ -111,16 +113,15 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     if (!silent) setIsLoading(true);
     try {
       const t0 = Date.now();
-      const fbHeaders = await getFirebaseAuthHeaders();
-      const customHeaders = { ...fbHeaders, ...getCustomKeyHeaders() };
+      const customHeaders = getCustomKeyHeaders();
       const [statusRes, mgrRes, scanRes, provDiagRes] = await Promise.all([
-        fetch(apiUrl('/api/self-healing/status'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }),
-        fetch(apiUrl('/api/health/manager'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
-        fetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(20_000) }).catch(() => null),
-        fetch(apiUrl('/api/admin/providers/diagnostics'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
+        authenticatedFetch(apiUrl('/api/self-healing/status'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }),
+        authenticatedFetch(apiUrl('/api/health/manager'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
+        authenticatedFetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(20_000) }).catch(() => null),
+        authenticatedFetch(apiUrl('/api/admin/providers/diagnostics'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
       ]);
       if (statusRes.status === 401 || statusRes.status === 403) {
-        setAuthRequiredNotice('🔒 सेल्फ-हीलिंग व सिस्टम डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए सुरक्षित है। कृपया एडमिन खाते से साइन-इन करें।');
+        setAuthRequiredNotice(t('heal.adminOnlyStatus'));
         setStatus(null);
         setProviderDiagnostics(null);
         return;
@@ -154,13 +155,15 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       console.error('Failed to fetch self-healing status:', err);
       if (!silent) {
         const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-        const errMsg = err instanceof Error ? err.message : 'नेटवर्क त्रुटि';
-        setAuthRequiredNotice(`डायग्नोस्टिक्स स्टेटस लोड नहीं हो सका: ${isTimeout ? 'अनुरोध समय-सीमा पार हो गई (15s)' : errMsg}`);
+        const errMsg = err instanceof Error ? err.message : t('heal.networkError');
+        setAuthRequiredNotice(
+          t('heal.statusLoadFailed', { error: isTimeout ? t('heal.timeout15s') : errMsg })
+        );
       }
     } finally {
       if (!silent) setIsLoading(false);
     }
-  }, [getCustomKeyHeaders]);
+  }, [getCustomKeyHeaders, t]);
 
   useEffect(() => {
     fetchStatus();
@@ -179,13 +182,12 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     setIsFixing(true);
     try {
       const explicitErr = (errText || customErrorInput.trim() || '').trim();
-      const fbHeaders = await getFirebaseAuthHeaders();
-      const customHeaders = { ...fbHeaders, ...getCustomKeyHeaders() };
+      const customHeaders = getCustomKeyHeaders();
 
       // Run a live file & env scan first so we never trigger simulated alerts
-      const scanRes = await fetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(25_000) });
+      const scanRes = await authenticatedFetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(25_000) });
       if (scanRes.status === 401 || scanRes.status === 403) {
-        setAuthRequiredNotice('🔒 सिस्टम डायग्नोस्टिक्स व ऑटो-हीलिंग केवल अधिकृत एडमिन खाते के लिए सुरक्षित है।');
+        setAuthRequiredNotice(t('heal.adminOnlyAutoFix'));
         return;
       }
       const scanData = scanRes.ok ? await scanRes.json() : null;
@@ -198,9 +200,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
           {
             timestamp: new Date().toLocaleTimeString(),
             noActionNeeded: true,
-            healingStatus: 'Healthy — No Self-Healing Alert Triggered',
+            healingStatus: t('heal.healthyStatus'),
             detectedBug: null,
-            rootCause: `वास्तविक प्रोजेक्ट स्कैन पूर्ण (${scanData?.scannedFilesCount ?? 0} फ़ाइलें जांची गईं): कोई सिंटैक्स एरर, मिसिंग कॉन्फ़िग या रनटाइम विफलता नहीं मिली।`,
+            rootCause: t('heal.scanCleanRootCause', { count: String(scanData?.scannedFilesCount ?? 0) }),
             autoFixSteps: [],
             latencyMs: scanData?.latencyMs ?? 0,
           },
@@ -210,7 +212,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         return;
       }
 
-      const res = await fetch(apiUrl('/api/self-healing/auto-fix'), {
+      const res = await authenticatedFetch(apiUrl('/api/self-healing/auto-fix'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -243,9 +245,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
     } catch (err: unknown) {
       console.error('Auto fix error:', err);
       const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-      const errMsg = err instanceof Error ? err.message : 'नेटवर्क त्रुटि';
+      const errMsg = err instanceof Error ? err.message : t('heal.networkError');
       setAuthRequiredNotice(
-        `ऑटो-फ़िक्स विफल: ${isTimeout ? 'अनुरोध समय-सीमा पार हो गई (45s)।' : errMsg}`
+        t('heal.autoFixFailed', { error: isTimeout ? t('heal.timeout45s') : errMsg })
       );
     } finally {
       setIsFixing(false);
@@ -255,16 +257,14 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
   // Closed-Loop Recovery Protocol: Detect -> Classify -> Act (allow-listed + cooldown) -> Verify (re-probe / rollback) -> Record
   const handleRunRecovery = async () => {
     setIsRecovering(true);
-    setRecoveryMessage('बंद-लूप रिकवरी प्रोटोकॉल सक्रिय (Detect -> Classify -> Act -> Verify -> Record)...');
+    setRecoveryMessage(t('heal.recoveryStarting'));
     setRecoveryActions([]);
 
     try {
-      const fbHeaders = await getFirebaseAuthHeaders();
-      const res = await fetch(apiUrl('/api/self-healing/execute-app-heal'), {
+      const res = await authenticatedFetch(apiUrl('/api/self-healing/execute-app-heal'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...fbHeaders,
           ...getCustomKeyHeaders(),
         },
         signal: AbortSignal.timeout(25_000),
@@ -285,8 +285,8 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       if (!res.ok) {
         setRecoveryMessage(
           res.status === 401 || res.status === 403
-            ? '🔒 रिकवरी प्रोटोकॉल केवल अधिकृत एडमिन खाते के लिए उपलब्ध है।'
-            : `त्रुटि: ${data?.error || `HTTP ${res.status}`}`
+            ? t('heal.adminOnlyRecovery')
+            : t('heal.errorPrefix', { error: data?.error || `HTTP ${res.status}` })
         );
         setTimeout(() => setRecoveryMessage(null), 6000);
         return;
@@ -301,16 +301,16 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
           ? ` • verified recovery ${data.measuredRecoveryTimeMs}ms`
           : ` • ${data.executionTimeMs || 0}ms`;
       if (outcome === 'escalated') {
-        setRecoveryMessage(`⚠️ प्रोटोकॉल परिणाम: escalated (${timingSuffix}) — कुछ चरण रोलबैक या एस्केलेट हुए।`);
+        setRecoveryMessage(t('heal.outcomeEscalated', { timing: timingSuffix }));
       } else if (outcome === 'acted') {
-        setRecoveryMessage(`✅ प्रोटोकॉल परिणाम: acted (${timingSuffix}) — सक्रिय समस्या सुधारी व री-प्रोब सत्यापित।`);
+        setRecoveryMessage(t('heal.outcomeActed', { timing: timingSuffix }));
       } else {
-        setRecoveryMessage(`ℹ️ प्रोटोकॉल परिणाम: no_effect (${timingSuffix}) — कोई नया हस्तक्षेप आवश्यक नहीं।`);
+        setRecoveryMessage(t('heal.outcomeNoEffect', { timing: timingSuffix }));
       }
       setTimeout(() => setRecoveryMessage(null), 8000);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Recovery protocol failed';
-      setRecoveryMessage(`त्रुटि: ${msg}`);
+      setRecoveryMessage(t('heal.errorPrefix', { error: msg }));
       setTimeout(() => setRecoveryMessage(null), 6000);
     } finally {
       setIsRecovering(false);
@@ -341,23 +341,23 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="वापस जाएं"
+            aria-label={t('heal.goBackAria')}
             className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition-colors flex-shrink-0"
-            title="Go Back"
+            title={t('heal.goBackAria')}
           >
             <ArrowLeft className="w-5 h-5" aria-hidden="true" />
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-base sm:text-xl font-bold bg-gradient-to-r from-orange-400 via-amber-200 to-cyan-300 bg-clip-text text-transparent truncate">
-                सेल्फ-हीलिंग डायग्नोस्टिक्स सिस्टम (Self-Healing System)
+                {t('heal.title')}
               </h1>
               <span className="text-[10px] uppercase font-mono font-bold px-2 py-0.5 rounded-full bg-orange-950 border border-orange-500/50 text-orange-300">
                 GPT OSS 120B Commander
               </span>
             </div>
             <p className="text-xs text-slate-400 truncate">
-              रीयल-टाइम API हेल्थ मैनेजर, ChromaDB पर्सिस्टेंस व नॉन-डिस्ट्रक्टिव ऑटो-हीलिंग
+              {t('heal.subtitle')}
             </p>
           </div>
         </div>
@@ -368,7 +368,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
           className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white transition-colors flex items-center gap-1.5 text-xs font-semibold flex-shrink-0"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          <span className="hidden xs:inline">रिफ्रेश</span>
+          <span className="hidden xs:inline">{t('heal.refresh')}</span>
         </button>
       </header>
 
@@ -387,25 +387,25 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
                 <Activity className="w-4 h-4 text-cyan-400" />
-                <span>1. डायग्नोस्टिक मॉनिटर (Live Telemetry)</span>
+                <span>{t('heal.monitorHeading')}</span>
               </span>
               <span className={`w-2.5 h-2.5 rounded-full ${status?.status === 'degraded' ? 'bg-amber-400' : 'bg-emerald-400'} animate-pulse`} />
             </div>
             <div className="space-y-1.5 text-xs text-slate-300">
               <div className="flex justify-between">
-                <span className="text-slate-500">स्कैन की गई फ़ाइलें:</span>
+                <span className="text-slate-500">{t('heal.scannedFilesLabel')}</span>
                 <span className="font-mono text-cyan-400 font-bold">{scannedFilesCount} files (Python AST + TS)</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">ऑपन सर्किट / फॉलबैक:</span>
+                <span className="text-slate-500">{t('heal.openCircuitsLabel')}</span>
                 <span className="font-mono text-slate-200">{openCircuits} open • {totalFallbacks} fallbacks</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">लाइव स्कैन लेटेंसी:</span>
+                <span className="text-slate-500">{t('heal.liveLatencyLabel')}</span>
                 <span className="font-mono text-emerald-400">{liveLatency}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">सिस्टम स्थिति:</span>
+                <span className="text-slate-500">{t('heal.systemStatusLabel')}</span>
                 <span className={`font-bold ${realIssues.length > 0 || status?.status === 'degraded' ? 'text-amber-400' : 'text-emerald-400'}`}>
                   {realIssues.length > 0 ? `ALERT (${realIssues.length} REAL)` : status?.status === 'degraded' ? 'DEGRADED 🟡' : 'HEALTHY 🟢'}
                 </span>
@@ -418,7 +418,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-orange-300 uppercase tracking-wider flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-orange-400" />
-                <span>2. कमांडर हीलिंग इंजन (GPT OSS 120B)</span>
+                <span>{t('heal.commanderHeading')}</span>
               </span>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-orange-950 text-orange-300 border border-orange-500/40 font-bold">
                 COMMANDER
@@ -426,21 +426,21 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             </div>
             <div className="space-y-1.5 text-xs text-slate-300">
               <div className="flex justify-between">
-                <span className="text-slate-500">प्राथमिक AI कोर:</span>
+                <span className="text-slate-500">{t('heal.primaryAiCoreLabel')}</span>
                 <span className="font-mono text-cyan-300 font-bold">Gemini 4 Hydrogen</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">सुरक्षा चैनल:</span>
+                <span className="text-slate-500">{t('heal.securityChannelLabel')}</span>
                 <span className="font-mono text-emerald-400">Llama Prompt Guard 2 Active</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">ChromaDB वेक्टर्स:</span>
+                <span className="text-slate-500">{t('heal.chromaVectorsLabel')}</span>
                 <span className="font-mono text-emerald-400">
                   {chromaInfo?.totalVectors ?? 0} vectors ({chromaInfo?.persistenceVerified ? 'Disk Synced' : 'In-Memory'})
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">सिस्टम हेल्थ स्कोर:</span>
+                <span className="text-slate-500">{t('heal.healthScoreLabel')}</span>
                 <span className={`font-bold ${healthScore >= 85 ? 'text-emerald-400' : 'text-amber-400'}`}>
                   {healthScore}% {healthScore >= 85 ? 'NOMINAL 🛡️' : 'ATTENTION ⚠️'}
                 </span>
@@ -451,7 +451,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
           {/* Live Central API Health Providers & ChromaDB Safeguards */}
           <div className="p-4 rounded-2xl bg-[#0c0e14] border border-[#202330] space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
-              <span className="text-xs font-bold text-slate-300">सक्रिय सिस्टम गार्ड्स व API हेल्थ:</span>
+              <span className="text-xs font-bold text-slate-300">{t('heal.activeGuardsLabel')}</span>
               <div className="flex items-center gap-1 flex-wrap">
                 <button
                   type="button"
@@ -532,7 +532,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
                 <History className="w-4 h-4 text-cyan-400" />
-                <span>प्रदर्शन रुझान (Latency Trends)</span>
+                <span>{t('heal.latencyTrendsHeading')}</span>
               </span>
               <button
                 type="button"
@@ -542,7 +542,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
                     ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-300 shadow-sm shadow-emerald-500/20'
                     : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
                 }`}
-                title="30 सेकंड लाइव मॉनिटरिंग टॉगल"
+                title={t('heal.liveMonitoringToggleTitle')}
               >
                 <span className={`w-2 h-2 rounded-full ${isLiveMonitoring ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
                 <span>{isLiveMonitoring ? 'Live Monitoring: ON (30s)' : 'Live Monitoring: OFF'}</span>
@@ -552,7 +552,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               <LatencyChart data={latencyData} height={120} width={280} />
             ) : (
               <div className="h-[120px] flex items-center justify-center text-xs text-slate-500 font-mono">
-                Collecting live latency samples...
+                {t('heal.collectingSamples')}
               </div>
             )}
             {recoveryActions.length > 0 && (
@@ -580,11 +580,11 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               </div>
             )}
             <div className="flex items-center justify-between text-[10px] text-slate-500">
-              <span className="italic">* वास्तविक API लेटेंसी (ms)</span>
+              <span className="italic">{t('heal.realApiLatencyNote')}</span>
               {isLiveMonitoring && (
                 <span className="text-emerald-400 font-mono text-[9px] flex items-center gap-1">
                   <RefreshCw className="w-2.5 h-2.5 animate-spin text-emerald-400" />
-                  Auto-refreshing every 30s
+                  {t('heal.autoRefreshing30s')}
                 </span>
               )}
             </div>
@@ -601,7 +601,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
                   <FileCode2 className="w-4 h-4" />
                 </div>
                 <h2 className="text-sm font-bold text-slate-200">
-                  वास्तविक प्रोजेक्ट फ़ाइल स्कैन व डायग्नोस्टिक्स (/api/diagnostics/scan)
+                  {t('heal.fileScanHeading')}
                 </h2>
               </div>
               <span className="text-[10px] font-mono text-slate-400">
@@ -636,7 +636,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               <div className="p-3 rounded-xl bg-emerald-950/20 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
                 <span>
-                  सभी {scannedFilesCount} स्कैन की गई फ़ाइलों में कोई Python AST, TypeScript/JSON सिंटैक्स त्रुटि या सक्रिय फ़ॉल्ट नहीं मिला।
+                  {t('heal.allFilesClean', { count: String(scannedFilesCount) })}
                 </span>
               </div>
             )}
@@ -644,7 +644,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                  घटक / कंपोनेंट चुनें (Component):
+                  {t('heal.componentLabel')}
                 </label>
                 <select
                   value={testComponent}
@@ -661,11 +661,11 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               <div>
                 <label className="text-[11px] font-semibold text-slate-400 block mb-1 flex items-center gap-1">
                   <KeyRound className="w-3 h-3 text-slate-400" />
-                  <span>वास्तविक एरर लॉग (वैकल्पिक — खाली छोड़ने पर लाइव स्कैन चलेगा):</span>
+                  <span>{t('heal.errorLogLabel')}</span>
                 </label>
                 <input
                   type="text"
-                  placeholder="कोई वास्तविक एरर या स्टैक ट्रेस पेस्ट करें (या खाली छोड़ें)"
+                  placeholder={t('heal.errorLogPlaceholder')}
                   value={customErrorInput}
                   onChange={(e) => setCustomErrorInput(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2 text-xs text-slate-200 focus:outline-none focus:border-orange-500 placeholder-slate-600"
@@ -681,12 +681,12 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               {isFixing ? (
                 <>
                   <RotateCw className="w-4 h-4 animate-spin text-white" />
-                  <span>वास्तविक फ़ाइल व डायग्नोस्टिक्स स्कैन जारी है...</span>
+                  <span>{t('heal.scanningBtn')}</span>
                 </>
               ) : (
                 <>
                   <Play className="w-4 h-4 fill-white" />
-                  <span>🔍 लाइव डायग्नोस्टिक स्कैन व विश्लेषण चलाएं (Real Diagnostics Scan)</span>
+                  <span>{t('heal.runScanBtn')}</span>
                 </>
               )}
             </button>
@@ -703,7 +703,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
                 ) : (
                   <Wrench className="w-3.5 h-3.5" />
                 )}
-                <span>Run Recovery Protocol (पुनःप्राप्ति प्रोटोकॉल चलाएं)</span>
+                <span>{t('heal.runRecoveryBtn')}</span>
               </button>
               {recoveryMessage && (
                 <p className="text-[10px] text-center mt-2 text-rose-300 font-medium animate-fadeIn">
@@ -718,7 +718,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold text-cyan-300 flex items-center gap-2">
                 <Zap className="w-4 h-4 text-cyan-400" />
-                <span>प्रोवाइडर व अपस्ट्रीम गवर्नर डायग्नोस्टिक्स (Real Counters)</span>
+                <span>{t('heal.governorHeading')}</span>
               </span>
               {providerDiagnostics?.governor && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
@@ -784,7 +784,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               </div>
             ) : (
               <div className="text-[11px] text-slate-500 font-mono">
-                अभी कोई अपस्ट्रीम कॉल रिकॉर्ड नहीं हुई है। (वास्तविक ट्रैफ़िक के बाद काउंटर यहाँ दिखेंगे।)
+                {t('heal.noUpstreamCalls')}
               </div>
             )}
           </div>
@@ -794,7 +794,7 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
               <span className="text-xs font-bold text-slate-300 flex items-center gap-2">
                 <Terminal className="w-4 h-4 text-emerald-400" />
-                <span>सेल्फ-हीलिंग रिपोर्ट और पैच इतिहास (Healing Reports)</span>
+                <span>{t('heal.reportsHeading')}</span>
               </span>
               <span className="text-[10px] font-mono text-slate-500">
                 {healingReports.length} Auto-Fix Reports
@@ -804,9 +804,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
             {healingReports.length === 0 ? (
               <div className="text-center py-12 text-slate-500 text-xs italic space-y-2">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500/50 mx-auto" />
-                <div>सभी प्रणाली सामान्य रूप से कार्यरत हैं। कोई सक्रिय बग नहीं मिला।</div>
+                <div>{t('heal.allSystemsNominal')}</div>
                 <p className="text-[10px] text-slate-600">
-                  ऊपर दिए गए बटन द्वारा सेल्फ-हीलिंग टेस्ट चलाकर ऑटो-पैचिंग का परीक्षण करें।
+                  {t('heal.allSystemsNominalHint')}
                 </p>
               </div>
             ) : (
@@ -828,22 +828,22 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
 
                     {rep.detectedBug ? (
                       <div className="text-slate-200 font-semibold">
-                        🐞 पहचाना गया बग: <span className="text-rose-300 font-mono">{rep.detectedBug}</span>
+                        🐞 {t('heal.detectedBugLabel')}: <span className="text-rose-300 font-mono">{rep.detectedBug}</span>
                       </div>
                     ) : (
                       <div className="text-emerald-300 font-semibold">
-                        ✓ कोई वास्तविक त्रुटि या सिंटैक्स बग नहीं मिला (0 Alerts Triggered)
+                        {t('heal.noRealErrorsFound')}
                       </div>
                     )}
 
                     <div className="text-slate-400 text-[11px]">
-                      🔍 विवरण: {rep.rootCause}
+                      🔍 {t('heal.detailsLabel')}: {rep.rootCause}
                     </div>
 
                     {Array.isArray(rep.autoFixSteps) && rep.autoFixSteps.length > 0 && (
                       <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 space-y-1">
                         <span className="text-[10px] font-mono uppercase text-cyan-400 font-bold block">
-                          निष्पादित निवारण चरण:
+                          {t('heal.executedStepsLabel')}
                         </span>
                         {rep.autoFixSteps.map((step: string, sIdx: number) => (
                           <div key={sIdx} className="text-[11px] text-slate-300 flex items-center gap-1.5 font-mono">

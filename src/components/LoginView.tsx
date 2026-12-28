@@ -30,6 +30,7 @@ import {
   setRuntimeApiBaseUrl,
   testBackendApiConnection,
 } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface LoginViewProps {
   appName: string;
@@ -55,6 +56,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     firebaseAuthIssue,
     clearAuthIssue,
   } = useAppAuth();
+  const { t } = useI18n();
 
   const brand = resolveActiveBrandIdentity(appName);
   const isAndroidApk = isCapacitorOrAndroidWebView();
@@ -84,9 +86,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
         const clean = setRuntimeApiBaseUrl(trimmed);
         setApkUrlInput(clean);
         setApiBaseDiag(diagnoseApiBaseConfig('/api/chat'));
-        setApkUrlStatus({ ok: true, text: '✅ बैकएंड सर्वर जुड़ गया!' });
+        setApkUrlStatus({ ok: true, text: t('auth.backendConnected') });
       } else {
-        setApkUrlStatus({ ok: false, text: probe.error || 'सर्वर से कनेक्शन विफल।' });
+        setApkUrlStatus({ ok: false, text: probe.error || t('auth.backendFailed') });
       }
     } finally {
       setIsTestingApkUrl(false);
@@ -162,7 +164,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       if (!isAndroidApk && (code.includes('popup') || code.includes('cancelled'))) {
         setShowRedirectHelper(true);
       }
-      setErrorMessage(err.message || 'Google प्रमाणीकरण विफल रहा');
+      setErrorMessage(err.message || t('auth.googleAuthFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -175,7 +177,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     try {
       await signInWithGoogleRedirect();
     } catch (err: any) {
-      setErrorMessage(err.message || 'Google Redirect प्रमाणीकरण विफल रहा');
+      setErrorMessage(err.message || t('auth.googleRedirectFailed'));
       setIsSubmitting(false);
     }
   };
@@ -191,7 +193,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     } catch (err: any) {
       const code = String(err?.code || '');
       if (!isAndroidApk && code.includes('popup')) setShowRedirectHelper(true);
-      setErrorMessage(err.message || 'GitHub प्रमाणीकरण विफल रहा');
+      setErrorMessage(err.message || t('auth.githubAuthFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -212,13 +214,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
         onSuccess();
       } else if (mode === 'signup') {
         if (password.length < 6) {
-          throw new Error('पासवर्ड कम से कम 6 अक्षरों का होना चाहिए');
+          throw new Error(t('auth.passwordMinLength'));
         }
         await signUpWithEmail(email.trim(), password, displayName);
         onSuccess();
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'ईमेल प्रमाणीकरण में त्रुटि');
+      setErrorMessage(err.message || t('auth.emailAuthError'));
     } finally {
       setIsSubmitting(false);
     }
@@ -234,9 +236,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     try {
       await resetPassword(email.trim());
-      setSuccessMessage('पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है। कृपया अपना इनबॉक्स व स्पैम फ़ोल्डर जांचें।');
+      setSuccessMessage(t('auth.resetLinkSentDetail'));
     } catch (err: any) {
-      setErrorMessage(err.message || 'पासवर्ड रीसेट लिंक भेजने में विफल');
+      setErrorMessage(err.message || t('auth.resetLinkFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -274,11 +276,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
               d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
             />
           </svg>
-          <span>किसी भी Google / Gmail खाते से साइन इन करें</span>
+          <span>{t('auth.signInWithGoogleAny')}</span>
         </button>
       ) : (
         <p className="text-[11px] leading-relaxed text-amber-200 bg-amber-950/50 border border-amber-500/30 rounded-xl px-3 py-2 text-center">
-          इस APK बिल्ड में Google/GitHub OAuth शामिल नहीं है — ऊपर Email/Password से लॉगिन या नया खाता (Sign Up) उपयोग करें।
+          {t('auth.apkOauthNotice')}
         </p>
       )}
 
@@ -290,7 +292,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           className="w-full py-2.5 px-4 rounded-2xl bg-[#151821] hover:bg-[#1a1f2c] border border-[#262935] hover:border-slate-600 text-xs font-semibold text-white flex items-center justify-center gap-2.5 transition-all shadow-md active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           <Github className="w-4 h-4 text-slate-200" />
-          <span>GitHub से साइन इन करें</span>
+          <span>{t('auth.signInWithGithub')}</span>
         </button>
       )}
 
@@ -303,7 +305,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             className="text-[11px] text-slate-400 hover:text-cyan-300 transition-colors flex items-center gap-1 cursor-pointer py-0.5"
           >
             <RefreshCw className="w-3 h-3" />
-            <span>पॉपअप नहीं खुल रहा? Redirect से Google लॉगिन करें</span>
+            <span>{t('auth.popupBlockedHint')}</span>
           </button>
         </div>
       )}
@@ -314,7 +316,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     <div className="relative flex items-center justify-center">
       <div className="border-t border-[#262935] w-full" />
       <span className="bg-[#0d0f14] px-3 text-[10px] font-mono text-slate-500 uppercase tracking-widest absolute">
-        {isAndroidApk ? 'अन्य विकल्प' : 'या ईमेल द्वारा'}
+        {isAndroidApk ? t('auth.orOtherOptions') : t('auth.orByEmail')}
       </span>
     </div>
   );
@@ -323,18 +325,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
     <form onSubmit={mode === 'forgot' ? handlePasswordReset : handleEmailAuth} className="space-y-3">
       {isAndroidApk && mode !== 'forgot' && (
         <div className="flex items-center justify-between text-[11px] text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 rounded-xl px-3 py-1.5">
-          <span className="font-semibold">Email / Password लॉगिन</span>
-          <span className="text-[10px] font-mono text-emerald-200">APK में तुरंत कार्यरत</span>
+          <span className="font-semibold">{t('auth.emailPasswordLogin')}</span>
+          <span className="text-[10px] font-mono text-emerald-200">{t('auth.apkReadyBadge')}</span>
         </div>
       )}
       {mode === 'signup' && (
         <div>
-          <label className="block text-[11px] font-medium text-slate-400 mb-1">आपका नाम (Display Name):</label>
+          <label className="block text-[11px] font-medium text-slate-400 mb-1">{t('auth.displayNameLabel')}</label>
           <div className="relative">
             <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
             <input
               type="text"
-              placeholder="उदा. राहुल शर्मा"
+              placeholder={t('auth.displayNamePlaceholder')}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               className={`w-full pl-10 pr-3 py-2 rounded-xl bg-[#151821] border border-[#262935] ${accentStyles.inputFocus} text-xs text-white placeholder-slate-500 outline-none transition-colors`}
@@ -344,7 +346,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       )}
 
       <div>
-        <label className="block text-[11px] font-medium text-slate-400 mb-1">ईमेल पता (Email):</label>
+        <label className="block text-[11px] font-medium text-slate-400 mb-1">{t('auth.emailLabel')}</label>
         <div className="relative">
           <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
           <input
@@ -362,7 +364,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {mode !== 'forgot' && (
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className="block text-[11px] font-medium text-slate-400">पासवर्ड (Password):</label>
+            <label className="block text-[11px] font-medium text-slate-400">{t('auth.passwordLabel')}</label>
             {mode === 'signin' && (
               <button
                 type="button"
@@ -373,7 +375,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 }}
                 className={`min-h-[40px] px-1 inline-flex items-center text-[11px] font-medium ${accentStyles.text} hover:underline cursor-pointer`}
               >
-                पासवर्ड भूल गए?
+                {t('auth.forgotPassword')}
               </button>
             )}
           </div>
@@ -398,7 +400,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </button>
           </div>
           {mode === 'signup' && password.length > 0 && password.length < 6 && (
-            <p className="text-[10px] text-amber-400 mt-1">कम से कम 6 अक्षर आवश्यक हैं।</p>
+            <p className="text-[10px] text-amber-400 mt-1">{t('auth.passwordMinLengthHint')}</p>
           )}
         </div>
       )}
@@ -409,13 +411,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
         className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition-all shadow-lg active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${accentStyles.btn}`}
       >
         {isSubmitting ? (
-          'प्रमाणित किया जा रहा है...'
+          t('auth.authenticating')
         ) : mode === 'signin' ? (
-          'साइन इन करें'
+          t('auth.signInBtn')
         ) : mode === 'signup' ? (
-          'खाता बनाएं (Register)'
+          t('auth.registerBtn')
         ) : (
-          'पासवर्ड रीसेट लिंक भेजें'
+          t('auth.sendResetLinkBtn')
         )}
       </button>
     </form>
@@ -437,11 +439,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <h1 className="font-display font-bold text-xl sm:text-2xl text-white tracking-tight flex items-center gap-2">
             <span>{brand.fullName}</span>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-500/40">
-              सुरक्षित लॉगिन
+              {t('auth.secureLoginBadge')}
             </span>
           </h1>
           <p className="text-xs text-slate-400 max-w-xs">
-            किसी भी Gmail, GitHub या ईमेल खाते से साइन इन करें — आपकी चैट, सेटिंग्स और Vector मेमोरी पूरी तरह अलग और सुरक्षित रहती हैं
+            {t('auth.loginSubtitle')}
           </p>
         </div>
 
@@ -461,7 +463,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              साइन इन (Sign In)
+              {t('auth.signInBtn')}
             </button>
             <button
               type="button"
@@ -476,7 +478,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              नया खाता (Sign Up)
+              {t('auth.signUpTab')}
             </button>
           </div>
         )}
@@ -486,7 +488,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700/80 text-xs text-slate-200 flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-cyan-400 flex-shrink-0 mt-0.5" />
             <span className="leading-relaxed">
-              {authConfigMessage || 'अभी लॉगिन सेवा कॉन्फ़िगर नहीं है — आप गेस्ट मोड में जारी रख सकते हैं'}
+              {authConfigMessage || t('auth.authNotConfigured')}
             </span>
           </div>
         )}
@@ -506,7 +508,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 className="w-full py-2 px-3 rounded-xl bg-rose-900/50 hover:bg-rose-800/60 border border-rose-400/30 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>पॉपअप के बिना Google Redirect से साइन इन करें</span>
+                <span>{t('auth.redirectSignIn')}</span>
               </button>
             )}
           </div>
@@ -536,7 +538,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 onClick={handleSaveApkBackendUrl}
                 className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
-                {isTestingApkUrl ? 'जांच...' : 'सेट करें'}
+                {isTestingApkUrl ? t('auth.checking') : t('auth.applyBtn')}
               </button>
             </div>
             {apkUrlStatus && (
@@ -571,7 +573,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             }}
             className="text-xs text-slate-400 hover:text-white transition-colors cursor-pointer text-center"
           >
-            ← वापस साइन इन पर जाएं
+            {t('auth.backToSignIn')}
           </button>
         )}
 
@@ -582,7 +584,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             onClick={handleGuestContinue}
             className={`min-h-[44px] px-3 text-xs text-slate-400 ${accentStyles.hoverText} transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer font-medium py-1`}
           >
-            <span>लॉगिन किए बिना आगे बढ़ें (Continue as Guest)</span>
+            <span>{t('auth.continueAsGuest')}</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
           <span className="text-[10px] text-slate-500 flex items-center gap-1 font-mono">

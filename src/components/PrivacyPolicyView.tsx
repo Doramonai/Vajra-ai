@@ -182,12 +182,31 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
   const { t } = useI18n();
-  const accent = ACCENT_STYLES[themeAccent] || ACCENT_STYLES.amber;
+  const accent =
+    themeAccent === 'cyan'
+      ? ACCENT_STYLES.cyan
+      : themeAccent === 'violet'
+      ? ACCENT_STYLES.violet
+      : themeAccent === 'emerald'
+      ? ACCENT_STYLES.emerald
+      : ACCENT_STYLES.amber;
   const [activeFilter, setActiveFilter] = useState<PolicyFilter>('all');
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearedDone, setClearedDone] = useState(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const [openSections, setOpenSections] = useState<{ s1: boolean; s2: boolean; s3: boolean }>({
+    s1: true,
+    s2: true,
+    s3: true,
+  });
+  const toggleSection = (key: 's1' | 's2' | 's3') =>
+    setOpenSections((prev) => ({
+      s1: key === 's1' ? !prev.s1 : prev.s1,
+      s2: key === 's2' ? !prev.s2 : prev.s2,
+      s3: key === 's3' ? !prev.s3 : prev.s3,
+    }));
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [snapshot, setSnapshot] = useState<DeviceSnapshot>(() => readLocalDeviceSnapshot());
 
@@ -232,8 +251,9 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
     return t('privacy.snapPermDefault');
   };
 
-  const verbatimRetentionNotice =
-    `फ़ीडबैक और सपोर्ट संदेश (Feedback Retention & Deletion): वैकल्पिक ईमेल व फ़ीडबैक केवल उत्पाद सुधार व सपोर्ट समाधान के लिए अधिकतम 12 माह तक सुरक्षित (RLS-संरक्षित Supabase डेटाबेस में कॉन्फ़िगर होने पर) रखे जाते हैं; इन्हें ${SUPPORT_EMAIL} पर ईमेल कर किसी भी समय हटवाया जा सकता है।`;
+  const verbatimRetentionNotice = t('privacy.feedbackRetentionNotice', {
+    email: SUPPORT_EMAIL,
+  });
 
   const charterPlainText = useMemo(
     () =>
@@ -250,9 +270,9 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         `5. ${t('privacy.p5Title')}: ${t('privacy.p5Body')}`,
         `6. ${t('privacy.p8Title', { liveName: brand.liveName })}: ${t('privacy.p8Body')}`,
         '',
-        `Feedback Retention & Deletion (12-Month Supabase RLS Notice): ${t('privacy.faq6A', { email: SUPPORT_EMAIL })}`,
+        `${t('privacy.retentionNoticeLabel')}: ${t('privacy.faq6A', { email: SUPPORT_EMAIL })}`,
         verbatimRetentionNotice,
-        `Contact & Grievance: ${SUPPORT_EMAIL}`,
+        `${t('privacy.contactHeading')}: ${SUPPORT_EMAIL}`,
       ].join('\n'),
     [brand.fullName, brand.englishName, brand.liveName, t, verbatimRetentionNotice]
   );
@@ -262,6 +282,16 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
       await navigator.clipboard.writeText(charterPlainText);
       setCopiedSummary(true);
       setTimeout(() => setCopiedSummary(false), 2200);
+    } catch {
+      // Clipboard API unavailable in restricted iframe
+    }
+  };
+
+  const handleCopyEmail = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPPORT_EMAIL);
+      setCopiedEmail(true);
+      setTimeout(() => setCopiedEmail(false), 2200);
     } catch {
       // Clipboard API unavailable in restricted iframe
     }
@@ -414,14 +444,38 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         <div className="max-w-4xl w-full mx-auto px-4 sm:px-6 pt-8 pb-20 space-y-12">
           {/* Hero Trust Commitment */}
           <section className="space-y-5 border-b border-[#262935] pb-9">
+            {/* Compact Top Summary Strip */}
+            <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#111318] border border-[#262935] text-xs">
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#151821] border border-[#262935] font-semibold ${accent.text}`}>
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('privacy.stripZeroRetention')}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#151821] border border-[#262935] text-slate-200 font-medium">
+                <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>{t('privacy.badgeTls')}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#151821] border border-[#262935] text-slate-200 font-medium">
+                <UserCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
+                <span>{t('privacy.stripDpdpControls')}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#151821] border border-[#262935] text-slate-300 font-medium">
+                <span>{t('privacy.badgeUpdated')}</span>
+              </span>
+              {onClearHistory && (
+                <a
+                  href="#user-controls"
+                  className="ms-auto min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 rounded-md border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 font-semibold transition-colors whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('privacy.clearHistory')}</span>
+                </a>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
               <span className={`font-semibold ${accent.text}`}>{t('privacy.badgeCharter')}</span>
               <span aria-hidden="true">·</span>
-              <span>{t('privacy.badgeUpdated')}</span>
-              <span aria-hidden="true">·</span>
               <span>{t('privacy.badgeZeroSale')}</span>
-              <span aria-hidden="true">·</span>
-              <span>{t('privacy.badgeTls')}</span>
             </div>
 
             <h1 className="font-display text-2xl sm:text-4xl font-bold text-white tracking-tight leading-tight text-balance">
@@ -465,17 +519,29 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
           </section>
 
           {/* Section 01: AI Data Processing Clarity Flow */}
-          <section id="ai-journey" className="space-y-5">
-            <div>
-              <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                {t('privacy.sec1Heading')}
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                {t('privacy.sec1Sub')}
-              </p>
-            </div>
+          <section id="ai-journey" className="rounded-xl bg-[#0d1016]/60 border border-[#262935] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('s1')}
+              aria-expanded={openSections.s1}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-[#151821] transition-colors cursor-pointer"
+            >
+              <div className="min-w-0">
+                <h2 className="font-display text-base sm:text-xl font-semibold text-white">
+                  {t('privacy.sec1Heading')}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
+                  {t('privacy.sec1Sub')}
+                </p>
+              </div>
+              <ChevronDown
+                className={`w-5 h-5 text-slate-400 shrink-0 transition-transform duration-200 ${openSections.s1 ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {openSections.s1 && (
+            <div className="p-4 pt-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {aiJourneySteps.map((item, idx) => (
                 <div
                   key={item.step}
@@ -496,20 +562,33 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 </div>
               ))}
             </div>
+            )}
           </section>
 
           {/* Section 02: Live Device Transparency Snapshot */}
-          <section id="device-audit" className="space-y-4">
-            <div>
-              <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                {t('privacy.sec2Heading')}
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                {t('privacy.sec2Sub')}
-              </p>
-            </div>
+          <section id="device-audit" className="rounded-xl bg-[#0d1016]/60 border border-[#262935] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('s2')}
+              aria-expanded={openSections.s2}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-[#151821] transition-colors cursor-pointer"
+            >
+              <div className="min-w-0">
+                <h2 className="font-display text-base sm:text-xl font-semibold text-white">
+                  {t('privacy.sec2Heading')}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
+                  {t('privacy.sec2Sub')}
+                </p>
+              </div>
+              <ChevronDown
+                className={`w-5 h-5 text-slate-400 shrink-0 transition-transform duration-200 ${openSections.s2 ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {openSections.s2 && (
+            <div className="p-4 pt-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-slate-400">
                   <span>{t('privacy.snapLocalData')}</span>
@@ -556,14 +635,29 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 </p>
               </div>
             </div>
+            )}
           </section>
 
           {/* Section 03: Detailed Privacy & Security Pillars */}
-          <section id="privacy-pillars" className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#262935] pb-4">
-              <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
+          <section id="privacy-pillars" className="rounded-xl bg-[#0d1016]/60 border border-[#262935] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('s3')}
+              aria-expanded={openSections.s3}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-[#151821] transition-colors cursor-pointer"
+            >
+              <h2 className="font-display text-base sm:text-xl font-semibold text-white">
                 {t('privacy.sec3Heading')}
               </h2>
+              <ChevronDown
+                className={`w-5 h-5 text-slate-400 shrink-0 transition-transform duration-200 ${openSections.s3 ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {openSections.s3 && (
+            <div className="p-4 pt-1 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#262935] pb-4">
               <div
                 className="flex items-center gap-1 p-1 rounded-lg bg-[#111318] border border-[#262935] overflow-x-auto no-scrollbar"
                 role="tablist"
@@ -708,6 +802,8 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 </article>
               )}
             </div>
+            </div>
+            )}
           </section>
 
           {/* Section 04: Transparent Data Lifecycle Table */}
@@ -879,7 +975,22 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
               <div className="text-xs font-semibold text-slate-200">
                 {t('privacy.grievanceDesk', { brand: brand.fullName })}
               </div>
-              <div className="text-xs font-mono text-teal-300 break-all">{SUPPORT_EMAIL}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-xs font-mono text-teal-300 break-all">{SUPPORT_EMAIL}</div>
+                <button
+                  type="button"
+                  data-testid="privacy-copy-email-btn"
+                  onClick={handleCopyEmail}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151821] hover:bg-[#1c202c] border border-[#262935] text-xs font-semibold text-slate-200 transition-colors cursor-pointer shrink-0"
+                >
+                  {copiedEmail ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-teal-400 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{copiedEmail ? t('privacy.emailCopied') : t('privacy.copyEmail')}</span>
+                </button>
+              </div>
               <div className="p-3 rounded-lg bg-[#0d1016] border border-[#222634] space-y-1">
                 <div className="text-[11px] font-semibold text-teal-300">
                   {t('privacy.retentionNoticeLabel')}
@@ -918,7 +1029,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
 
           {/* Clean Institutional Footer */}
           <footer className="pt-6 border-t border-[#262935] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-            <span>© 2026 {brand.fullName} ({brand.englishName}) · Personal AI Companion</span>
+            <span>{t('privacy.footerBrandLine', { brand: brand.fullName, englishName: brand.englishName })}</span>
             <span>{t('privacy.footerRight')}</span>
           </footer>
         </div>

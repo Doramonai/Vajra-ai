@@ -33,6 +33,7 @@ import type {
 } from '../lib/liveTools';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface GeoWeatherMapModalProps {
   isOpen: boolean;
@@ -43,15 +44,15 @@ interface GeoWeatherMapModalProps {
 }
 
 const QUICK_CITIES = [
-  { label: 'दिल्ली', query: 'Delhi' },
-  { label: 'मुंबई', query: 'Mumbai' },
-  { label: 'चित्रकूट', query: 'Chitrakoot' },
-  { label: 'झुंझुनू', query: 'Jhunjhunu' },
-  { label: 'जयपुर', query: 'Jaipur' },
-  { label: 'पटना', query: 'Patna' },
-  { label: 'टोक्यो', query: 'Tokyo' },
-  { label: 'लंदन', query: 'London' },
-];
+  { labelKey: 'geo.city.delhi', query: 'Delhi' },
+  { labelKey: 'geo.city.mumbai', query: 'Mumbai' },
+  { labelKey: 'geo.city.chitrakoot', query: 'Chitrakoot' },
+  { labelKey: 'geo.city.jhunjhunu', query: 'Jhunjhunu' },
+  { labelKey: 'geo.city.jaipur', query: 'Jaipur' },
+  { labelKey: 'geo.city.patna', query: 'Patna' },
+  { labelKey: 'geo.city.tokyo', query: 'Tokyo' },
+  { labelKey: 'geo.city.london', query: 'London' },
+] as const;
 
 function formatTemp(tempC: number | undefined, unit: 'C' | 'F'): string {
   if (tempC === undefined || Number.isNaN(tempC)) return '--';
@@ -65,12 +66,18 @@ function formatShortTime(iso?: string): string {
   return match ? match[1] : iso;
 }
 
-function formatDayLabel(dateStr: string, index: number): string {
-  if (index === 0) return 'आज';
-  if (index === 1) return 'कल';
+function formatDayLabel(
+  dateStr: string,
+  index: number,
+  todayLabel: string,
+  tomorrowLabel: string,
+  locale: string
+): string {
+  if (index === 0) return todayLabel;
+  if (index === 1) return tomorrowLabel;
   try {
     const d = new Date(`${dateStr}T00:00:00`);
-    return d.toLocaleDateString('hi-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+    return d.toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'short' });
   } catch {
     return dateStr;
   }
@@ -83,6 +90,9 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
   onAskWeatherInChat,
   initialLocation = 'Delhi',
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const isDevanagariUi = /^(hi|mr|ne|mai|doi|kok|sa|brx)\b/i.test(uiLanguage);
+  const dateLocale = uiLanguage === 'hi-Latn' ? 'en-IN' : uiLanguage || 'en-IN';
   const [searchInput, setSearchInput] = useState(initialLocation);
   const [candidates, setCandidates] = useState<GeoSearchCandidate[]>([]);
   const [searchingGeo, setSearchingGeo] = useState(false);
@@ -185,12 +195,12 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
           data.temperatureC !== undefined ? formatTemp(data.temperatureC, tempUnit) : undefined
         );
       } catch (err: any) {
-        setErrorMsg(err?.message || 'मौसम डेटा लोड करने में त्रुटि आई।');
+        setErrorMsg(err?.message || t('geo.errLoadWeather'));
       } finally {
         setLoadingWeather(false);
       }
     },
-    [tempUnit, updateMapMarker]
+    [tempUnit, updateMapMarker, t]
   );
 
   const loadWeatherByQuery = useCallback(
@@ -206,7 +216,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
         });
         const data: GlobalWeatherResult = await res.json();
         if (!res.ok || data.status === 'error') {
-          throw new Error(data.error || `"${cleaned}" के लिए मौसम डेटा नहीं मिला।`);
+          throw new Error(data.error || t('geo.errNotFound', { query: cleaned }));
         }
         setWeather(data);
         setSearchInput(data.locationName || cleaned);
@@ -219,12 +229,12 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
           );
         }
       } catch (err: any) {
-        setErrorMsg(err?.message || 'स्थान खोजने या मौसम लाने में त्रुटि।');
+        setErrorMsg(err?.message || t('geo.errSearchWeather'));
       } finally {
         setLoadingWeather(false);
       }
     },
-    [tempUnit, updateMapMarker]
+    [tempUnit, updateMapMarker, t]
   );
 
   // Sync unit changes on map badge without re-fetching
@@ -342,7 +352,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
   const handleUseMyLocation = () => {
     if (!navigator.geolocation) {
-      setErrorMsg('आपके ब्राउज़र या डिवाइस में GPS लोकेशन समर्थित नहीं है।');
+      setErrorMsg(t('geo.errGpsUnsupported'));
       return;
     }
     setGpsLoading(true);
@@ -354,7 +364,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
       },
       (err) => {
         setGpsLoading(false);
-        setErrorMsg(`GPS अनुमति नहीं मिली (${err.message})। कृपया मैप पर क्लिक करें या शहर का नाम लिखें।`);
+        setErrorMsg(t('geo.errGpsDenied', { message: err.message }));
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
@@ -378,10 +388,10 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-white truncate">
-                लाइव जियो-मैप मौसम पूर्वानुमान (Open-Meteo + OSM GeoMap)
+                {t('geo.headerTitle')}
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                दुनिया के किसी भी शहर, गाँव, पिनकोड या मैप बिंदु पर क्लिक करके सटीक मौसम अनुमान पाएं
+                {t('geo.headerSubtitle')}
               </p>
             </div>
           </div>
@@ -391,7 +401,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
               type="button"
               onClick={() => setTempUnit((u) => (u === 'C' ? 'F' : 'C'))}
               className="min-h-[40px] px-3 rounded-xl bg-[#181b24] border border-[#2c3040] hover:border-cyan-500/60 text-xs font-mono font-bold text-cyan-300 cursor-pointer"
-              title="तापमान इकाई बदलें (°C / °F)"
+              title={t('geo.toggleUnitTitle')}
             >
               °{tempUnit}
             </button>
@@ -400,7 +410,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
               type="button"
               onClick={onClose}
               className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#181b24] border border-[#2c3040] text-slate-300 hover:text-white hover:border-slate-500 cursor-pointer"
-              aria-label="बंद करें"
+              aria-label={t('common.close')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -423,7 +433,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                   type="text"
                   value={searchInput}
                   onChange={(e) => handleSearchChange(e.target.value)}
-                  placeholder="शहर, गाँव, जिला, पिनकोड या Lat, Lon लिखें (जैसे: Chitrakoot, 28.61,77.20)..."
+                  placeholder={t('geo.searchPlaceholder')}
                   className="w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 outline-none min-h-[32px]"
                 />
                 {searchingGeo && <Loader2 className="w-4 h-4 text-cyan-400 animate-spin flex-shrink-0" />}
@@ -432,7 +442,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                   disabled={loadingWeather}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold text-white shadow cursor-pointer flex-shrink-0 ${accentButton}`}
                 >
-                  {loadingWeather ? 'खोज रहे हैं...' : 'खोजें'}
+                  {loadingWeather ? t('geo.searching') : t('geo.searchBtn')}
                 </button>
               </form>
 
@@ -458,7 +468,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                           <span>{c.name}</span>
                         </div>
                         <div className="text-[11px] text-slate-400 truncate pl-5">
-                          {[c.admin1, c.country].filter(Boolean).join(' · ') || 'Global Coordinate'}
+                          {[c.admin1, c.country].filter(Boolean).join(' · ') || t('geo.globalCoordinate')}
                         </div>
                       </div>
                       <span className="text-[10px] font-mono text-slate-400 tabular-nums flex-shrink-0">
@@ -482,7 +492,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                 ) : (
                   <Navigation className="w-4 h-4 text-emerald-400" />
                 )}
-                <span>मेरा स्थान (GPS)</span>
+                <span>{t('geo.myLocationGps')}</span>
               </button>
 
               {weather && typeof weather.latitude === 'number' && typeof weather.longitude === 'number' && (
@@ -491,10 +501,10 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                   onClick={() => loadWeatherByCoords(weather.latitude!, weather.longitude!, weather.locationName)}
                   disabled={loadingWeather}
                   className="min-h-[42px] px-3 rounded-xl bg-[#161a24] hover:bg-slate-800 border border-[#2c3142] text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  title="ताज़ा डेटा लोड करें"
+                  title={t('geo.refreshTitle')}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingWeather ? 'animate-spin text-cyan-400' : ''}`} />
-                  <span className="hidden md:inline">रिफ्रेश</span>
+                  <span className="hidden md:inline">{t('geo.refreshBtn')}</span>
                 </button>
               )}
             </div>
@@ -503,7 +513,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
           {/* Quick Presets */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-wider mr-1 flex-shrink-0">
-              प्रमुख स्थान:
+              {t('geo.quickCitiesLabel')}
             </span>
             {QUICK_CITIES.map((city) => (
               <button
@@ -512,7 +522,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                 onClick={() => loadWeatherByQuery(city.query)}
                 className="px-2.5 py-1 rounded-lg bg-[#161923] hover:bg-cyan-950/60 border border-[#272c3c] hover:border-cyan-500/50 text-[11px] text-slate-300 hover:text-white whitespace-nowrap cursor-pointer transition-colors"
               >
-                {city.label}
+                {t(city.labelKey)}
               </button>
             ))}
           </div>
@@ -544,17 +554,17 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                 type="button"
                 onClick={() => setNightMapStyle((prev) => !prev)}
                 className="px-2.5 py-1.5 rounded-xl bg-[#0e1118]/90 backdrop-blur-md border border-[#2c3347] text-[11px] font-semibold text-slate-200 hover:text-white flex items-center gap-1.5 shadow-lg cursor-pointer"
-                title="मैप थीम बदलें"
+                title={t('geo.mapThemeTitle')}
               >
                 {nightMapStyle ? (
                   <>
                     <Moon className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Night Mode</span>
+                    <span>{t('geo.nightMode')}</span>
                   </>
                 ) : (
                   <>
                     <Layers className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Map Layer</span>
+                    <span>{t('geo.mapLayer')}</span>
                   </>
                 )}
               </button>
@@ -562,7 +572,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
             <div className="absolute bottom-3 left-3 z-[500] px-3 py-1.5 rounded-xl bg-[#0b0e14]/90 backdrop-blur-md border border-[#293042] text-[11px] text-slate-200 flex items-center gap-2 shadow-lg pointer-events-none">
               <Compass className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
-              <span>मैप पर कहीं भी क्लिक करें — तुरंत Open-Meteo लाइव मौसम मिलेगा</span>
+              <span>{t('geo.mapHint')}</span>
             </div>
           </div>
 
@@ -571,7 +581,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
             {loadingWeather && !weather ? (
               <div className="h-full flex flex-col items-center justify-center py-12 text-slate-400 gap-3">
                 <Loader2 className="w-8 h-8 text-cyan-400 animate-spin" />
-                <span className="text-xs font-medium">Open-Meteo सैटेलाइट मौसम डेटा लोड हो रहा है...</span>
+                <span className="text-xs font-medium">{t('geo.loadingWeather')}</span>
               </div>
             ) : weather ? (
               <>
@@ -599,7 +609,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                     </div>
 
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 flex-shrink-0">
-                      Open-Meteo LIVE
+                      {t('geo.liveBadge')}
                     </span>
                   </div>
 
@@ -609,15 +619,18 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                         {formatTemp(weather.temperatureC, tempUnit)}
                       </div>
                       <div className="text-sm font-semibold text-cyan-300 mt-0.5">
-                        {weather.conditionHi || weather.conditionEn}
+                        {isDevanagariUi
+                          ? weather.conditionHi || weather.conditionEn
+                          : weather.conditionEn || weather.conditionHi}
                       </div>
                     </div>
                     <div className="text-right text-xs text-slate-400 space-y-0.5 tabular-nums">
                       <div>
-                        महसूस: <strong className="text-slate-200">{formatTemp(weather.feelsLikeC, tempUnit)}</strong>
+                        {t('geo.feelsLike')}{' '}
+                        <strong className="text-slate-200">{formatTemp(weather.feelsLikeC, tempUnit)}</strong>
                       </div>
                       <div>
-                        अधिकतम / न्यूनतम:{' '}
+                        {t('geo.maxMin')}{' '}
                         <strong className="text-slate-200">
                           {formatTemp(weather.dailyMaxC, tempUnit)} / {formatTemp(weather.dailyMinC, tempUnit)}
                         </strong>
@@ -630,7 +643,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <div className="p-2.5 rounded-xl bg-[#131722] border border-[#242a3a]">
                     <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Droplets className="w-3 h-3 text-cyan-400" /> नमी (Humidity)
+                      <Droplets className="w-3 h-3 text-cyan-400" /> {t('geo.metricHumidity')}
                     </div>
                     <div className="text-sm font-bold text-white mt-1 tabular-nums">
                       {weather.humidity ?? '--'}%
@@ -639,7 +652,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
                   <div className="p-2.5 rounded-xl bg-[#131722] border border-[#242a3a]">
                     <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Wind className="w-3 h-3 text-emerald-400" /> हवा (Wind)
+                      <Wind className="w-3 h-3 text-emerald-400" /> {t('geo.metricWind')}
                     </div>
                     <div className="text-sm font-bold text-white mt-1 tabular-nums">
                       {weather.windSpeedKmH ?? '--'} km/h
@@ -648,7 +661,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
                   <div className="p-2.5 rounded-xl bg-[#131722] border border-[#242a3a]">
                     <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <CloudRain className="w-3 h-3 text-blue-400" /> बारिश / संभावना
+                      <CloudRain className="w-3 h-3 text-blue-400" /> {t('geo.metricRain')}
                     </div>
                     <div className="text-sm font-bold text-white mt-1 tabular-nums">
                       {weather.precipitationMm ?? 0} mm · {weather.precipitationProbabilityMax ?? 0}%
@@ -657,7 +670,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
                   <div className="p-2.5 rounded-xl bg-[#131722] border border-[#242a3a]">
                     <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Cloud className="w-3 h-3 text-slate-300" /> बादल (Cloud)
+                      <Cloud className="w-3 h-3 text-slate-300" /> {t('geo.metricCloud')}
                     </div>
                     <div className="text-sm font-bold text-white mt-1 tabular-nums">
                       {weather.cloudCover ?? '--'}%
@@ -666,7 +679,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
                   <div className="p-2.5 rounded-xl bg-[#131722] border border-[#242a3a]">
                     <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Gauge className="w-3 h-3 text-amber-400" /> वायु दाब
+                      <Gauge className="w-3 h-3 text-amber-400" /> {t('geo.metricPressure')}
                     </div>
                     <div className="text-sm font-bold text-white mt-1 tabular-nums">
                       {weather.surfacePressureHpa ? `${Math.round(weather.surfacePressureHpa)} hPa` : '--'}
@@ -675,7 +688,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
                   <div className="p-2.5 rounded-xl bg-[#131722] border border-[#242a3a]">
                     <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Sun className="w-3 h-3 text-yellow-400" /> UV Max
+                      <Sun className="w-3 h-3 text-yellow-400" /> {t('geo.metricUv')}
                     </div>
                     <div className="text-sm font-bold text-white mt-1 tabular-nums">
                       {weather.uvIndexMax !== undefined ? weather.uvIndexMax.toFixed(1) : '--'}
@@ -688,11 +701,13 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                   <div className="px-3 py-2 rounded-xl bg-[#131722] border border-[#242a3a] flex items-center justify-between text-xs text-slate-300 tabular-nums">
                     <span className="flex items-center gap-1.5">
                       <Sunrise className="w-4 h-4 text-amber-400" />
-                      सूर्योदय: <strong className="text-white">{formatShortTime(weather.sunrise)}</strong>
+                      {t('geo.sunrise')}{' '}
+                      <strong className="text-white">{formatShortTime(weather.sunrise)}</strong>
                     </span>
                     <span className="flex items-center gap-1.5">
                       <Sunset className="w-4 h-4 text-orange-400" />
-                      सूर्यास्त: <strong className="text-white">{formatShortTime(weather.sunset)}</strong>
+                      {t('geo.sunset')}{' '}
+                      <strong className="text-white">{formatShortTime(weather.sunset)}</strong>
                     </span>
                   </div>
                 )}
@@ -701,7 +716,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                 {Array.isArray(weather.hourlyForecast) && weather.hourlyForecast.length > 0 && (
                   <div className="space-y-2">
                     <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                      अगले घंटे (Hourly Forecast)
+                      {t('geo.hourlyTitle')}
                     </h3>
                     <div className="flex items-center gap-2 overflow-x-auto pb-1 custom-scrollbar">
                       {weather.hourlyForecast.slice(0, 12).map((hr: HourlyForecastItem) => (
@@ -728,7 +743,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                 {Array.isArray(weather.dailyForecast) && weather.dailyForecast.length > 0 && (
                   <div className="space-y-2">
                     <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                      7-दिवसीय मौसम अनुमान (7-Day Forecast)
+                      {t('geo.dailyTitle')}
                     </h3>
                     <div className="rounded-2xl bg-[#131722] border border-[#242a3a] divide-y divide-[#202636]">
                       {weather.dailyForecast.map((day: DailyForecastItem, idx: number) => (
@@ -737,10 +752,12 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                           className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
                         >
                           <div className="min-w-[84px] font-semibold text-slate-200">
-                            {formatDayLabel(day.date, idx)}
+                            {formatDayLabel(day.date, idx, t('geo.today'), t('geo.tomorrow'), dateLocale)}
                           </div>
                           <div className="flex-1 text-[11px] text-slate-400 truncate">
-                            {day.conditionHi}
+                            {isDevanagariUi
+                              ? day.conditionHi || (day as { conditionEn?: string }).conditionEn
+                              : (day as { conditionEn?: string }).conditionEn || day.conditionHi}
                           </div>
                           <div className="text-[11px] text-blue-300 font-mono tabular-nums flex-shrink-0">
                             💧{day.precipProbMax}%
@@ -765,25 +782,32 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
                     onClick={() => {
                       const latStr = typeof weather.latitude === 'number' ? weather.latitude.toFixed(3) : '';
                       const lonStr = typeof weather.longitude === 'number' ? weather.longitude.toFixed(3) : '';
-                      const prompt = `${weather.locationName}${weather.country ? `, ${weather.country}` : ''} (${latStr}, ${lonStr}) का अभी का लाइव मौसम, बारिश की संभावना और अगले 5 दिन का विस्तृत अनुमान व सावधानियां बताएं।`;
+                      const location = `${weather.locationName}${weather.country ? `, ${weather.country}` : ''}`;
+                      const prompt = t('geo.askAiPrompt', {
+                        location,
+                        coords: `${latStr}, ${lonStr}`,
+                      });
                       onAskWeatherInChat(prompt);
                       onClose();
                     }}
                     className={`w-full min-h-[44px] py-2.5 px-4 rounded-xl text-white font-bold text-xs shadow-lg flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-98 ${accentButton}`}
                   >
                     <MessageSquarePlus className="w-4 h-4" />
-                    <span>चैट में इस स्थान की AI मौसम रिपोर्ट पाएं</span>
+                    <span>{t('geo.askAiBtn')}</span>
                   </button>
                 )}
 
                 <div className="text-[10px] text-slate-500 text-center pb-1">
-                  स्रोत: {weather.source} · जियो-रिज़ॉल्वर: {weather.geoSource || 'Open-Meteo / OSM Nominatim'}
+                  {t('geo.sourceLine', {
+                    source: weather.source,
+                    geoSource: weather.geoSource || 'Open-Meteo / OSM Nominatim',
+                  })}
                 </div>
               </>
             ) : (
               <div className="h-full flex flex-col items-center justify-center py-12 text-slate-400 gap-2 text-center">
                 <Sparkles className="w-7 h-7 text-cyan-400" />
-                <p className="text-xs">मैप पर क्लिक करें या ऊपर कोई स्थान खोजें।</p>
+                <p className="text-xs">{t('geo.emptyPrompt')}</p>
               </div>
             )}
           </div>

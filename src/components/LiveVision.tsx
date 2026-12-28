@@ -49,6 +49,7 @@ import {
   computeFrameDifference,
   stopMediaStreamSafely,
 } from '../utils/VisionPipeline';
+import { useI18n } from '../i18n';
 
 export interface DetectedVisionElement {
   id: string;
@@ -118,6 +119,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
     },
     ref
   ) => {
+    const { t } = useI18n();
     const [capabilities, setCapabilities] = useState<VisionCapabilities>(() =>
       detectVisionCapabilities()
     );
@@ -364,7 +366,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
         setCapabilities(caps);
 
         if (!caps.hasCameraApi) {
-          reportError(caps.cameraUnsupportedReason || 'यह ब्राउज़र कैमरा कैप्चर सपोर्ट नहीं करता।');
+          reportError(caps.cameraUnsupportedReason || t('vision.errCameraUnsupported'));
           return false;
         }
 
@@ -424,7 +426,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
           return false;
         }
       },
-      [attachMediaStream, reportError, stopVision]
+      [attachMediaStream, reportError, stopVision, t]
     );
 
     // Explicit User-Initiated Screen Sharing Start
@@ -440,7 +442,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
       if (!hasGetDisplayMediaFn) {
         reportError(
           caps.screenCaptureUnsupportedReason ||
-            'यह ब्राउज़र स्क्रीन शेयरिंग API (getDisplayMedia) का समर्थन नहीं करता। आप कैमरा विज़न का उपयोग कर सकते हैं।'
+            t('vision.errScreenUnsupported')
         );
         return false;
       }
@@ -482,7 +484,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
         }
         return false;
       }
-    }, [attachMediaStream, reportError, stopVision]);
+    }, [attachMediaStream, reportError, stopVision, t]);
 
     // Switch front/rear camera lens
     const handleToggleCameraFacing = async () => {
@@ -508,7 +510,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
         }).catch(() => {});
       } catch {
         setHasTorchCapability(false);
-        reportError('इस डिवाइस के कैमरा लेंस पर टॉर्च नियंत्रण उपलब्ध नहीं है।');
+        reportError(t('vision.errTorchUnavailable'));
       }
     };
 
@@ -525,7 +527,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
           if (!track || track.readyState === 'ended') {
             // Never silently restart without user authorization — clean up and inform user
             stopVision(
-              'ब्राउज़र बैकग्राउंड में जाने के कारण वीडियो स्ट्रीम समाप्त हो गई। पुनः शुरू करने के लिए बटन दबाएं।'
+              t('vision.errBackgroundEnded')
             );
           } else if (videoRef.current && videoRef.current.paused) {
             videoRef.current.play().catch(() => {});
@@ -544,7 +546,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
         if (activeSourceRef.current === 'camera') {
           const track = activeStreamRef.current?.getVideoTracks()[0];
           if (!track || track.readyState === 'ended') {
-            stopVision('कैमरा डिवाइस डिस्कनेक्ट हो गया है।');
+            stopVision(t('vision.errCameraDisconnected'));
           }
         }
       };
@@ -558,7 +560,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
         window.removeEventListener('orientationchange', handleOrientationOrResize);
         navigator.mediaDevices?.removeEventListener?.('devicechange', handleDeviceChange);
       };
-    }, [stopVision]);
+    }, [stopVision, t]);
 
     // Cleanup on component unmount
     useEffect(() => {
@@ -686,7 +688,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
 
         if (!processed) {
           if (!silent) {
-            reportError('वीडियो फ्रेम तैयार नहीं है। कृपया कुछ क्षण बाद पुनः प्रयास करें।');
+            reportError(t('vision.errFrameNotReady'));
           }
           return;
         }
@@ -731,14 +733,14 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
           }
         } catch (err: any) {
           if (!silent && err?.name !== 'AbortError') {
-            reportError(err?.message || 'Gemini Vision विश्लेषण में समस्या आई।');
+            reportError(err?.message || t('vision.errAnalyzeFailed'));
           }
         } finally {
           isAnalyzingRef.current = false;
           setIsAnalyzing(false);
         }
       },
-      [customGeminiKey, onVisionInsightGenerated, reportError]
+      [customGeminiKey, onVisionInsightGenerated, reportError, t]
     );
 
     // Sync detections triggered directly by Gemini Live tool calls (detect_objects_and_vision)
@@ -913,8 +915,10 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
 
     const sourceBadgeText =
       activeSource === 'screen'
-        ? 'स्क्रीन शेयर सक्रिय (Screen)'
-        : `लाइव कैमरा (${cameraFacing === 'user' ? 'Front' : 'Rear'})`;
+        ? t('vision.badgeScreenActive')
+        : t('vision.badgeCameraActive', {
+            facing: cameraFacing === 'user' ? t('vision.facingFront') : t('vision.facingRear'),
+          });
 
     const confirmedFrames =
       typeof serverAckedFrames === 'number'
@@ -923,23 +927,23 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
 
     const transmissionBadge =
       activeSource === 'none'
-        ? { label: 'Idle', color: 'text-slate-400 border-slate-600/50 bg-slate-900/80' }
+        ? { label: t('vision.statusIdle'), color: 'text-slate-400 border-slate-600/50 bg-slate-900/80' }
         : streamInterrupted
-          ? { label: 'Stream Interrupted', color: 'text-amber-300 border-amber-500/50 bg-amber-950/80' }
+          ? { label: t('vision.statusInterrupted'), color: 'text-amber-300 border-amber-500/50 bg-amber-950/80' }
           : isPaused || isHiddenBackground
-            ? { label: 'Paused', color: 'text-amber-300 border-amber-500/50 bg-amber-950/80' }
+            ? { label: t('vision.statusPaused'), color: 'text-amber-300 border-amber-500/50 bg-amber-950/80' }
             : isCallConnected
               ? confirmedFrames > 0
                 ? {
-                    label: `Live AI Sync • ${confirmedFrames} frames`,
+                    label: t('vision.statusLiveSync', { frames: confirmedFrames }),
                     color: 'text-emerald-300 border-emerald-500/50 bg-emerald-950/80',
                   }
                 : {
-                    label: 'Syncing Frame...',
+                    label: t('vision.statusSyncing'),
                     color: 'text-amber-300 border-amber-500/50 bg-amber-950/80',
                   }
               : {
-                  label: 'Local Preview • WS Offline',
+                  label: t('vision.statusLocalPreview'),
                   color: 'text-amber-300 border-amber-500/50 bg-amber-950/80',
                 };
 
@@ -969,11 +973,11 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
               <div className="flex items-start gap-2 text-rose-200">
                 <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <p className="font-semibold text-rose-100">विज़न एक्सेस त्रुटि (Vision Error)</p>
+                  <p className="font-semibold text-rose-100">{t('vision.errorTitle')}</p>
                   <p className="text-rose-200/90 leading-relaxed">{visionError}</p>
                   {permissionState === 'denied' && (
                     <p className="text-[11px] text-rose-300/80">
-                      संकेत: ब्राउज़र एड्रेस बार में लॉक/कैमरा आइकन पर क्लिक करके अनुमति 'Allow' करें।
+                      {t('vision.permissionDeniedHint')}
                     </p>
                   )}
                 </div>
@@ -982,7 +986,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 type="button"
                 onClick={() => reportError(null)}
                 className="p-1 rounded-lg text-rose-300 hover:bg-rose-900/50 cursor-pointer shrink-0"
-                title="त्रुटि संदेश बंद करें"
+                title={t('vision.dismissErrorTitle')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -995,7 +999,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Camera className="w-3.5 h-3.5" />
-                  <span>कैमरा पुनः प्रयास करें</span>
+                  <span>{t('vision.retryCameraBtn')}</span>
                 </button>
               )}
               {capabilities.hasScreenCaptureApi && (
@@ -1005,7 +1009,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Monitor className="w-3.5 h-3.5" />
-                  <span>स्क्रीन शेयर चुनें</span>
+                  <span>{t('vision.chooseScreenBtn')}</span>
                 </button>
               )}
             </div>
@@ -1050,7 +1054,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                       ? 'bg-amber-950/70 border-amber-400/50 text-amber-300'
                       : 'bg-[#151924] border-[#262C3E] text-slate-300 hover:text-white'
                   }`}
-                  title={isPaused ? 'स्ट्रीमिंग जारी रखें' : 'फ्रेम स्ट्रीमिंग रोकें'}
+                  title={isPaused ? t('vision.resumeTitle') : t('vision.pauseTitle')}
                 >
                   {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                 </button>
@@ -1060,7 +1064,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   type="button"
                   onClick={() => setTargetFps((f) => (f === 1 ? 0.5 : 1))}
                   className="px-2 py-1 rounded-lg bg-[#151924] border border-[#262C3E] text-[10px] font-mono text-slate-300 hover:text-white cursor-pointer"
-                  title="फ्रेम रेट बदलें (0.5 या 1 FPS)"
+                  title={t('vision.fpsTitle')}
                 >
                   {targetFps}fps
                 </button>
@@ -1075,7 +1079,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                         ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
                         : 'bg-[#151924] border-[#262C3E] text-slate-300 hover:text-white'
                     }`}
-                    title={isTorchOn ? 'फ्लैशलाइट बंद करें' : 'फ्लैशलाइट चालू करें'}
+                    title={isTorchOn ? t('vision.torchOffTitle') : t('vision.torchOnTitle')}
                   >
                     <Flashlight className="w-3.5 h-3.5" />
                   </button>
@@ -1087,7 +1091,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                     type="button"
                     onClick={() => void handleToggleCameraFacing()}
                     className="p-1.5 rounded-lg bg-[#151924] border border-[#262C3E] text-slate-300 hover:text-white hover:bg-[#1E2433] transition-colors cursor-pointer"
-                    title="फ्रंट / रियर कैमरा बदलें"
+                    title={t('vision.switchCameraTitle')}
                   >
                     <SwitchCamera className="w-3.5 h-3.5" />
                   </button>
@@ -1097,13 +1101,13 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 <button
                   type="button"
                   onClick={() => setShowOverlays((v) => !v)}
-                  aria-label={showOverlays ? 'ओवरले छुपाएं' : 'ओवरले दिखाएं'}
+                  aria-label={showOverlays ? t('vision.hideOverlays') : t('vision.showOverlays')}
                   className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                     showOverlays
                       ? 'bg-cyan-950/60 border-cyan-400/40 text-cyan-300'
                       : 'bg-[#151924] border-[#262C3E] text-slate-500 hover:text-slate-300'
                   }`}
-                  title={showOverlays ? 'ओवरले छुपाएं' : 'ओवरले दिखाएं'}
+                  title={showOverlays ? t('vision.hideOverlays') : t('vision.showOverlays')}
                 >
                   {showOverlays ? <Eye className="w-3.5 h-3.5" aria-hidden="true" /> : <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />}
                 </button>
@@ -1112,9 +1116,9 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   <button
                     type="button"
                     onClick={onToggleExpand}
-                    aria-label={isExpanded ? 'विज़न छोटा करें' : 'विज़न बड़ा करें'}
+                    aria-label={isExpanded ? t('vision.minimizeAria') : t('vision.maximizeAria')}
                     className="p-1.5 rounded-lg bg-[#151924] border border-[#262C3E] text-slate-300 hover:text-white transition-colors cursor-pointer"
-                    title={isExpanded ? 'छोटा करें' : 'बड़ा करें'}
+                    title={isExpanded ? t('vision.minimizeShort') : t('vision.maximizeShort')}
                   >
                     {isExpanded ? <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" /> : <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />}
                   </button>
@@ -1125,10 +1129,10 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   type="button"
                   onClick={() => stopVision()}
                   className="px-2.5 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                  title={activeSource === 'screen' ? 'स्क्रीन शेयर बंद करें' : 'कैमरा बंद करें'}
+                  title={activeSource === 'screen' ? t('vision.stopScreenTitle') : t('vision.stopCameraTitle')}
                 >
                   <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>{activeSource === 'screen' ? 'Stop Sharing' : 'Stop Camera'}</span>
+                  <span>{activeSource === 'screen' ? t('vision.stopSharingBtn') : t('vision.stopCameraBtn')}</span>
                 </button>
               </div>
             </div>
@@ -1177,9 +1181,9 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 className="absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-600/95 border border-rose-300/60 text-white text-[10px] font-bold tracking-wide shadow-lg backdrop-blur-md pointer-events-none whitespace-nowrap"
               >
                 <span className="w-2 h-2 rounded-full bg-white" />
-                <span>Live Sharing</span>
+                <span>{t('vision.liveSharing')}</span>
                 <span className="opacity-90 font-mono tabular-nums">
-                  • {activeSource === 'screen' ? 'Screen' : 'Camera'} • {targetFps} FPS
+                  • {activeSource === 'screen' ? t('vision.sourceScreen') : t('vision.sourceCamera')} • {targetFps} FPS
                 </span>
               </div>
 
@@ -1194,11 +1198,13 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                     data-testid="stage-flip-camera-btn"
                     onClick={() => void handleToggleCameraFacing()}
                     className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-black/75 hover:bg-black/90 border border-white/20 text-white shadow-lg backdrop-blur-md inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                    title="फ्रंट / रियर कैमरा बदलें"
-                    aria-label="Flip Camera"
+                    title={t('vision.switchCameraTitle')}
+                    aria-label={t('vision.flipCameraAria')}
                   >
                     <SwitchCamera className="w-4 h-4" />
-                    <span className="hidden sm:inline">{cameraFacing === 'user' ? 'Front' : 'Rear'}</span>
+                    <span className="hidden sm:inline">
+                      {cameraFacing === 'user' ? t('vision.facingFront') : t('vision.facingRear')}
+                    </span>
                   </button>
                 )}
 
@@ -1208,8 +1214,8 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                     data-testid="stage-maximize-btn"
                     onClick={onToggleExpand}
                     className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-black/75 hover:bg-black/90 border border-white/20 text-white shadow-lg backdrop-blur-md inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                    title={isExpanded ? 'स्टेज छोटा करें (Minimize)' : 'स्टेज बड़ा करें (Maximize)'}
-                    aria-label={isExpanded ? 'Minimize stage' : 'Maximize stage'}
+                    title={isExpanded ? t('vision.minimizeStageTitle') : t('vision.maximizeStageTitle')}
+                    aria-label={isExpanded ? t('vision.minimizeStageAria') : t('vision.maximizeStageAria')}
                   >
                     {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                   </button>
@@ -1223,7 +1229,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                   className="absolute top-12 left-3 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/60 text-emerald-200 text-[10px] font-bold shadow-lg backdrop-blur-md pointer-events-none tabular-nums"
                 >
                   <Crosshair className="w-3 h-3 text-emerald-400" />
-                  <span>{latestAnalysis!.detectedElements.length} Objects</span>
+                  <span>{t('vision.objectCount', { count: latestAnalysis!.detectedElements.length })}</span>
                 </div>
               )}
 
@@ -1305,7 +1311,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
               {isAnalyzing && (
                 <div className="absolute top-14 right-3 z-30 flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/80 border border-cyan-400/60 text-cyan-300 text-[11px] font-semibold backdrop-blur-md">
                   <Sparkles className="w-3.5 h-3.5 animate-spin" />
-                  <span>Gemini Vision विश्लेषण...</span>
+                  <span>{t('vision.analyzing')}</span>
                 </div>
               )}
 
@@ -1342,7 +1348,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 className="px-2.5 py-1.5 rounded-xl bg-cyan-950/75 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 font-semibold text-[11px] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>विश्लेषण करें (Inspect)</span>
+                <span>{t('vision.actionInspect')}</span>
               </button>
 
               <button
@@ -1352,7 +1358,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 className="px-2.5 py-1.5 rounded-xl bg-teal-950/75 border border-teal-500/40 text-teal-300 hover:bg-teal-900/60 font-semibold text-[11px] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Copy className="w-3.5 h-3.5" />
-                <span>OCR / टेक्स्ट पढ़ें</span>
+                <span>{t('vision.actionOcr')}</span>
               </button>
 
               <button
@@ -1362,7 +1368,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 className="px-2.5 py-1.5 rounded-xl bg-purple-950/75 border border-purple-500/40 text-purple-300 hover:bg-purple-900/60 font-semibold text-[11px] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Monitor className="w-3.5 h-3.5" />
-                <span>UI / कोड जांचें</span>
+                <span>{t('vision.actionUiCode')}</span>
               </button>
 
               <button
@@ -1373,10 +1379,12 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                     ? 'bg-emerald-950/90 border-emerald-400 text-emerald-300'
                     : 'bg-[#151924] border-[#262C3E] text-slate-400 hover:text-slate-200'
                 }`}
-                title="रियल-टाइम ऑब्जेक्ट डिटेक्शन HUD टॉगल करें"
+                title={t('vision.autoDetectTitle')}
               >
                 <Radio className={`w-3 h-3 ${autoPerception ? 'animate-pulse text-emerald-400' : ''}`} />
-                <span>ऑब्जेक्ट डिटेक्शन: {autoPerception ? 'ON' : 'OFF'}</span>
+                <span>
+                  {autoPerception ? t('vision.autoDetectOn') : t('vision.autoDetectOff')}
+                </span>
               </button>
 
               <button
@@ -1389,7 +1397,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                 }`}
               >
                 <Scan className="w-3 h-3 inline mr-1" />
-                बीम
+                {t('vision.beamBtn')}
               </button>
             </div>
 
@@ -1414,7 +1422,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                     type="button"
                     onClick={() => setShowDetailsDrawer((v) => !v)}
                     className="text-slate-400 hover:text-white p-1 rounded hover:bg-[#1A1F2C] shrink-0 cursor-pointer"
-                    title="विस्तार देखें"
+                    title={t('vision.detailsTitle')}
                   >
                     {showDetailsDrawer ? (
                       <ChevronUp className="w-4 h-4" />
@@ -1437,7 +1445,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                     {latestAnalysis.ocrText && (
                       <div className="p-2.5 rounded-lg bg-[#07090E] border border-[#202738] space-y-1">
                         <div className="flex items-center justify-between text-slate-400 font-semibold text-[11px]">
-                          <span>पहचाना गया टेक्स्ट / कोड (OCR):</span>
+                          <span>{t('vision.ocrLabel')}</span>
                           <button
                             type="button"
                             onClick={handleCopyOcr}
@@ -1448,7 +1456,7 @@ export const LiveVision = forwardRef<LiveVisionHandle, LiveVisionProps>(
                             ) : (
                               <Copy className="w-3 h-3" />
                             )}
-                            <span>{copiedOcr ? 'कॉपी हो गया' : 'कॉपी करें'}</span>
+                            <span>{copiedOcr ? t('vision.copiedBtn') : t('vision.copyBtn')}</span>
                           </button>
                         </div>
                         <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-28 overflow-y-auto custom-scrollbar">

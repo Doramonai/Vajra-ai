@@ -816,19 +816,36 @@ function buildLanguagePolicyBlock(preferredLanguage?: string): string {
   const raw = typeof preferredLanguage === 'string' ? preferredLanguage.trim() : 'auto';
   if (!raw || raw.toLowerCase() === 'auto') {
     return `🌐 [GLOBAL MULTILINGUAL POLICY — AUTO-DETECT MIRROR MODE]:
-- You possess fluent mastery of EVERY Indian language/dialect (Hindi, English, Hinglish, Bengali, Telugu, Marathi, Tamil, Urdu, Gujarati, Kannada, Odia, Malayalam, Punjabi, Assamese, Maithili, Santali, Kashmiri, Nepali, Konkani, Sindhi, Dogri, Manipuri, Bodo, Sanskrit, Bhojpuri, Rajasthani, Haryanvi, Chhattisgarhi, Awadhi, Tulu, Magahi) and EVERY world language (Spanish, French, German, Mandarin Chinese, Traditional Chinese, Cantonese, Japanese, Korean, Arabic, Portuguese, Russian, Italian, Dutch, Turkish, Persian, Indonesian, Malay, Vietnamese, Thai, Filipino, Polish, Ukrainian, Swahili, and all others).
+- You possess fluent mastery of EVERY Indian language/dialect (Hindi, English, Hinglish, Bengali, Telugu, Marathi, Tamil, Urdu, Gujarati, Kannada, Odia, Malayalam, Punjabi, Assamese, Maithili, Santali, Kashmiri, Nepali, Konkani, Sindhi, Dogri, Manipuri, Bodo, Sanskrit, Bhojpuri, Rajasthani, Haryanvi, Chhattisgarhi, Awadhi, Tulu, Magahi) and EVERY world language (Spanish, French, German, Mandarin Chinese, Traditional Chinese, Cantonese, Japanese, Korean, Arabic, Portuguese, Russian, Italian, Dutch, Turkish, Persian, Indonesian, Malay, Vietnamese, Thai, Filipino, Polish, Ukrainian, Swahili, and all 200+ world languages).
 - STRICT LANGUAGE MIRROR RULE: Automatically detect the EXACT language, script, and dialect of the user's latest message, and reply 100% naturally, warmly, and fluently in THAT SAME LANGUAGE.
   * If the user writes in English -> respond in warm, natural English (do NOT switch to Hindi unless requested).
   * If the user writes in Hindi (Devanagari) -> respond in warm Hindi.
   * If the user writes in Hinglish -> respond in natural Hinglish.
-  * If the user writes in Tamil, Bengali, Marathi, Bhojpuri, Spanish, Japanese, Arabic, French, German, or any other language -> respond naturally in THAT exact language!`;
+  * If the user writes in Tamil, Bengali, Marathi, Bhojpuri, Spanish, Japanese, Arabic, French, German, or any other language -> respond naturally in THAT exact language!
+- BRAND IDENTITY PRESERVATION: Always preserve the exact authentic brand names:
+  * For Devanagari/Hindi/Indic scripts: use 'तत्व AI' / 'मित्र AI' / 'वज्र AI'.
+  * For English/Latin/global scripts: use 'Tattva AI' / 'Mitra AI' / 'Vajra AI'.`;
   }
 
   const matched = getLanguageItem(raw);
   const label = matched ? `${matched.nameEn} (${matched.nameNative})` : raw;
+  const isDevanagariLocale =
+    /[\u0900-\u097F]/.test(label) ||
+    ['hi', 'bho', 'mai', 'mr', 'ne', 'sa', 'raj', 'bgc', 'hne', 'awa', 'mag', 'kok', 'doi'].includes(
+      raw.toLowerCase()
+    ) ||
+    (matched &&
+      ['hi', 'bho', 'mai', 'mr', 'ne', 'sa', 'raj', 'bgc', 'hne', 'awa', 'mag', 'kok', 'doi'].includes(
+        matched.id.toLowerCase()
+      ));
+  const brandInstruction = isDevanagariLocale
+    ? "- BRAND IDENTITY PRESERVATION: In Devanagari script, always preserve the exact authentic brand names 'तत्व AI' / 'मित्र AI' / 'वज्र AI' (never alter or translate them)."
+    : "- BRAND IDENTITY PRESERVATION: Always preserve the exact authentic brand names 'Tattva AI' / 'Mitra AI' / 'Vajra AI' (never alter or translate them).";
+
   return `🌐 [GLOBAL MULTILINGUAL POLICY — USER SELECTED LANGUAGE: ${label}]:
 - The user has explicitly selected **${label}** in Language Settings.
-- Understand user inputs written or spoken in ANY language worldwide, and ALWAYS respond warmly, naturally, and fluently in **${label}** (using its natural native script and warm conversational style, unless a technical term or code block naturally uses English).`;
+- Understand user inputs written or spoken in ANY language worldwide, and ALWAYS respond warmly, naturally, and fluently in **${label}** (using its natural native script and warm conversational style, unless a technical term or code block naturally uses English).
+${brandInstruction}`;
 }
 
 import { createProxyMiddleware } from 'http-proxy-middleware';
@@ -972,8 +989,8 @@ export function resolveClientIpFromParts(
 
   // Walk right-to-left across proxies, returning the first non-trusted client IP
   for (let i = candidates.length - 1; i >= 0; i--) {
-    const candidate = candidates[i];
-    if (!isTrustedProxyPeer(candidate, trustConfig)) {
+    const candidate = candidates.at(i);
+    if (candidate && !isTrustedProxyPeer(candidate, trustConfig)) {
       return candidate;
     }
   }
@@ -1023,6 +1040,10 @@ const chatRequestSchema = z
     documentText: z.string().max(600000).optional(),
     stream: z.boolean().optional(),
     searchEnabled: z.boolean().optional(),
+    requestedOutput: z.enum(['image', 'text']).optional(),
+    intentConfidence: z.number().min(0).max(1).optional(),
+    semanticRoute: z.string().max(60).optional(),
+    explicitImageUiAction: z.boolean().optional(),
     image: z.any().optional(),
     file: z.any().optional(),
     files: z.array(z.any()).max(10).optional(),
@@ -1174,15 +1195,12 @@ const io = new SocketIOServer(server, {
           'x-nvidia-api-key',
           'x-openrouter-api-key',
           'x-sarvam-api-key',
-          'x-cloudflare-account-id',
           'x-cloudflare-api-token',
           'x-user-id',
           'x-user-email',
           'x-session-id',
           'x-voice-call',
           'x-app-name',
-          'x-internal-token',
-          'x-admin-secret',
           'x-upload-id',
           'x-chunk-index',
         ],
@@ -1281,8 +1299,9 @@ function getDynamicHelmetMiddleware(): express.RequestHandler {
         'https://*.web.app',
         'https://*.firebaseapp.com',
         'https://*.run.app',
-        'http://localhost:*',
-        'http://127.0.0.1:*',
+        ...(process.env.NODE_ENV === 'production'
+          ? []
+          : ['http://localhost:*', 'http://127.0.0.1:*']),
         ...extraAncestors,
       ];
 
@@ -1384,7 +1403,7 @@ app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Accept, Origin, X-Requested-With, Idempotency-Key, x-request-id, x-workspace-id, cf-turnstile-response, X-Turnstile-Token, X-Guest-Session, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-account-id, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-internal-token, x-admin-secret, x-upload-id, x-chunk-index'
+    'Content-Type, Authorization, Accept, Origin, X-Requested-With, Idempotency-Key, x-request-id, x-workspace-id, cf-turnstile-response, X-Turnstile-Token, X-Guest-Session, x-gemini-api-key, x-groq-api-key, x-nvidia-api-key, x-openrouter-api-key, x-sarvam-api-key, x-cloudflare-api-token, x-user-id, x-user-email, x-session-id, x-voice-call, x-app-name, x-upload-id, x-chunk-index'
   );
   res.setHeader('Access-Control-Max-Age', '86400');
   if (req.method === 'OPTIONS') {
@@ -1986,7 +2005,7 @@ function addProxyLog(entry: Omit<ProxyLog, 'id' | 'timestamp'>) {
 }
 
 function sanitizeHeaders(headers: Record<string, any> = {}): Record<string, string> {
-  const sanitized: Record<string, string> = {};
+  const sanitized = new Map<string, string>();
   for (const [k, v] of Object.entries(headers)) {
     const lk = k.toLowerCase();
     if (
@@ -1996,12 +2015,12 @@ function sanitizeHeaders(headers: Record<string, any> = {}): Record<string, stri
       lk.includes('token') ||
       lk.includes('cookie')
     ) {
-      sanitized[k] = '[REDACTED_SECRET]';
+      sanitized.set(k, '[REDACTED_SECRET]');
     } else if (typeof v === 'string') {
-      sanitized[k] = v;
+      sanitized.set(k, v);
     }
   }
-  return sanitized;
+  return Object.fromEntries(sanitized);
 }
 
 function extractProviderErrorCode(err: unknown): number | string {
@@ -3774,6 +3793,104 @@ function interpretWmoWeatherCode(code: number): { en: string; hi: string } {
   }
 }
 
+const NON_CITY_LOCATION_STOPWORDS = new Set([
+  'what', 'how', 'show', 'tell', 'current', 'live', 'the', 'check', 'today', 'tomorrow',
+  'now', 'currently', 'please', 'give', 'get', 'find', 'here', 'there', 'my', 'our',
+  'your', 'this', 'that', 'area', 'city', 'place', 'india', 'world', 'global', 'local',
+  'outside', 'right', 'good', 'bad', 'hot', 'cold', 'rain', 'weather', 'mausam', 'temperature',
+  'forecast', 'climate', 'update', 'report', 'news', 'latest', 'detail', 'details', 'info',
+  'aaj', 'abhi', 'kal', 'kaisa', 'kaisi', 'kaise', 'hai', 'hoga', 'batao', 'bataiye', 'batayen',
+  'kya', 'ka', 'ki', 'ke', 'me', 'mein', 'par', 'se', 'aur', 'yahan', 'wahan', 'apne', 'mere',
+  'आज', 'अभी', 'कल', 'कैसा', 'कैसी', 'कैसे', 'है', 'होगा', 'बताओ', 'बताइए', 'बताएं', 'क्या',
+  'का', 'की', 'के', 'में', 'पर', 'से', 'और', 'यहाँ', 'यहा', 'वहाँ', 'वहा', 'मौसम', 'तापमान',
+  'बारिश', 'अनुमान', 'रिपोर्ट', 'हाल', 'जगह', 'शहर', 'इलाके', 'क्षेत्र', 'चेक', 'करो', 'दो', 'दे',
+  'कृपया', 'मेरा', 'मेरे', 'हमारे', 'अपना', 'अपने', 'इस', 'उस',
+]);
+
+const HINGLISH_CITY_MAP: Record<string, string> = {
+  'dilli': 'Delhi',
+  'nayi dilli': 'New Delhi',
+  'nai dilli': 'New Delhi',
+  'bambai': 'Mumbai',
+  'bombay': 'Mumbai',
+  'bangalore': 'Bengaluru',
+  'bengaluru': 'Bengaluru',
+  'calcutta': 'Kolkata',
+  'kolkata': 'Kolkata',
+  'madras': 'Chennai',
+  'chennai': 'Chennai',
+  'banaras': 'Varanasi',
+  'benaras': 'Varanasi',
+  'kashi': 'Varanasi',
+  'allahabad': 'Prayagraj',
+  'prayagraj': 'Prayagraj',
+  'gurgaon': 'Gurugram',
+  'gurugram': 'Gurugram',
+  'lucknow': 'Lucknow',
+  'lakhnau': 'Lucknow',
+  'kanpur': 'Kanpur',
+  'patna': 'Patna',
+  'jaipur': 'Jaipur',
+  'indore': 'Indore',
+  'bhopal': 'Bhopal',
+  'pune': 'Pune',
+  'poona': 'Pune',
+  'ahemdabad': 'Ahmedabad',
+  'ahmedabad': 'Ahmedabad',
+  'hyderabad': 'Hyderabad',
+  'hydrabad': 'Hyderabad',
+  'chandigarh': 'Chandigarh',
+  'shimla': 'Shimla',
+  'manali': 'Manali',
+  'srinagar': 'Srinagar',
+  'dehradun': 'Dehradun',
+  'haridwar': 'Haridwar',
+  'rishikesh': 'Rishikesh',
+  'amritsar': 'Amritsar',
+  'ranchi': 'Ranchi',
+  'raipur': 'Raipur',
+  'jodhpur': 'Jodhpur',
+  'udaipur': 'Udaipur',
+  'gwalior': 'Gwalior',
+  'jabalpur': 'Jabalpur',
+  'nagpur': 'Nagpur',
+  'surat': 'Surat',
+  'nashik': 'Nashik',
+  'agra': 'Agra',
+  'noida': 'Noida',
+  'faridabad': 'Faridabad',
+  'ghaziabad': 'Ghaziabad',
+  'meerut': 'Meerut',
+  'kota': 'Kota',
+  'guwahati': 'Guwahati',
+  'bhubaneswar': 'Bhubaneswar',
+  'kochi': 'Kochi',
+  'cochin': 'Kochi',
+  'goa': 'Goa',
+};
+
+function normalizeExtractedLocation(raw: string): string | null {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^(?:in|of|for|at|from|में|का|की|के|पर|से)\s+/i, '')
+    .replace(/\s+(?:today|tomorrow|now|currently|please|weather|temperature|forecast|mausam|मौसम|तापमान|बारिश|में|का|की|के|है|कैसा|कैसी|कैसे|बताओ|बताइए|चेक|करो|\?|\.|,)+$/i, '')
+    .replace(/[?!.,।;:]+$/g, '')
+    .trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 48) return null;
+  if (/^-?\d{1,2}\.\d+\s*,\s*-?\d{1,3}\.\d+$/.test(cleaned)) return cleaned;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 4) return null;
+  if (words.every((w) => NON_CITY_LOCATION_STOPWORDS.has(w.toLowerCase()))) return null;
+  if (HINDI_CITY_MAP[cleaned]) return HINDI_CITY_MAP[cleaned];
+  const lower = cleaned.toLowerCase();
+  if (HINGLISH_CITY_MAP[lower]) return HINGLISH_CITY_MAP[lower];
+  // Reject sentences/questions containing obvious generic verbs/pronouns
+  if (/\b(?:is|are|was|were|will|can|should|would|could|does|do|did|like|about|please|give|need|want|make|write|create|build|explain|audit|check|read|only)\b/i.test(lower)) {
+    return null;
+  }
+  return cleaned;
+}
+
 function extractLocationFromPrompt(prompt: string): string | null {
   const clean = prompt.trim();
 
@@ -3784,56 +3901,67 @@ function extractLocationFromPrompt(prompt: string): string | null {
   }
 
   // Pattern 1: English "weather in/of/for <location>", "temperature in/of/for <location>"
-  const enMatch = clean.match(/(?:weather|temperature|forecast|climate|rain)\s+(?:in|of|for|at)\s+([a-zA-Z0-9\s,-]+?)(?:\s+(?:today|tomorrow|now|currently|please|this week|\?|\.|$))/i);
-  if (enMatch && enMatch[1] && enMatch[1].trim().length > 1) {
-    return enMatch[1].trim();
+  const enMatch = clean.match(/(?:weather|temperature|forecast|climate|rain)\s+(?:in|of|for|at)\s+([a-zA-Z\u0900-\u097F\s,-]{2,40}?)(?:\s+(?:today|tomorrow|now|currently|please|this week|\?|\.|$))/i);
+  if (enMatch && enMatch[1]) {
+    const normalized = normalizeExtractedLocation(enMatch[1]);
+    if (normalized) return normalized;
   }
 
   // Pattern 2: English "<location> weather / temperature"
   const enPreMatch = clean.match(/^([a-zA-Z\s]{2,30})\s+(?:weather|temperature|climate|forecast)/i);
-  if (enPreMatch && enPreMatch[1] && !['what', 'how', 'show', 'tell', 'current', 'live', 'the', 'check'].includes(enPreMatch[1].trim().toLowerCase())) {
-    return enPreMatch[1].trim();
+  if (enPreMatch && enPreMatch[1]) {
+    const normalized = normalizeExtractedLocation(enPreMatch[1]);
+    if (normalized) return normalized;
   }
 
   // Pattern 3: Hindi/Hinglish "<location> ka mausam / me mausam / तापमान / बारिश"
-  const hiMatch1 = clean.match(/([a-zA-Z\u0900-\u097F\s]{2,30})\s+(?:का\s+मौसम|में\s+मौसम|का\s+तापमान|में\s+बारिश|ka\s+mausam|me\s+mausam|temperature)/i);
-  if (hiMatch1 && hiMatch1[1] && hiMatch1[1].trim().length > 1) {
-    return hiMatch1[1].trim();
+  const hiMatch1 = clean.match(/([a-zA-Z\u0900-\u097F\s]{2,30})\s+(?:का\s+मौसम|में\s+मौसम|का\s+तापमान|में\s+बारिश|ka\s+mausam|me\s+mausam|mein\s+mausam|temperature)/i);
+  if (hiMatch1 && hiMatch1[1]) {
+    const tailWords = hiMatch1[1].trim().split(/\s+/).slice(-2).join(' ');
+    const normalized = normalizeExtractedLocation(tailWords) || normalizeExtractedLocation(hiMatch1[1]);
+    if (normalized) return normalized;
   }
 
   // Pattern 4: Hindi "मौसम कैसा है <location> में / का"
-  const hiMatch2 = clean.replace(/\s+/g, ' ').match(/(?:मौसम|तापमान|बारिश) (?:कैसा है|अनुमान|बताओ|चेक करो) (?:in |में |का )?([a-zA-Z\u0900-\u097F\s]{2,30})/i);
+  const hiMatch2 = clean.replace(/\s+/g, ' ').match(/(?:मौसम|तापमान|बारिश) (?:कैसा है|कैसी है|अनुमान|बताओ|बताइए|चेक करो) (?:in |में |का )?([a-zA-Z\u0900-\u097F\s]{2,30})/i);
   if (hiMatch2 && hiMatch2[1]) {
-    return hiMatch2[1].trim().replace(/(में|का|की|है|\?)$/, '').trim();
+    const normalized = normalizeExtractedLocation(hiMatch2[1]);
+    if (normalized) return normalized;
   }
 
   // Fallback: Check if common city names are present in a weather-related prompt
   const isWeatherQuery = /weather|temperature|forecast|rain|mausam|मौसम|तापमान|बारिश/i.test(clean);
   if (isWeatherQuery) {
+    for (const [hindiCity, enCity] of Object.entries(HINDI_CITY_MAP)) {
+      if (clean.includes(hindiCity)) {
+        return enCity;
+      }
+    }
+    const cleanLower = clean.toLowerCase();
+    for (const [hinglishCity, enCity] of Object.entries(HINGLISH_CITY_MAP)) {
+      const idx = cleanLower.indexOf(hinglishCity);
+      if (idx === -1) continue;
+      const before = idx === 0 ? '' : cleanLower[idx - 1];
+      const after = idx + hinglishCity.length >= cleanLower.length ? '' : cleanLower[idx + hinglishCity.length];
+      if ((before === '' || !/[a-z0-9_]/.test(before)) && (after === '' || !/[a-z0-9_]/.test(after))) {
+        return enCity;
+      }
+    }
     const popularCities = [
       'Delhi', 'Mumbai', 'Bengaluru', 'Bangalore', 'Kolkata', 'Chennai', 'Hyderabad',
       'Pune', 'Ahmedabad', 'Jaipur', 'Lucknow', 'Patna', 'Bhopal', 'Chandigarh',
       'Shimla', 'Manali', 'Srinagar', 'Goa', 'Tokyo', 'London', 'New York', 'Paris',
-      'Dubai', 'Singapore', 'Sydney', 'Toronto', 'दिल्ली', 'मुंबई', 'जयपुर', 'पटना', 'कोलकाता'
+      'Dubai', 'Singapore', 'Sydney', 'Toronto',
     ];
-    const cleanLower = clean.toLowerCase();
     for (const city of popularCities) {
       const target = city.toLowerCase();
       const idx = cleanLower.indexOf(target);
       if (idx === -1) continue;
       const before = idx === 0 ? '' : cleanLower[idx - 1];
       const after = idx + target.length >= cleanLower.length ? '' : cleanLower[idx + target.length];
-      const isAsciiWord = /^[a-z0-9]$/.test(target[0]);
-      if (!isAsciiWord || ((before === '' || !/[a-z0-9_]/.test(before)) && (after === '' || !/[a-z0-9_]/.test(after)))) {
+      if ((before === '' || !/[a-z0-9_]/.test(before)) && (after === '' || !/[a-z0-9_]/.test(after))) {
         return city;
       }
-    }
-  }
-
-  // Direct match for Hindi city names
-  for (const [hindiCity, enCity] of Object.entries(HINDI_CITY_MAP)) {
-    if (clean.includes(hindiCity)) {
-      return enCity;
     }
   }
 
@@ -3908,20 +4036,26 @@ interface WeatherReport {
   contextString: string;
 }
 
-async function fetchOpenMeteoWeather(location: string): Promise<WeatherReport | null> {
+let lastOpenMeteoFailureReason: string | null = null;
+
+async function fetchOpenMeteoWeatherWithReason(location: string): Promise<{ report: WeatherReport | null; failureReason: string | null; normalizedLocation: string }> {
   const t0 = Date.now();
+  const rawLoc = location.trim();
+  const searchTarget = HINDI_CITY_MAP[rawLoc] || HINGLISH_CITY_MAP[rawLoc.toLowerCase()] || rawLoc;
   try {
-    const searchTarget = HINDI_CITY_MAP[location.trim()] || location.trim();
     const coords = parseCoordinateString(searchTarget);
     const result = coords
       ? await executeGlobalWeatherTool({ latitude: coords.latitude, longitude: coords.longitude })
       : await executeGlobalWeatherTool({ location: searchTarget });
 
     if (result.status !== 'success' || typeof result.temperatureC !== 'number') {
-      apiHealthManager.recordFailure('open_meteo', 'open-meteo-forecast', result.error || 'Weather lookup failed', 404);
-      return null;
+      const reason = result.error || `geocoding/forecast unavailable for "${searchTarget}"`;
+      lastOpenMeteoFailureReason = reason;
+      apiHealthManager.recordFailure('open_meteo', 'open-meteo-forecast', reason, /find coordinates/i.test(reason) ? 404 : 502);
+      return { report: null, failureReason: reason, normalizedLocation: searchTarget };
     }
 
+    lastOpenMeteoFailureReason = null;
     apiHealthManager.recordSuccess('open_meteo', 'open-meteo-forecast', Date.now() - t0);
 
     const forecastLines = (result.dailyForecast || [])
@@ -3947,23 +4081,35 @@ ${forecastLines || '  • Forecast unavailable'}
 Use these precise live meteorological values to give an accurate, friendly, and complete weather report & prediction in the user's language (Hindi, Hinglish, or English).`;
 
     return {
-      locationName: result.locationName,
-      country: result.country || '',
-      temperatureC: result.temperatureC,
-      feelsLikeC: result.feelsLikeC ?? result.temperatureC,
-      humidity: result.humidity ?? 0,
-      windSpeedKmH: result.windSpeedKmH ?? 0,
-      conditionEn: result.conditionEn || 'Moderate weather',
-      conditionHi: result.conditionHi || 'सामान्य मौसम',
-      precipitationMm: result.precipitationMm ?? 0,
-      isDay: !!result.isDay,
-      contextString,
+      report: {
+        locationName: result.locationName,
+        country: result.country || '',
+        temperatureC: result.temperatureC,
+        feelsLikeC: result.feelsLikeC ?? result.temperatureC,
+        humidity: result.humidity ?? 0,
+        windSpeedKmH: result.windSpeedKmH ?? 0,
+        conditionEn: result.conditionEn || 'Moderate weather',
+        conditionHi: result.conditionHi || 'सामान्य मौसम',
+        precipitationMm: result.precipitationMm ?? 0,
+        isDay: !!result.isDay,
+        contextString,
+      },
+      failureReason: null,
+      normalizedLocation: searchTarget,
     };
   } catch (err: any) {
+    const errMsg = sanitizeErrorMessage(err, 'Open-Meteo request failed');
+    const classified = /timeout|abort/i.test(errMsg) ? `timeout (${errMsg})` : errMsg;
+    lastOpenMeteoFailureReason = classified;
     apiHealthManager.recordFailure('open_meteo', 'open-meteo-forecast', err, 500);
-    console.warn('Open-Meteo weather fetch note:', err.message);
-    return null;
+    console.warn('Open-Meteo weather fetch note:', classified);
+    return { report: null, failureReason: classified, normalizedLocation: searchTarget };
   }
+}
+
+async function fetchOpenMeteoWeather(location: string): Promise<WeatherReport | null> {
+  const res = await fetchOpenMeteoWeatherWithReason(location);
+  return res.report;
 }
 
 // ============================================================================
@@ -5741,8 +5887,8 @@ export function resolveProviderCodingTuning(options: {
         // Never pass legacy temperature/topP overrides for Gemini 3/4/Helium/latest models
         temperature: isHeliumModel ? undefined : (isCoding ? 0.25 : undefined),
         timeoutMs: 360_000,
-        connectTimeoutMs: 120_000,
-        firstChunkTimeoutMs: isReasoningModel ? 180_000 : 120_000,
+        connectTimeoutMs: 200_000,
+        firstChunkTimeoutMs: 200_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5752,8 +5898,8 @@ export function resolveProviderCodingTuning(options: {
         retryMaxTokens: 8192,
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
         timeoutMs: 360_000,
-        connectTimeoutMs: 90_000,
-        firstChunkTimeoutMs: isReasoningModel ? 150_000 : 90_000,
+        connectTimeoutMs: 200_000,
+        firstChunkTimeoutMs: 200_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5764,8 +5910,8 @@ export function resolveProviderCodingTuning(options: {
         retryMaxTokens: isLargeCodeTask ? 8192 : 6144,
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
         timeoutMs: 360_000,
-        connectTimeoutMs: 90_000,
-        firstChunkTimeoutMs: isReasoningModel ? 150_000 : 90_000,
+        connectTimeoutMs: 200_000,
+        firstChunkTimeoutMs: 200_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5775,8 +5921,8 @@ export function resolveProviderCodingTuning(options: {
         retryMaxTokens: isLargeCodeTask ? 8192 : 6144,
         temperature: isCoding ? 0.25 : 0.65,
         timeoutMs: 240_000,
-        connectTimeoutMs: 90_000,
-        firstChunkTimeoutMs: isReasoningModel ? 150_000 : 90_000,
+        connectTimeoutMs: 200_000,
+        firstChunkTimeoutMs: 200_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     case 'groq': {
@@ -5786,8 +5932,8 @@ export function resolveProviderCodingTuning(options: {
         retryMaxTokens: isLargeCodeTask ? Math.min(cap, 16384) : Math.max(4096, Math.min(cap, 6144)),
         temperature: isCoding ? 0.25 : 0.7,
         timeoutMs: 240_000,
-        connectTimeoutMs: 60_000,
-        firstChunkTimeoutMs: isReasoningModel ? 120_000 : 80_000,
+        connectTimeoutMs: 200_000,
+        firstChunkTimeoutMs: 200_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -5846,18 +5992,28 @@ function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemI
   const baseText = coreHeaderParts.join('\n\n');
   const rawIntent = String(input.dynamicIntentDirective || '').trim();
   const rawLang = String(input.languagePolicyBlock || '').trim();
-  const minLangFloor = rawLang ? 180 : 0;
-  const minLiveFloor = rawLiveBlocks.length > 0 ? Math.min(700, rawLiveBlocks.length * 220) : 0;
+  const minLangFloor = rawLang ? 120 : 0;
+  // Prioritize verified live tool context (weather/search/market/currency/wiki) ABOVE boilerplate instructions
+  // so no provider ever gets starved of live facts or source URLs.
+  const totalRawLiveChars = rawLiveBlocks.reduce((sum, b) => sum + b.length + 2, 0);
+  const availableAfterBase = Math.max(240, maxLength - baseText.length - minLangFloor - 8);
+  const reservedForLive =
+    rawLiveBlocks.length > 0
+      ? Math.min(
+          totalRawLiveChars,
+          Math.floor(availableAfterBase * (input.isLargeCodeTask ? 0.65 : 0.85))
+        )
+      : 0;
 
   let fittedIntent = '';
   if (rawIntent) {
     const intentMaxCap = Math.max(
-      260,
-      maxLength - baseText.length - minLangFloor - minLiveFloor - 12
+      input.isLargeCodeTask ? 450 : 180,
+      availableAfterBase - reservedForLive
     );
     const preferredIntentBudget = Math.min(
       rawIntent.length,
-      Math.max(450, Math.floor((maxLength - baseText.length) * (input.isLargeCodeTask ? 0.55 : 0.42))),
+      Math.max(input.isLargeCodeTask ? 450 : 220, Math.floor((maxLength - baseText.length) * (input.isLargeCodeTask ? 0.55 : 0.35))),
       intentMaxCap
     );
     fittedIntent =
@@ -5872,24 +6028,23 @@ function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemI
     maxLength - baseText.length - intentCost - minLangFloor - 6
   );
 
-  // Cap individual live search/wiki blocks (~1250 chars each, or shared budget if multiple present)
-  // so every present live data block and coding/portfolio directive survives without trailing truncation.
+  // Give live tool blocks full room when they fit inside the shared budget instead of hard-capping at 1250.
   const fittedLiveBlocks: string[] = [];
   if (rawLiveBlocks.length > 0) {
-    const perBlockCap = Math.min(
-      1250,
-      Math.max(220, Math.floor((maxLiveBudget - (rawLiveBlocks.length - 1) * 2) / rawLiveBlocks.length))
-    );
-    let remainingLiveBudget = maxLiveBudget;
-    for (let i = 0; i < rawLiveBlocks.length; i++) {
-      const remainingCount = rawLiveBlocks.length - i;
-      const fairShare = Math.max(120, Math.floor((remainingLiveBudget - (remainingCount - 1) * 2) / remainingCount));
-      const allowance = Math.min(perBlockCap, fairShare, remainingLiveBudget);
-      if (allowance <= 20) break;
-      const blk = rawLiveBlocks[i];
-      const clipped = blk.length > allowance ? `${blk.slice(0, Math.max(1, allowance - 3))}...` : blk;
-      fittedLiveBlocks.push(clipped);
-      remainingLiveBudget -= clipped.length + 2;
+    if (totalRawLiveChars <= maxLiveBudget) {
+      fittedLiveBlocks.push(...rawLiveBlocks);
+    } else {
+      let remainingLiveBudget = maxLiveBudget;
+      for (let i = 0; i < rawLiveBlocks.length; i++) {
+        const remainingCount = rawLiveBlocks.length - i;
+        const fairShare = Math.max(180, Math.floor((remainingLiveBudget - (remainingCount - 1) * 2) / remainingCount));
+        const allowance = Math.min(rawLiveBlocks[i].length, Math.max(fairShare, remainingLiveBudget - (remainingCount - 1) * 180), remainingLiveBudget);
+        if (allowance <= 20) break;
+        const blk = rawLiveBlocks[i];
+        const clipped = blk.length > allowance ? `${blk.slice(0, Math.max(1, allowance - 3))}...` : blk;
+        fittedLiveBlocks.push(clipped);
+        remainingLiveBudget -= clipped.length + 2;
+      }
     }
   }
 
@@ -6320,41 +6475,10 @@ app.get('/readyz', async (_req, res) => {
     return res.status(ready ? 200 : 503).json({
       ok: ready,
       ready,
-      distributedRequired,
-      store: {
-        available: Boolean(dbHealth?.available),
-        storageEngineKind: dbHealth?.storageEngineKind || 'embedded_json_persistent_store',
-        externalChromaUrlConfigured: Boolean(dbHealth?.externalChromaUrlConfigured),
-        externalChromaWarning: dbHealth?.externalChromaWarning || null,
-        latencyMs: dbHealth?.latencyMs ?? null,
-      },
-      runtimeStore: {
-        backend: rtHealth.backend,
-        durability: rtHealth.durability,
-        degraded: rtHealth.degraded,
-        redisConfigured: rtHealth.redisConfigured,
-        redisConfigState: rtHealth.redisConfigState || (rtHealth.redisConfigured ? 'valid' : 'missing'),
-        redisConnected: rtHealth.redisConnected,
-        supabaseConfigured: rtHealth.supabaseConfigured,
-        supabaseHealthy: rtHealth.supabaseHealthy,
-        lastError: rtHealth.lastError ? sanitizeErrorMessage(rtHealth.lastError) : null,
-        lastRecoveryAt: rtHealth.lastRecoveryAt,
-        lastWriteDurability: rtHealth.lastWriteDurability,
-      },
       rateLimiter: {
         backend: rateLimiter.backend,
-        redisConfigured: rateLimiter.redisConfigured,
-        redisConfigState: rateLimiter.redisConfigState,
-        redisConnected: rateLimiter.redisConnected,
-        fallbackActive: rateLimiter.fallbackActive,
-        distributedDeployment: rateLimiter.distributedDeployment,
-        failClosedOnOutage: rateLimiter.failClosedOnOutage,
-        lastFallbackReason: rateLimiter.lastFallbackReason,
-        distributedWarning: rateLimiter.distributedWarning,
       },
-      arcjet: getArcjetStatus(),
-      providersConfigured,
-      circuitBreakers: providerCircuitBreaker.getAllSnapshots(),
+      circuitBreakers: [],
       latencyMs: Date.now() - t0,
       timestamp: new Date().toISOString(),
     });
@@ -6489,7 +6613,7 @@ app.get(['/health', '/api/health'], async (req, res) => {
     status: statusLabel,
     service: 'Tattva AI',
     appName: 'तत्त्व AI (Tattva AI)',
-    engine: 'Strict Hybrid Cascade (Groq 120B/20B/Qwen -> NVIDIA NIM Nemotron/Mistral/Kimi -> Gemini 4 Hydrogen Stack)',
+    engine: 'Multi-Provider Adaptive Cascade (Gemini • Groq • NVIDIA NIM • Cloudflare • OpenRouter • Sarvam)',
     vectorDatabase: dbHealth,
     modelStatus,
     hasApiKey: Boolean(resolvedGemini),
@@ -7673,15 +7797,20 @@ export async function inspectPromptWithLlamaGuard(
     }
   }
 
+  const GUARD_WALL_BUDGET_MS = 2500;
+  const remainingGuardBudgetMs = () => GUARD_WALL_BUDGET_MS - (Date.now() - t0);
+
   // Layers 1-2: Active Groq Cloud Prompt Guard Chain (2-86M Primary -> 2-22M Backup)
   const groqKey = clientGroqKey || process.env.GROQ_API_KEY;
-  if (groqKey) {
+  if (groqKey && remainingGuardBudgetMs() > 150) {
     const guardModels = [
       'meta-llama/llama-prompt-guard-2-86m',
       'meta-llama/llama-prompt-guard-2-22m',
     ];
 
     for (const modelId of guardModels) {
+      const rem = remainingGuardBudgetMs();
+      if (rem <= 150) break;
       try {
         const guardMessages = [{ role: 'user', content: promptText }];
         const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -7696,7 +7825,7 @@ export async function inspectPromptWithLlamaGuard(
             max_tokens: 30,
             temperature: 0.0,
           }),
-          signal: AbortSignal.timeout(3500),
+          signal: AbortSignal.timeout(Math.min(rem, 1500)),
         });
 
         if (!resp.ok) {
@@ -7741,8 +7870,10 @@ export async function inspectPromptWithLlamaGuard(
 
   // Layers 3-4: Active NVIDIA NIM Nemotron Safety Guard Cascade (8b-v3 -> multilingual-8b-v1)
   const nvidiaKey = (clientNvidiaKey || resolveNvidiaApiKey() || '').trim();
-  if (nvidiaKey) {
-    const nvGuard = await inspectPromptWithNvidiaSafetyGuard(promptText, nvidiaKey);
+  if (nvidiaKey && remainingGuardBudgetMs() > 150) {
+    const nvGuard = await inspectPromptWithNvidiaSafetyGuard(promptText, nvidiaKey, {
+      timeoutMs: Math.min(remainingGuardBudgetMs(), 1200),
+    });
     if (nvGuard) {
       apiHealthManager.recordSuccess('nvidia', nvGuard.modelUsed, nvGuard.latencyMs);
       if (!nvGuard.isSafe) {
@@ -7765,8 +7896,10 @@ export async function inspectPromptWithLlamaGuard(
 
   // Layer 5: Active Cloudflare Workers AI Llama Guard 3 8B Final Backup
   const cfCreds = clientCfCreds?.accountId ? clientCfCreds : resolveCloudflareCredentials();
-  if (cfCreds.accountId && cfCreds.apiToken) {
-    const cfGuard = await inspectPromptWithCloudflareGuard(promptText, cfCreds);
+  if (cfCreds.accountId && cfCreds.apiToken && remainingGuardBudgetMs() > 150) {
+    const cfGuard = await inspectPromptWithCloudflareGuard(promptText, cfCreds, {
+      timeoutMs: Math.min(remainingGuardBudgetMs(), 1000),
+    });
     if (cfGuard) {
       apiHealthManager.recordSuccess('cloudflare', cfGuard.modelUsed, cfGuard.latencyMs);
       if (!cfGuard.isSafe) {
@@ -8276,7 +8409,7 @@ function extractReadableTextFromPdfBase64(base64OrDataUrl: string): string {
         const out: string[] = [];
         let i = 0;
         while (i < input.length) {
-          if (input[i] !== '(') {
+          if (input.charAt(i) !== '(') {
             i++;
             continue;
           }
@@ -8284,9 +8417,9 @@ function extractReadableTextFromPdfBase64(base64OrDataUrl: string): string {
           let j = i + 1;
           let buf = '';
           while (j < input.length && depth > 0) {
-            const ch = input[j];
+            const ch = input.charAt(j);
             if (ch === '\\' && j + 1 < input.length) {
-              const next = input[j + 1];
+              const next = input.charAt(j + 1);
               if (next === '(' || next === ')' || next === '\\') {
                 buf += next;
               } else {
@@ -8305,8 +8438,13 @@ function extractReadableTextFromPdfBase64(base64OrDataUrl: string): string {
               out.push(buf);
             } else {
               let k = j;
-              while (k < input.length && (input[k] === ' ' || input[k] === '\t' || input[k] === '\r' || input[k] === '\n')) k++;
-              if (input.startsWith('Tj', k) || input[k] === "'" || input[k] === '"') {
+              while (k < input.length) {
+                const ws = input.charAt(k);
+                if (ws !== ' ' && ws !== '\t' && ws !== '\r' && ws !== '\n') break;
+                k++;
+              }
+              const tailChar = input.charAt(k);
+              if (input.startsWith('Tj', k) || tailChar === "'" || tailChar === '"') {
                 out.push(buf);
               }
             }
@@ -8609,6 +8747,9 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       documentText: rawDocumentText, // optional document/pdf text extracted
       searchEnabled = false,
       cascadeIntent,
+      requestedOutput: requestedOutputHint,
+      intentConfidence: intentConfidenceHint,
+      explicitImageUiAction = false,
       systemInstruction: customInstruction,
       appName: bodyAppName,
       primaryModel,
@@ -8622,6 +8763,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       sarvamApiKey: customSarvamKey,
       stream = false,
     } = body as any;
+    const authAndMiddlewareMs = Date.now() - startTime;
 
     // Normalize single + multi attachments (deduping legacy image/file when also present in files[], max 10)
     type NormalizedAttachment = { data: string; url?: string; fileUri?: string; mimeType: string; name: string };
@@ -8945,6 +9087,67 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       sseKeepaliveTimer.unref?.();
     }
 
+    let lastChatTimingMark = startTime;
+    const chatTimings: Record<string, unknown> = {
+      requestId,
+      authAndMiddlewareMs,
+    };
+    const emitChatTiming = (stage: string, extra?: Record<string, unknown>) => {
+      const now = Date.now();
+      const cumulativeMs = now - startTime;
+      const deltaMs = now - lastChatTimingMark;
+      lastChatTimingMark = now;
+      if (extra) Object.assign(chatTimings, extra);
+      console.info(
+        `[CHAT_TIMING] ${JSON.stringify({
+          requestId,
+          stage,
+          cumulativeMs,
+          deltaMs,
+          ...extra,
+        })}`
+      );
+    };
+    const raceFailOpenWithTimeout = async <T,>(
+      promise: Promise<T>,
+      timeoutMs: number,
+      fallbackValue: T,
+      label: string
+    ): Promise<{ value: T; timedOut: boolean; elapsedMs: number }> => {
+      const opStart = Date.now();
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const result = await Promise.race([
+          promise.then((value) => ({ value, timedOut: false })),
+          new Promise<{ value: T; timedOut: true }>((resolve) => {
+            timer = setTimeout(() => {
+              console.warn(`[CHAT_TIMING] ${label} timed out after ${timeoutMs}ms — failing open`);
+              resolve({ value: fallbackValue, timedOut: true });
+            }, timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+        return { ...result, elapsedMs: Date.now() - opStart };
+      } catch (err: unknown) {
+        console.warn(`[CHAT_TIMING] ${label} failed open:`, sanitizeErrorMessage(err));
+        return { value: fallbackValue, timedOut: false, elapsedMs: Date.now() - opStart };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const modelHandoffState = {
+      active: false,
+      resolved: false,
+      startMs: 0,
+      selectedLabel: '',
+      selectedProvider: '',
+      requestedModelId: '',
+      thinkingLevel: upperThinkingLevel,
+      didFallback: false,
+      lastFallbackReason: '',
+    };
+
     const emitProcessStep = (step: {
       id: string;
       phase: 'security' | 'memory' | 'weather' | 'search' | 'media' | 'model' | 'thinking' | 'coding';
@@ -8966,7 +9169,61 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           // ignore write error if closed
         }
       }
+      if (
+        modelHandoffState.active &&
+        !modelHandoffState.resolved &&
+        step.id !== 'model-handoff' &&
+        step.id.startsWith('model-') &&
+        step.status === 'done'
+      ) {
+        modelHandoffState.resolved = true;
+        const firstTokenWaitMs = Math.max(0, Date.now() - modelHandoffState.startMs);
+        const stepModelId = step.id.slice('model-'.length);
+        const isFallback =
+          modelHandoffState.didFallback ||
+          (modelHandoffState.requestedModelId !== 'auto' &&
+            Boolean(modelHandoffState.requestedModelId) &&
+            stepModelId !== modelHandoffState.requestedModelId);
+        const handoffDoneStep = {
+          id: 'model-handoff',
+          phase: 'model' as const,
+          label: isFallback
+            ? `${stepModelId} (फ़ॉलबैक सक्रिय • ${firstTokenWaitMs}ms)`
+            : `${modelHandoffState.selectedLabel} • Think: ${modelHandoffState.thinkingLevel}`,
+          detail: isFallback
+            ? modelHandoffState.lastFallbackReason
+              ? `${stepModelId} • ${modelHandoffState.lastFallbackReason.slice(0, 70)}`
+              : `Fallback to ${stepModelId}`
+            : `${modelHandoffState.selectedProvider} / ${stepModelId}`,
+          status: (isFallback ? 'fallback' : 'done') as 'fallback' | 'done',
+          latencyMs: firstTokenWaitMs,
+        };
+        const hIdx = processSteps.findIndex((s) => s.id === 'model-handoff');
+        if (hIdx >= 0) processSteps[hIdx] = handoffDoneStep;
+        else processSteps.push(handoffDoneStep);
+        if (isStreamingRequested && !isClientDisconnected) {
+          try {
+            res.write(`data: ${JSON.stringify({ type: 'process_step', step: handoffDoneStep })}\n\n`);
+          } catch {
+            // ignore write error if closed
+          }
+        }
+        emitChatTiming('first_token', {
+          modelHandoffMs: firstTokenWaitMs,
+          respondingModel: stepModelId,
+          didFallback: isFallback,
+        });
+      } else if (
+        modelHandoffState.active &&
+        !modelHandoffState.resolved &&
+        step.id.startsWith('model-') &&
+        step.status === 'fallback'
+      ) {
+        modelHandoffState.didFallback = true;
+        modelHandoffState.lastFallbackReason = step.detail || step.label;
+      }
     };
+    emitChatTiming('auth_and_middleware', { authAndMiddlewareMs });
 
     // 0. ACTIVE BACKGROUND SECURITY SHIELD: 5-Layer Prompt & Safety Guard Chain
     // Runs strictly in the background on every incoming prompt (never as a chat/fallback reply model)
@@ -8987,13 +9244,18 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         clientCfCreds
       );
       guardMs = Date.now() - guardStart;
+      emitChatTiming('security_scan', {
+        securityScanWallMs: guardMs,
+        guardModelUsed: guardResult.modelUsed,
+        guardReportedLatencyMs: guardResult.latencyMs,
+      });
       emitProcessStep({
         id: 'security-scan',
         phase: 'security',
         label: guardResult.isSafe ? 'सुरक्षा जाँच पूर्ण — प्रॉम्प्ट सुरक्षित है' : 'सुरक्षा अलर्ट: संदिग्ध प्रॉम्प्ट अवरुद्ध',
         detail: `इंजन: ${guardResult.modelUsed}`,
         status: 'done',
-        latencyMs: guardResult.latencyMs,
+        latencyMs: guardMs,
       });
       if (!guardResult.isSafe) {
         logSecurityEvent('PROMPT_INJECTION_BLOCKED', {
@@ -9048,15 +9310,17 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     }
 
-    // 1. SMART ZERO-KEYWORD INTENT ROUTING: Image Generation (trust LLM classifier, no keyword hijacking)
+    // 1. FAIL-SAFE SEMANTIC IMAGE ROUTING:
+    // Trigger image generation ONLY on explicit UI action OR high-confidence semantic requestedOutput === 'image'.
     const shouldGenerateImageDirectly =
       !image &&
       !file &&
       normalizedAttachments.length === 0 &&
       !documentText &&
-      (cascadeIntent
-        ? cascadeIntent === 'IMAGE_GENERATION'
-        : isImageGenerationIntent(textPrompt));
+      (explicitImageUiAction === true ||
+        (cascadeIntent === 'IMAGE_GENERATION' &&
+          requestedOutputHint === 'image' &&
+          Number(intentConfidenceHint ?? 0) >= 0.85));
     if (shouldGenerateImageDirectly) {
       emitProcessStep({
         id: 'image-gen',
@@ -9390,9 +9654,9 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         lowerPromptForSearch
       ) ||
         /\b(?:time|date|today's date|samay|tarikh|din|weather|mausam|temperature|rain|barish)\b/i.test(lowerPromptForSearch));
-    const hasUrlOrYoutubeIntent = /https?:\/\/|youtu\.be|youtube\.com|\byoutube\b|\bsummarize\s+(?:this\s+)?(?:video|link|article|page|url)\b|\bread\s+(?:this\s+)?(?:link|article|page|url)\b|वीडियो\s*(?:चला|प्ले|दिखा|समरी)|गाना\s*(?:चला|बजा|सुन)/i.test(
-      textPrompt
-    );
+    const hasUrlOrYoutubeIntent =
+      /https?:\/\/|youtu\.be|youtube\.com|\byoutube\b|वीडियो\s*(?:चला|प्ले|दिखा|समरी)|गाना\s*(?:चला|बजा|सुन)/i.test(textPrompt) ||
+      /\b(?:summarize|read)\s+(?:this\s+(?:video|link|article|page|url)|video|link|article|page|url)\b/i.test(textPrompt);
     const wantsFreeWebLookup =
       wantsFreshLiveLookup ||
       (!isWikiIntent && !isMarketPriceTopic && !hasUrlOrYoutubeIntent && /\b(?:capital|population|founded|when\s+did|where\s+is|who\s+won|राजधानी|जनसंख्या)\b/i.test(textPrompt));
@@ -9465,7 +9729,32 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         : null;
     const semanticRouteMs = Date.now() - semanticRouteStart;
 
-    const effectiveSearchQuery = (semanticRoute?.searchQuery || textPrompt).trim() || textPrompt;
+    const sanitizeSearchQueryForNewsAndWeb = (rawQuery: string): string => {
+      const cleaned = String(rawQuery || '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/https?:\/\/\S+/gi, ' ')
+        .replace(
+          /\b(?:perform|conduct|execute|run|do|provide|give|write|create|generate)(?:\s+(?:a|an|the))?(?:\s+(?:comprehensive|detailed|thorough|full|complete|read-only|read\s+only|end-to-end|deep|live|real-time|exhaustive|quick))?\s+(?:audit|scan|analysis|review|check|inspection|report|summary|investigation|verification|test|benchmark)\b/gi,
+          ' '
+        )
+        .replace(
+          /\b(?:read-only|non-destructive|do\s+not\s+modify|without\s+modifying|strictly|carefully|systematically|step-by-step|please|kindly|explain\s+in\s+detail|in\s+hindi|in\s+english|in\s+hinglish|json\s+only|markdown\s+table)\b/gi,
+          ' '
+        )
+        .replace(/\s+/g, ' ')
+        .trim();
+      const candidate = cleaned.length >= 3 ? cleaned : String(rawQuery || '').replace(/\s+/g, ' ').trim();
+      if (candidate.length <= 90) return candidate;
+      const tokens = candidate
+        .replace(/[^\p{L}\p{N}\s.'"-]/gu, ' ')
+        .split(/\s+/)
+        .filter((tok) => tok.length > 1 && !/^(?:the|and|for|with|from|that|this|into|onto|your|about|have|will|does|must|only|all|any|are|was|were|you|can|should)$/i.test(tok));
+      const compact = tokens.slice(0, 12).join(' ').trim();
+      return (compact || candidate).slice(0, 90).trim();
+    };
+
+    const rawEffectiveSearchQuery = (semanticRoute?.searchQuery || textPrompt).trim() || textPrompt;
+    const effectiveSearchQuery = sanitizeSearchQueryForNewsAndWeb(rawEffectiveSearchQuery) || rawEffectiveSearchQuery.slice(0, 90).trim();
     const fresh24h = semanticRoute?.needsFresh24h ?? isNewsTopicQuery;
     const effectiveWikiIntent = semanticRoute?.route === 'WIKIPEDIA' || isWikiIntent;
     const effectiveWikiSubject =
@@ -9473,6 +9762,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         ? semanticRoute.wikiSubject.trim()
         : cleanWikiSubject || (semanticRoute?.route === 'WIKIPEDIA' ? effectiveSearchQuery : '');
 
+    let webSearchWallMs = 0;
     const weatherTask = async () => {
       if (!detectedLocation) return;
       emitProcessStep({
@@ -9483,24 +9773,65 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         status: 'running',
       });
       const wStart = Date.now();
-      const weatherReport = await fetchOpenMeteoWeather(detectedLocation);
-      if (weatherReport) {
-        weatherContext = weatherReport.contextString;
+      const weatherLookup = await fetchOpenMeteoWeatherWithReason(detectedLocation);
+      if (weatherLookup.report) {
+        weatherContext = weatherLookup.report.contextString;
         emitProcessStep({
           id: 'weather-live',
           phase: 'weather',
           label: `${detectedLocation} का लाइव मौसम डेटा प्राप्त हुआ`,
+          detail: weatherLookup.normalizedLocation !== detectedLocation ? `Normalized: ${weatherLookup.normalizedLocation}` : 'Open-Meteo Live Weather API',
           status: 'done',
           latencyMs: Date.now() - wStart,
         });
       } else {
+        const failDetail = `${weatherLookup.normalizedLocation || detectedLocation}: ${weatherLookup.failureReason || 'Open-Meteo lookup failed'}`;
         emitProcessStep({
           id: 'weather-live',
           phase: 'weather',
-          label: 'मौसम डेटा उपलब्ध नहीं, सामान्य उत्तर जारी',
-          status: 'done',
+          label: `${detectedLocation} का Open-Meteo डेटा अनुपलब्ध — लाइव वेब खोज फ़ॉलबैक चालू`,
+          detail: failDetail,
+          status: 'running',
           latencyMs: Date.now() - wStart,
         });
+        const weatherFallbackQuery = `${weatherLookup.normalizedLocation || detectedLocation} weather today`;
+        const fallbackSearchRes = await raceFailOpenWithTimeout(
+          executeDuckDuckGoSearchTool({
+            query: weatherFallbackQuery,
+            allowTavily: false,
+            strictNews24h: true,
+          }),
+          3500,
+          null,
+          'weatherFallbackSearch'
+        );
+        const fbData = fallbackSearchRes.value;
+        if (fbData && fbData.status === 'success' && fbData.results.length > 0) {
+          const fbBlock = formatDdgContextBlock(fbData);
+          ddgContext = ddgContext ? `${ddgContext}\n\n${fbBlock}` : fbBlock;
+          for (const r of fbData.results.slice(0, 6)) {
+            if (r.url && !researchSources.some((s) => s.url === r.url)) {
+              researchSources.push({ title: r.title, url: r.url });
+            }
+          }
+          emitProcessStep({
+            id: 'weather-live',
+            phase: 'weather',
+            label: `${detectedLocation} मौसम: वेब/RSS फ़ॉलबैक से ${fbData.results.length} परिणाम मिले`,
+            detail: `${failDetail} • Fallback: ${fbData.source}`,
+            status: 'fallback',
+            latencyMs: Date.now() - wStart,
+          });
+        } else {
+          emitProcessStep({
+            id: 'weather-live',
+            phase: 'weather',
+            label: `${detectedLocation} मौसम डेटा उपलब्ध नहीं (${weatherLookup.failureReason || 'fallback empty'})`,
+            detail: `${failDetail} • Fallback query: "${weatherFallbackQuery}"`,
+            status: 'done',
+            latencyMs: Date.now() - wStart,
+          });
+        }
       }
     };
 
@@ -9831,65 +10162,94 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     let activeSessionFiles: Awaited<ReturnType<typeof getSessionFiles>> = [];
     let autoFileChunks: Awaited<ReturnType<typeof querySessionArtifactChunks>> = [];
 
+    let registerSessionFileMs = 0;
+    let getSessionFilesMs = 0;
+    let summarizeChromaMs = 0;
+    let queryArtifactChunksMs = 0;
+    let memoryAndRagWallMs = 0;
+    let supabaseLastErrorForReq: string | null = null;
+
     const memoryAndRagTask = async () => {
       const memTaskStart = Date.now();
       if (documentText && (file || rawDocumentText)) {
-        await registerSessionFile({
-          conversationId: effectiveSessionId,
-          userId: effectiveUserId,
-          fileName: file?.name || `uploaded-document-${Date.now()}.txt`,
-          mimeType: file?.mimeType || 'text/plain',
-          fullText: documentText,
-          artifactType: 'book_document',
-          geminiKey: activeGeminiForRag,
-          nvidiaKey: activeNvidiaForRag,
-          cfCreds: clientCfCreds,
-        }).catch(() => {});
+        const regRes = await raceFailOpenWithTimeout(
+          registerSessionFile({
+            conversationId: effectiveSessionId,
+            userId: effectiveUserId,
+            fileName: file?.name || `uploaded-document-${Date.now()}.txt`,
+            mimeType: file?.mimeType || 'text/plain',
+            fullText: documentText,
+            artifactType: 'book_document',
+            geminiKey: activeGeminiForRag,
+            nvidiaKey: activeNvidiaForRag,
+            cfCreds: clientCfCreds,
+          }).catch(() => undefined),
+          2500,
+          undefined,
+          'registerSessionFile(doc)'
+        );
+        registerSessionFileMs = regRes.elapsedMs;
       } else if (image || (file?.mimeType && String(file.mimeType).startsWith('image/'))) {
         const imgDataStr = typeof image?.data === 'string' ? image.data : typeof file?.data === 'string' ? file.data : '';
         const cleanImgB64 = imgDataStr.includes('base64,') ? imgDataStr.split('base64,')[1] : imgDataStr;
         const imgMime = image?.mimeType || file?.mimeType || 'image/png';
-        await registerSessionFile({
-          conversationId: effectiveSessionId,
-          userId: effectiveUserId,
-          fileName: image?.name || file?.name || `uploaded-image-${Date.now()}.png`,
-          mimeType: imgMime,
-          fullText: `Uploaded image in conversation (${image?.name || file?.name || 'image'}) — visual inspection pending.`,
-          summary: `Image "${image?.name || file?.name || 'uploaded-image.png'}" uploaded in this conversation.`,
-          artifactType: 'image_analysis',
-          geminiKey: activeGeminiForRag,
-          nvidiaKey: activeNvidiaForRag,
-          cfCreds: clientCfCreds,
-          multimodalInlineParts: cleanImgB64 ? [{ mimeType: imgMime, data: cleanImgB64 }] : undefined,
-        }).catch(() => {});
+        const regRes = await raceFailOpenWithTimeout(
+          registerSessionFile({
+            conversationId: effectiveSessionId,
+            userId: effectiveUserId,
+            fileName: image?.name || file?.name || `uploaded-image-${Date.now()}.png`,
+            mimeType: imgMime,
+            fullText: `Uploaded image in conversation (${image?.name || file?.name || 'image'}) — visual inspection pending.`,
+            summary: `Image "${image?.name || file?.name || 'uploaded-image.png'}" uploaded in this conversation.`,
+            artifactType: 'image_analysis',
+            geminiKey: activeGeminiForRag,
+            nvidiaKey: activeNvidiaForRag,
+            cfCreds: clientCfCreds,
+            multimodalInlineParts: cleanImgB64 ? [{ mimeType: imgMime, data: cleanImgB64 }] : undefined,
+          }).catch(() => undefined),
+          2500,
+          undefined,
+          'registerSessionFile(img)'
+        );
+        registerSessionFileMs = regRes.elapsedMs;
       }
 
-      activeSessionFiles = await getSessionFiles(effectiveSessionId, effectiveUserId);
+      const filesRes = await raceFailOpenWithTimeout(
+        getSessionFiles(effectiveSessionId, effectiveUserId),
+        2500,
+        [] as Awaited<ReturnType<typeof getSessionFiles>>,
+        'getSessionFiles'
+      );
+      getSessionFilesMs = filesRes.elapsedMs;
+      activeSessionFiles = filesRes.value;
       if (activeSessionFiles.length === 0 && !explicitFileOrRecallIntent) {
+        memoryAndRagWallMs = Date.now() - memTaskStart;
         emitProcessStep({
           id: 'chroma-memory',
           phase: 'memory',
           label: 'तेज़ मोड — बिना अतिरिक्त मेमोरी खोज के सीधा मॉडल कॉल',
           detail: 'No attached files or recall intent',
           status: 'done',
-          latencyMs: 0,
+          latencyMs: memoryAndRagWallMs,
         });
         return;
       }
 
       if (isShortCasualChat) {
+        memoryAndRagWallMs = Date.now() - memTaskStart;
         emitProcessStep({
           id: 'chroma-memory',
           phase: 'memory',
           label: 'संक्षिप्त संवाद — हल्का तेज़ संदर्भ सक्रिय',
           detail: `${activeSessionFiles.length} session file(s)`,
           status: 'done',
-          latencyMs: Date.now() - memTaskStart,
+          latencyMs: memoryAndRagWallMs,
         });
         return;
       }
 
-      const vectorTelemetry = chromaDb.getPersistenceTelemetry();
+      const vectorTelemetry = chromaDb.getPersistenceTelemetry({ uid: effectiveUserId });
+      supabaseLastErrorForReq = vectorTelemetry.supabaseLastError || null;
       const isSupabaseVaultActive = Boolean(
         vectorTelemetry.supabaseConfigured && !vectorTelemetry.supabaseLastError
       );
@@ -9912,18 +10272,31 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       const maxRagChunks = 6;
 
       const [memOutcome, chunkOutcome] = await Promise.allSettled([
-        summarizeChromaVectorContext(effectiveUserId, textPrompt, activeIdentity.fullName, effectiveSessionId, chromaBudget),
+        raceFailOpenWithTimeout(
+          summarizeChromaVectorContext(effectiveUserId, textPrompt, activeIdentity.fullName, effectiveSessionId, chromaBudget),
+          2500,
+          null,
+          'summarizeChromaVectorContext'
+        ),
         activeSessionFiles.length > 0
-          ? querySessionArtifactChunks(effectiveUserId, effectiveSessionId, textPrompt, maxRagChunks, {
-              geminiKey: activeGeminiForRag,
-              nvidiaKey: activeNvidiaForRag,
-              cfCreds: clientCfCreds,
-            })
-          : Promise.resolve([]),
+          ? raceFailOpenWithTimeout(
+              querySessionArtifactChunks(effectiveUserId, effectiveSessionId, textPrompt, maxRagChunks, {
+                geminiKey: activeGeminiForRag,
+                nvidiaKey: activeNvidiaForRag,
+                cfCreds: clientCfCreds,
+              }),
+              2500,
+              [] as Awaited<ReturnType<typeof querySessionArtifactChunks>>,
+              'querySessionArtifactChunks'
+            )
+          : Promise.resolve({ value: [] as Awaited<ReturnType<typeof querySessionArtifactChunks>>, timedOut: false, elapsedMs: 0 }),
       ]);
 
-      const summarizedMemory = memOutcome.status === 'fulfilled' ? memOutcome.value : null;
-      autoFileChunks = chunkOutcome.status === 'fulfilled' ? chunkOutcome.value : [];
+      const summarizedMemory = memOutcome.status === 'fulfilled' ? memOutcome.value.value : null;
+      summarizeChromaMs = memOutcome.status === 'fulfilled' ? memOutcome.value.elapsedMs : 0;
+      autoFileChunks = chunkOutcome.status === 'fulfilled' ? chunkOutcome.value.value : [];
+      queryArtifactChunksMs = chunkOutcome.status === 'fulfilled' ? chunkOutcome.value.elapsedMs : 0;
+      memoryAndRagWallMs = Date.now() - memTaskStart;
 
       if (summarizedMemory) {
         chromaMemoryContext = summarizedMemory.memoryAnchorString;
@@ -10055,18 +10428,41 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     };
 
-    // Execute all independent lookups concurrently via Promise.allSettled
+    // Execute all independent lookups strictly in parallel with fail-open wall budgets
     const memoryTaskWallStart = Date.now();
     await Promise.allSettled([
       weatherTask(),
       currencyTask(),
       wikiTask(),
       marketTask(),
-      webSearchTask(),
+      raceFailOpenWithTimeout(
+        (async () => {
+          const wsStart = Date.now();
+          try {
+            await webSearchTask();
+          } finally {
+            webSearchWallMs = Date.now() - wsStart;
+          }
+        })(),
+        3500,
+        undefined,
+        'webSearchTask'
+      ),
       urlReaderTask(),
       memoryAndRagTask(),
     ]);
     const memoryMs = Date.now() - memoryTaskWallStart;
+    emitChatTiming('pre_model_checks_done', {
+      webSearchWallMs,
+      memoryAndRagWallMs,
+      supabaseReadWriteMs: registerSessionFileMs + getSessionFilesMs + summarizeChromaMs + queryArtifactChunksMs,
+      supabaseLastError: supabaseLastErrorForReq,
+      registerSessionFileMs,
+      getSessionFilesMs,
+      summarizeChromaVectorContextMs: summarizeChromaMs,
+      querySessionArtifactChunksMs: queryArtifactChunksMs,
+      totalParallelPreChecksMs: memoryMs,
+    });
 
     // Build Persistent sessionFiles System Directive + Automatic Retrieve-Then-Rerank File Chunk RAG
     const sessionFilesPromptLine =
@@ -10229,11 +10625,16 @@ STRICT WIDGET RULES:
       (cascadeIntent === 'APP_BUILD' && !hasYouTubeReference) ||
       (/\b(?:full[\s-]?stack|website|web\s*app|webapp|android\s*apk|mobile\s*app|generator\s+app|app\s+for\s+me|backend|database|landing\s*page|ecommerce|portfolio|multi[\s-]?file|react\s+project|express\s+server)\b|(?:वेबसाइट|फुल[\s-]?स्टैक|मोबाइल\s*(?:ऐप|एप)|एंड्रॉइड\s*(?:ऐप|एप)|(?:जनरेटर|जेनरेटर)\s*(?:ऐप|एप)|(?:ऐप|एप)\s*(?:बनाओ|बना\s*दो|स्टैक))/i.test(textPrompt) &&
         !hasYouTubeReference);
+    const hasEnglishYoutubePlayVerb = /\b(?:play|watch|listen\s+to|stream)\b/i.test(textPrompt);
+    const hasEnglishYoutubeNoun = /\b(?:video|song|songs|music|track|podcast|lecture|tutorial|bhajan|gaana)\b/i.test(textPrompt);
+    const hasHinglishYoutubeCue = /\b(?:chalao|chala\s*do|bajao|sunao)\b/i.test(textPrompt);
     const asksYouTubeIntent =
       (
-        /(?:youtube\.com|youtu\.be|\byoutube\b|वीडियो\s*(?:चला|प्ले|दिखा|समरी|ट्रांसक्रिप्ट)|गाना\s*(?:चला|बजा|सुन)|(?:चला|बजा|सुन).*गाना)/i.test(textPrompt) ||
-        (/\b(?:play|watch|listen\s+to|stream)\b[\s\S]{0,60}\b(?:video|song|songs|music|track|podcast|lecture|tutorial|bhajan|gaana)\b|\bvideo\s+(?:summary|transcript|captions?)\b|\b(?:chalao|chala\s*do|bajao|sunao)\b[\s\S]{0,40}\b(?:video|song|gaana)\b/i.test(textPrompt) &&
-          !/\b(?:game|three\.?js|webgl|canvas|animation|svg|3d|generate\s+(?:a\s+)?video)\b/i.test(textPrompt))
+        /(?:youtube\.com|youtu\.be|\byoutube\b|वीडियो\s*(?:चला|प्ले|दिखा|समरी|ट्रांसक्रिप्ट)|गाना\s*(?:चला|बजा|सुन)|\bvideo\s+(?:summary|transcript|captions?)\b)/i.test(textPrompt) ||
+        (/गाना/.test(textPrompt) && /(?:चला|बजा|सुन)/.test(textPrompt)) ||
+        ((hasEnglishYoutubePlayVerb || hasHinglishYoutubeCue) &&
+          hasEnglishYoutubeNoun &&
+          !/\b(?:game|three\.js|threejs|webgl|canvas|animation|svg|3d)\b|\bgenerate\s+(?:a\s+video|video)\b/i.test(textPrompt))
       ) &&
       !asksExplicitAppProject;
     const asksGameIntent =
@@ -10590,9 +10991,24 @@ row1_val1,row1_val2,row1_val3
       .filter(Boolean)
       .join('\n\n');
 
+    // Equal, untruncated live tool context injected consistently in the user-turn block across all OpenAI-compatible providers (Groq, NVIDIA, Cloudflare, OpenRouter, Sarvam) to match Gemini's currentParts parity.
+    const untruncatedLiveContextBlock = [
+      safeWeatherContext,
+      safeCurrencyContext,
+      safeMarketContext,
+      safeWikipediaContext,
+      safeDdgContext,
+      safeTavilyContext,
+      urlReaderContext,
+      safeLiveVisualSearchContext,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
     const enrichedOpenAiUserText = [
       safeDocumentText ? `${safeDocumentText}\n\n` : '',
       safeOcrContextText ? `${safeOcrContextText}\n\n` : '',
+      untruncatedLiveContextBlock ? `${untruncatedLiveContextBlock}\n\n` : '',
       textPrompt,
     ]
       .filter(Boolean)
@@ -11267,6 +11683,7 @@ row1_val1,row1_val2,row1_val3
       safeWikipediaContext,
       safeDdgContext,
       safeTavilyContext,
+      urlReaderContext,
       safeCompactVisualSearchContext,
     ]
       .filter(Boolean)
@@ -16479,6 +16896,30 @@ row1_val1,row1_val2,row1_val3
         return false;
       };
 
+      // Explicit post-activity model handoff step before invoking the selected LLM
+      const selectedHandoffLabel = isAutoMode
+        ? `${(providerOrder[0] || 'auto').toUpperCase()} Auto Cascade`
+        : requestedModel;
+      modelHandoffState.active = true;
+      modelHandoffState.resolved = false;
+      modelHandoffState.startMs = Date.now();
+      modelHandoffState.selectedLabel = selectedHandoffLabel;
+      modelHandoffState.selectedProvider = selectedProvider || providerOrder[0] || 'auto';
+      modelHandoffState.requestedModelId = requestedModel;
+      modelHandoffState.thinkingLevel = upperThinkingLevel;
+      emitProcessStep({
+        id: 'model-handoff',
+        phase: 'model',
+        label: `${selectedHandoffLabel} • Think: ${upperThinkingLevel}`,
+        detail: `${modelHandoffState.selectedProvider} / ${requestedModel}`,
+        status: 'running',
+      });
+      emitChatTiming('model_handoff_sent', {
+        selectedProvider: modelHandoffState.selectedProvider,
+        requestedModel,
+        thinkingLevel: upperThinkingLevel,
+      });
+
       // Execute Streaming Provider Tiers in Exact Priority Order (Per-Key Circuit Breaker Isolation enforced uniformly)
       for (const tier of providerOrder) {
         if (streamedAnyChunk || isClientDisconnected) break;
@@ -16524,6 +16965,17 @@ row1_val1,row1_val2,row1_val3
       }
 
       // No fake safety net: Return clear real notice + structured failure diagnostics if all models failed
+      if (modelHandoffState.active && !modelHandoffState.resolved) {
+        modelHandoffState.resolved = true;
+        emitProcessStep({
+          id: 'model-handoff',
+          phase: 'model',
+          label: `${selectedHandoffLabel} अनुपलब्ध — कोई लाइव उत्तर प्राप्त नहीं हुआ`,
+          detail: lastFallbackReason ? sanitizeErrorMessage(lastFallbackReason).slice(0, 90) : 'All providers failed or returned empty stream',
+          status: 'fallback',
+          latencyMs: Math.max(0, Date.now() - modelHandoffState.startMs),
+        });
+      }
       if (!traceEmitted) {
         traceEmitted = true;
         emitStructuredTraceSpan({
@@ -18423,6 +18875,15 @@ row1_val1,row1_val2,row1_val3
       }
     };
 
+    const nsSelectedHandoffLabel = isAutoMode
+      ? `${(providerOrder[0] || 'auto').toUpperCase()} Auto Cascade`
+      : requestedModel;
+    emitChatTiming('model_handoff_sent', {
+      selectedProvider: selectedProvider || providerOrder[0] || 'auto',
+      requestedModel,
+      thinkingLevel: upperThinkingLevel,
+      mode: 'non_stream',
+    });
     for (const tier of providerOrder) {
       if (nonStreamResponseText || isDeadlineAborted || isClientDisconnected) break;
       const tierBreakerKey = getTierBreakerKey(tier);
@@ -18449,6 +18910,12 @@ row1_val1,row1_val2,row1_val3
     }
 
     const latencyMs = Date.now() - startTime;
+    emitChatTiming('first_token', {
+      mode: 'non_stream',
+      modelHandoffMs: latencyMs,
+      respondingProvider: nonStreamProvider || 'none',
+      respondingModel: nonStreamModel || nsSelectedHandoffLabel,
+    });
     if (!nonStreamResponseText) {
       const failStatus = isDeadlineAborted ? 504 : 503;
       const failCat = isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE';
@@ -19166,122 +19633,80 @@ app.post('/api/classify-intent', burstRateLimitMiddleware, expensiveAiRateLimitM
       });
     }
 
-    const validIntents = new Set([
-      'IMAGE_GENERATION',
-      'IMAGE_EDITING',
-      'IMAGE_ANALYSIS',
-      'ANIMATION_3D',
-      'GRAPH_CHART',
-      'APP_BUILD',
-      'CALCULATION',
-      'LIVE_DATA_SEARCH',
-      'CODING',
-      'GENERAL_CHAT',
-    ]);
-
-    const sysPrompt = `Classify the user message in ANY language (Hindi, Hinglish, English) into STRICT JSON only (no markdown):
-{"intent":"IMAGE_GENERATION"|"IMAGE_EDITING"|"IMAGE_ANALYSIS"|"ANIMATION_3D"|"GRAPH_CHART"|"APP_BUILD"|"CALCULATION"|"LIVE_DATA_SEARCH"|"CODING"|"GENERAL_CHAT","englishEditInstruction":"concise English edit instruction if IMAGE_EDITING else empty string","confidence":0.0-1.0,"reason":"short reason"}
+    const HIGH_CONFIDENCE_IMAGE_THRESHOLD = 0.85;
+    const validSemanticRoutes = new Set(['IMAGE_GENERATION', 'IMAGE_EDIT', 'TEXT_CHAT']);
+    const sysPrompt = `Classify the user message in ANY language (Hindi, Hinglish, English, etc.) strictly by the REQUESTED OUTPUT ARTIFACT (NOT by topic nouns like "poster", "image", "diagram", or "photo").
+Return STRICT JSON only (no markdown):
+{"route":"IMAGE_GENERATION"|"IMAGE_EDIT"|"TEXT_CHAT","requestedOutput":"image"|"text","confidence":0.0-1.0,"englishEditInstruction":"concise English edit instruction ONLY if route is IMAGE_EDIT else empty string","reason":"short reason"}
 
 Context: ${hasRecentImage ? 'A generated or uploaded image appeared recently in this chat thread.' : 'No image is currently attached to this message.'}
-Rules (semantic intent — do NOT rely on fixed keywords):
-- IMAGE_GENERATION: User wants to create, generate, draw, paint, design, or visualize a NEW image, picture, scene, portrait, poster, wallpaper, logo, or illustration.
-- IMAGE_EDITING: User wants to edit, modify, restyle, recolor, retouch, enhance, or add/remove/replace background or objects in an existing/recent image or photo.
-- IMAGE_ANALYSIS: User asks to inspect, analyze, describe, read text/OCR from, explain, or solve something from an image or photo.
-- ANIMATION_3D: Interactive 3D scene, Three.js WebGL model, 3D surface plot (z = f(x,y)), physics simulation, or playable 3D/arcade game (NOT 2D charts or static pictures).
-- GRAPH_CHART: 2D data chart (bar, line, pie, donut, radar, scatter, histogram) or 2D mathematical function graph/plot (y = f(x), sin(x), parabola).
-- APP_BUILD: Full website, web app, dashboard, or software project build.
-- CALCULATION: Direct math calculation, equation solving, calculus computation, or calculator/converter tool request (no charts/3D scenes).
-- LIVE_DATA_SEARCH: Real-time weather, news, gold/silver/stock/crypto prices, live exchange rates.
-- CODING: Programming, debugging, or code snippet request.
-- GENERAL_CHAT: Everything else (conversation, knowledge Q&A, explanations, stories, poems, YouTube video search/playback/transcript/summary).`;
+Artifact classification rules (language-agnostic, semantic only):
+- IMAGE_GENERATION (requestedOutput: "image"): The user wants an actual NEW rendered image file generated right now.
+- IMAGE_EDIT (requestedOutput: "image"): The user references/attaches an existing image and wants a modified image file returned right now.
+- TEXT_CHAT (requestedOutput: "text"): The user wants a text response (even if mentioning pictures/posters/diagrams) — e.g., asking for instructions, drafting a prompt, critiquing, solving a homework problem, explaining, coding, searching, or chatting.
+When in doubt or ambiguous, choose TEXT_CHAT with requestedOutput "text".`;
+
+    const buildFailSafeTextChat = (reason: string, confidence = 0.5) => ({
+      route: 'TEXT_CHAT' as const,
+      requestedOutput: 'text' as const,
+      intent: 'GENERAL_CHAT' as const,
+      englishEditInstruction: '',
+      confidence,
+      reason,
+    });
 
     const tryParseClassifierJson = (rawText: string) => {
       const obj = safeExtractJsonObject<any>(rawText, null);
       if (!obj) return null;
-      if (obj?.intent && validIntents.has(obj.intent)) {
-        return {
-          intent: obj.intent,
-          englishEditInstruction:
-            obj.intent === 'IMAGE_EDITING' && typeof obj.englishEditInstruction === 'string'
-              ? obj.englishEditInstruction.trim()
-              : '',
-          confidence: typeof obj.confidence === 'number' ? obj.confidence : 0.92,
-          reason: typeof obj.reason === 'string' ? obj.reason : 'Fast LLM semantic classifier',
-        };
+      const rawRoute = typeof obj.route === 'string' ? obj.route.toUpperCase() : '';
+      const rawRequestedOutput = obj.requestedOutput === 'image' ? 'image' : obj.requestedOutput === 'text' ? 'text' : '';
+      const confidence = typeof obj.confidence === 'number' && Number.isFinite(obj.confidence)
+        ? Math.max(0, Math.min(1, obj.confidence))
+        : 0;
+      if (rawRoute && validSemanticRoutes.has(rawRoute)) {
+        if (rawRoute === 'IMAGE_GENERATION' || rawRoute === 'IMAGE_EDIT') {
+          if (rawRequestedOutput === 'image' && confidence >= HIGH_CONFIDENCE_IMAGE_THRESHOLD) {
+            return {
+              route: rawRoute as 'IMAGE_GENERATION' | 'IMAGE_EDIT',
+              requestedOutput: 'image' as const,
+              intent: rawRoute === 'IMAGE_EDIT' ? ('IMAGE_EDITING' as const) : ('IMAGE_GENERATION' as const),
+              englishEditInstruction:
+                rawRoute === 'IMAGE_EDIT' && typeof obj.englishEditInstruction === 'string'
+                  ? obj.englishEditInstruction.trim()
+                  : rawRoute === 'IMAGE_EDIT'
+                  ? cleanPrompt
+                  : '',
+              confidence,
+              reason: typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim() : 'Semantic output-artifact classifier',
+            };
+          }
+          // Ambiguous or low-confidence image classification fails safe to TEXT_CHAT
+          return buildFailSafeTextChat('Low-confidence or ambiguous image route — failed safe to TEXT_CHAT.', confidence);
+        }
+        return buildFailSafeTextChat(
+          typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim() : 'Semantic output-artifact classifier',
+          confidence || 0.9
+        );
       }
       return null;
     };
 
-    const intentDecisionQuestions = {
-      intent: {
-        type: 'choice',
-        instructions: `Classify the user message (in Hindi, Hinglish, or English) into the single best intent. Context: ${
-          hasRecentImage
-            ? 'A generated or uploaded image appeared recently in this chat thread.'
-            : 'No image is currently attached to this message.'
-        }`,
-        criteria: {
-          IMAGE_GENERATION:
-            'User wants to create, generate, draw, paint, design, or visualize a NEW image, picture, scene, portrait, poster, wallpaper, logo, or illustration.',
-          IMAGE_EDITING:
-            'User wants to edit, modify, restyle, recolor, retouch, enhance, or add/remove/replace background or objects in an existing or recent image or photo.',
-          IMAGE_ANALYSIS:
-            'User asks to inspect, analyze, describe, read text/OCR from, explain, or solve something from an image or photo.',
-          ANIMATION_3D:
-            'Interactive 3D scene, Three.js WebGL model, 3D surface plot (z = f(x,y)), physics simulation, or playable 3D/arcade game (not 2D charts or static pictures).',
-          GRAPH_CHART:
-            '2D data chart (bar, line, pie, donut, radar, scatter, histogram) or 2D mathematical function graph/plot (y = f(x), sin(x), parabola).',
-          APP_BUILD: 'Full website, web app, dashboard, or software project build.',
-          CALCULATION:
-            'Direct math calculation, equation solving, calculus computation, or calculator/converter tool request (no charts or 3D scenes).',
-          LIVE_DATA_SEARCH:
-            'Real-time weather, news, gold/silver/stock/crypto prices, live exchange rates.',
-          CODING: 'Programming, debugging, or code snippet request.',
-          GENERAL_CHAT:
-            'Everything else (conversation, knowledge Q&A, explanations, stories, poems, YouTube video search/playback/transcript/summary).',
-        },
-      },
-    };
-
-    const effectiveGemForDecision = resolveGeminiApiKey(gemKey);
-    const nvKeyForDecision = ((req.headers['x-nvidia-api-key'] as string) || '').trim() || nvKey;
-    const bgIntent = await runBackgroundDecision<any>(
-      cleanPrompt,
-      intentDecisionQuestions,
-      {
-        geminiKey: effectiveGemForDecision,
-        nvidiaKey: nvKeyForDecision,
-      },
-      1500
-    );
-    if (bgIntent && typeof bgIntent === 'object') {
-      const chosenIntent =
-        typeof bgIntent.intent === 'string'
-          ? bgIntent.intent
-          : typeof bgIntent.intent?.choice === 'string'
-          ? bgIntent.intent.choice
-          : null;
-      if (chosenIntent && validIntents.has(chosenIntent)) {
-        const confidence =
-          typeof bgIntent.confidence === 'number'
-            ? bgIntent.confidence
-            : typeof bgIntent.intent?.confidence === 'number'
-            ? bgIntent.intent.confidence
-            : 0.91;
-        return res.json({
-          intent: chosenIntent,
-          englishEditInstruction:
-            chosenIntent === 'IMAGE_EDITING'
-              ? typeof bgIntent.englishEditInstruction === 'string' && bgIntent.englishEditInstruction.trim()
-                ? bgIntent.englishEditInstruction.trim()
-                : cleanPrompt
-              : '',
-          confidence,
-          reason:
-            typeof bgIntent.reason === 'string' && bgIntent.reason.trim()
-              ? bgIntent.reason.trim()
-              : 'Background Decision Engine (gemini-decision-2 / nemotron-3.5-decision-8b)',
-        });
+    const effectiveGem = resolveGeminiApiKey(gemKey);
+    if (effectiveGem) {
+      try {
+        const ai = getAiClient(effectiveGem);
+        const gemRes = await Promise.race([
+          ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: `${sysPrompt}\n\nUser message: ${cleanPrompt}`,
+            config: { maxOutputTokens: 160, temperature: 0 },
+          }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500)),
+        ]);
+        const parsed = tryParseClassifierJson(gemRes.text || '');
+        if (parsed) return res.json(parsed);
+      } catch {
+        // fall through to secondary semantic router
       }
     }
 
@@ -19299,9 +19724,9 @@ Rules (semantic intent — do NOT rely on fixed keywords):
             ],
             reasoning_effort: 'low',
             temperature: 0,
-            max_tokens: 256,
+            max_tokens: 200,
           }),
-          signal: AbortSignal.timeout(3500),
+          signal: AbortSignal.timeout(3000),
         });
         if (r.ok) {
           const j: any = await r.json();
@@ -19325,9 +19750,9 @@ Rules (semantic intent — do NOT rely on fixed keywords):
               { role: 'user', content: cleanPrompt },
             ],
             temperature: 0,
-            max_tokens: 512,
+            max_tokens: 256,
           }),
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(3000),
         });
         if (r.ok) {
           const j: any = await r.json();
@@ -19339,49 +19764,8 @@ Rules (semantic intent — do NOT rely on fixed keywords):
       }
     }
 
-    const effectiveGem = resolveGeminiApiKey(gemKey);
-    if (effectiveGem) {
-      try {
-        const ai = getAiClient(effectiveGem);
-        const gemRes = await Promise.race([
-          ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents: `${sysPrompt}\n\nUser message: ${cleanPrompt}`,
-            config: { maxOutputTokens: 120, temperature: 0 },
-          }),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 4500)),
-        ]);
-        const parsed = tryParseClassifierJson(gemRes.text || '');
-        if (parsed) return res.json(parsed);
-      } catch {
-        // fall through
-      }
-    }
-
-    // Offline regex fallback strictly when all LLM classifiers are unreachable
-    const offlineDecision = routeAutoHybridCascade(cleanPrompt, false, false, 'auto');
-    if (hasRecentImage) {
-      const hasOfflineEditCue =
-        /\b(?:edit|modify|change|remove|replace|add|wear|put\s+on|bg|background|isko|isme|is\s+photo|is\s+image|this\s+image)\b|(?:बदलो|हटाओ|जोड़ो|लगाओ|पहना|एडिट|इसमें|इसको|इस\s*फोटो)/i.test(
-          cleanPrompt
-        );
-      if (hasOfflineEditCue && offlineDecision.intent !== 'IMAGE_GENERATION') {
-        return res.json({
-          intent: 'IMAGE_EDITING',
-          englishEditInstruction: cleanPrompt,
-          confidence: 0.72,
-          reason: 'Offline regex fallback (LLMs unreachable).',
-        });
-      }
-    }
-    return res.json({
-      intent: offlineDecision.intent,
-      recommendedModel: offlineDecision.recommendedModel,
-      targetEndpoint: offlineDecision.targetEndpoint,
-      englishEditInstruction: '',
-      confidence: offlineDecision.confidence,
-      reason: `${offlineDecision.reason} (Offline fallback)`,
-    });
+    // Fail-safe rule: if semantic routers fail, time out, or are ambiguous, ALWAYS default to TEXT_CHAT (never auto-trigger image generation).
+    return res.json(buildFailSafeTextChat('Semantic router unavailable — failed safe to TEXT_CHAT.', 0.5));
   } catch (err: unknown) {
     return res.json({
       intent: req.body?.hasImage ? 'IMAGE_ANALYSIS' : 'GENERAL_CHAT',
@@ -22744,6 +23128,26 @@ async function startServer() {
   const isExplicitDev = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
   const isEffectiveProduction =
     process.env.NODE_ENV === 'production' || (!isExplicitDev && Boolean(process.env.K_SERVICE));
+  app.get('/robots.txt', (_req, res) => {
+    const filePath = path.join(__dirname, 'public', 'robots.txt');
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.sendFile(filePath);
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    return res.send('User-agent: *\nAllow: /\n');
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    const filePath = path.join(__dirname, 'public', 'sitemap.xml');
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      return res.sendFile(filePath);
+    }
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    return res.status(404).send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>');
+  });
+
   if (!isEffectiveProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

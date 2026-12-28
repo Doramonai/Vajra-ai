@@ -236,9 +236,13 @@ test('Static UI Audit: FeedbackCard, PrivacyPolicyView, SettingsView, and Sideba
   const drawerSrc = fs.readFileSync(path.join(ROOT, 'src/components/SidebarDrawer.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
 
+  const hiLocaleSrc = fs.readFileSync(path.join(ROOT, 'src/i18n/locales/hi.json'), 'utf8');
+
   // FeedbackCard checks
-  assert.match(feedbackCardSrc, /बहुत सुधार चाहिए/);
-  assert.match(feedbackCardSrc, /बहुत शानदार!/);
+  assert.match(feedbackCardSrc, /t\(['"]feedback\.rating1['"]\)/);
+  assert.match(feedbackCardSrc, /t\(['"]feedback\.rating5['"]\)/);
+  assert.match(hiLocaleSrc, /बहुत सुधार चाहिए/);
+  assert.match(hiLocaleSrc, /बहुत शानदार!/);
   assert.match(feedbackCardSrc, /data-testid="feedback-card"/);
   assert.match(feedbackCardSrc, /data-testid=\{`feedback-star-\$\{star\}`\}/);
   assert.match(feedbackCardSrc, /data-testid="feedback-submit-btn"/);
@@ -250,8 +254,9 @@ test('Static UI Audit: FeedbackCard, PrivacyPolicyView, SettingsView, and Sideba
   assert.match(privacySrc, /SUPPORT_DISPLAY_NAME/);
   assert.match(privacySrc, /FeedbackModal/);
   assert.match(privacySrc, /data-testid="privacy-feedback-btn"/);
-  assert.match(privacySrc, /12 माह/);
-  assert.match(privacySrc, /हटाने के अनुरोध|हटवाया|हटवाने/);
+  assert.match(privacySrc, /t\(['"]privacy\.feedbackRetentionNotice['"]/);
+  assert.match(hiLocaleSrc, /12 माह/);
+  assert.match(hiLocaleSrc, /हटाने के अनुरोध|हटवाया|हटवाने|हटाने के लिए/);
 
   // SettingsView checks
   assert.match(settingsSrc, /<FeedbackCard source="settings" appName=\{settings\.appName\} \/>/);

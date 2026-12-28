@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AgentStep, Language } from '../types';
 import { UI_STRINGS } from '../data/translations';
+import { useI18n } from '../i18n';
 import { ChevronDown, ChevronUp, Cpu, CheckCircle2, Clock } from 'lucide-react';
 
 interface ThoughtTraceProps {
@@ -18,6 +19,7 @@ export const ThoughtTrace: React.FC<ThoughtTraceProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const t = UI_STRINGS[language];
+  const { t: tr } = useI18n();
 
   if (!steps || steps.length === 0) return null;
 
@@ -33,7 +35,7 @@ export const ThoughtTrace: React.FC<ThoughtTraceProps> = ({
             <Cpu className="w-3.5 h-3.5" />
           </div>
           <span className="text-xs font-semibold text-cyan-300">
-            {t.traceTitle} ({steps.length} {language === 'hi' ? 'चरण' : 'Steps'})
+            {t.traceTitle} ({steps.length} {tr('common.steps')})
           </span>
           <span className="text-[10px] text-slate-400 flex items-center gap-1 bg-slate-800/80 px-2 py-0.5 rounded-full">
             <Clock className="w-3 h-3 text-slate-400" />
@@ -45,7 +47,7 @@ export const ThoughtTrace: React.FC<ThoughtTraceProps> = ({
         </div>
 
         <div className="flex items-center gap-1 text-slate-400 text-xs">
-          <span>{isOpen ? (language === 'hi' ? 'छिपाएं' : 'Hide') : (language === 'hi' ? 'विस्तार' : 'Expand')}</span>
+          <span>{isOpen ? tr('common.hide') : tr('common.expand')}</span>
           {isOpen ? (
             <ChevronUp className="w-4 h-4 text-cyan-400" />
           ) : (

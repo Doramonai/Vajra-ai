@@ -457,17 +457,17 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             <div className="flex items-center justify-between px-2 pb-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
               <span className="flex items-center gap-1.5">
                 <Clock className="w-3 h-3 text-cyan-400" />
-                विषयवार इतिहास (Topics)
+                {t('sidebar.topicsHeading')}
               </span>
               <span className="text-[9px] text-slate-500 font-mono">
-                {searchQuery ? `${filteredSessions.length} परिणाम` : `${sessions.length} चैट`}
+                {searchQuery ? t('sidebar.resultsCount', { count: filteredSessions.length }) : t('sidebar.chatsCount', { count: sessions.length })}
               </span>
             </div>
 
             <div className="space-y-1">
               {filteredSessions.length === 0 ? (
                 <div className="text-center py-4 text-slate-500 text-xs italic space-y-1">
-                  <div>{searchQuery ? `"${searchQuery}" से कोई बातचीत नहीं मिली` : 'कोई पुरानी बातचीत नहीं'}</div>
+                  <div>{searchQuery ? t('sidebar.noMatchingChats', { query: searchQuery }) : t('sidebar.noPastChats')}</div>
                 </div>
               ) : (
                 <AnimatePresence initial={false}>
@@ -545,7 +545,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1">
                                 <span className="truncate text-left font-medium leading-snug">
-                                  {s.title || 'नई बातचीत'}
+                                  {s.title || t('chat.newConversation')}
                                 </span>
                                 {s.isPinned && (
                                   <motion.span
@@ -627,7 +627,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <Cpu className="w-3 h-3 text-violet-400" />
-                चैट व मॉडल सेटिंग्स (Quick Settings)
+                {t('sidebar.quickSettingsHeading')}
               </span>
               {quickSettingsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
             </button>
@@ -639,7 +639,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     <div className="flex items-center justify-between">
                       <label className="text-[10px] font-semibold text-slate-300 flex items-center gap-1.5">
                         <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>AI मॉडल व इंजन सेलेक्टर (All Models)</span>
+                        <span>{t('sidebar.modelSelectorHeading')}</span>
                       </label>
                       {!isGuestMode && (
                         <button
@@ -650,7 +650,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           }}
                           className="text-[10px] text-cyan-400 hover:text-cyan-300 cursor-pointer shrink-0"
                         >
-                          कुंजी सेटिंग्स
+                          {t('sidebar.keySettings')}
                         </button>
                       )}
                     </div>
@@ -666,7 +666,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        सारे मॉडल्स ({getVisibleSelectableModels(AVAILABLE_MODELS).length} चयनित · {getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length} कुल)
+                        {t('sidebar.allModelsCount', { selected: getVisibleSelectableModels(AVAILABLE_MODELS).length, total: getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length })}
                       </button>
                       <button
                         type="button"
@@ -677,7 +677,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        मुख्य टीयर्स ({CONSUMER_ENGINE_TIERS.length})
+                        {t('sidebar.mainTiersCount', { count: CONSUMER_ENGINE_TIERS.length })}
                       </button>
                     </div>
 
@@ -721,7 +721,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           onClick={() => setModelViewMode('all_catalog')}
                           className="w-full min-h-[40px] py-2 text-center text-[10px] text-cyan-400 hover:text-cyan-300 font-medium cursor-pointer"
                         >
-                          + सारे {getVisibleSelectableModels(AVAILABLE_MODELS).length} चयनित ({getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length} कुल) मॉडल्स ब्राउज़ करें
+                          {t('sidebar.browseAllModels', { selected: getVisibleSelectableModels(AVAILABLE_MODELS).length, total: getVisibleSelectableModels(AVAILABLE_MODELS).length + SPECIALIZED_SYSTEM_MODELS.length })}
                         </button>
                       </div>
                     ) : (
@@ -732,7 +732,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           <Search className="w-3 h-3 text-slate-500 mr-1.5 flex-shrink-0" />
                           <input
                             type="text"
-                            placeholder="मॉडल खोजें (Search)..."
+                            placeholder={t('sidebar.searchModelPlaceholder')}
                             value={modelSearch}
                             onChange={(e) => setModelSearch(e.target.value)}
                             className="w-full bg-transparent text-[16px] sm:text-[11px] text-white placeholder-slate-500 outline-none"
@@ -754,11 +754,11 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                         <div className="flex flex-wrap items-center gap-1 text-[10px]">
                           {(
                             [
-                              { id: 'all', label: 'सभी' },
-                              { id: 'chat', label: 'चैट' },
-                              { id: 'reasoning', label: 'तर्क' },
-                              { id: 'coding', label: 'कोडिंग' },
-                              { id: 'system', label: 'इमेज/सिस्टम' },
+                              { id: 'all', label: t('sidebar.catAll') },
+                              { id: 'chat', label: t('sidebar.catChat') },
+                              { id: 'reasoning', label: t('sidebar.catReasoning') },
+                              { id: 'coding', label: t('sidebar.catCoding') },
+                              { id: 'system', label: t('sidebar.catSystem') },
                             ] as const
                           ).map((tab) => (
                             <button
@@ -885,7 +885,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
 
                           {filteredChatModels.length === 0 && modelCategoryTab !== 'system' && (
                             <div className="text-center py-4 text-slate-500 text-[11px] italic">
-                              "{modelSearch}" से कोई चैट मॉडल नहीं मिला
+                              {t('sidebar.noMatchingModel', { query: modelSearch })}
                             </div>
                           )}
 
@@ -895,12 +895,12 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                               <div className="flex items-center justify-between px-1 text-[10px] font-bold text-amber-300 uppercase tracking-wider">
                                 <span className="flex items-center gap-1.5">
                                   <Sparkles className="w-3 h-3 text-amber-400" />
-                                  <span>इमेजिनेशन व सिस्टम पाइपलाइन्स ({filteredSystemModels.length})</span>
+                                  <span>{t('sidebar.systemPipelinesHeading', { count: filteredSystemModels.length })}</span>
                                 </span>
                                 <span className="text-[8px] font-mono text-slate-400 lowercase">auto-dispatched</span>
                               </div>
                               <p className="px-1 text-[9px] text-slate-400 leading-tight">
-                                ये मॉडल इमेज जनरेशन, लाइव वॉयस, OCR, STT व वेक्टर RAG पर संबंधित टास्क के समय अपने-आप सक्रिय होते हैं।
+                                {t('sidebar.systemPipelinesDesc')}
                               </p>
 
                               {filteredSystemModels.map((sm) => {
@@ -936,10 +936,10 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                             onClose();
                                           }}
                                           className="min-h-[40px] px-2.5 rounded-lg text-[10px] font-semibold text-amber-400 hover:text-amber-300 hover:bg-amber-950/40 flex items-center gap-1.5 cursor-pointer"
-                                          title="चैट में इमेज प्रॉम्प्ट भेजें"
+                                          title={t('sidebar.createImageTitle')}
                                         >
                                           <Wand2 className="w-3 h-3" />
-                                          <span>इमेज बनाएँ</span>
+                                          <span>{t('sidebar.createImageBtn')}</span>
                                         </button>
                                       ) : isLiveVoiceModel ? (
                                         <button
@@ -949,10 +949,10 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                             onClose();
                                           }}
                                           className="min-h-[40px] px-2.5 rounded-lg text-[10px] font-semibold text-cyan-400 hover:text-cyan-300 hover:bg-cyan-950/40 flex items-center gap-1.5 cursor-pointer"
-                                          title="तत्व Live Voice कॉल खोलें"
+                                          title={t('sidebar.liveVoiceTitle')}
                                         >
                                           <Volume2 className="w-3 h-3" />
-                                          <span>लाइव वॉयस</span>
+                                          <span>{t('sidebar.liveVoiceBtn')}</span>
                                         </button>
                                       ) : (
                                         <span className="text-[8px] text-emerald-400 flex items-center gap-0.5 font-mono">
@@ -976,7 +976,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   <div className="space-y-1">
                     <label className="text-[10px] font-semibold text-slate-400 flex items-center gap-1.5">
                       <Volume2 className="w-3 h-3 text-amber-400" />
-                      HD आवाज़ (Voice Profile)
+                      {t('sidebar.hdVoiceLabel')}
                     </label>
                     <select
                       aria-label="Select Voice"
@@ -987,14 +987,14 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       <optgroup label="Gemini HD Voices (30)">
                         {MITRA_VOICE_PROFILES.map((vp) => (
                           <option key={vp.id} value={vp.id}>
-                            {vp.id} — {vp.tone} ({vp.gender === 'female' ? 'महिला' : 'पुरुष'})
+                            {vp.id} — {vp.tone} ({vp.gender === 'female' ? t('sidebar.voiceFemale') : t('sidebar.voiceMale')})
                           </option>
                         ))}
                       </optgroup>
-                      <optgroup label="Sarvam Bulbul v3 — भारतीय HD (26)">
+                      <optgroup label={t('sidebar.sarvamVoicesGroup')}>
                         {SARVAM_VOICE_PROFILES.map((vp) => (
                           <option key={vp.id} value={vp.id}>
-                            {vp.name} — Sarvam v3 ({vp.gender === 'female' ? 'महिला' : 'पुरुष'})
+                            {vp.name} — Sarvam v3 ({vp.gender === 'female' ? t('sidebar.voiceFemale') : t('sidebar.voiceMale')})
                           </option>
                         ))}
                       </optgroup>
@@ -1012,7 +1012,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                           : 'bg-[#131620] border-[#262935] text-slate-400 hover:text-slate-200'
                       }`}
-                      title="Tavily Deep Live Search चालू/बंद करें (Default: OFF)"
+                      title={t('sidebar.tavilyTitle')}
                     >
                       <span className="flex items-center gap-1 truncate">
                         <Globe className="w-3 h-3 shrink-0" />
@@ -1031,7 +1031,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           ? 'bg-cyan-950/60 border-cyan-500/50 text-cyan-200'
                           : 'bg-[#131620] border-[#262935] text-slate-400 hover:text-slate-200'
                       }`}
-                      title="उत्तर अपने आप बोलकर सुनाएं"
+                      title={t('sidebar.autoSpeakTitle')}
                     >
                       <span className="flex items-center gap-1 truncate">
                         <Volume2 className="w-3 h-3 shrink-0" />
@@ -1051,11 +1051,11 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           ? 'bg-emerald-950/75 border-emerald-500/60 text-emerald-200'
                           : 'bg-[#131620] border-[#262935] text-slate-300 hover:text-white'
                       }`}
-                      title="सत्य चेक (2-Model Cross-Verify): 2 अलग AI मॉडल्स से एक साथ उत्तर सत्यापित करें"
+                      title={t('sidebar.crossVerifyTitle')}
                     >
                       <span className="flex items-center gap-1.5 truncate">
                         <ShieldCheck className={`w-3.5 h-3.5 shrink-0 ${isCrossVerifyEnabled ? 'text-emerald-400' : 'text-slate-400'}`} />
-                        <span>सत्य चेक (2-Model Cross-Verify)</span>
+                        <span>{t('sidebar.crossVerifyLabel')}</span>
                       </span>
                       <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-black/30">
                         {isCrossVerifyEnabled ? 'ON' : 'OFF'}
@@ -1068,7 +1068,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-[10px] font-semibold text-slate-400 flex items-center gap-1.5">
                       <Palette className="w-3 h-3 text-violet-400" />
-                      थीम रंग (Theme)
+                      {t('sidebar.themeAccentLabel')}
                     </span>
                     <div className="flex items-center gap-1.5">
                       {(
@@ -1109,7 +1109,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <Briefcase className="w-3 h-3 text-amber-400" />
-                Workspace & Tools (गूगल टूल्स)
+                {t('sidebar.workspaceHeading')}
               </span>
               {workspaceOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
             </button>
@@ -1143,7 +1143,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   }`}
                 >
                   <Users className="w-4 h-4 text-blue-400 flex-shrink-0" />
-                  <span className="flex-1">Google Contacts (संपर्क)</span>
+                  <span className="flex-1">{t('sidebar.googleContacts')}</span>
                   <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-blue-950 text-blue-400 border border-blue-500/30">
                     NEW
                   </span>
@@ -1161,7 +1161,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   }`}
                 >
                   <CheckSquare className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                  <span>Google Tasks (कार्य)</span>
+                  <span>{t('sidebar.googleTasks')}</span>
                 </button>
 
                 <button
@@ -1191,7 +1191,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   }`}
                 >
                   <Mail className="w-4 h-4 text-rose-400 flex-shrink-0" />
-                  <span>Gmail (ईमेल)</span>
+                  <span>{t('sidebar.gmail')}</span>
                 </button>
 
                 <button
@@ -1237,7 +1237,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <SlidersHorizontal className="w-3 h-3 text-cyan-400" />
-                System & Preferences (सिस्टम)
+                {t('sidebar.systemHeading')}
               </span>
               {systemOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
             </button>
@@ -1257,7 +1257,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <FolderOpen className="w-4 h-4 text-cyan-400 flex-shrink-0" />
-                    <span>लाइब्रेरी (Library)</span>
+                    <span>{t('sidebar.library')}</span>
                   </div>
                   {libraryCount > 0 && (
                     <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
@@ -1278,7 +1278,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   }`}
                 >
                   <Home className="w-4 h-4 text-amber-400 flex-shrink-0" />
-                  <span>होम स्क्रीन (Home)</span>
+                  <span>{t('sidebar.home')}</span>
                 </button>
 
                 <button
@@ -1294,7 +1294,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <Rocket className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                    <span>डेवलपमेंट लैब्स (Development Labs)</span>
+                    <span>{t('sidebar.devLabs')}</span>
                   </div>
                   <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-600 text-white shadow-sm">
                     APK
@@ -1313,7 +1313,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   }`}
                 >
                   <Cpu className="w-4 h-4 text-purple-400 flex-shrink-0" />
-                  <span>नींव मॉडल स्टूडियो (Studio)</span>
+                  <span>{t('sidebar.studio')}</span>
                 </button>
 
                 <button
@@ -1329,7 +1329,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <Gauge className="w-4 h-4 text-cyan-400 flex-shrink-0" />
-                    <span>मॉडल बेंचमार्क (Model Benchmark)</span>
+                    <span>{t('sidebar.benchmark')}</span>
                   </div>
                   <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-cyan-600 text-slate-950 shadow-sm">
                     LIVE
@@ -1348,7 +1348,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   >
                     <div className="flex items-center gap-3">
                       <Swords className="w-4 h-4 text-violet-400 flex-shrink-0" />
-                      <span>मॉडल एरिना (Model Arena)</span>
+                      <span>{t('sidebar.modelArena')}</span>
                     </div>
                   </button>
                 )}
@@ -1365,7 +1365,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   >
                     <div className="flex items-center gap-3">
                       <FileDown className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                      <span>चैट एक्सपोर्ट (Markdown .md)</span>
+                      <span>{t('sidebar.exportMarkdown')}</span>
                     </div>
                   </button>
                 )}
@@ -1382,7 +1382,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   >
                     <div className="flex items-center gap-3">
                       <FileText className="w-4 h-4 text-sky-400 flex-shrink-0" />
-                      <span>चैट एक्सपोर्ट (HTML .html)</span>
+                      <span>{t('sidebar.exportHtml')}</span>
                     </div>
                   </button>
                 )}
@@ -1394,7 +1394,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       onOpenBriefing();
                     }}
                     className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-amber-950/30 hover:text-amber-200 cursor-pointer"
-                    title="Daily Executive Briefing — सुबह की रिपोर्ट और ऑडियो सारांश"
+                    title={t('sidebar.briefingTitle')}
                   >
                     <div className="flex items-center gap-3">
                       <Sun className="w-4 h-4 text-amber-400 flex-shrink-0" />
@@ -1432,7 +1432,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   >
                     <div className="flex items-center gap-3">
                       <CloudSun className="w-4 h-4 text-cyan-400 flex-shrink-0" />
-                      <span>जियो-मैप मौसम (GeoMap)</span>
+                      <span>{t('sidebar.geoWeather')}</span>
                     </div>
                     <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
                       LIVE
@@ -1453,7 +1453,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <LifeBuoy className={`w-4 h-4 flex-shrink-0 ${currentScreen === 'self_healing' ? 'animate-spin-slow' : 'text-orange-400'}`} />
-                    <span>सेल्फ-हीलिंग डायग्नोस्टिक्स</span>
+                    <span>{t('sidebar.selfHealing')}</span>
                   </div>
                   <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-orange-600 text-white shadow-sm shadow-orange-600/20">
                     120B

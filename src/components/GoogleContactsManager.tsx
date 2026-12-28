@@ -33,6 +33,7 @@ import { ThemeAccent, ChatSession } from '../types';
 import { ProgressBar } from './ProgressBar';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface GoogleContactsManagerProps {
   onBack: () => void;
@@ -43,6 +44,8 @@ interface GoogleContactsManagerProps {
   onStartChatWithPrompt?: (prompt: string) => void;
 }
 
+const DEVANAGARI_LOCALES = new Set(['hi', 'mr', 'ne', 'mai', 'doi', 'kok', 'sa']);
+
 export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
   onBack,
   themeAccent = 'violet',
@@ -51,6 +54,10 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
   currentSessionId,
   onStartChatWithPrompt,
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const brandProfile = resolveActiveBrandIdentity(appName);
+  const activeBrand = DEVANAGARI_LOCALES.has(uiLanguage) ? brandProfile.fullName : brandProfile.englishName;
+
   const [contacts, setContacts] = useState<GoogleContact[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -76,6 +83,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
   const [aiDraftTopic, setAiDraftTopic] = useState('');
   const [aiDraftResult, setAiDraftResult] = useState('');
   const [isDrafting, setIsDrafting] = useState(false);
+  const [copiedDraft, setCopiedDraft] = useState(false);
 
   useEffect(() => {
     const unsub = subscribeToAuth((token) => {
@@ -169,7 +177,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
     if (!aiDraftTarget || !aiDraftTopic.trim()) return;
     setIsDrafting(true);
     try {
-      const prompt = `Write a professional email/message to ${aiDraftTarget.name} (${aiDraftTarget.jobTitle || 'Team Member'} at ${aiDraftTarget.organization || 'Workspace'}). Subject/Topic: ${aiDraftTopic.trim()}. Produce a polite, crisp, actionable email draft in clean Hindi/English with clear greeting and signature.`;
+      const prompt = `Write a professional email/message to ${aiDraftTarget.name} (${aiDraftTarget.jobTitle || 'Team Member'} at ${aiDraftTarget.organization || 'Workspace'}). Subject/Topic: ${aiDraftTopic.trim()}. Produce a polite, crisp, actionable email draft matching the user's language with clear greeting and signature.`;
 
       const res = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
@@ -180,7 +188,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
         }),
       });
       const data = await res.json();
-      setAiDraftResult(data.text || 'ईमेल ड्राफ्ट सफलतापूर्वक तैयार किया गया।');
+      setAiDraftResult(data.text || t('ws.contacts.draftReadyFallback'));
     } catch (err) {
       console.error('AI Draft error:', err);
     } finally {
@@ -207,7 +215,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
 
   return (
     <div className="min-h-screen bg-[#08090C] text-slate-100 flex flex-col font-sans">
-      <ProgressBar isLoading={isLoading} label="Google Contacts Syncing..." />
+      <ProgressBar isLoading={isLoading} label={t('ws.contacts.syncingLabel')} />
 
       {/* Header */}
       <header className="px-4 py-3 border-b border-[#262935] bg-[#0c0e14]/95 backdrop-blur-md sticky top-0 z-20 flex items-center justify-between safe-top">
@@ -215,23 +223,23 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="वापस जाएं"
-            className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition-colors"
-            title="Go Back"
+            aria-label={t('ws.common.back')}
+            className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition-colors cursor-pointer"
+            title={t('ws.common.back')}
           >
             <ArrowLeft className="w-5 h-5" aria-hidden="true" />
           </button>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-lg font-bold bg-gradient-to-r from-blue-300 via-white to-cyan-400 bg-clip-text text-transparent">
-                Google Contacts (संपर्क सूची)
+                {t('ws.contacts.title')}
               </h1>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-950 text-blue-300 border border-blue-500/40">
-                Workspace Suite
+                {t('ws.common.workspaceSuite')}
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              संपर्कों को प्रबंधित करें, खोजें और AI द्वारा सीधे संदेश व ईमेल ड्राफ्ट करें
+              {t('ws.contacts.subtitle')}
             </p>
           </div>
         </div>
@@ -242,16 +250,16 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
               onClick={handleSignIn}
               className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 text-slate-950 font-bold text-xs shadow-md transition-all active:scale-95 cursor-pointer"
             >
-              Connect Google Workspace
+              {t('ws.common.connectBtn')}
             </button>
           )}
 
           <button
             onClick={() => setShowAddModal(true)}
-            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 hover:from-blue-400 hover:to-cyan-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-blue-500/20 transition-all active:scale-95"
+            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 hover:from-blue-400 hover:to-cyan-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-blue-500/20 transition-all active:scale-95 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>नया संपर्क</span>
+            <span>{t('ws.contacts.newContactBtn')}</span>
           </button>
         </div>
       </header>
@@ -265,9 +273,9 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
                 <Users className="w-5 h-5 text-cyan-400" />
               </div>
               <div>
-                <h3 className="text-xs sm:text-sm font-bold text-white">Connect Google Workspace</h3>
+                <h3 className="text-xs sm:text-sm font-bold text-white">{t('ws.common.connectTitle')}</h3>
                 <p className="text-[11px] text-slate-300 leading-relaxed">
-                  अपने लाइव Google संपर्कों को सिंक करने के लिए एक बार कनेक्ट करें — यही कनेक्शन Gmail, Calendar, Docs, Drive, Slides, Forms, Tasks और Classroom को भी अनलॉक करता है।
+                  {t('ws.contacts.connectDesc')}
                 </p>
               </div>
             </div>
@@ -275,7 +283,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
               onClick={handleSignIn}
               className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-400 hover:to-cyan-400 text-slate-950 font-bold text-xs shadow-lg whitespace-nowrap cursor-pointer active:scale-95 transition-all"
             >
-              Connect Google Workspace
+              {t('ws.common.connectBtn')}
             </button>
           </div>
         )}
@@ -286,13 +294,13 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
             <Search className="w-4 h-4 text-slate-500 mr-2 flex-shrink-0" />
             <input
               type="text"
-              placeholder="संपर्क खोजें (Search by name, email, phone, or company)..."
+              placeholder={t('ws.contacts.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full bg-transparent text-xs sm:text-sm text-white placeholder-slate-500 outline-none"
             />
             {searchQuery && (
-              <button onClick={() => setSearchQuery('')} className="p-1 text-slate-500 hover:text-white">
+              <button onClick={() => setSearchQuery('')} className="p-1 text-slate-500 hover:text-white cursor-pointer">
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
@@ -301,24 +309,24 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
           <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto">
             <button
               onClick={() => setSelectedFilter('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                 selectedFilter === 'all'
                   ? 'bg-cyan-500 text-slate-950 font-bold shadow-sm'
                   : 'bg-[#111318] border border-[#262935] text-slate-400 hover:text-slate-200'
               }`}
             >
-              सभी संपर्क ({contacts.length})
+              {t('ws.contacts.filterAll', { count: contacts.length })}
             </button>
             <button
               onClick={() => setSelectedFilter('favorites')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 transition-all ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer ${
                 selectedFilter === 'favorites'
                   ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
                   : 'bg-[#111318] border border-[#262935] text-slate-400 hover:text-slate-200'
               }`}
             >
               <Star className="w-3.5 h-3.5 fill-current" />
-              <span>पसंदीदा ({contacts.filter((c) => c.isFavorite).length})</span>
+              <span>{t('ws.contacts.filterFavorites', { count: contacts.filter((c) => c.isFavorite).length })}</span>
             </button>
           </div>
         </div>
@@ -327,9 +335,11 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
         {filteredContacts.length === 0 ? (
           <div className="p-12 text-center rounded-2xl bg-[#111318] border border-[#262935] space-y-3">
             <Users className="w-12 h-12 text-slate-600 mx-auto" />
-            <h3 className="text-sm font-bold text-slate-300">कोई संपर्क नहीं मिला</h3>
+            <h3 className="text-sm font-bold text-slate-300">{t('ws.contacts.noContactsTitle')}</h3>
             <p className="text-xs text-slate-500">
-              {searchQuery ? `"${searchQuery}" से मेल खाता कोई संपर्क नहीं मिला` : 'नया संपर्क जोड़ने के लिए "नया संपर्क" बटन पर क्लिक करें।'}
+              {searchQuery
+                ? t('ws.contacts.noSearchMatches', { query: searchQuery })
+                : t('ws.contacts.noContactsDesc')}
             </p>
           </div>
         ) : (
@@ -361,10 +371,10 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
 
                     <button
                       onClick={() => handleToggleFavorite(contact)}
-                      className={`p-1.5 rounded-lg transition-colors ${
+                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                         contact.isFavorite ? 'text-amber-400 hover:bg-amber-500/20' : 'text-slate-600 hover:text-slate-300'
                       }`}
-                      title={contact.isFavorite ? 'Unstar' : 'Star contact'}
+                      title={contact.isFavorite ? t('ws.contacts.unstar') : t('ws.contacts.star')}
                     >
                       <Star className={`w-4 h-4 ${contact.isFavorite ? 'fill-amber-400' : ''}`} />
                     </button>
@@ -392,19 +402,20 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
                       setAiDraftTarget(contact);
                       setAiDraftTopic('');
                       setAiDraftResult('');
+                      setCopiedDraft(false);
                       setShowAiDraftModal(true);
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-blue-950/80 border border-blue-500/40 text-blue-300 hover:bg-blue-900/60 font-semibold text-[11px] flex items-center gap-1.5 transition-all"
-                    title="AI ईमेल ड्राफ्ट करें"
+                    className="px-2.5 py-1 rounded-lg bg-blue-950/80 border border-blue-500/40 text-blue-300 hover:bg-blue-900/60 font-semibold text-[11px] flex items-center gap-1.5 transition-all cursor-pointer"
+                    title={t('ws.contacts.aiDraftTitle')}
                   >
                     <Sparkles className="w-3 h-3 text-blue-400" />
-                    <span>AI ड्राफ्ट</span>
+                    <span>{t('ws.contacts.aiDraftBtn')}</span>
                   </button>
 
                   <button
                     onClick={() => setDeleteTarget(contact)}
-                    className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 transition-colors"
-                    title="Delete Contact"
+                    className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
+                    title={t('ws.contacts.deleteContactTitle')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -422,20 +433,20 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
             <div className="flex items-center justify-between border-b border-[#262935] pb-3">
               <div className="flex items-center gap-2">
                 <UserPlus className="w-5 h-5 text-cyan-400" />
-                <h3 className="font-bold text-sm text-white">नया संपर्क जोड़ें</h3>
+                <h3 className="font-bold text-sm text-white">{t('ws.contacts.addModalTitle')}</h3>
               </div>
-              <button onClick={() => setShowAddModal(false)} className="p-1 text-slate-400 hover:text-white">
+              <button onClick={() => setShowAddModal(false)} className="p-1 text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <form onSubmit={handleAddContact} className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-400 mb-1 font-semibold">नाम (Full Name) *</label>
+                <label className="block text-slate-400 mb-1 font-semibold">{t('ws.contacts.labelFullName')} *</label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. सुजीत सिंह"
+                  placeholder={t('ws.contacts.phFullName')}
                   value={contactName}
                   onChange={(e) => setContactName(e.target.value)}
                   className="w-full bg-[#08090C] border border-[#262935] rounded-xl px-3 py-2 text-white outline-none focus:border-cyan-500"
@@ -443,10 +454,10 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-400 mb-1 font-semibold">ईमेल (Email Address)</label>
+                <label className="block text-slate-400 mb-1 font-semibold">{t('ws.contacts.labelEmail')}</label>
                 <input
                   type="email"
-                  placeholder="e.g. sujit@example.com"
+                  placeholder={t('ws.contacts.phEmail')}
                   value={contactEmail}
                   onChange={(e) => setContactEmail(e.target.value)}
                   className="w-full bg-[#08090C] border border-[#262935] rounded-xl px-3 py-2 text-white outline-none focus:border-cyan-500"
@@ -454,10 +465,10 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-400 mb-1 font-semibold">फोन नंबर (Phone Number)</label>
+                <label className="block text-slate-400 mb-1 font-semibold">{t('ws.contacts.labelPhone')}</label>
                 <input
                   type="tel"
-                  placeholder="e.g. +91 98765 43210"
+                  placeholder={t('ws.contacts.phPhone')}
                   value={contactPhone}
                   onChange={(e) => setContactPhone(e.target.value)}
                   className="w-full bg-[#08090C] border border-[#262935] rounded-xl px-3 py-2 text-white outline-none focus:border-cyan-500"
@@ -466,20 +477,20 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">कंपनी/संस्था (Company)</label>
+                  <label className="block text-slate-400 mb-1 font-semibold">{t('ws.contacts.labelCompany')}</label>
                   <input
                     type="text"
-                    placeholder={`e.g. ${resolveActiveBrandIdentity(appName).englishName}`}
+                    placeholder={t('ws.contacts.phCompany', { brand: activeBrand })}
                     value={contactOrg}
                     onChange={(e) => setContactOrg(e.target.value)}
                     className="w-full bg-[#08090C] border border-[#262935] rounded-xl px-3 py-2 text-white outline-none focus:border-cyan-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">पद (Designation)</label>
+                  <label className="block text-slate-400 mb-1 font-semibold">{t('ws.contacts.labelDesignation')}</label>
                   <input
                     type="text"
-                    placeholder="e.g. Lead Engineer"
+                    placeholder={t('ws.contacts.phDesignation')}
                     value={contactTitle}
                     onChange={(e) => setContactTitle(e.target.value)}
                     className="w-full bg-[#08090C] border border-[#262935] rounded-xl px-3 py-2 text-white outline-none focus:border-cyan-500"
@@ -496,7 +507,7 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
                   className="rounded bg-[#08090C] border-[#262935] text-cyan-500 focus:ring-0"
                 />
                 <label htmlFor="favCheck" className="text-slate-300 cursor-pointer">
-                  पसंदीदा संपर्क की तरह मार्क करें (Add to Favorites)
+                  {t('ws.contacts.markFavorite')}
                 </label>
               </div>
 
@@ -504,15 +515,15 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 font-bold"
+                  className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 font-bold cursor-pointer"
                 >
-                  रद्द करें
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 text-slate-950 font-bold shadow-lg shadow-cyan-500/20"
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 text-slate-950 font-bold shadow-lg shadow-cyan-500/20 cursor-pointer"
                 >
-                  सहेजें (Save)
+                  {t('common.save')}
                 </button>
               </div>
             </form>
@@ -527,19 +538,19 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
             <div className="flex items-center justify-between border-b border-[#262935] pb-3">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-blue-400" />
-                <h3 className="font-bold text-sm text-white">AI स्मार्ट ईमेल ड्राफ्ट: {aiDraftTarget.name}</h3>
+                <h3 className="font-bold text-sm text-white">{t('ws.contacts.aiModalTitle', { name: aiDraftTarget.name })}</h3>
               </div>
-              <button onClick={() => setShowAiDraftModal(false)} className="p-1 text-slate-400 hover:text-white">
+              <button onClick={() => setShowAiDraftModal(false)} className="p-1 text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-400 mb-1 font-semibold">विषय या मुख्य बिंदु (Topic or Purpose)</label>
+                <label className="block text-slate-400 mb-1 font-semibold">{t('ws.contacts.labelTopic')}</label>
                 <input
                   type="text"
-                  placeholder="e.g. प्रोजेक्ट स्टेटस मीटिंग का आमंत्रण या कोड रिव्यू"
+                  placeholder={t('ws.contacts.phTopic')}
                   value={aiDraftTopic}
                   onChange={(e) => setAiDraftTopic(e.target.value)}
                   className="w-full bg-[#08090C] border border-[#262935] rounded-xl px-3 py-2 text-white outline-none focus:border-blue-500"
@@ -550,21 +561,25 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
                 type="button"
                 onClick={handleGenerateAiDraft}
                 disabled={isDrafting || !aiDraftTopic.trim()}
-                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 text-slate-950 font-bold flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg"
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-500 to-cyan-600 text-slate-950 font-bold flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg cursor-pointer"
               >
                 <Sparkles className={`w-4 h-4 ${isDrafting ? 'animate-spin' : ''}`} />
-                <span>{isDrafting ? 'AI ड्राफ्ट तैयार किया जा रहा है...' : 'AI द्वारा ड्राफ्ट करें'}</span>
+                <span>{isDrafting ? t('ws.contacts.drafting') : t('ws.contacts.draftWithAiBtn')}</span>
               </button>
 
               {aiDraftResult && (
                 <div className="p-3 rounded-2xl bg-[#08090C] border border-[#262935] space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-bold text-blue-300">
-                    <span>तैयार ईमेल ड्राफ्ट:</span>
+                    <span>{t('ws.contacts.generatedDraftLabel')}</span>
                     <button
-                      onClick={() => navigator.clipboard.writeText(aiDraftResult)}
-                      className="text-slate-400 hover:text-white text-[10px]"
+                      onClick={() => {
+                        navigator.clipboard.writeText(aiDraftResult);
+                        setCopiedDraft(true);
+                        setTimeout(() => setCopiedDraft(false), 2000);
+                      }}
+                      className="text-slate-400 hover:text-white text-[10px] cursor-pointer"
                     >
-                      कॉपी करें
+                      {copiedDraft ? t('ws.common.copied') : t('ws.common.copy')}
                     </button>
                   </div>
                   <pre className="text-slate-200 text-xs font-sans whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto custom-scrollbar">
@@ -583,26 +598,26 @@ export const GoogleContactsManager: React.FC<GoogleContactsManagerProps> = ({
           <div className="w-full max-w-sm bg-[#111318] border border-rose-500/40 rounded-3xl p-5 shadow-2xl space-y-4">
             <div className="flex items-center gap-3 text-rose-400 font-bold text-sm">
               <Trash2 className="w-5 h-5" />
-              <span>संपर्क हटाएं (Confirm Delete)</span>
+              <span>{t('ws.contacts.deleteModalTitle')}</span>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              क्या आप वाकई <strong className="text-white">"{deleteTarget.name}"</strong> को संपर्क सूची से हटाना चाहते हैं?
+              {t('ws.contacts.deleteConfirmText', { name: deleteTarget.name })}
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 text-xs font-bold"
+                className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 text-xs font-bold cursor-pointer"
               >
-                रद्द करें
+                {t('common.cancel')}
               </button>
               <button
                 onClick={handleConfirmDelete}
                 disabled={isDeleting}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/30"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/30 cursor-pointer"
               >
-                {isDeleting ? 'हटाया जा रहा है...' : 'हां, हटाएं'}
+                {isDeleting ? t('ws.common.deleting') : t('ws.common.confirmDelete')}
               </button>
             </div>
           </div>

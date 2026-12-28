@@ -80,8 +80,6 @@ import {
   Share2,
   Lightbulb,
   Loader2,
-  Sun,
-  Moon,
   Cpu,
 } from 'lucide-react';
 import { ProcessStepsIndicator } from './ProcessStepsIndicator';
@@ -168,6 +166,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
   onOpenInDevLab,
   onSendQuickPrompt,
 }) => {
+  const { t } = useI18n();
   const isUser = msg.role === 'user';
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showReactionPicker, setShowReactionPicker] = useState(false);
@@ -279,7 +278,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               type="button"
               onClick={() => onCopy(msg.id, msg.content)}
               className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-              title="मैसेज कॉपी करें (Copy)"
+              title={t('chat.copyMessageTitle')}
               aria-label={`Copy user message ${msg.id.slice(-4)}`}
             >
               {isCopied ? (
@@ -294,7 +293,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 type="button"
                 onClick={() => onRetryMessage(msg.id)}
                 className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
-                title="पुनः प्रयास करें (Retry & Regenerate)"
+                title={t('chat.retryRegenerateTitle')}
                 aria-label="Retry message"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -314,7 +313,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     ? 'bg-slate-800 text-white'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
-                title="अन्य विकल्प (More actions)"
+                title={t('chat.moreActionsTitle')}
                 aria-label="More message options"
                 aria-expanded={showUserMenu}
               >
@@ -337,7 +336,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                       className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:bg-indigo-50 dark:hover:bg-teal-950/50 flex items-center gap-2 cursor-pointer transition-colors"
                     >
                       <RotateCcw className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
-                      <span>पुनः प्रयास (Retry)</span>
+                      <span>{t('chat.retry')}</span>
                     </button>
                   )}
 
@@ -352,12 +351,12 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     {isCopied ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-                        <span className="text-emerald-600 dark:text-emerald-400">कॉपी हुआ!</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">{t('chat.copiedExclaim')}</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
-                        <span>कॉपी करें (Copy)</span>
+                        <span>{t('chat.copy')}</span>
                       </>
                     )}
                   </button>
@@ -371,7 +370,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60 flex items-center gap-2 cursor-pointer transition-colors"
                   >
                     <Edit3 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-                    <span>एडिट करें (Edit text)</span>
+                    <span>{t('chat.editText')}</span>
                   </button>
                 </div>
               )}
@@ -389,7 +388,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 onClick={() => onPreviewImage(renderedImg, msg.modelName)}
                 className="w-full max-h-96 object-contain rounded-2xl transition-transform duration-300 group-hover:scale-[1.01] cursor-zoom-in mx-auto"
                 loading="lazy"
-                title="बड़ा करके देखें (Click to Zoom)"
+                title={t('chat.zoomImageTitle')}
               />
               <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur-md text-[10px] font-semibold text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5">
                 <Sparkles className="w-3 h-3 text-cyan-400" />
@@ -401,17 +400,17 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     type="button"
                     onClick={() => onGenerateImage(prevMsg.content.trim())}
                     className="px-3 py-1.5 rounded-xl bg-emerald-950/90 hover:bg-emerald-900 text-emerald-100 text-xs font-semibold flex items-center gap-1.5 shadow-lg backdrop-blur-md transition-all active:scale-95 border border-emerald-400/40 cursor-pointer"
-                    title="इसी प्रॉम्प्ट से नया वेरिएशन बनाएं (Regenerate Variation)"
+                    title={t('chat.variationTitle')}
                   >
                     <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
-                    <span>पुनः (Variation)</span>
+                    <span>{t('chat.variationBtn')}</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onAttachImageForEdit(renderedImg)}
                   className="px-3 py-1.5 rounded-xl bg-violet-950/90 hover:bg-violet-900 text-violet-100 text-xs font-semibold flex items-center gap-1.5 shadow-lg backdrop-blur-md transition-all active:scale-95 border border-violet-400/40 cursor-pointer"
-                  title="इस इमेज को एडिट करें (Edit this image)"
+                  title={t('chat.editImageTitle')}
                 >
                   <Wand2 className="w-3.5 h-3.5 text-violet-300" />
                   <span>Edit</span>
@@ -474,7 +473,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           {/* Message Content with PrismJS Syntax Highlighting */}
           {(cleanedText || renderedImg || !msg.isStreaming) && (
             <FormattedMessage
-              content={cleanedText || (renderedImg ? '🎨 यहाँ आपका AI चित्र तैयार है!' : msg.content)}
+              content={cleanedText || (renderedImg ? t('chat.imageReadyShort') : msg.content)}
               isStreaming={msg.isStreaming}
             />
           )}
@@ -485,9 +484,9 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           <SearchSources sources={msg.sources || []} urlPreviews={msg.urlPreviews} />
 
           {/* Thinking Level & Transparent Fallback Indicator */}
-          {(msg.thinkingLevel || msg.isFallback) && (
+          {((msg.thinkingLevel && (cleanedText || renderedImg || (!msg.isStreaming && msg.content.trim().length > 0))) || msg.isFallback) && (
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {msg.thinkingLevel && (
+              {msg.thinkingLevel && (cleanedText || renderedImg || (!msg.isStreaming && msg.content.trim().length > 0)) && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-950/80 text-violet-300 border border-violet-500/40 flex items-center gap-1 shadow-sm">
                   <Brain className="w-3 h-3 text-violet-400" />
                   <span>Thinking: {msg.thinkingLevel}</span>
@@ -507,17 +506,17 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             </div>
           )}
 
-          {/* 2-Model Parallel Cross-Verify Consensus Panel ("सत्य चेक") */}
+          {/* 2-Model Parallel Cross-Verify Consensus Panel */}
           {!msg.isStreaming && msg.crossVerify && (
             <div className="mt-3 p-3 rounded-xl bg-[#0b0f17] border border-emerald-500/30 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-bold text-emerald-300">
                   <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>सत्य चेक (2-Model Cross-Verify)</span>
+                  <span>{t('sidebar.crossVerifyLabel')}</span>
                 </span>
                 <span className="text-[11px] font-mono font-bold tabular-nums text-emerald-200">
                   {msg.crossVerify.agreementPercent !== null
-                    ? `${msg.crossVerify.agreementPercent}% सहमति · `
+                    ? t('chat.agreementPercent', { percent: msg.crossVerify.agreementPercent })
                     : ''}
                   {msg.crossVerify.status}
                 </span>
@@ -560,10 +559,10 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     rel="noopener noreferrer"
                     onClick={() => onCopy(msg.id, waText)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141923] hover:bg-[#1a2230] border border-[#262d3d] text-[11px] font-medium text-emerald-300 whitespace-nowrap shrink-0 transition-colors"
-                    title="छोटा सारांश WhatsApp पर भेजें व कॉपी करें"
+                    title={t('chat.shareWhatsAppTitle')}
                   >
                     <Share2 className="w-3 h-3 shrink-0" />
-                    <span>WhatsApp पर छोटा भेजें</span>
+                    <span>{t('chat.shareWhatsApp')}</span>
                   </a>
                 );
               })()}
@@ -572,14 +571,14 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   type="button"
                   onClick={() =>
                     onSendQuickPrompt(
-                      `ऊपर दिए गए उत्तर को याद रखने के लिए एक बहुत आसान देसी ट्रिक / शॉर्टकट (Mnemonic) और 3 मुख्य बिंदु बनाओ:\n\n${msg.content.slice(0, 700)}`
+                      t('chat.mnemonicPrompt', { content: msg.content.slice(0, 700) })
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141923] hover:bg-[#1a2230] border border-[#262d3d] text-[11px] font-medium text-amber-300 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                  title="इस उत्तर को याद रखने की आसान ट्रिक बनाएं"
+                  title={t('chat.mnemonicTitle')}
                 >
                   <Lightbulb className="w-3 h-3 shrink-0" />
-                  <span>आसान ट्रिक बनाओ</span>
+                  <span>{t('chat.mnemonicBtn')}</span>
                 </button>
               )}
               <button
@@ -587,15 +586,16 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 disabled={isDownloadingPdf}
                 onClick={() => onExportPdf(msg.id, msg.content)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141923] hover:bg-[#1a2230] border border-[#262d3d] text-[11px] font-medium text-cyan-300 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50"
-                title="PDF दस्तावेज़ डाउनलोड करें"
+                title={t('chat.downloadPdfTitle')}
               >
                 <FileDown className="w-3 h-3 shrink-0" />
-                <span>PDF डाउनलोड</span>
+                <span>{t('chat.downloadPdfBtn')}</span>
               </button>
             </div>
           )}
 
-          {/* AI Response Footer Actions */}
+          {/* AI Response Footer Actions — only once real text or image exists */}
+          {(cleanedText || renderedImg) && (
           <div className="mt-3 pt-2 border-t border-slate-200 dark:border-[#222634] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
             <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
               <button
@@ -606,7 +606,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     ? 'text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/90 border border-teal-400 dark:border-teal-500/60 shadow-sm'
                     : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
                 }`}
-                title={isSpeaking ? 'आवाज़ बंद करें' : 'आवाज़ में सुनें'}
+                title={isSpeaking ? t('chat.stopSpeaking') : t('chat.listenTitle')}
                 aria-label={isSpeaking ? `Stop speaking message ${msg.id.slice(-4)}` : `Listen to message ${msg.id.slice(-4)}`}
               >
                 {isSpeaking ? (
@@ -616,12 +616,12 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                       <span className="w-0.5 bg-indigo-500 rounded-full animate-[bounce_0.6s_infinite_300ms] h-3" />
                       <span className="w-0.5 bg-teal-500 rounded-full animate-[bounce_0.6s_infinite_200ms] h-2.5" />
                     </div>
-                    <span className="hidden sm:inline text-xs font-bold text-teal-700 dark:text-teal-300">सुन रहे हैं...</span>
+                    <span className="hidden sm:inline text-xs font-bold text-teal-700 dark:text-teal-300">{t('chat.listening')}</span>
                   </>
                 ) : (
                   <>
                     <Volume2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
-                    <span className="hidden sm:inline text-xs font-medium">सुनें</span>
+                    <span className="hidden sm:inline text-xs font-medium">{t('chat.listen')}</span>
                   </>
                 )}
               </button>
@@ -651,7 +651,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 onClick={() => onExportPdf(msg.id, msg.content)}
                 disabled={isDownloadingPdf}
                 className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-                title="PDF दस्तावेज़ डाउनलोड करें (Download as PDF)"
+                title={t('chat.downloadPdfTitle')}
                 aria-label={`Download PDF for message ${msg.id.slice(-4)}`}
               >
                 <FileDown className={`w-3.5 h-3.5 shrink-0 ${isDownloadingPdf ? 'animate-bounce text-cyan-600 dark:text-cyan-400' : ''}`} />
@@ -663,11 +663,11 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   type="button"
                   onClick={() => onRetryMessage(msg.id)}
                   className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-                  title="उत्तर पुनः जनरेट करें (Regenerate)"
+                  title={t('chat.regenerateTitle')}
                   aria-label={`Regenerate response ${msg.id.slice(-4)}`}
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                  <span className="hidden sm:inline text-[10px] font-medium">पुनः</span>
+                  <span className="hidden sm:inline text-[10px] font-medium">{t('chat.regenerateShort')}</span>
                 </button>
               )}
 
@@ -696,7 +696,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                             ? 'bg-cyan-500/20 ring-1 ring-cyan-500/60 dark:ring-cyan-400/50 scale-105'
                             : 'opacity-80 hover:opacity-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                         }`}
-                        title={`प्रतिक्रिया दें (${em})`}
+                        title={t('chat.reactTitle', { emoji: em })}
                         aria-label={`React with ${em}`}
                       >
                         {em}
@@ -716,7 +716,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                       ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 ring-1 ring-cyan-500/40'
                       : 'text-slate-600 dark:text-slate-400 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
-                  title="सभी इमोजी चुनें (Full Emoji Section)"
+                  title={t('chat.fullEmojiPickerTitle')}
                   aria-label="Open full emoji reaction picker"
                   aria-expanded={showReactionPicker}
                 >
@@ -756,6 +756,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 
@@ -898,7 +899,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     const quizMeHandler = (e: any) => {
       if (e.detail?.content) {
-        const prompt = `इस उत्तर पर एक इंटरैक्टिव स्टडी क्विज़ (Study Quiz) 5 प्रश्नों और फ़्लैशकार्ड्स के साथ \`\`\`quiz JSON ब्लॉक में बनाएं:\n\n${e.detail.content.slice(0, 1000)}`;
+        const prompt = t('chat.studyQuizPrompt', { content: e.detail.content.slice(0, 1000) });
         onSendMessage(prompt);
       }
     };
@@ -908,7 +909,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       window.removeEventListener('tattva:open_audio_notes', audioNotesHandler);
       window.removeEventListener('tattva:quiz_me_requested', quizMeHandler);
     };
-  }, [onSendMessage]);
+  }, [onSendMessage, t]);
 
   useEffect(() => {
     const vv = window.visualViewport;
@@ -1587,7 +1588,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             });
           } else {
             setVoicePhase('error');
-            setVoiceError('कोई स्पष्ट आवाज़ नहीं सुनाई दी। कृपया दोबारा बोलें।');
+            setVoiceError(t('chat.voiceNoClearSpeech'));
           }
         } else {
           setInterimVoiceText(transcript);
@@ -1599,7 +1600,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setInterimVoiceText('');
         if (err !== 'no-speech' && err !== 'aborted') {
           setVoicePhase('error');
-          setVoiceError(`माइक्रोफ़ोन स्थिति: ${err || 'स्पीच इनपुट विफल'}`);
+          setVoiceError(t('chat.micStatusError', { error: err || t('chat.speechInputFailed') }));
           setTimeout(() => setVoiceError(null), 4500);
         } else {
           setVoicePhase('idle');
@@ -1616,7 +1617,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     } else {
       setIsListening(false);
       setVoicePhase('error');
-      setVoiceError('माइक एक्सेस या स्पीच रिकग्निशन आपके ब्राउज़र में उपलब्ध नहीं है।');
+      setVoiceError(t('chat.micUnsupported'));
       setTimeout(() => setVoiceError(null), 5000);
     }
   };
@@ -1640,7 +1641,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       const { blob, durationSec } = await recorder.stop();
       if (!blob || blob.size < 256) {
-        throw new Error('रिकॉर्डिंग बहुत छोटी थी। कृपया थोड़ा स्पष्ट बोलें।');
+        throw new Error(t('chat.recordingTooShort'));
       }
       const result = await transcribeAudioWithBackend({
         audioBlob: blob,
@@ -1667,7 +1668,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setVoicePhase('idle');
         return;
       }
-      const msg = String(err?.message || 'आवाज़ ट्रांसक्रिप्शन विफल रहा।');
+      const msg = String(err?.message || t('chat.voiceTranscriptionFailed'));
       setVoicePhase('error');
       setVoiceError(msg);
       setTimeout(() => setVoiceError(null), 5500);
@@ -1756,7 +1757,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           appName: activeBrand.fullName,
-          title: `${activeBrand.fullName} - आधिकारिक दस्तावेज़`,
+          title: t('chat.officialPdfDocTitle', { brand: activeBrand.fullName }),
           content: content,
         }),
       });
@@ -1766,13 +1767,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
       triggerBlobDownload(blob, `tattva_ai_document_${Date.now()}.pdf`);
     } catch (err: any) {
       console.error('PDF export error:', err);
-      setPdfError('PDF डाउनलोड करने में समस्या आई। कृपया पुनः प्रयास करें।');
+      setPdfError(t('chat.pdfDownloadError'));
       if (pdfErrTimerRef.current) clearTimeout(pdfErrTimerRef.current);
       pdfErrTimerRef.current = setTimeout(() => setPdfError(null), 4000);
     } finally {
       setDownloadingPdfId(null);
     }
-  }, []);
+  }, [t]);
 
   // Multi-file selection (up to 10 files, hybrid <=20MB inline / >20MB or video chunked upload up to 2GB)
   const MAX_ATTACHED_FILES = 10;
@@ -1823,17 +1824,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setAttachedFiles((prev) => {
       const remaining = Math.max(0, MAX_ATTACHED_FILES - prev.length);
       if (remaining <= 0) {
-        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें एक साथ जोड़ सकते हैं।`);
+        setAttachmentError(t('chat.maxFilesLimit', { max: MAX_ATTACHED_FILES }));
         setTimeout(() => setAttachmentError(null), 5000);
         return prev;
       }
       if (items.length > remaining) {
-        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें जोड़ सकते हैं — पहली ${remaining} फ़ाइलें जोड़ी गईं।`);
+        setAttachmentError(t('chat.maxFilesPartialAdded', { max: MAX_ATTACHED_FILES, count: remaining }));
         setTimeout(() => setAttachmentError(null), 5000);
       }
       return [...prev, ...items.slice(0, remaining)];
     });
-  }, []);
+  }, [t]);
 
   const readFilePayload = (file: File, asBinary: boolean): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -1894,7 +1895,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             const errJson = (await chunkRes.json().catch(() => ({}))) as { error?: string };
             throw new Error(
               chunkRes.status === 401
-                ? 'बड़ी मीडिया फ़ाइल अपलोड करने के लिए कृपया साइन-इन करें।'
+                ? t('chat.signInForLargeMedia')
                 : errJson?.error || `Chunk ${chunkIndex + 1} upload failed (HTTP ${chunkRes.status})`
             );
           }
@@ -1950,11 +1951,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         updateChip({
           status: 'error',
           progress: 0,
-          errorMessage: err instanceof Error ? err.message : 'अपलोड विफल रहा',
+          errorMessage: err instanceof Error ? err.message : t('chat.uploadFailed'),
         });
       }
     },
-    [CHUNK_SIZE_BYTES, customGeminiKey]
+    [CHUNK_SIZE_BYTES, customGeminiKey, t]
   );
 
   const processIncomingFiles = useCallback(
@@ -1962,14 +1963,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (selectedFiles.length === 0) return;
       const availableSlots = Math.max(0, MAX_ATTACHED_FILES - attachedFilesRef.current.length);
       if (availableSlots <= 0) {
-        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें एक साथ जोड़ सकते हैं।`);
+        setAttachmentError(t('chat.maxFilesLimit', { max: MAX_ATTACHED_FILES }));
         setTimeout(() => setAttachmentError(null), 5000);
         return;
       }
 
       const filesToProcess = selectedFiles.slice(0, availableSlots);
       if (selectedFiles.length > availableSlots) {
-        setAttachmentError(`अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें जोड़ सकते हैं — पहली ${availableSlots} फ़ाइलें जोड़ी जा रही हैं।`);
+        setAttachmentError(t('chat.maxFilesPartialAdding', { max: MAX_ATTACHED_FILES, count: availableSlots }));
         setTimeout(() => setAttachmentError(null), 5000);
       }
 
@@ -1994,7 +1995,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         if (file.size > maxAllowedBytes) {
           const limitLabel = isImage ? '30MB' : isVideo || isAudio || isPdf ? '2GB' : '20MB';
-          setAttachmentError(`"${file.name}" बहुत बड़ी है (अधिकतम ${limitLabel})। कृपया छोटी फ़ाइल चुनें।`);
+          setAttachmentError(t('chat.fileTooLarge', { name: file.name, limit: limitLabel }));
           setTimeout(() => setAttachmentError(null), 5000);
           continue;
         }
@@ -2070,7 +2071,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             });
           }
         } catch {
-          setAttachmentError(`"${file.name}" पढ़ने में समस्या आई। कृपया पुनः प्रयास करें।`);
+          setAttachmentError(t('chat.fileReadError', { name: file.name }));
           setTimeout(() => setAttachmentError(null), 5000);
         }
       }
@@ -2089,6 +2090,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       MAX_MEDIA_PDF_BYTES,
       MAX_TEXT_DOC_BYTES,
       appendAttachedItems,
+      t,
       uploadLargeMediaFile,
     ]
   );
@@ -2168,7 +2170,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!item.id) return;
     const file = pendingUploadFilesRef.current.get(item.id);
     if (!file) {
-      setAttachmentError('पुनः प्रयास के लिए कृपया फ़ाइल दोबारा चुनें।');
+      setAttachmentError(t('chat.reselectFileRetry'));
       setTimeout(() => setAttachmentError(null), 4000);
       return;
     }
@@ -2435,12 +2437,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Quick prompt suggestions with instant image test
   const QUICK_PROMPTS = [
-    { label: '🐅 रॉयल बंगाल टाइगर (Tiger Art)', prompt: 'A majestic Royal Bengal Tiger with glowing amber eyes and fierce stripes in a dense moonlit Indian forest', isImage: true },
-    { label: '🎨 AI चित्र टेस्ट (Cyber Robot)', prompt: 'Generate an image of a futuristic cyber robot in neon city at night', isImage: true },
-    { label: '🌅 सूर्यास्त चित्र (Sunset Art)', prompt: 'चित्र बनाओ हिमालय के पहाड़ों पर सुंदर सूर्यास्त का', isImage: true },
-    { label: '📚 CBSE 10th/12th सिलेबस', prompt: 'CBSE 10th & 12th के नवीनतम सिलेबस और परीक्षा पैटर्न की मुख्य जानकारी दें।' },
-    { label: '🌤️ मौसम (Weather Live)', prompt: 'दिल्ली का मौसम कैसा है आज?' },
-    { label: '🌍 लाइव जियो-मैप मौसम (GeoMap)', prompt: '', isGeoWeather: true },
+    { label: t('chat.qpTigerLabel'), prompt: 'A majestic Royal Bengal Tiger with glowing amber eyes and fierce stripes in a dense moonlit Indian forest', isImage: true },
+    { label: t('chat.qpRobotLabel'), prompt: 'Generate an image of a futuristic cyber robot in neon city at night', isImage: true },
+    { label: t('chat.qpSunsetLabel'), prompt: t('chat.qpSunsetPrompt'), isImage: true },
+    { label: t('chat.qpCbseLabel'), prompt: t('chat.qpCbsePrompt') },
+    { label: t('chat.qpWeatherLabel'), prompt: t('chat.qpWeatherPrompt') },
+    { label: t('chat.qpGeoWeatherLabel'), prompt: '', isGeoWeather: true },
   ];
 
   const isAnyAttachmentUploading = attachedFiles.some((f) => f.status === 'uploading');
@@ -2460,8 +2462,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
           <div className="max-w-md w-full rounded-[20px] border-2 border-dashed border-teal-400 bg-white dark:bg-[#0d121d] p-8 text-center shadow-2xl space-y-2">
             <Paperclip className="w-10 h-10 text-teal-600 dark:text-teal-300 mx-auto" aria-hidden="true" />
-            <p className="text-base font-bold text-slate-900 dark:text-white">फ़ोटो, वीडियो, ऑडियो या दस्तावेज़ यहाँ छोड़ें</p>
-            <p className="text-xs text-slate-600 dark:text-slate-300">एक साथ अधिकतम 10 फ़ाइलें जोड़ सकते हैं (वीडियो/ऑडियो 2GB तक)</p>
+            <p className="text-base font-bold text-slate-900 dark:text-white">{t('chat.dropTitle')}</p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">{t('chat.dropSubtitle')}</p>
           </div>
         </div>
       )}
@@ -2472,7 +2474,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={onOpenSidebar}
             className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
-            title="Menu Drawer (साइडबार और सेटिंग्स)"
+            title={t('chat.openMenuTitle')}
             aria-label="Open menu drawer"
           >
             <Menu className="w-5 h-5" aria-hidden="true" />
@@ -2482,7 +2484,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={onBackToLanding}
             className="flex min-w-[44px] min-h-[44px] items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
-            title="मुख्य पृष्ठ (Landing)"
+            title={t('chat.backToLandingTitle')}
             aria-label="Back to landing page"
           >
             <ArrowLeft className="w-5 h-5 rtl:rotate-180" aria-hidden="true" />
@@ -2519,19 +2521,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
             />
           )}
 
-          {onToggleColorMode && (
-            <button
-              type="button"
-              data-testid="chat-theme-toggle-btn"
-              onClick={onToggleColorMode}
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#141720] border border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-              title={colorMode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              aria-label={colorMode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            >
-              {colorMode === 'dark' ? <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" /> : <Moon className="w-4 h-4 text-indigo-600" aria-hidden="true" />}
-            </button>
-          )}
-
           <button
             type="button"
             data-testid="chat-live-call-btn"
@@ -2548,7 +2537,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={onOpenSettings}
             className="min-w-[42px] min-h-[42px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#141720] border border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
-            title="सेटिंग्स (Settings & Diagnostics)"
+            title={t('chat.settingsTitle')}
             aria-label="Open settings"
           >
             <Settings className="w-4 h-4" aria-hidden="true" />
@@ -2627,7 +2616,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <span>Quiz Feedback</span>
                     </span>
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-black/40 border border-white/10 text-amber-300">
-                      सटीकता (Accuracy): {quizFeedback.accuracyPercent}% ({quizFeedback.correctCount}/{quizFeedback.answeredCount})
+                      {t('chat.quizAccuracy', { percent: quizFeedback.accuracyPercent, correct: quizFeedback.correctCount, total: quizFeedback.answeredCount })}
                     </span>
                     <span className="text-[11px] text-slate-300 truncate max-w-[200px]">
                       {quizFeedback.quizTitle}
@@ -2650,24 +2639,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   {quizFeedback.isCorrect ? (
                     <p className="text-xs text-emerald-200 leading-relaxed">
-                      <strong>सही उत्तर!</strong>{' '}
+                      <strong>{t('chat.quizCorrect')}</strong>{' '}
                       {quizFeedback.correctOption ? `("${quizFeedback.correctOption}")` : ''}
                       {quizFeedback.explanation ? ` — ${quizFeedback.explanation}` : ''}
                     </p>
                   ) : (
                     <div className="space-y-1">
                       <p className="text-xs text-rose-200">
-                        <strong>गलत उत्तर:</strong>{' '}
+                        <strong>{t('chat.quizWrong')}</strong>{' '}
                         <span className="line-through opacity-80">{quizFeedback.selectedOption}</span>
                         {quizFeedback.correctOption && (
                           <span className="ml-2 text-emerald-300 font-semibold">
-                            → सही उत्तर: {quizFeedback.correctOption}
+                            → {t('chat.quizRightAnswer', { answer: quizFeedback.correctOption })}
                           </span>
                         )}
                       </p>
                       {quizFeedback.explanation && (
                         <p className="text-xs text-cyan-100 bg-black/35 border border-cyan-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                          💡 <strong>व्याख्या:</strong> {quizFeedback.explanation}
+                          💡 <strong>{t('chat.quizExplanation')}</strong> {quizFeedback.explanation}
                         </p>
                       )}
                     </div>
@@ -2679,7 +2668,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 onClick={() => setQuizFeedback(null)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-                title="Quiz Feedback बंद करें"
+                title={t('chat.closeQuizFeedbackTitle')}
                 aria-label="Close Quiz Feedback"
               >
                 <X className="w-4 h-4" />
@@ -2753,7 +2742,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <RobotAvatar size="xs" accent={themeAccent} pulse />
             <div className={`p-3 rounded-2xl bg-[#111318] border border-[#262935] ${accentStyles.aiBorder} shadow-lg text-xs text-slate-400 flex items-center gap-2`}>
               <Sparkles className={`w-3.5 h-3.5 ${accentStyles.text} animate-spin`} />
-              <span>{brand.fullName} सोच रहा है...</span>
+              <span>{t('chat.brandThinking', { brand: brand.fullName })}</span>
             </div>
           </div>
         )}
@@ -2768,7 +2757,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={() => scrollToBottom(true)}
             className="pointer-events-auto absolute right-16 sm:right-20 bottom-3 min-w-[40px] min-h-[40px] rounded-full bg-white dark:bg-[#151824] border border-slate-300 dark:border-[#2d3347] text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white shadow-xl flex items-center justify-center transition-transform active:scale-95 cursor-pointer"
-            title="नीचे जाएं (Scroll to latest)"
+            title={t('chat.scrollToBottomTitle')}
             aria-label="Scroll to latest message"
           >
             <ChevronDown className="w-4 h-4" aria-hidden="true" />
@@ -2804,12 +2793,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap shrink-0">
                 <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
                   <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-                  HD आवाज़ चुनें ({ALL_TTS_VOICE_PROFILES.length})
+                  {t('chat.chooseHdVoice', { count: ALL_TTS_VOICE_PROFILES.length })}
                 </span>
                 <div className="flex items-center gap-1 flex-wrap">
                   {(
                     [
-                      { key: 'all', label: 'सभी' },
+                      { key: 'all', label: t('sidebar.catAll') },
                       { key: 'gemini', label: 'Gemini' },
                       { key: 'sarvam', label: 'Sarvam v3' },
                     ] as const
@@ -2831,9 +2820,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ))}
                   {(
                     [
-                      { key: 'all', label: 'सभी' },
-                      { key: 'female', label: 'महिला' },
-                      { key: 'male', label: 'पुरुष' },
+                      { key: 'all', label: t('sidebar.catAll') },
+                      { key: 'female', label: t('sidebar.voiceFemale') },
+                      { key: 'male', label: t('sidebar.voiceMale') },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -2853,7 +2842,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     type="button"
                     onClick={() => setShowVoicePicker(false)}
                     className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 cursor-pointer"
-                    title="बंद करें"
+                    title={t('common.close')}
                     aria-label="Close voice picker"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -2999,18 +2988,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <div className="font-bold text-white text-[11px] flex items-center gap-1.5 flex-wrap">
                     <span>
                       {isNormalizingVoice
-                        ? 'आवाज़ को टेक्स्ट में बदल रहा है...'
-                        : `सुन रहा है (${
-                            sttMode === 'auto'
-                              ? detectedVoiceLang === 'auto'
-                                ? 'Auto Detect'
-                                : `Auto: ${getSttLanguageDisplayLabel(detectedVoiceLang)}`
-                              : getSttLanguageDisplayLabel(sttMode)
-                          })`}
+                        ? t('chat.convertingVoice')
+                        : t('chat.listeningLang', {
+                            lang:
+                              sttMode === 'auto'
+                                ? detectedVoiceLang === 'auto'
+                                  ? 'Auto Detect'
+                                  : `Auto: ${getSttLanguageDisplayLabel(detectedVoiceLang)}`
+                                : getSttLanguageDisplayLabel(sttMode),
+                          })}
                     </span>
                     {handsFreeMode && (
                       <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                        हैंड्स-फ्री ON
+                        {t('chat.handsFreeOn')}
                       </span>
                     )}
                   </div>
@@ -3026,7 +3016,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onClick={handleToggleVoiceInput}
                   className="text-white px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold cursor-pointer"
                 >
-                  {isNormalizingVoice ? 'रद्द करें' : 'पूर्ण'}
+                  {isNormalizingVoice ? t('common.cancel') : t('common.done')}
                 </button>
               </div>
             </div>
@@ -3053,7 +3043,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {typeof voiceStatusInfo.confidence === 'number'
                     ? ` · ${Math.round(voiceStatusInfo.confidence * 100)}%`
                     : ''}
-                  {voiceStatusInfo.lowConfidence ? ' — कृपया भेजने से पहले टेक्स्ट जांचें' : ''}
+                  {voiceStatusInfo.lowConfidence ? ` — ${t('chat.checkTranscriptBeforeSend')}` : ''}
                 </span>
               </div>
               <button
@@ -3072,7 +3062,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 min-w-0 max-w-full">
               <Languages className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
               <label htmlFor="stt-language-select" className="hidden sm:inline shrink-0">
-                माइक भाषा:
+                {t('chat.micLanguageLabel')}
               </label>
               <select
                 id="stt-language-select"
@@ -3080,17 +3070,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 value={sttMode}
                 onChange={(e) => handleChangeSttMode(e.target.value)}
                 className="bg-white dark:bg-[#111318] border border-slate-300 dark:border-[#262935] focus:border-teal-500 rounded-[12px] px-2 py-1 min-h-[40px] text-xs font-medium text-slate-900 dark:text-slate-100 outline-none cursor-pointer min-w-0 max-w-[165px] sm:max-w-[220px]"
-                title="आवाज़ पहचान की भाषा चुनें (मूल भाषा सुरक्षित रहेगी)"
+                title={t('chat.micLanguageTitle')}
               >
-                <option value="auto">Auto Detect (स्वतः पहचान)</option>
-                <optgroup label="भारतीय भाषाएँ (Indian Languages)">
+                <option value="auto">{t('chat.autoDetectOption')}</option>
+                <optgroup label={t('chat.indianLanguagesGroup')}>
                   {STT_LANGUAGE_OPTIONS.filter((opt) => opt.group === 'indian').map((opt) => (
                     <option key={opt.code} value={opt.code}>
                       {opt.nativeLabel}
                     </option>
                   ))}
                 </optgroup>
-                <optgroup label="अंतर्राष्ट्रीय भाषाएँ (International)">
+                <optgroup label={t('chat.internationalLanguagesGroup')}>
                   {STT_LANGUAGE_OPTIONS.filter((opt) => opt.group === 'international').map((opt) => (
                     <option key={opt.code} value={opt.code}>
                       {opt.nativeLabel}
@@ -3142,7 +3132,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-950/80 border border-amber-500/40 text-xs text-amber-200 animate-fadeIn">
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping shrink-0" />
               <span className="font-medium text-[11px]">
-                ऑफलाइन मोड सक्रिय — आपका ड्राफ्ट सुरक्षित है और इंटरनेट री-कनेक्ट होते ही तैयार रहेगा।
+                {t('chat.offlineDraftNotice')}
               </span>
             </div>
           )}
@@ -3195,7 +3185,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           )}
                           {isError && (
                             <span className="text-rose-300 truncate max-w-[110px]" title={item.errorMessage}>
-                              {item.errorMessage || 'विफल'}
+                              {item.errorMessage || t('chat.failed')}
                             </span>
                           )}
                         </div>
@@ -3212,7 +3202,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       )}
                       {isImage && idx === 0 && handsFreeMode && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold shrink-0">
-                          ⚡ माइक
+                          {t('chat.micBadge')}
                         </span>
                       )}
                       {isError && item.id && (
@@ -3220,7 +3210,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           type="button"
                           onClick={() => handleRetryAttachmentUpload(item)}
                           className="text-amber-300 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
-                          title="पुनः प्रयास करें"
+                          title={t('chat.retry')}
                           aria-label={`Retry ${item.name}`}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -3230,7 +3220,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         type="button"
                         onClick={() => handleRemoveAttachment(idx)}
                         className="text-slate-400 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
-                        title="हटाएं"
+                        title={t('common.remove')}
                         aria-label={`Remove ${item.name}`}
                       >
                         <X className="w-3.5 h-3.5" />
@@ -3255,11 +3245,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }`}
                 title={
                   attachedFiles.length >= MAX_ATTACHED_FILES
-                    ? 'अधिकतम 10 फ़ाइलें पूरी हो गईं'
-                    : `अधिकतम ${MAX_ATTACHED_FILES} फ़ाइलें जोड़ सकते हैं`
+                    ? t('chat.maxFilesReachedTitle', { max: MAX_ATTACHED_FILES })
+                    : t('chat.maxFilesCanAddTitle', { max: MAX_ATTACHED_FILES })
                 }
               >
-                ({attachedFiles.length}/{MAX_ATTACHED_FILES} फ़ाइलें)
+                {t('chat.filesCountBadge', { count: attachedFiles.length, max: MAX_ATTACHED_FILES })}
               </span>
             </div>
           )}
@@ -3272,7 +3262,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <Palette className="w-3.5 h-3.5 text-violet-300 shrink-0" />
                   <span className="truncate text-[11px]">
                     {attachedFiles.some((f) => f.mimeType.startsWith('image/'))
-                      ? 'AI Image Edit मोड (Pixel-Preserving)'
+                      ? t('chat.imageEditModeLabel')
                       : 'AI Image Studio'}
                   </span>
                 </div>
@@ -3296,7 +3286,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onClick={() => setIsImageMode(false)}
                     aria-label="Close image mode"
                     className="p-1.5 ml-0.5 rounded-lg hover:bg-white/10 text-violet-300 hover:text-white cursor-pointer"
-                    title="इमेज मोड बंद करें"
+                    title={t('chat.closeImageModeTitle')}
                   >
                     <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -3370,13 +3360,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   }}
                   title={
                     attachedFiles.length >= MAX_ATTACHED_FILES
-                      ? 'अधिकतम 10 फ़ाइलें पूरी हो गईं'
-                      : 'फ़ोटो, वीडियो, ऑडियो या फ़ाइल जोड़ें'
+                      ? t('chat.maxFilesReachedTitle', { max: MAX_ATTACHED_FILES })
+                      : t('chat.addMediaTitle')
                   }
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2.5 cursor-pointer transition-colors"
                 >
                   <Paperclip className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <span>फ़ोटो, वीडियो, ऑडियो या फ़ाइल जोड़ें</span>
+                  <span>{t('chat.addMediaTitle')}</span>
                 </button>
 
                 <button
@@ -3388,7 +3378,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className="xs:hidden w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 flex items-center gap-2.5 cursor-pointer transition-colors"
                 >
                   <Smile className="w-4 h-4 text-amber-300 shrink-0" />
-                  <span>इमोजी चुनें (Emoji Picker)</span>
+                  <span>{t('chat.emojiPickerLabel')}</span>
                 </button>
 
                 <button
@@ -3405,7 +3395,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 >
                   <span className="flex items-center gap-2.5">
                     <Palette className="w-4 h-4 text-violet-400 shrink-0" />
-                    <span>AI Image Studio / एडिट</span>
+                    <span>{t('chat.imageStudioEditLabel')}</span>
                   </span>
                   {isImageMode && <Check className="w-3.5 h-3.5 text-violet-400" />}
                 </button>
@@ -3424,7 +3414,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 >
                   <span className="flex items-center gap-2.5">
                     <Zap className={`w-4 h-4 shrink-0 ${handsFreeMode ? 'text-amber-400 fill-amber-400' : 'text-amber-400'}`} />
-                    <span>हैंड्स-फ्री ऑटो-सेंड</span>
+                    <span>{t('chat.handsFreeAutoSend')}</span>
                   </span>
                   <span className="text-[10px] font-mono text-slate-400">{handsFreeMode ? 'ON' : 'OFF'}</span>
                 </button>
@@ -3439,7 +3429,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 >
                   <span className="flex items-center gap-2.5">
                     <Volume2 className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>आवाज़ बदलें (HD Voice)</span>
+                    <span>{t('chat.changeVoiceLabel')}</span>
                   </span>
                   <span className="text-[10px] font-mono text-slate-400">{activeVoice}</span>
                 </button>
@@ -3454,7 +3444,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 flex items-center gap-2.5 cursor-pointer transition-colors"
                   >
                     <CloudSun className="w-4 h-4 text-cyan-400 shrink-0" />
-                    <span>जियो-मैप मौसम (GeoMap Live)</span>
+                    <span>{t('sidebar.geoWeather')}</span>
                   </button>
                 )}
 
@@ -3468,7 +3458,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 flex items-center gap-2.5 cursor-pointer transition-colors"
                   >
                     <Rocket className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>डेवलपमेंट लैब्स (Dev Labs)</span>
+                    <span>{t('sidebar.devLabs')}</span>
                   </button>
                 )}
 
@@ -3486,7 +3476,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-slate-800/80 flex items-center gap-2.5 cursor-pointer transition-colors"
                 >
                   <Radio className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <span>🎙️ देसी ऑडियो नोट्स / पॉडकास्ट</span>
+                  <span>{t('chat.audioNotesLabel')}</span>
                 </button>
               </div>
             )}
@@ -3507,8 +3497,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }`}
               title={
                 attachedFiles.length >= MAX_ATTACHED_FILES
-                  ? 'अधिकतम 10 फ़ाइलें पूरी हो गईं'
-                  : 'फ़ोटो, फ़ाइल या टूल्स जोड़ें (+ Tools)'
+                  ? t('chat.maxFilesReachedTitle', { max: MAX_ATTACHED_FILES })
+                  : t('chat.toolsButtonTitle')
               }
               aria-label="Tools and attachments"
               aria-expanded={isPlusMenuOpen}
@@ -3532,7 +3522,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
                     : 'text-slate-300 hover:text-amber-300 hover:bg-slate-800/90'
                 }`}
-                title="इमोजी सेक्शन (Full Emoji Picker)"
+                title={t('chat.emojiPickerLabel')}
                 aria-label="Open Emoji Section"
                 aria-expanded={isComposerEmojiOpen}
               >
@@ -3564,9 +3554,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               rows={1}
               placeholder={
                 isListening
-                  ? 'बोलिए... मैं सुन रहा हूँ...'
+                  ? t('chat.listeningPlaceholder')
                   : attachedFiles.length > 0
-                  ? 'फ़ाइल के बारे में पूछें...'
+                  ? t('chat.askAboutFilePlaceholder')
                   : t('chat.placeholder')
               }
               className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder-slate-500 dark:placeholder-slate-400 resize-none focus:outline-none min-h-[44px] max-h-40 py-2.5 px-1 leading-normal"
@@ -3591,12 +3581,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }`}
                 title={
                   voicePhase === 'processing'
-                    ? 'आवाज़ को टेक्स्ट में बदल रहा है... (रोकने के लिए दबाएं)'
+                    ? t('chat.micProcessingTitle')
                     : isListening
-                    ? 'माइक रोकें और टेक्स्ट बनाएं'
+                    ? t('chat.micStopTitle')
                     : handsFreeMode
-                    ? 'बोलकर तुरंत भेजें (हैंड्स-फ्री ON)'
-                    : 'बोलकर लिखें (Multilingual Voice Input)'
+                    ? t('chat.micHandsFreeTitle')
+                    : t('chat.micVoiceInputTitle')
                 }
                 aria-label="Voice input"
               >
@@ -3632,10 +3622,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full shadow-lg transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${accentStyles.sendBtn}`}
                   title={
                     requiresGuestTurnstile && !turnstileToken
-                      ? 'कृपया ऊपर अतिथि सत्यापन (Verification) पूरा करें'
+                      ? t('chat.completeVerificationTitle')
                       : isAnyAttachmentUploading
-                      ? 'मीडिया अपलोड हो रहा है...'
-                      : 'भेजें (Send)'
+                      ? t('chat.mediaUploadingTitle')
+                      : t('chat.sendTitle')
                   }
                   aria-label="Send message"
                 >
@@ -3720,7 +3710,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   onClick={() => setLightboxImage(null)}
                   className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
-                  title="बंद करें"
+                  title={t('common.close')}
                   aria-label="Close image preview"
                 >
                   <X className="w-4 h-4" />

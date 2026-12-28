@@ -588,9 +588,10 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
 
 test('4. Auto-Cascade preserves Sarvam strictly last & Gemini Helium primary + 4-Hydrogen fallback', async () => {
   const fs = await import('node:fs');
+  const optionalRouter = new URL('../src/server/chat/chatRouter.ts', import.meta.url);
   const serverSource = [
     fs.readFileSync(new URL('../server.ts', import.meta.url), 'utf8'),
-    fs.readFileSync(new URL('../src/server/chat/chatRouter.ts', import.meta.url), 'utf8'),
+    ...(fs.existsSync(optionalRouter) ? [fs.readFileSync(optionalRouter, 'utf8')] : []),
   ].join('\n');
   assert.match(serverSource, /\['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter', 'sarvam'\]/);
   assert.match(serverSource, /\['nvidia', 'gemini', 'cloudflare', 'openrouter', 'groq', 'sarvam'\]/);

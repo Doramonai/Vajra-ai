@@ -5,7 +5,8 @@ import type {
   Language,
 } from '../types';
 import type { PersistedAgentPlanTrace } from '../lib/agentPlanTraceStore';
-import { UI_STRINGS } from '../data/translations';
+import { useI18n } from '../i18n';
+import type { TranslationKey } from '../i18n/types';
 import { VoiceReader } from './VoiceReader';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
@@ -42,22 +43,24 @@ interface FoundationalModelStudioProps {
   onAskInChat?: (prompt: string) => void;
 }
 
-const COMPLEX_PRESETS = [
+const COMPLEX_PRESETS: Array<{
+  titleKey: TranslationKey;
+  category: string;
+  instruction: string;
+}> = [
   {
-    titleHi: 'कपड़ों की आधुनिक ई-कॉमर्स प्लेटफॉर्म आर्किटेक्चर (5-10 चरण योजना)',
-    titleEn: 'Next-Gen Clothing E-Commerce Platform (Full-Stack DAG Architecture)',
+    titleKey: 'studio.presetEcommerceTitle',
     category: 'E-Commerce / Web Architecture',
-    instruction: `मेरे लिए कपड़ों की एक प्रीमियम ई-कॉमर्स वेबसाइट बनानी है (Clothing Brand & Multi-Vendor Store):
-1. आवश्यकता विखंडन: प्रोडक्ट्स कैटलॉग, साइज फिल्टर (S, M, L, XL), रंग चयन, और रियल-टाइम इन्वेंटरी ट्रैकिंग।
-2. यूजर ऑथेंटिकेशन व प्रोफाइल: OTP/OAuth द्वारा त्वरित साइन-इन और विशलिस्ट/ऑर्डर इतिहास।
-3. पेमेंट गेटवे व कार्ट: Razorpay/Stripe इंटीग्रेशन, कूपन कोड, और जीरो-स्लिपेज चेकआउट।
-4. AI सर्च व रिकमेंडेशन: कपड़े के फोटो से सिमिलर प्रोडक्ट्स सर्च (Imagen & Gemini VQA) और स्मार्ट साइज एडवाइज़र।
-5. सेल्फ-हीलिंग व सिक्योरिटी: Llama Prompt Guard सुरक्षा, SSL, और 100M+ स्केल पर डेटाबेस माइग्रेशन।
-6. पूर्ण उत्पादक कोड व चरणबद्ध निष्पादन योजना (Step-by-Step Production Plan) प्रदान करें।`,
+    instruction: `Build a premium clothing e-commerce website (Clothing Brand & Multi-Vendor Store):
+1. Requirements decomposition: Product catalog, size filters (S, M, L, XL), color selection, and real-time inventory tracking.
+2. User authentication & profile: Quick OTP/OAuth sign-in, wishlist, and order history.
+3. Payment gateway & cart: Razorpay/Stripe integration, coupon codes, and zero-slippage checkout.
+4. AI search & recommendations: Visual product similarity search (Imagen & Gemini VQA) and smart size advisor.
+5. Self-healing & security: Llama Prompt Guard safety, SSL, and database migration at 100M+ scale.
+6. Provide complete production code and a step-by-step execution plan.`,
   },
   {
-    titleHi: 'मंगल रोवर स्वायत्त आपातकालीन प्रोटोकॉल (मल्टी-पार्ट जटिल निर्देश)',
-    titleEn: 'Mars Rover Autonomous Contingency Protocol (Multi-Part Constraints)',
+    titleKey: 'studio.presetMarsTitle',
     category: 'Robotics / Multi-Constraint',
     instruction: `Analyze an autonomous Mars Rover system in an anomaly scenario:
 1. First, identify all primary and secondary constraints: Energy budget (<18%), solar storm arriving in 42 minutes, communication latency to Earth (14 min delay), and scientific drill stuck in basalt rock at 2.4 meters depth.
@@ -66,8 +69,7 @@ const COMPLEX_PRESETS = [
 4. Output a strict chronological checklist with fail-safe rollback points, telemetry verification criteria, and a draft transmission packet to NASA JPL mission control.`,
   },
   {
-    titleHi: 'बहु-क्षेत्रीय फिनटेक विनियामक आर्बिट्राज व निपटान योजना',
-    titleEn: 'Cross-Border Fintech Settlement & Regulatory Compliance Engine',
+    titleKey: 'studio.presetFintechTitle',
     category: 'Finance / Distributed Logic',
     instruction: `Design a high-frequency cross-border digital asset settlement protocol:
 1. Reconcile transaction flows between three jurisdictions: US (SEC/CFTC guidelines), EU (MiCA framework), and India (RBI FEMA regulations).
@@ -76,8 +78,7 @@ const COMPLEX_PRESETS = [
 4. Provide the exact smart contract state transition logic and a risk-weighted capital adequacy calculation formula.`,
   },
   {
-    titleHi: 'जीरो-डाउनटाइम वितरित डेटाबेस माइग्रेशन (100M+ रिकॉर्ड्स)',
-    titleEn: 'Zero-Downtime Distributed Database Migration under Heavy Load',
+    titleKey: 'studio.presetDbMigrationTitle',
     category: 'Systems Architecture',
     instruction: `Formulate a zero-downtime database migration architecture from legacy monolithic MySQL to distributed CockroachDB:
 1. The system serves 80,000 active read/write queries per second with a p99 latency SLA under 15ms.
@@ -114,7 +115,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
   const healingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
 
-  const t = UI_STRINGS[language];
+  const { t } = useI18n();
 
   const handleStopDecomposition = () => {
     if (abortControllerRef.current) {
@@ -220,11 +221,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
       setPersistedTrace(loadedTrace);
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') {
-        setHealingLog(
-          language === 'hi'
-            ? '⏹️ उपयोगकर्ता द्वारा रीज़निंग निष्पादन रोका गया।'
-            : '⏹️ Decomposition aborted by user.'
-        );
+        setHealingLog(t('studio.abortLog'));
       } else {
         console.error('Error during decomposition:', err);
         triggerSelfHealing(err instanceof Error ? err.message : 'Decomposition network fault');
@@ -291,11 +288,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
   // Trigger Real Diagnostics Scan & Self-Healing only when an actual runtime or file issue exists
   const triggerSelfHealing = async (errorCtx?: string) => {
     setIsSelfHealingActive(true);
-    setHealingLog(
-      language === 'hi'
-        ? '🔍 वास्तविक प्रोजेक्ट फ़ाइलों (Python os/ast + TS) व लाइव API हेल्थ का स्कैन जारी है...'
-        : '🔍 Scanning real project files (Python os/ast + TS) and live API health...'
-    );
+    setHealingLog(t('studio.scanningLog'));
 
     try {
       const fbHeaders = await getFirebaseAuthHeaders();
@@ -303,20 +296,12 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
       if (!trimmedCtx) {
         const scanRes = await fetch(apiUrl('/api/diagnostics/scan'), { headers: fbHeaders });
         if (scanRes.status === 401 || scanRes.status === 403) {
-          setHealingLog(
-            language === 'hi'
-              ? '🔒 सिस्टम डायग्नोस्टिक्स केवल अधिकृत एडमिन खाते के लिए उपलब्ध है।'
-              : '🔒 System diagnostics require an authorized admin account.'
-          );
+          setHealingLog(t('studio.adminOnlyDiagnostics'));
           return;
         }
         const scanData = scanRes.ok ? await scanRes.json() : null;
         if (scanData && (!scanData.issues || scanData.issues.length === 0)) {
-          setHealingLog(
-            language === 'hi'
-              ? `✅ [Real Diagnostics Scan Clean] ${scanData.scannedFilesCount} फ़ाइलें जांची गईं — 0 सिंटैक्स एरर, 0 सक्रिय बग। कोई सेल्फ-हीलिंग अलर्ट ट्रिगर नहीं हुआ।`
-              : `✅ [Real Diagnostics Scan Clean] ${scanData.scannedFilesCount} files scanned — 0 syntax errors, 0 active issues. No self-healing alert triggered.`
-          );
+          setHealingLog(t('studio.scanCleanLog', { count: String(scanData.scannedFilesCount) }));
           return;
         }
       }
@@ -336,27 +321,26 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         const errPayload = await res.json().catch(() => ({}));
         setHealingLog(
           res.status === 401 || res.status === 403
-            ? (language === 'hi'
-                ? '🔒 ऑटो-हीलिंग विश्लेषण केवल एडमिन खाते के लिए सुरक्षित है।'
-                : '🔒 Auto-healing analysis is restricted to authorized administrators.')
-            : `⚠️ Diagnostics notice: ${errPayload?.error || `HTTP ${res.status}`}`
+            ? t('studio.adminOnlyAutoHeal')
+            : t('studio.diagnosticsNotice', { error: errPayload?.error || `HTTP ${res.status}` })
         );
         return;
       }
       const data = await res.json();
       if (data.noActionNeeded) {
         setHealingLog(
-          `✅ ${data.healingReport?.rootCause || 'No active errors detected in project scan.'}`
+          `✅ ${data.healingReport?.rootCause || t('studio.noActiveErrors')}`
         );
       } else if (data.healingReport?.detectedBug) {
         setHealingLog(
-          `⚠️ [Real Issue Detected]\nBug: ${data.healingReport.detectedBug}\nSteps: ${(
-            data.healingReport.autoFixSteps || []
-          ).join(' -> ')}`
+          t('studio.issueDetectedLog', {
+            bug: data.healingReport.detectedBug,
+            steps: (data.healingReport.autoFixSteps || []).join(' -> '),
+          })
         );
       }
     } catch (err: any) {
-      setHealingLog(`⚠️ Diagnostics check failed: ${err?.message || 'network error'}`);
+      setHealingLog(t('studio.diagnosticsFailed', { error: err?.message || 'network error' }));
     } finally {
       if (healingTimerRef.current) clearTimeout(healingTimerRef.current);
       healingTimerRef.current = setTimeout(() => {
@@ -379,18 +363,14 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                  {language === 'hi'
-                    ? 'स्वायत्त AI एजेंट व DAG रीज़नर स्टूडियो'
-                    : 'Autonomous AI Agent & DAG Reasoner Studio'}
+                  {t('studio.title')}
                 </h2>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-orange-950/70 border border-orange-500/35 text-orange-300">
                   GPT OSS 120B + NIM + Gemini
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                {language === 'hi'
-                  ? 'मल्टी-मॉडल कैस्केड, लाइव वेब खोज ग्राउंडिंग और RAG मेमोरी के साथ स्वायत्त कार्य निष्पादन।'
-                  : 'Autonomous multi-model cascade with live web grounding and persistent RAG adaptive memory.'}
+                {t('studio.subtitle')}
               </p>
             </div>
           </div>
@@ -404,11 +384,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
               </div>
               <div className="px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-emerald-500/30 text-emerald-400 flex items-center gap-1.5 font-mono">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{result.diagnostics.subTasksResolved} Steps</span>
+                <span>{t('studio.stepsResolved', { count: String(result.diagnostics.subTasksResolved) })}</span>
               </div>
               <div className="px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-cyan-500/30 text-cyan-300 flex items-center gap-1.5 font-mono">
                 <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Self-Healing Ready</span>
+                <span>{t('studio.selfHealingReady')}</span>
               </div>
             </div>
           )}
@@ -418,11 +398,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         <div className="mt-4 pt-3 border-t border-[#1e2330] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {([
-              { id: 'autonomous', labelHi: '⚡ स्वायत्त एजेंट', labelEn: '⚡ Autonomous' },
-              { id: 'council', labelHi: '🧠 त्रि-मस्तिष्क परिषद', labelEn: '🧠 Tri-Council' },
-              { id: 'research', labelHi: '🌐 गहन शोध', labelEn: '🌐 Research' },
-              { id: 'code', labelHi: '💻 कोड आर्किटेक्ट', labelEn: '💻 Code Architect' },
-              { id: 'prompt_optimizer', labelHi: '✨ प्रॉम्प्ट ऑप्टिमाइज़र', labelEn: '✨ Prompt Pro' },
+              { id: 'autonomous', labelKey: 'studio.modeAutonomous' },
+              { id: 'council', labelKey: 'studio.modeCouncil' },
+              { id: 'research', labelKey: 'studio.modeResearch' },
+              { id: 'code', labelKey: 'studio.modeCode' },
+              { id: 'prompt_optimizer', labelKey: 'studio.modePromptPro' },
             ] as const).map((m) => (
               <button
                 key={m.id}
@@ -435,7 +415,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     : 'bg-[#090b10] border-[#222736] text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {language === 'hi' ? m.labelHi : m.labelEn}
+                {t(m.labelKey)}
               </button>
             ))}
           </div>
@@ -449,10 +429,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                 ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
                 : 'bg-[#090b10] border-[#222736] text-slate-400 hover:text-slate-200'
             }`}
-            title="लाइव वेब खोज ग्राउंडिंग चालू/बंद करें"
+            title={t('studio.webSearchToggleTitle')}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>{searchEnabled ? 'लाइव वेब खोज: ON' : 'लाइव वेब खोज: OFF'}</span>
+            <span>{searchEnabled ? t('studio.webSearchOn') : t('studio.webSearchOff')}</span>
           </button>
         </div>
 
@@ -460,9 +440,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         <div className="mt-3 pt-3 border-t border-[#1e2330] flex flex-col gap-2">
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1">
             <Sparkles className="w-3 h-3 text-amber-400" />
-            {language === 'hi'
-              ? 'जटिल बहु-चरणीय निर्देश प्रीसेट्स:'
-              : 'Complex Multi-Part Presets:'}
+            {t('studio.presetsLabel')}
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
             {COMPLEX_PRESETS.map((preset, idx) => (
@@ -482,7 +460,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                   </span>
                 </div>
                 <div className="text-xs font-semibold text-slate-200 line-clamp-2">
-                  {language === 'hi' ? preset.titleHi : preset.titleEn}
+                  {t(preset.titleKey)}
                 </div>
               </button>
             ))}
@@ -497,14 +475,12 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
               onChange={(e) => setInstructionText(e.target.value)}
               disabled={isLoading}
               rows={4}
-              placeholder="कपड़ों की वेबसाइट, सिस्टम आर्किटेक्चर या किसी भी जटिल लक्ष्य को यहां दर्ज करें..."
+              placeholder={t('studio.instructionPlaceholder')}
               className="w-full bg-transparent text-slate-100 placeholder-slate-500 text-xs sm:text-sm resize-none focus:outline-none"
             />
             <div className="flex items-center justify-between mt-2 pt-2 border-t border-[#1e2330] text-xs flex-wrap gap-2">
               <span className="text-[11px] text-slate-400">
-                {language === 'hi'
-                  ? 'मल्टी-मॉडल DAG इंजन निर्देश को चरणों, सुरक्षा और समाधान में बदलेगा।'
-                  : 'Multi-model DAG engine decomposes requirements into verified execution.'}
+                {t('studio.engineHint')}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -512,10 +488,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                   onClick={() => triggerSelfHealing()}
                   disabled={isSelfHealingActive}
                   className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-[#141824] hover:bg-slate-800 border border-[#2a3042] text-orange-300 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                  title="Run Real Diagnostics Scan"
+                  title={t('studio.scanTitle')}
                 >
                   <LifeBuoy className={`w-3.5 h-3.5 text-orange-400 ${isSelfHealingActive ? 'animate-spin' : ''}`} />
-                  <span>{isSelfHealingActive ? 'जांच जारी...' : 'सिस्टम स्कैन'}</span>
+                  <span>{isSelfHealingActive ? t('studio.scanningBtn') : t('studio.systemScanBtn')}</span>
                 </button>
 
                 {isLoading ? (
@@ -525,7 +501,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     className="min-h-[36px] flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-colors cursor-pointer"
                   >
                     <Square className="w-3.5 h-3.5 fill-white" />
-                    <span>{language === 'hi' ? 'रोकें' : 'Stop'}</span>
+                    <span>{t('studio.stopBtn')}</span>
                   </button>
                 ) : (
                   <button
@@ -535,7 +511,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     className="min-h-[36px] flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white font-bold text-xs transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-white" />
-                    <span>{language === 'hi' ? 'स्वायत्त निष्पादन' : 'Execute DAG'}</span>
+                    <span>{t('studio.executeBtn')}</span>
                   </button>
                 )}
               </div>
@@ -551,7 +527,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
             <LifeBuoy className={`w-4 h-4 text-orange-400 flex-shrink-0 mt-0.5 ${isSelfHealingActive ? 'animate-spin' : ''}`} />
             <div className="whitespace-pre-wrap">{healingLog}</div>
           </div>
-          <button onClick={() => setHealingLog(null)} className="text-slate-400 hover:text-white text-xs cursor-pointer">
+          <button onClick={() => setHealingLog(null)} className="text-slate-400 hover:text-white text-xs cursor-pointer" aria-label={t('common.close')}>
             ✕
           </button>
         </div>
@@ -562,14 +538,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
         <div className="p-4 rounded-xl bg-slate-900 border border-orange-500/40 flex items-center justify-between gap-3">
           <span className="flex items-center gap-2 text-xs font-semibold text-orange-300">
             <Cpu className="w-4 h-4 text-orange-400 animate-spin" />
-            <span>
-              {language === 'hi'
-                ? 'DAG निष्पादन व पर्सिस्टेड ट्रेस की प्रतीक्षा जारी है...'
-                : 'Executing DAG plan and recording persisted JSON trace...'}
-            </span>
+            <span>{t('studio.executingTrace')}</span>
           </span>
           <span className="text-[11px] font-mono text-slate-400">
-            {language === 'hi' ? 'ट्रेस लंबित' : 'Trace Pending'}
+            {t('studio.tracePending')}
           </span>
         </div>
       )}
@@ -585,7 +557,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
             <div className="flex-1">
               <div className="flex items-center justify-between flex-wrap gap-2 mb-0.5">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
-                  {language === 'hi' ? 'मिशन सारांश (Synthesized Objective)' : 'Synthesized Mission Core'}
+                  {t('studio.missionSummary')}
                 </span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-orange-950 text-orange-300 border border-orange-500/30">
                   {result.primaryModel || 'OpenAI GPT OSS 120B'}
@@ -600,13 +572,13 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
           {/* Tab Navigation for Deep Dive */}
           <div className="flex items-center gap-1.5 border-b border-slate-800 pb-2 overflow-x-auto">
             {([
-              { id: 'all', label: language === 'hi' ? '🔍 संपूर्ण दृश्य' : '🔍 Complete View' },
-              { id: 'plan', label: language === 'hi' ? '🗺️ 5-10 चरण निष्पादन DAG' : '🗺️ 5-10 Step DAG Plan' },
-              { id: 'benchmark', label: language === 'hi' ? '📊 द्वितीयक मॉडल्स तुलना' : '📊 Secondary Models Benchmark' },
-              { id: 'tasks', label: language === 'hi' ? '🧩 अण्विक सब-टास्क' : '🧩 Sub-Tasks' },
-              { id: 'entities', label: language === 'hi' ? '🏷️ तत्व व मैट्रिक्स' : '🏷️ Entities' },
-              { id: 'audit', label: language === 'hi' ? '⚖️ तार्किक संगति व सेल्फ-हीलिंग' : '⚖️ Logic Audit & Healing' },
-              { id: 'fulfillment', label: labelFulfillment(language) },
+              { id: 'all', label: t('studio.tabAll') },
+              { id: 'plan', label: t('studio.tabPlan') },
+              { id: 'benchmark', label: t('studio.tabBenchmark') },
+              { id: 'tasks', label: t('studio.tabTasks') },
+              { id: 'entities', label: t('studio.tabEntities') },
+              { id: 'audit', label: t('studio.tabAudit') },
+              { id: 'fulfillment', label: t('studio.tabFulfillment') },
             ] as const).map((tab) => (
               <button
                 key={tab.id}
@@ -632,14 +604,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-indigo-300">
-                      {language === 'hi'
-                        ? 'माध्यमिक उदाहरण मॉडल्स (Secondary Reference Models)'
-                        : 'Secondary Reference Benchmark Perspectives'}
+                      {t('studio.secondaryModelsTitle')}
                     </h3>
                     <p className="text-[10px] text-slate-400">
-                      {language === 'hi'
-                        ? 'मुख्य OpenAI GPT OSS 120B मॉडल के अलावा ये तीन मॉडल्स उदाहरण संदर्भ प्रदान करते हैं:'
-                        : 'Complementary perspectives to the primary OpenAI GPT OSS 120B engine:'}
+                      {t('studio.secondaryModelsDesc')}
                     </p>
                   </div>
                 </div>
@@ -656,7 +624,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                         <div className="flex items-center justify-between mb-1.5">
                           <span className="text-xs font-bold text-indigo-300">{m.name}</span>
                           <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-400 border border-indigo-500/30">
-                            Reference Node
+                            {t('studio.referenceNode')}
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-400 font-mono mb-2">{m.role}</div>
@@ -672,21 +640,21 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                       <div className="text-xs font-bold text-emerald-400 mb-1">🟢 Gemini 3.8 Flash</div>
                       <div className="text-[10px] text-slate-400 mb-2">Multimodal & Grounding Node</div>
                       <p className="text-xs text-slate-300 italic">
-                        "मल्टीमॉडल इन्वेंटरी इमेज एनालिसिस और टैविली (Tavily) सर्च ग्राउंडिंग द्वारा लाइव फैक्ट चेक प्रदान करता है।"
+                        "{t('studio.refGeminiPerspective')}"
                       </p>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
                       <div className="text-xs font-bold text-purple-400 mb-1">🟣 Claude 3.7 Deep Constitutional</div>
                       <div className="text-[10px] text-slate-400 mb-2">Ethical & Safety Audit Node</div>
                       <p className="text-xs text-slate-300 italic">
-                        "सुरक्षा नीतियों, प्राइवेसी और डेटाबेस एस्क्रो इंटीग्रिटी का गहन संवैधानिक परीक्षण करता है।"
+                        "{t('studio.refClaudePerspective')}"
                       </p>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
                       <div className="text-xs font-bold text-cyan-400 mb-1">🟢 ChatGPT (GPT-4o)</div>
                       <div className="text-[10px] text-slate-400 mb-2">UX & Conversational Node</div>
                       <p className="text-xs text-slate-300 italic">
-                        "उपयोगकर्ता इंटरफ़ेस, वार्तालाप प्रवाह और सहज ई-कॉमर्स अनुभव की फिनिशिंग प्रदान करता है।"
+                        "{t('studio.refGptPerspective')}"
                       </p>
                     </div>
                   </>
@@ -705,17 +673,15 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-slate-200">
-                      {language === 'hi'
-                        ? '1. 5-10 चरणबद्ध निष्पादन योजना (Step-by-Step Strategic Plan Graph)'
-                        : '1. Formulated Execution Plan Graph'}
+                      {t('studio.planHeading')}
                     </h3>
                     <p className="text-[10px] text-slate-400">
-                      OpenAI GPT OSS 120B मॉडल द्वारा विश्लेषित हर चरण की तार्किक वजह और अपेक्षित परिणाम।
+                      {t('studio.planDesc')}
                     </p>
                   </div>
                 </div>
                 <span className="text-[10px] text-emerald-400 font-mono font-bold px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/30">
-                  {result.executionPlan.length} Active DAG Nodes
+                  {t('studio.activeDagNodes', { count: String(result.executionPlan.length) })}
                 </span>
               </div>
 
@@ -739,12 +705,12 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                         {step.title}
                       </h4>
                       <p className="text-xs text-slate-400 leading-relaxed mb-2">
-                        <span className="text-slate-500 font-semibold">तर्क / Logical Reason: </span>
+                        <span className="text-slate-500 font-semibold">{t('studio.logicalReasonLabel')} </span>
                         {step.reasoning}
                       </p>
                       <div className="p-2 rounded-lg bg-slate-900 border border-slate-800/80 text-[11px] text-emerald-300 flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-                        <span>Outcome: {step.expectedOutcome}</span>
+                        <span>{t('studio.outcomeLabel')} {step.expectedOutcome}</span>
                       </div>
                     </div>
                   </div>
@@ -762,13 +728,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     <Layers className="w-4 h-4" />
                   </div>
                   <h3 className="text-sm font-bold text-slate-200">
-                    {language === 'hi'
-                      ? '2. अण्विक सब-टास्क विखंडन (Atomic Sub-Tasks & Dependencies)'
-                      : '2. Multi-Part Instruction Decomposition'}
+                    {t('studio.tasksHeading')}
                   </h3>
                 </div>
                 <span className="text-[10px] text-slate-400 font-mono">
-                  {result.atomicTasks.length} Identified Units
+                  {t('studio.identifiedUnits', { count: String(result.atomicTasks.length) })}
                 </span>
               </div>
 
@@ -810,11 +774,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                       <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500">
                         <span className="flex items-center gap-1">
                           <GitBranch className="w-3 h-3 text-cyan-400" />
-                          Prereq: {task.prerequisites.join(', ')}
+                          {t('studio.prereqLabel')}: {task.prerequisites.join(', ')}
                         </span>
                         <span className="text-emerald-400 flex items-center gap-1 font-mono">
                           <CheckCircle2 className="w-3 h-3" />
-                          Trace State: {renderedState}
+                          {t('studio.traceStateLabel')}: {renderedState}
                         </span>
                       </div>
                     </div>
@@ -833,13 +797,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     <Target className="w-4 h-4" />
                   </div>
                   <h3 className="text-sm font-bold text-slate-200">
-                    {language === 'hi'
-                      ? '3. प्रमुख तत्वों व प्रतिबंधों की पहचान (Extracted Entities Matrix)'
-                      : '3. Key Entities & Constraint Matrix'}
+                    {t('studio.entitiesHeading')}
                   </h3>
                 </div>
                 <span className="text-[10px] text-slate-400 font-mono">
-                  {result.entities.length} Extracted
+                  {t('studio.extractedCount', { count: String(result.entities.length) })}
                 </span>
               </div>
 
@@ -858,11 +820,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-400 mb-1 leading-snug">
-                      <span className="text-slate-500 font-medium">Role: </span>
+                      <span className="text-slate-500 font-medium">{t('studio.roleLabel')}: </span>
                       {entity.role}
                     </div>
                     <div className="p-1.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[10px] text-amber-300/90 font-mono">
-                      ⚠️ Rule: {entity.constraintRule}
+                      ⚠️ {t('studio.ruleLabel')}: {entity.constraintRule}
                     </div>
                   </div>
                 ))}
@@ -879,13 +841,11 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     <ShieldAlert className="w-4 h-4" />
                   </div>
                   <h3 className="text-sm font-bold text-amber-300">
-                    {language === 'hi'
-                      ? '4. तार्किक संगति व सेल्फ-हीलिंग ऑडिट (Logical Audit & Self-Healing)'
-                      : '4. Logical Consistency & Self-Healing Audit'}
+                    {t('studio.auditHeading')}
                   </h3>
                 </div>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950 text-amber-400 border border-amber-500/30 font-semibold">
-                  Validity: {result.logicalAudit.validityScore}
+                  {t('studio.validityLabel')}: {result.logicalAudit.validityScore}
                 </span>
               </div>
 
@@ -895,25 +855,25 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                   <div className="flex items-center justify-between mb-2">
                     <span className="font-bold text-orange-400 flex items-center gap-1.5">
                       <LifeBuoy className="w-3.5 h-3.5" />
-                      <span>सेल्फ-हीलिंग सुरक्षा स्थिति (Self-Healing System)</span>
+                      <span>{t('studio.selfHealingSystemTitle')}</span>
                     </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700">
-                      Outcome: {result.selfHealingStatus?.health || 'unverified'}
+                      {t('studio.outcomeLabel')} {result.selfHealingStatus?.health || 'unverified'}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300 font-mono">
                     <div className="p-2 rounded bg-slate-900 border border-slate-800">
-                      <strong>डायग्नोस्टिक इंजन:</strong> OpenAI GPT OSS 20B
+                      <strong>{t('studio.diagnosticEngineLabel')}:</strong> OpenAI GPT OSS 20B
                     </div>
                     <div className="p-2 rounded bg-slate-900 border border-slate-800">
-                      <strong>कमांडर इंजन (Auto-Fixer):</strong> OpenAI GPT OSS 120B
+                      <strong>{t('studio.commanderEngineLabel')}:</strong> OpenAI GPT OSS 120B
                     </div>
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
                   <span className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    {language === 'hi' ? 'संगति जांच व अंतर्निहित धारणाएं:' : 'Consistency Audit & Presupposition Verification:'}
+                    {t('studio.consistencyCheckLabel')}
                   </span>
                   <p className="text-slate-300 leading-relaxed">
                     {result.logicalAudit.consistencyCheck}
@@ -922,7 +882,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
 
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
                   <span className="text-[11px] font-semibold text-amber-400 block mb-1.5">
-                    {language === 'hi' ? 'पहचाने गए चरम मामले (Edge Cases & Fallback Scenarios):' : 'Identified Edge Cases & Vulnerabilities:'}
+                    {t('studio.edgeCasesLabel')}
                   </span>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                     {result.logicalAudit.edgeCases.map((edge, idx) => (
@@ -945,7 +905,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
             <div className="p-3.5 rounded-xl bg-[#0e1118] border border-emerald-500/30">
               <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5 mb-2">
                 <Globe className="w-3.5 h-3.5" />
-                <span>सत्यापित लाइव वेब स्रोत ({result.sources.length})</span>
+                <span>{t('studio.verifiedWebSources', { count: String(result.sources.length) })}</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {result.sources.map((src, i) => (
@@ -974,14 +934,10 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-orange-300">
-                      {language === 'hi'
-                        ? '5. अंतिम संपूर्ण समाधान (Master Fulfillment)'
-                        : '5. Comprehensive Master Solution Fulfillment'}
+                      {t('studio.fulfillmentHeading')}
                     </h3>
                     <p className="text-[11px] text-slate-400">
-                      {language === 'hi'
-                        ? 'सभी बाधाओं, चरणों और सब-टास्क्स को संतुष्ट करता हुआ संपूर्ण आउटपुट।'
-                        : 'Authoritative output resolving every constraint and requirement.'}
+                      {t('studio.fulfillmentDesc')}
                     </p>
                   </div>
                 </div>
@@ -994,13 +950,13 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                       type="button"
                       onClick={() =>
                         onAskInChat(
-                          `निम्नलिखित मास्टर प्लान पर आगे काम करें:\n\n${result.summary}\n\n${result.finalFulfillment.slice(0, 1200)}`
+                          `${t('studio.continueInChatPrefix')}\n\n${result.summary}\n\n${result.finalFulfillment.slice(0, 1200)}`
                         )
                       }
                       className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-xs font-semibold transition-colors cursor-pointer"
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
-                      <span>चैट में खोलें</span>
+                      <span>{t('studio.openInChat')}</span>
                     </button>
                   )}
 
@@ -1008,7 +964,7 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     type="button"
                     onClick={handleDownloadMarkdown}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#141824] hover:bg-slate-800 border border-[#262c3d] text-slate-300 text-xs transition-colors cursor-pointer"
-                    title="Markdown रिपोर्ट डाउनलोड करें"
+                    title={t('studio.downloadMdTitle')}
                   >
                     <Download className="w-3.5 h-3.5 text-cyan-400" />
                     <span>.MD</span>
@@ -1022,12 +978,12 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
                     {copiedFulfillment ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span className="text-emerald-400">{t.copiedBtn}</span>
+                        <span className="text-emerald-400">{t('studio.copiedBtn')}</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{t.copyBtn}</span>
+                        <span>{t('studio.copyBtn')}</span>
                       </>
                     )}
                   </button>
@@ -1045,7 +1001,3 @@ export const FoundationalModelStudio: React.FC<FoundationalModelStudioProps> = (
     </div>
   );
 };
-
-function labelFulfillment(language: Language) {
-  return language === 'hi' ? '🎯 संपूर्ण समाधान' : '🎯 Master Fulfillment';
-}

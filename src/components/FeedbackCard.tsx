@@ -41,30 +41,30 @@ const APP_VERSION = '2026.12';
 function getRatingLabel(star: number, t?: (key: TranslationKey, params?: Record<string, string | number>) => string): string {
   switch (star) {
     case 1:
-      return t ? (t('feedback.rating1') || 'बहुत सुधार चाहिए') : 'बहुत सुधार चाहिए';
+      return t ? t('feedback.rating1') : 'Needs improvement';
     case 2:
-      return t ? (t('feedback.rating2') || 'थोड़ा बेहतर हो सकता है') : 'थोड़ा बेहतर हो सकता है';
+      return t ? t('feedback.rating2') : 'Could be better';
     case 3:
-      return t ? (t('feedback.rating3') || 'ठीक है') : 'ठीक है';
+      return t ? t('feedback.rating3') : 'Okay';
     case 4:
-      return t ? (t('feedback.rating4') || 'अच्छा है') : 'अच्छा है';
+      return t ? t('feedback.rating4') : 'Good';
     case 5:
-      return t ? (t('feedback.rating5') || 'बहुत शानदार!') : 'बहुत शानदार!';
+      return t ? t('feedback.rating5') : 'Excellent!';
     default:
       return '';
   }
 }
 
 const CATEGORIES: Array<{ id: FeedbackCategory; labelKey: TranslationKey; fallbackLabel: string }> = [
-  { id: 'appreciation', labelKey: 'feedback.catAppreciation', fallbackLabel: 'तारीफ़ / Appreciation' },
-  { id: 'feature', labelKey: 'feedback.catFeature', fallbackLabel: 'नया फ़ीचर (Feature Request)' },
-  { id: 'bug', labelKey: 'feedback.catBug', fallbackLabel: 'बग / एरर (Bug Report)' },
-  { id: 'privacy_support', labelKey: 'feedback.catPrivacySupport', fallbackLabel: 'प्राइवेसी / सपोर्ट (Privacy / Support)' },
+  { id: 'appreciation', labelKey: 'feedback.catAppreciation', fallbackLabel: 'Appreciation' },
+  { id: 'feature', labelKey: 'feedback.catFeature', fallbackLabel: 'Feature Request' },
+  { id: 'bug', labelKey: 'feedback.catBug', fallbackLabel: 'Bug Report' },
+  { id: 'privacy_support', labelKey: 'feedback.catPrivacySupport', fallbackLabel: 'Privacy / Support' },
 ];
 
 function getCategoryLabel(id: FeedbackCategory, t?: (key: TranslationKey, params?: Record<string, string | number>) => string): string {
   const item = CATEGORIES.find((c) => c.id === id) || CATEGORIES[0];
-  return t ? (t(item.labelKey) || item.fallbackLabel) : item.fallbackLabel;
+  return t ? t(item.labelKey) : item.fallbackLabel;
 }
 
 export const FeedbackCard: React.FC<FeedbackCardProps> = ({
@@ -96,7 +96,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
     const chosenRating = rating || 0;
     const catLabel = getCategoryLabel(category, t);
     const stars = chosenRating > 0 ? `${'★'.repeat(chosenRating)}${'☆'.repeat(5 - chosenRating)}` : 'N/A';
-    const brandPrefix = appName || 'तत्व AI';
+    const brandPrefix = appName || t('feedback.defaultBrand');
     const subject = `[${brandPrefix} Feedback] ${chosenRating > 0 ? `${chosenRating}/5 ${stars} - ` : ''}${catLabel}${
       overrideId ? ` (${overrideId})` : ''
     }`;
@@ -107,7 +107,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
       ...(optionalContact.trim() ? [`Contact: ${optionalContact.trim()}`] : []),
       `Source: ${source}`,
       '',
-      message.trim() || '(अपना संदेश यहाँ लिखें)',
+      message.trim() || t('feedback.messagePlaceholder'),
     ];
     return buildSupportMailtoUrl({ subject, body: lines.join('\n') });
   };
@@ -127,13 +127,13 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
     setErrorMsg(null);
 
     if (rating < 1 || rating > 5) {
-      setErrorMsg(t('feedback.errorSelectRating') || 'कृपया सबमिट करने से पहले 1 से 5 स्टार चुनें।');
+      setErrorMsg(t('feedback.errorSelectRating'));
       return;
     }
 
     const trimmedMsg = message.trim();
     if (trimmedMsg.length < 1) {
-      setErrorMsg(t('feedback.errorMessageReq') || 'कृपया अपना फ़ीडबैक संदेश लिखें (1 से 2000 अक्षर)।');
+      setErrorMsg(t('feedback.errorMessageReq'));
       return;
     }
 
@@ -168,7 +168,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
       } | null;
 
       if (!res.ok || !payload?.ok) {
-        throw new Error(payload?.error || t('feedback.errorGeneric') || 'फ़ीडबैक भेजने में समस्या आई। कृपया नीचे दिए ईमेल बटन का उपयोग करें।');
+        throw new Error(payload?.error || t('feedback.errorGeneric'));
       }
 
       const id = payload.id || 'SAVED';
@@ -182,7 +182,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : (t('feedback.errorGeneric') || 'फ़ीडबैक सबमिट नहीं हो पाया। नीचे दिए Gmail बटन से सीधे भेजें।')
+          : t('feedback.errorGeneric')
       );
     } finally {
       setIsSubmitting(false);
@@ -254,7 +254,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
           data-testid="feedback-copy-email-btn"
           aria-label={copiedEmail ? 'Support email copied' : (t('feedback.copyEmailTitle') || 'Copy support email')}
           className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#151821] hover:bg-slate-200 dark:hover:bg-[#1c202c] border border-slate-300 dark:border-[#262935] text-slate-700 dark:text-slate-300 transition-colors shrink-0 cursor-pointer"
-          title={t('feedback.copyEmailTitle') || 'ईमेल कॉपी करें'}
+          title={t('feedback.copyEmailTitle')}
         >
           {copiedEmail ? (
             <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
@@ -323,7 +323,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                {t('feedback.chooseRating') || 'रेटिंग चुनें (1–5 Stars)'}
+                {t('feedback.chooseRating')}
               </span>
               {activeStar > 0 && (
                 <span
@@ -375,7 +375,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
           {/* Single-select Wrapping Category Chips */}
           <div className="space-y-1.5">
             <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              {t('feedback.chooseCategory') || 'श्रेणी चुनें (Category)'}
+              {t('feedback.chooseCategory')}
             </span>
             <div className="flex flex-wrap gap-2" role="group" aria-label="Feedback category">
               {CATEGORIES.map((cat) => {
@@ -407,7 +407,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
                 htmlFor={`feedback-msg-${source}`}
                 className="text-xs font-semibold text-slate-800 dark:text-slate-200"
               >
-                {t('feedback.messageLabel') || 'आपका संदेश (आवश्यक)'}
+                {t('feedback.messageLabel')}
               </label>
               <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
                 {message.length}/2000
@@ -436,7 +436,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
               htmlFor={`feedback-contact-${source}`}
               className="text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              {t('feedback.contactLabel') || 'नाम या ईमेल (वैकल्पिक)'}
+              {t('feedback.contactLabel')}
             </label>
             <input
               id={`feedback-contact-${source}`}
@@ -468,7 +468,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#151821] border border-rose-300 dark:border-rose-500/40 text-xs font-semibold text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors"
               >
                 <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('feedback.sendViaEmail') || 'Gmail / ईमेल ऐप से भेजें'}</span>
+                <span>{t('feedback.sendViaEmail')}</span>
               </a>
             </div>
           )}
@@ -484,7 +484,7 @@ export const FeedbackCard: React.FC<FeedbackCardProps> = ({
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                  <span>{t('feedback.submitting') || 'भेजा जा रहा है...'}</span>
+                  <span>{t('feedback.submitting')}</span>
                 </>
               ) : (
                 <>

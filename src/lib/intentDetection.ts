@@ -163,22 +163,59 @@ export function isLiveDataSearchIntent(prompt: string): boolean {
   return liveMarkers.test(lower) || hindiLiveMarkers.test(clean);
 }
 
+export type SemanticImageRoute = 'IMAGE_GENERATION' | 'IMAGE_EDIT' | 'TEXT_CHAT';
+
+export interface SemanticImageRouteDecision {
+  route: SemanticImageRoute;
+  requestedOutput: 'image' | 'text';
+  confidence: number;
+}
+
+export const IMAGE_INTENT_HIGH_CONFIDENCE_THRESHOLD = 0.85;
+
+/**
+ * Fail-safe semantic gating rule for image generation/editing.
+ * Triggers image providers ONLY when the user clicked an explicit UI image action
+ * (Edit / Variation / Image Mode) OR when the semantic router classifies the
+ * requested output artifact as `'image'` with high confidence.
+ * Any missing, low-confidence, ambiguous, or error result fails safe to TEXT_CHAT.
+ */
+export function shouldTriggerImageGenerationFromDecision(
+  decision: Partial<SemanticImageRouteDecision> | null | undefined,
+  options: { explicitUiAction?: boolean; minConfidence?: number } = {}
+): boolean {
+  if (options.explicitUiAction === true) return true;
+  if (!decision || typeof decision !== 'object') return false;
+  const minConfidence = options.minConfidence ?? IMAGE_INTENT_HIGH_CONFIDENCE_THRESHOLD;
+  const confidence = typeof decision.confidence === 'number' && Number.isFinite(decision.confidence)
+    ? decision.confidence
+    : 0;
+  if (confidence < minConfidence) return false;
+  if (decision.requestedOutput !== 'image') return false;
+  return decision.route === 'IMAGE_GENERATION' || decision.route === 'IMAGE_EDIT';
+}
+
+/**
+ * Synchronous local fallback helper.
+ * Note: Automatic chat routing MUST rely on the semantic LLM router
+ * (`gemini-3.5-flash-lite` via `/api/classify-intent`) and `shouldTriggerImageGenerationFromDecision`,
+ * failing safe to TEXT_CHAT when the router is unavailable or low-confidence.
+ */
 export function isImageGenerationIntent(prompt: string): boolean {
   if (!prompt || typeof prompt !== 'string') return false;
   const raw = prompt.trim();
   const clean = raw.replace(/^["'“](.*)["'”]$/, '$1').trim();
   const lower = clean.toLowerCase();
 
-  // Never hijack interactive 3D animations / simulations / games, 2D charts/graphs, or app builds into static Image Studio
+  // Never hijack interactive 3D animations / simulations / games, 2D charts/graphs, or app builds
   if (isAnimation3DIntent(clean) || isGraphOrChartIntent(clean) || isAppBuildIntent(clean)) {
     return false;
   }
 
-  // Exclude obvious code, document, email, planning, app-building, game-building, and text-generation prompts from hijacking into Image Studio
+  // Only allow unambiguous offline non-semantic artifact requests for standalone local helper callers
   const nonVisualTaskExclusion =
     /\b(?:app|application|website|webpage|webapp|game|temple\s*run|code|program|script|function|component|react|next\.?js|typescript|javascript|python|java|c\+\+|html|css|sql|query|database|schema|api|endpoint|server|algorithm|regex|unit test|test case|plan|roadmap|schedule|itinerary|strategy|report|summary|essay|article|blog|poem|story|novel|letter|email|resume|cv|cover letter|table|checklist|notes|outline|explanation|tutorial|guide|slides|deck|formula|equation|uploader|parser|bot|animation|simulation|three\.?js|webgl|chart|graph|plot|histogram)\b|(?:गेम|टेंपल|एप|ऐप|वेबसाइट|सॉफ्टवेयर|चार्ट|ग्राफ)/i;
 
-  // 1. English intent triggers (Explicit visual verbs + image noun)
   const englishImageWord =
     /\b(?:image|images|picture|pictures|photo|photos|photograph|illustration|drawing|artwork|art|painting|sketch|wallpaper|portrait|avatar|logo|poster|posters|banner|banners|flyer|flyers|card|cards|icon|thumbnail|scene)\b/i;
   const englishActionWord =
@@ -194,53 +231,18 @@ export function isImageGenerationIntent(prompt: string): boolean {
   if (/^(?:image|picture|photo|drawing|illustration|sketch|wallpaper|portrait|logo|poster|banner|card) of\b/i.test(lower.replace(/^an? /, '')) && !nonVisualTaskExclusion.test(lower)) {
     return true;
   }
-  if (/\b(?:image|picture|photo|poster|banner)\s+(?:of|generator)\b/i.test(lower) && !nonVisualTaskExclusion.test(lower)) {
-    return true;
-  }
-  if (/(?:image|picture|photo|drawing|wallpaper|poster|banner|card)$/i.test(lower) && !nonVisualTaskExclusion.test(lower)) {
-    return true;
-  }
 
-  // 2. Visual Prompt & Scene Descriptors (AI Art / Midjourney / Imagen Prompt Syntax)
-  const visualStyleMarkers =
-    /\b(?:cinematic|photorealistic|hyperrealistic|ultra-realistic|majestic|moonlit|sunlit|neon|cyberpunk|steampunk|8k|4k resolution|octane render|unreal engine|digital art|matte painting|concept art|detailed portrait|macro lens|bokeh|volumetric lighting|ray tracing|dslr|vivid colors|intricate details|studio lighting|masterpiece)\b/i;
-  const visualSubjectMarkers =
-    /\b(?:tiger|lion|cat|dog|elephant|horse|bird|eagle|dragon|robot|car|supercar|bike|city|landscape|mountain|sunset|sunrise|forest|ocean|temple|palace|castle|galaxy|space|astronaut|warrior|goddess|flower|tree|scenery|portrait|diwali|holi|festival|diwali\s*poster|diwali\s*banner)\b/i;
-
-  if (/^an?\s+(?:majestic|beautiful|futuristic|cute|hyperrealistic|cinematic|detailed|scenic|stunning|epic|vintage|mystical|golden|dark|magical|cyberpunk|glowing|fierce|royal)\b/i.test(lower)) {
-    if (!nonVisualTaskExclusion.test(lower) && (visualStyleMarkers.test(lower) || visualSubjectMarkers.test(lower) || englishImageWord.test(lower))) {
-      return true;
-    }
-  }
-
-  if ((raw.startsWith('"') || raw.startsWith('“') || raw.startsWith("'")) && raw.length > 15 && !nonVisualTaskExclusion.test(lower)) {
-    if (visualStyleMarkers.test(lower) || visualSubjectMarkers.test(lower)) {
-      return true;
-    }
-  }
-
-  if (visualStyleMarkers.test(lower) && visualSubjectMarkers.test(lower)) {
-    if (!/\b(?:code|function|class|program|explain|definition|history|how to|why|what is|when did|solve|calculate)\b/i.test(lower) && !nonVisualTaskExclusion.test(lower)) {
-      return true;
-    }
-  }
-
-  // 3. Hindi Devanagari intent triggers
   const hindiImageWord = /(?:चित्र|फोटो|तस्वीर|इमेज|पेंटिंग|ड्राइंग|स्केच|आर्ट|दृश्य|पोस्टर|बैनर|कार्ड|विज्ञापन)/;
   const hindiActionWord = /(?:बनाओ|बनाइए|बनाएं|बना\s*दो|बना\s*दे|जनरेट|जेनरेट|दिखाओ|दिखाइए|क्रिएट|भेजो|लाओ|तैयार\s*करो|कीजिए)/;
+  if (hindiImageWord.test(clean) && hindiActionWord.test(clean) && !/(?:एनिमेशन|एनीमेशन|सिमुलेशन|गेम|ऐप|एप|चार्ट|ग्राफ)/.test(clean)) {
+    return true;
+  }
 
-  if (hindiImageWord.test(clean) && (hindiActionWord.test(clean) || /दीवाली|दिवाली|होली|त्योहार|पोस्टर|बैनर/.test(clean)) && !/(?:एनिमेशन|एनीमेशन|सिमुलेशन|गेम|ऐप|एप|चार्ट|ग्राफ)/.test(clean)) return true;
-  if (/(?:की\s*फोटो|का\s*चित्र|की\s*तस्वीर|की\s*इमेज|का\s*स्केच|की\s*पेंटिंग|का\s*दृश्य|का\s*पोस्टर|का\s*बैनर)/i.test(clean)) return true;
-  if (/^(?:एक )?(?:चित्र|फोटो|तस्वीर|इमेज|पेंटिंग|पोस्टर|बैनर) /i.test(clean)) return true;
-  if (/(?:चित्र|फोटो|तस्वीर|पोस्टर|बैनर)\s*$/i.test(clean)) return true;
-
-  // 4. Hinglish (Roman Hindi) intent triggers
-  const hinglishImageWord = /\b(?:photo|pic|picture|image|drawing|painting|sketch|tasveer|chitra|wallpaper|scene|poster|posters|banner|banners|flyer|flyers|card|cards)\b/i;
+  const hinglishImageWord = /\b(?:photo|pic|picture|image|drawing|painting|sketch|tasveer|chitra|wallpaper|scene|poster|banner|flyer|card)\b/i;
   const hinglishActionWord = /\b(?:banao|bana do|bana de|dikhao|bhejo|create karo|generate karo|chahiye|lao)\b/i;
-
-  if (hinglishImageWord.test(lower) && (hinglishActionWord.test(lower) || /diwali|holi|festival|poster|banner/.test(lower)) && !nonVisualTaskExclusion.test(lower)) return true;
-  if (/\b(?:ki photo|ka photo|ki pic|ka pic|ki image|ka image|ki drawing|ka chitra|ki tasveer|ka poster|ka banner)\b/i.test(lower)) return true;
-  if (/^(?:ek )?(?:photo|pic|image|drawing|sketch|poster|banner)\b/i.test(lower) && !nonVisualTaskExclusion.test(lower)) return true;
+  if (hinglishImageWord.test(lower) && hinglishActionWord.test(lower) && !nonVisualTaskExclusion.test(lower)) {
+    return true;
+  }
 
   return false;
 }

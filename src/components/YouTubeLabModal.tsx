@@ -21,6 +21,8 @@ import { authenticatedFetch, toSafeIsoHeader } from '../lib/firebase';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
+import type { TranslationKey } from '../i18n/types';
 
 export interface YouTubeLabVideoItem {
   videoId: string;
@@ -67,18 +69,18 @@ interface YouTubeLabModalProps {
 
 interface CategoryPreset {
   id: string;
-  label: string;
+  labelKey: TranslationKey;
   query: string;
 }
 
 const YOUTUBE_CATEGORIES: CategoryPreset[] = [
-  { id: 'trending', label: 'Trending', query: 'trending videos today' },
-  { id: 'music', label: 'Music', query: 'trending hindi english music songs' },
-  { id: 'tech', label: 'Tech & AI', query: 'latest AI technology explained' },
-  { id: 'coding', label: 'Coding', query: 'programming tutorial project' },
-  { id: 'education', label: 'Education', query: 'science UPSC study lecture' },
-  { id: 'news', label: 'News', query: 'India world latest news today' },
-  { id: 'gaming', label: 'Gaming', query: 'trending gaming highlights' },
+  { id: 'trending', labelKey: 'yt.cat.trending', query: 'trending videos today' },
+  { id: 'music', labelKey: 'yt.cat.music', query: 'trending hindi english music songs' },
+  { id: 'tech', labelKey: 'yt.cat.tech', query: 'latest AI technology explained' },
+  { id: 'coding', labelKey: 'yt.cat.coding', query: 'programming tutorial project' },
+  { id: 'education', labelKey: 'yt.cat.education', query: 'science UPSC study lecture' },
+  { id: 'news', labelKey: 'yt.cat.news', query: 'India world latest news today' },
+  { id: 'gaming', labelKey: 'yt.cat.gaming', query: 'trending gaming highlights' },
 ];
 
 const FALLBACK_THUMBNAIL_SVG =
@@ -107,7 +109,7 @@ function readSettingsContext(): { headers: Record<string, string>; primaryModel:
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   let primaryModel = 'auto';
   let preferredLanguage = 'auto';
-  let appName = 'तत्व AI';
+  let appName = '';
   try {
     const raw = localStorage.getItem('tatva_ai_settings');
     if (raw) {
@@ -139,7 +141,10 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
   initialQuery,
   appName,
 }) => {
-  const brand = resolveActiveBrandIdentity(appName || readSettingsContext().appName);
+  const { t, uiLanguage } = useI18n();
+  const isDevanagariUi = /^(hi|mr|ne|mai|doi|kok|sa|brx)\b/i.test(uiLanguage);
+  const defaultBrandName = isDevanagariUi ? 'तत्व AI' : 'Tattva AI';
+  const brand = resolveActiveBrandIdentity(appName || readSettingsContext().appName || defaultBrandName);
   const [query, setQuery] = useState('');
   const [activeCategoryId, setActiveCategoryId] = useState<string>('trending');
   const [videos, setVideos] = useState<YouTubeLabVideoItem[]>([]);
@@ -212,7 +217,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
       const data = await res.json();
       if (!res.ok || data.status !== 'success' || !Array.isArray(data.videos) || data.videos.length === 0) {
         setVideos([]);
-        setSearchError(data.error || 'कोई वीडियो नहीं मिला। कृपया दूसरा शब्द खोजें।');
+        setSearchError(data.error || t('yt.errNoVideos'));
       } else {
         setVideos(data.videos);
         if (autoSelectFirst || !selectedVideo) {
@@ -221,7 +226,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
         }
       }
     } catch (err: any) {
-      setSearchError(err?.message || 'YouTube खोज विफल रही।');
+      setSearchError(err?.message || t('yt.errSearchFailed'));
     } finally {
       setIsSearching(false);
     }
@@ -265,7 +270,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
     });
     const data = await res.json();
     if (!res.ok || data.status !== 'success') {
-      throw new Error(data.error || 'इस वीडियो की ट्रांसक्रिप्ट या जानकारी लोड नहीं हो सकी।');
+      throw new Error(data.error || t('yt.errTranscriptFetch'));
     }
     const payload: TranscriptPayload = {
       videoId: data.videoId || video.videoId,
@@ -325,12 +330,12 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
       const data = await res.json().catch(() => ({}));
       const replyText = String(data?.text || data?.reply || '').trim();
       if (!res.ok || !replyText) {
-        throw new Error(data?.error || 'AI Summary तैयार नहीं हो सका।');
+        throw new Error(data?.error || t('yt.errSummaryGenerate'));
       }
       setSummaryCache((prev) => ({ ...prev, [video.videoId]: replyText }));
     } catch (err: any) {
       const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
-      setTabError(isTimeout ? 'AI Summary अनुरोध समय-सीमा पार कर गया (45s)। कृपया पुनः प्रयास करें।' : err?.message || 'AI Summary लोड करने में समस्या आई।');
+      setTabError(isTimeout ? t('yt.errSummaryTimeout') : err?.message || t('yt.errSummaryLoad'));
     } finally {
       setLoadingTab(null);
     }
@@ -343,7 +348,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
     try {
       await fetchTranscriptForVideo(video);
     } catch (err: any) {
-      setTabError(err?.message || 'ट्रांसक्रिप्ट लोड नहीं हो सकी।');
+      setTabError(err?.message || t('yt.errTranscriptLoad'));
     } finally {
       setLoadingTab(null);
     }
@@ -387,7 +392,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
         body: JSON.stringify({
           prompt: `Answer the user's question about the YouTube video "${info.title}" concisely and accurately without HTML/widget code blocks:\n\n${question}`,
           documentText: contextDoc,
-          history: priorTurns.slice(-8).map((t) => ({ role: t.role, content: t.content })),
+          history: priorTurns.slice(-8).map((turn) => ({ role: turn.role, content: turn.content })),
           primaryModel,
           preferredLanguage,
           appName,
@@ -398,7 +403,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
       const data = await res.json().catch(() => ({}));
       const answer = String(data?.text || data?.reply || '').trim();
       if (!res.ok || !answer) {
-        throw new Error(data?.error || 'AI उत्तर प्राप्त नहीं हो सका।');
+        throw new Error(data?.error || t('yt.errAskEmpty'));
       }
       const modelTurn: AskAiTurn = { id: `m-${Date.now()}`, role: 'model', content: answer };
       setAskThreads((prev) => ({
@@ -406,7 +411,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
         [videoId]: [...(prev[videoId] || []), modelTurn],
       }));
     } catch (err: any) {
-      setTabError(err?.message || 'AI उत्तर तैयार करने में त्रुटि हुई।');
+      setTabError(err?.message || t('yt.errAskFailed'));
     } finally {
       setLoadingTab(null);
     }
@@ -449,10 +454,10 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-white truncate">
-                🎬 {brand.fullName} • YouTube Lab
+                {t('yt.headerTitle', { brand: brand.fullName })}
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                ट्रेंडिंग वीडियो देखें, असली ट्रांसक्रिप्ट पढ़ें, और {brand.shortName} AI से सारांश या सवाल-जवाब करें
+                {t('yt.headerSubtitle', { brand: brand.shortName })}
               </p>
             </div>
           </div>
@@ -460,7 +465,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close YouTube Lab"
+            aria-label={t('common.close')}
             className="w-9 h-9 rounded-xl bg-[#181b24] hover:bg-[#222634] border border-[#2a2f3d] flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
@@ -484,7 +489,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="YouTube वीडियो खोजें या लिंक / Video ID पेस्ट करें..."
+                placeholder={t('yt.searchPlaceholder')}
                 className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#141824] border border-[#262c3d] focus:border-rose-500/60 focus:outline-none text-xs sm:text-sm text-white placeholder-slate-500"
               />
             </div>
@@ -494,7 +499,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
               className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               {isSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-              <span>खोजें</span>
+              <span>{t('yt.searchBtn')}</span>
             </button>
           </form>
 
@@ -518,7 +523,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                       : 'bg-[#141824] hover:bg-[#1c2233] border-[#262c3d] text-slate-300 hover:text-white'
                   }`}
                 >
-                  {cat.label}
+                  {t(cat.labelKey)}
                 </button>
               );
             })}
@@ -567,7 +572,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                       className="px-3 py-1.5 rounded-xl bg-[#181c28] hover:bg-[#222838] border border-[#2e3548] text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                     >
                       <ExternalLink className="w-3.5 h-3.5 text-rose-400" />
-                      <span>Open on YouTube</span>
+                      <span>{t('yt.openOnYouTube')}</span>
                     </a>
                   </div>
                 </div>
@@ -585,7 +590,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                       }`}
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>📝 AI Summary</span>
+                      <span>{t('yt.tabSummary')}</span>
                     </button>
 
                     <button
@@ -598,7 +603,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                       }`}
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      <span>📄 Transcript</span>
+                      <span>{t('yt.tabTranscript')}</span>
                     </button>
 
                     <button
@@ -611,7 +616,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                       }`}
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
-                      <span>💬 Ask AI</span>
+                      <span>{t('yt.tabAsk')}</span>
                     </button>
                   </div>
 
@@ -630,7 +635,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                           }}
                           className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[11px] font-semibold text-rose-200 cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          पुनः प्रयास
+                          {t('yt.retryBtn')}
                         </button>
                       </div>
                     )}
@@ -641,8 +646,10 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-cyan-300">
                             {activeTranscript?.hasTranscript
-                              ? `वीडियो कैप्शन आधारित सारांश (${activeTranscript.transcriptLanguage || 'Verified'})`
-                              : 'वीडियो सारांश (AI Summary via /api/chat)'}
+                              ? t('yt.summaryCaptionLabel', {
+                                  lang: activeTranscript.transcriptLanguage || t('yt.verified'),
+                                })
+                              : t('yt.summaryFallbackLabel')}
                           </span>
                           <div className="flex items-center gap-1.5">
                             {activeSummary && (
@@ -656,7 +663,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                                 ) : (
                                   <Copy className="w-3 h-3" />
                                 )}
-                                <span>{copiedKey === 'summary' ? 'कॉपी हो गया' : 'कॉपी करें'}</span>
+                                <span>{copiedKey === 'summary' ? t('yt.copiedBtn') : t('yt.copyBtn')}</span>
                               </button>
                             )}
                             <button
@@ -670,7 +677,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                               ) : (
                                 <RefreshCw className="w-3 h-3" />
                               )}
-                              <span>{activeSummary ? 'रीफ्रेश करें' : 'Summary बनाएं'}</span>
+                              <span>{activeSummary ? t('yt.refreshBtn') : t('yt.createSummaryBtn')}</span>
                             </button>
                           </div>
                         </div>
@@ -678,7 +685,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                         {loadingTab === 'summary' ? (
                           <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
                             <Loader2 className="w-5 h-5 animate-spin text-cyan-400" />
-                            <span>वीडियो की ट्रांसक्रिप्ट पढ़कर AI सारांश तैयार किया जा रहा है...</span>
+                            <span>{t('yt.loadingSummary')}</span>
                           </div>
                         ) : activeSummary ? (
                           <div className="rounded-xl bg-[#090b10] border border-[#222838] p-3.5 text-xs sm:text-[13px] text-slate-200 leading-relaxed whitespace-pre-wrap max-h-72 overflow-y-auto custom-scrollbar">
@@ -687,7 +694,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                         ) : (
                           <div className="rounded-xl bg-[#090b10] border border-[#222838] p-5 text-center space-y-2">
                             <p className="text-xs text-slate-400">
-                              इस वीडियो का त्वरित AI सारांश और मुख्य बिंदु प्राप्त करने के लिए नीचे क्लिक करें।
+                              {t('yt.summaryEmptyDesc')}
                             </p>
                             <button
                               type="button"
@@ -695,7 +702,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                               className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <Sparkles className="w-3.5 h-3.5" />
-                              <span>📝 AI Summary जनरेट करें</span>
+                              <span>{t('yt.generateSummaryBtn')}</span>
                             </button>
                           </div>
                         )}
@@ -708,15 +715,17 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                         {loadingTab === 'transcript' ? (
                           <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
                             <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
-                            <span>YouTube से असली ट्रांसक्रिप्ट लोड हो रही है...</span>
+                            <span>{t('yt.loadingTranscript')}</span>
                           </div>
                         ) : activeTranscript ? (
                           <>
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-xs font-semibold text-emerald-300">
                                 {activeTranscript.hasTranscript
-                                  ? `असली ट्रांसक्रिप्ट (${activeTranscript.transcriptLanguage || 'Verified Captions'})`
-                                  : 'वीडियो विवरण (इस वीडियो में कैप्शन उपलब्ध नहीं हैं)'}
+                                  ? t('yt.transcriptCaptionLabel', {
+                                      lang: activeTranscript.transcriptLanguage || t('yt.verifiedCaptions'),
+                                    })
+                                  : t('yt.transcriptDescFallback')}
                               </span>
                               <div className="flex items-center gap-1.5">
                                 {activeTranscript.hasTranscript &&
@@ -727,7 +736,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                                       className="px-2 py-1 rounded-lg bg-[#171b26] border border-[#2a3145] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                                     >
                                       <Clock className="w-3 h-3 text-emerald-400" />
-                                      <span>{showTimestamps ? 'समय छुपाएं' : 'समय दिखाएं'}</span>
+                                      <span>{showTimestamps ? t('yt.hideTimestamps') : t('yt.showTimestamps')}</span>
                                     </button>
                                   )}
                                 <button
@@ -740,7 +749,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                                   ) : (
                                     <Copy className="w-3 h-3" />
                                   )}
-                                  <span>{copiedKey === 'transcript' ? 'कॉपी हो गया' : 'कॉपी करें'}</span>
+                                  <span>{copiedKey === 'transcript' ? t('yt.copiedBtn') : t('yt.copyBtn')}</span>
                                 </button>
                               </div>
                             </div>
@@ -750,7 +759,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                                 type="text"
                                 value={transcriptFilter}
                                 onChange={(e) => setTranscriptFilter(e.target.value)}
-                                placeholder="ट्रांसक्रिप्ट में शब्द खोजें..."
+                                placeholder={t('yt.transcriptSearchPlaceholder')}
                                 className="w-full px-3 py-1.5 rounded-lg bg-[#090b10] border border-[#242a3a] text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500/50"
                               />
                             )}
@@ -767,7 +776,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                                   ))
                                 : activeTranscript.transcript ||
                                   activeTranscript.description ||
-                                  'इस वीडियो के लिए कोई ट्रांसक्रिप्ट उपलब्ध नहीं है।'}
+                                  t('yt.transcriptUnavailable')}
                             </div>
                           </>
                         ) : null}
@@ -779,7 +788,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                       <div className="space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-violet-300">
-                            इस वीडियो के बारे में सीधे यहीं पूछें
+                            {t('yt.askHeader')}
                           </span>
                           {onSendToChat && (
                             <button
@@ -791,12 +800,16 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                                   : '';
                                 onClose();
                                 onSendToChat(
-                                  `इस YouTube वीडियो पर चर्चा करें:\nTitle: ${selectedVideo.title}\nURL: ${selectedVideo.watchUrl}${block}`
+                                  t('yt.sendToChatPrompt', {
+                                    title: selectedVideo.title,
+                                    url: selectedVideo.watchUrl,
+                                    block,
+                                  })
                                 );
                               }}
                               className="px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-[11px] text-violet-200 font-medium cursor-pointer whitespace-nowrap shrink-0"
                             >
-                              मुख्य चैट में खोलें
+                              {t('yt.openInMainChat')}
                             </button>
                           )}
                         </div>
@@ -804,9 +817,9 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                         {activeAskMessages.length === 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {[
-                              'इस वीडियो के 5 मुख्य बिंदु बताएं',
-                              'इसे आसान भाषा में समझाएं',
-                              'इस वीडियो पर 3 अभ्यास MCQ सवाल पूछें',
+                              t('yt.suggestion1'),
+                              t('yt.suggestion2'),
+                              t('yt.suggestion3'),
                             ].map((suggestion) => (
                               <button
                                 key={suggestion}
@@ -824,7 +837,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                         <div className="rounded-xl bg-[#090b10] border border-[#222838] p-3 max-h-60 overflow-y-auto custom-scrollbar space-y-2.5">
                           {activeAskMessages.length === 0 ? (
                             <p className="text-xs text-slate-500 text-center py-4">
-                              वीडियो से जुड़ा कोई भी प्रश्न नीचे लिखें — AI ट्रांसक्रिप्ट पढ़कर सटीक जवाब देगा।
+                              {t('yt.askEmptyDesc')}
                             </p>
                           ) : (
                             activeAskMessages.map((msg) => (
@@ -843,7 +856,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                           {loadingTab === 'ask' && (
                             <div className="flex items-center gap-2 text-xs text-violet-300 px-2 py-1">
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>AI जवाब लिख रहा है...</span>
+                              <span>{t('yt.askTyping')}</span>
                             </div>
                           )}
                           <div ref={askEndRef} />
@@ -854,7 +867,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                             type="text"
                             value={askInput}
                             onChange={(e) => setAskInput(e.target.value)}
-                            placeholder="वीडियो के बारे में कोई सवाल पूछें..."
+                            placeholder={t('yt.askPlaceholder')}
                             className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#090b10] border border-[#262c3d] focus:border-violet-500/60 focus:outline-none text-xs text-white placeholder-slate-500"
                           />
                           <button
@@ -863,7 +876,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                             className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                           >
                             <Send className="w-3.5 h-3.5" />
-                            <span>पूछें</span>
+                            <span>{t('yt.askSendBtn')}</span>
                           </button>
                         </form>
                       </div>
@@ -876,9 +889,9 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
                   <Youtube className="w-6 h-6 text-rose-400" />
                 </div>
-                <h3 className="text-sm font-bold text-white">YouTube वीडियो चुनें</h3>
+                <h3 className="text-sm font-bold text-white">{t('yt.emptyTitle')}</h3>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                  दाईं ओर लोड हो रहे ट्रेंडिंग वीडियो में से किसी को चुनें, या ऊपर कोई भी विषय खोजें।
+                  {t('yt.emptyDesc')}
                 </p>
               </div>
             )}
@@ -889,12 +902,17 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                 {activeCategoryId
-                  ? `${YOUTUBE_CATEGORIES.find((c) => c.id === activeCategoryId)?.label || 'Trending'} Videos`
-                  : 'Search Results'}
+                  ? t('yt.categoryVideosTitle', {
+                      category: t(
+                        YOUTUBE_CATEGORIES.find((c) => c.id === activeCategoryId)?.labelKey ||
+                          'yt.cat.trending'
+                      ),
+                    })
+                  : t('yt.searchResultsTitle')}
               </h3>
               {videos.length > 0 && (
                 <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                  {videos.length} videos
+                  {t('yt.videoCount', { count: videos.length })}
                 </span>
               )}
             </div>
@@ -977,7 +995,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
               </div>
             ) : !searchError ? (
               <div className="rounded-xl bg-[#111318] border border-[#202433] p-5 text-center text-xs text-slate-400">
-                कोई वीडियो सूची उपलब्ध नहीं है। ऊपर कोई विषय खोजें या श्रेणी चुनें।
+                {t('yt.emptyList')}
               </div>
             ) : null}
           </aside>

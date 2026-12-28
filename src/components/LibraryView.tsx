@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Unified User Library View (लाइब्रेरी):
+ * Unified User Library View:
  * Displays all generated/edited images, Development Labs apps/code/slides,
  * uploaded documents & files, and key Q&A responses along with their original
  * inputs (prompts, source photos, filenames).
@@ -37,6 +37,8 @@ import {
 } from '../lib/libraryStore';
 import { useDebounce } from '../hooks/useDebounce';
 import { triggerBlobDownload } from '../utils/fileDownload';
+import { useI18n } from '../i18n';
+import type { TranslationKey } from '../i18n/types';
 
 interface LibraryViewProps {
   themeAccent: ThemeAccent;
@@ -46,12 +48,12 @@ interface LibraryViewProps {
   onAskInChat: (prompt: string) => void;
 }
 
-const FILTER_TABS: Array<{ id: 'all' | LibraryItemType; label: string; icon: React.ReactNode }> = [
-  { id: 'all', label: 'सभी (All)', icon: <Layers className="w-3.5 h-3.5" /> },
-  { id: 'image', label: 'इमेज व एडिट', icon: <ImageIcon className="w-3.5 h-3.5 text-violet-400" /> },
-  { id: 'code_app', label: 'ऐप्स व कोड', icon: <Code2 className="w-3.5 h-3.5 text-emerald-400" /> },
-  { id: 'file', label: 'फ़ाइलें व डॉक्स', icon: <FileText className="w-3.5 h-3.5 text-cyan-400" /> },
-  { id: 'answer', label: 'मुख्य उत्तर', icon: <MessageSquareText className="w-3.5 h-3.5 text-amber-400" /> },
+const FILTER_TABS: Array<{ id: 'all' | LibraryItemType; labelKey: TranslationKey; icon: React.ReactNode }> = [
+  { id: 'all', labelKey: 'library.filterAll', icon: <Layers className="w-3.5 h-3.5" /> },
+  { id: 'image', labelKey: 'library.filterImages', icon: <ImageIcon className="w-3.5 h-3.5 text-violet-400" /> },
+  { id: 'code_app', labelKey: 'library.filterApps', icon: <Code2 className="w-3.5 h-3.5 text-emerald-400" /> },
+  { id: 'file', labelKey: 'library.filterFiles', icon: <FileText className="w-3.5 h-3.5 text-cyan-400" /> },
+  { id: 'answer', labelKey: 'library.filterAnswers', icon: <MessageSquareText className="w-3.5 h-3.5 text-amber-400" /> },
 ];
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -61,6 +63,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onOpenImageInChat,
   onAskInChat,
 }) => {
+  const { t, uiLanguage } = useI18n();
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeFilter, setActiveFilter] = useState<'all' | LibraryItemType>('all');
@@ -190,7 +193,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             className="min-h-[44px] px-3 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:border-slate-500 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">चैट पर वापस</span>
+            <span className="hidden sm:inline">{t('library.backToChat')}</span>
           </button>
 
           <div className="flex items-center gap-2.5 min-w-0">
@@ -200,14 +203,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="text-sm sm:text-base font-bold text-white truncate">
-                  लाइब्रेरी (Library)
+                  {t('library.title')}
                 </h1>
                 <span className={`text-[10px] font-mono px-2 py-0.5 rounded-md border ${accentBadge}`}>
-                  {items.length} आइटम
+                  {t('library.itemCount', { count: items.length })}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 truncate hidden sm:block">
-                आपकी बनाई गई तस्वीरें, ऐप्स/कोड, अपलोड की गई फ़ाइलें और मुख्य प्रश्नोत्तर — इनपुट सहित सुरक्षित
+                {t('library.subtitle')}
               </p>
             </div>
           </div>
@@ -218,20 +221,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           {items.length > 0 && (
             confirmClearAll ? (
               <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs">
-                <span className="text-rose-200 font-medium">सब साफ़ करें?</span>
+                <span className="text-rose-200 font-medium">{t('library.clearConfirm')}</span>
                 <button
                   type="button"
                   onClick={handleClearAll}
                   className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer"
                 >
-                  हाँ
+                  {t('common.yes')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
                   className="px-2 py-1 rounded-lg bg-[#111318] text-slate-300 hover:text-white text-[11px] cursor-pointer"
                 >
-                  रद्द
+                  {t('common.cancel')}
                 </button>
               </div>
             ) : (
@@ -241,7 +244,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 className="min-h-[40px] px-3 rounded-xl bg-[#111318] border border-[#262935] hover:border-rose-500/40 text-slate-300 hover:text-rose-300 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">सब साफ़ करें</span>
+                <span className="hidden sm:inline">{t('library.clearAll')}</span>
               </button>
             )
           )}
@@ -268,7 +271,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     }`}
                   >
                     {tab.icon}
-                    <span>{tab.label}</span>
+                    <span>{t(tab.labelKey)}</span>
                     <span className="text-[10px] font-mono text-slate-500">
                       ({counts[tab.id]})
                     </span>
@@ -283,7 +286,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="प्रॉम्प्ट, फ़ाइल नाम या उत्तर खोजें..."
+                placeholder={t('library.searchPlaceholder')}
                 className="w-full min-h-[42px] pl-9 pr-8 py-2 rounded-xl bg-[#111318] border border-[#262935] focus:border-slate-500 focus:outline-none text-xs text-slate-100 placeholder-slate-500"
               />
               {searchQuery && (
@@ -312,13 +315,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
               <h2 className="text-sm sm:text-base font-bold text-white">
                 {items.length === 0
-                  ? 'आपकी लाइब्रेरी अभी खाली है'
-                  : 'खोज के अनुसार कोई आइटम नहीं मिला'}
+                  ? t('library.emptyTitle')
+                  : t('library.noMatchTitle')}
               </h2>
               <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
                 {items.length === 0
-                  ? 'जैसे ही आप चैट में कोई चित्र बनाएंगे या एडिट करेंगे, डेवलपमेंट लैब्स में ऐप/कोड तैयार करेंगे, या PDF/फ़ाइल अपलोड करेंगे — वे अपने इनपुट और आउटपुट के साथ यहाँ अपने आप सुरक्षित हो जाएंगे।'
-                  : 'कृपया फ़िल्टर बदलें या कोई दूसरा शब्द खोजें।'}
+                  ? t('library.emptyDesc')
+                  : t('library.noMatchDesc')}
               </p>
               <button
                 type="button"
@@ -326,7 +329,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>चैट पर जाएं</span>
+                <span>{t('library.goToChat')}</span>
               </button>
             </div>
           ) : (
@@ -334,7 +337,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {filteredItems.map((item) => {
                 const dateLabel = (() => {
                   try {
-                    return new Date(item.createdAt).toLocaleString('hi-IN', {
+                    return new Date(item.createdAt).toLocaleString(uiLanguage === 'hi' ? 'hi-IN' : uiLanguage, {
                       day: 'numeric',
                       month: 'short',
                       hour: '2-digit',
@@ -347,19 +350,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                 const typeMeta = {
                   image: {
-                    label: item.isEditedImage ? 'AI फोटो एडिट' : 'AI इमेज',
+                    label: item.isEditedImage ? t('library.typeEditedImage') : t('library.typeImage'),
                     cls: 'text-violet-300 bg-violet-950/60 border-violet-500/30',
                   },
                   code_app: {
-                    label: item.target === 'slides' ? 'Slides Deck' : item.target === 'mobile_apk' ? 'APK App' : 'ऐप / कोड',
+                    label: item.target === 'slides' ? 'Slides Deck' : item.target === 'mobile_apk' ? 'APK App' : t('library.typeCodeApp'),
                     cls: 'text-emerald-300 bg-emerald-950/60 border-emerald-500/30',
                   },
                   file: {
-                    label: 'अपलोड फ़ाइल',
+                    label: t('library.typeFile'),
                     cls: 'text-cyan-300 bg-cyan-950/60 border-cyan-500/30',
                   },
                   answer: {
-                    label: 'मुख्य उत्तर',
+                    label: t('library.typeAnswer'),
                     cls: 'text-amber-300 bg-amber-950/60 border-amber-500/30',
                   },
                 }[item.type];
@@ -380,7 +383,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           type="button"
                           onClick={() => handleDelete(item.id)}
                           className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/30 cursor-pointer transition-colors"
-                          title="लाइब्रेरी से हटाएं"
+                          title={t('library.deleteItemTitle')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -403,7 +406,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               alt="Input photo"
                               className="w-8 h-8 rounded object-cover"
                             />
-                            <span className="text-[9px] text-slate-200 pr-1 font-medium">मूल फ़ोटो</span>
+                            <span className="text-[9px] text-slate-200 pr-1 font-medium">{t('library.originalPhoto')}</span>
                           </div>
                         )}
                       </div>
@@ -424,7 +427,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <div className="rounded-xl bg-[#0a0c11] border border-[#1f2330] p-2.5 space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                            इनपुट (Input)
+                            {t('library.inputLabel')}
                           </span>
                           <button
                             type="button"
@@ -454,7 +457,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <div className="rounded-xl bg-[#0d1017] border border-[#1f2330] p-2.5 space-y-1 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                              आउटपुट (Output)
+                              {t('library.outputLabel')}
                             </span>
                             {item.outputText && (
                               <button
@@ -499,7 +502,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#161a24] border border-[#2a3040] hover:border-slate-500 text-slate-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />
-                              <span>डाउनलोड</span>
+                              <span>{t('library.download')}</span>
                             </button>
                             <button
                               type="button"
@@ -507,7 +510,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-violet-950/60 border border-violet-500/40 hover:bg-violet-900/60 text-violet-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                             >
                               <Wand2 className="w-3.5 h-3.5" />
-                              <span>पुनः एडिट करें</span>
+                              <span>{t('library.reEdit')}</span>
                             </button>
                           </>
                         )}
@@ -531,7 +534,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 hover:bg-emerald-900/70 text-emerald-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                             >
                               <Rocket className="w-3.5 h-3.5" />
-                              <span>Dev Lab में खोलें</span>
+                              <span>{t('library.openInDevLab')}</span>
                             </button>
                             {(item.previewHtml || item.rawCode) && (
                               <button
@@ -552,14 +555,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             onClick={() =>
                               onAskInChat(
                                 item.type === 'file'
-                                  ? `${item.fileName || item.title} के बारे में विस्तार से बताएं`
+                                  ? t('library.askAboutFilePrompt', { file: item.fileName || item.title })
                                   : item.prompt
                               )
                             }
                             className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-cyan-950/60 border border-cyan-500/40 hover:bg-cyan-900/60 text-cyan-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
-                            <span>चैट में पूछें</span>
+                            <span>{t('library.askInChat')}</span>
                           </button>
                         )}
                       </div>
@@ -609,7 +612,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#161a24] border border-[#262935] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>डाउनलोड</span>
+                <span>{t('library.download')}</span>
               </button>
               <button
                 type="button"
@@ -622,7 +625,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 className="min-h-[40px] px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Wand2 className="w-4 h-4" />
-                <span>चैट में एडिट करें</span>
+                <span>{t('library.editInChat')}</span>
               </button>
             </div>
           </div>

@@ -4,6 +4,7 @@ import { AVAILABLE_MODELS } from '../lib/models';
 import { CONSUMER_ENGINE_TIERS, resolveConsumerEngineTier } from '../lib/consumerEngineTiers';
 import { getVisibleSelectableModels } from '../lib/modelSelectorStatus';
 import { AppBottomSheet } from './ui/RadixPrimitives';
+import { useI18n } from '../i18n';
 
 type ThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
 
@@ -47,6 +48,7 @@ export const ChatModelPickerSheet: React.FC<ChatModelPickerSheetProps> = ({
   onModelChange,
   onSelectEngineTier,
 }) => {
+  const { t } = useI18n();
   const [modelSheetSearch, setModelSheetSearch] = useState('');
   const [modelSheetProvider, setModelSheetProvider] = useState<ProviderFilter>('all');
 
@@ -69,15 +71,15 @@ export const ChatModelPickerSheet: React.FC<ChatModelPickerSheetProps> = ({
     <AppBottomSheet
       open={open}
       onOpenChange={onOpenChange}
-      title="मॉडल और इंजन चुनें (Model Picker)"
-      subtitle={`Active: ${activeEngineLabel}`}
+      title={t('modelPicker.title')}
+      subtitle={t('modelPicker.activeSubtitle', { label: activeEngineLabel })}
       testId="chat-model-picker-sheet"
-      closeLabel="Close model picker"
+      closeLabel={t('modelPicker.closeLabel')}
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
           <span className="text-caption font-semibold uppercase tracking-wider block">
-            Quick Smart Tiers
+            {t('modelPicker.quickTiers')}
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {CONSUMER_ENGINE_TIERS.map((tier) => {
@@ -120,8 +122,8 @@ export const ChatModelPickerSheet: React.FC<ChatModelPickerSheetProps> = ({
             type="text"
             value={modelSheetSearch}
             onChange={(e) => setModelSheetSearch(e.target.value)}
-            placeholder="सभी मॉडल्स खोजें..."
-            aria-label="Search models"
+            placeholder={t('modelPicker.searchPlaceholder')}
+            aria-label={t('modelPicker.searchPlaceholder')}
             className="w-full min-h-[42px] rounded-[12px] bg-slate-50 dark:bg-[#111318] border border-slate-300 dark:border-[#262935] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500"
           />
 
@@ -177,7 +179,7 @@ export const ChatModelPickerSheet: React.FC<ChatModelPickerSheetProps> = ({
               );
             })}
             {filteredSheetModels.length === 0 && (
-              <p className="text-center text-caption py-3">कोई मिलता-जुलता मॉडल नहीं मिला।</p>
+              <p className="text-center text-caption py-3">{t('modelPicker.noMatch')}</p>
             )}
           </div>
         </div>

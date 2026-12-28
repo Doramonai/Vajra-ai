@@ -39,6 +39,7 @@ import {
 import { getAccessToken, googleSignIn, subscribeToAuth } from '../lib/googleDocs';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { ThemeAccent } from '../types';
+import { useI18n } from '../i18n';
 
 interface GoogleCalendarManagerProps {
   onBack: () => void;
@@ -62,7 +63,11 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
   sessions,
   currentSessionId,
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const isDevanagariUi = /^(hi|mr|ne|mai|doi|kok|sa|brx)\b/i.test(uiLanguage);
+  const dateLocale = uiLanguage === 'hi-Latn' ? 'en-IN' : uiLanguage || 'en-IN';
   const brand = resolveActiveBrandIdentity(appName);
+  const activeBrand = isDevanagariUi ? brand.fullName : brand.englishName;
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isLocalMode, setIsLocalMode] = useState<boolean>(false);
   const [events, setEvents] = useState<GoogleCalendarEvent[]>([]);
@@ -146,6 +151,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
       }
     });
     return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSignIn = async () => {
@@ -157,7 +163,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
         loadEvents();
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Google प्रमाणीकरण विफल रहा');
+      setErrorMsg(err.message || t('ws.common.errSignIn'));
     }
   };
 
@@ -192,7 +198,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
       setIsLocalMode(true);
       setEvents(getLocalCalendarEvents());
       if (!isCalendarApiDisabled(err)) {
-        setErrorMsg(err.message || 'Google Calendar इवेंट्स लोड करने में समस्या आई');
+        setErrorMsg(err.message || t('ws.calendar.errLoad'));
       }
     } finally {
       setIsLoading(false);
@@ -243,18 +249,18 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!eventSummary.trim()) {
-      setErrorMsg('कृपया इवेंट का शीर्षक दर्ज करें');
+      setErrorMsg(t('ws.calendar.errTitleRequired'));
       return;
     }
 
     const parsedStart = new Date(eventStartDate);
     const parsedEnd = new Date(eventEndDate);
     if (Number.isNaN(parsedStart.getTime()) || Number.isNaN(parsedEnd.getTime())) {
-      setErrorMsg('कृपया सही प्रारंभ और समाप्ति समय चुनें');
+      setErrorMsg(t('ws.calendar.errInvalidDates'));
       return;
     }
     if (parsedEnd.getTime() <= parsedStart.getTime()) {
-      setErrorMsg('समाप्ति समय (End time) प्रारंभ समय (Start time) के बाद होना चाहिए');
+      setErrorMsg(t('ws.calendar.errEndBeforeStart'));
       return;
     }
 
@@ -278,13 +284,13 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
         setEventSummary('');
         setEventDescription('');
         setEventLocation('');
-        setSuccessToast(`इवेंट "${created.summary}" स्थानीय कैलेंडर में सुरक्षित रूप से जोड़ा गया! 📅✨`);
+        setSuccessToast(t('ws.calendar.createdLocalSuccess', { title: created.summary }));
         setTimeout(() => setSuccessToast(null), 4500);
         return;
       }
 
       const token = await getAccessToken();
-      if (!token) throw new Error('प्रमाणीकरण आवश्यक है');
+      if (!token) throw new Error(t('ws.common.errAuthRequired'));
 
       try {
         const created = await createCalendarEvent(token, {
@@ -300,7 +306,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
         setEventSummary('');
         setEventDescription('');
         setEventLocation('');
-        setSuccessToast(`इवेंट "${created.summary}" सफलतापूर्वक कैलेंडर में जोड़ा गया! 📅✨`);
+        setSuccessToast(t('ws.calendar.createdSuccess', { title: created.summary }));
         setTimeout(() => setSuccessToast(null), 4500);
       } catch (apiErr: any) {
         if (isCalendarApiDisabled(apiErr)) {
@@ -318,14 +324,14 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
           setEventSummary('');
           setEventDescription('');
           setEventLocation('');
-          setSuccessToast(`इवेंट "${created.summary}" स्थानीय कैलेंडर में सुरक्षित रूप से जोड़ा गया! 📅✨`);
+          setSuccessToast(t('ws.calendar.createdLocalSuccess', { title: created.summary }));
           setTimeout(() => setSuccessToast(null), 4500);
         } else {
           throw apiErr;
         }
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'इवेंट निर्माण विफल रहा');
+      setErrorMsg(err.message || t('ws.calendar.errCreate'));
     } finally {
       setIsCreating(false);
     }
@@ -339,14 +345,14 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
       if (isLocalMode || deleteEventTarget.id.startsWith('local-')) {
         deleteLocalCalendarEvent(deleteEventTarget.id);
         setEvents((prev) => prev.filter((ev) => ev.id !== deleteEventTarget.id));
-        setSuccessToast(`इवेंट "${deleteEventTarget.summary}" सफलतापूर्वक हटा दिया गया।`);
+        setSuccessToast(t('ws.calendar.deletedSuccess', { title: deleteEventTarget.summary }));
         setDeleteEventTarget(null);
         setTimeout(() => setSuccessToast(null), 4000);
         return;
       }
 
       const token = await getAccessToken();
-      if (!token) throw new Error('प्रमाणीकरण आवश्यक है');
+      if (!token) throw new Error(t('ws.common.errAuthRequired'));
 
       try {
         await deleteCalendarEvent(token, deleteEventTarget.id);
@@ -358,11 +364,11 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
         }
       }
       setEvents((prev) => prev.filter((ev) => ev.id !== deleteEventTarget.id));
-      setSuccessToast(`इवेंट "${deleteEventTarget.summary}" सफलतापूर्वक हटा दिया गया।`);
+      setSuccessToast(t('ws.calendar.deletedSuccess', { title: deleteEventTarget.summary }));
       setDeleteEventTarget(null);
       setTimeout(() => setSuccessToast(null), 4000);
     } catch (err: any) {
-      setErrorMsg(err.message || 'इवेंट हटाने में समस्या आई');
+      setErrorMsg(err.message || t('ws.calendar.errDelete'));
     } finally {
       setIsDeleting(false);
     }
@@ -371,19 +377,21 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
   // AI Smart Schedule: Extract upcoming meeting or schedule details from active session
   const handleAiSmartDraft = () => {
     if (!sessions || !currentSessionId) {
-      setEventSummary(`${brand.englishName} प्रोजेक्ट समीक्षा`);
-      setEventDescription('एजेंडा: आगामी माइलस्टोन्स एवं आर्किटेक्चरल रिव्यु।');
+      setEventSummary(t('ws.calendar.aiDefaultTitle', { brand: activeBrand }));
+      setEventDescription(t('ws.calendar.aiDefaultDesc'));
       return;
     }
     const current = sessions.find((s) => s.id === currentSessionId);
     if (current && current.messages.length > 0) {
       const lastUser = [...current.messages].reverse().find((m) => m.role === 'user');
       const text = lastUser?.content || current.title;
-      setEventSummary(`चर्चा: ${text.slice(0, 45)}...`);
-      setEventDescription(`सत्र सारांश (${current.title}):\n${text.slice(0, 180)}`);
+      setEventSummary(t('ws.calendar.aiDiscussionTitle', { text: text.slice(0, 45) }));
+      setEventDescription(
+        t('ws.calendar.aiSessionSummary', { session: current.title, snippet: text.slice(0, 180) })
+      );
     } else {
-      setEventSummary(`${brand.englishName} टीम मीटिंग`);
-      setEventDescription('कार्यप्रणाली एवं आगामी टास्क नियोजन');
+      setEventSummary(t('ws.calendar.aiTeamMeetingTitle', { brand: activeBrand }));
+      setEventDescription(t('ws.calendar.aiTeamMeetingDesc'));
     }
   };
 
@@ -444,10 +452,10 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
         const isTomorrow = tomorrow.toDateString() === d.toDateString();
 
         let prefix = '';
-        if (isToday) prefix = 'आज • ';
-        else if (isTomorrow) prefix = 'कल • ';
+        if (isToday) prefix = `${t('ws.calendar.todayLabel')} • `;
+        else if (isTomorrow) prefix = `${t('ws.calendar.tomorrowLabel')} • `;
 
-        const label = `${prefix}${d.toLocaleDateString('hi-IN', {
+        const label = `${prefix}${d.toLocaleDateString(dateLocale, {
           weekday: 'long',
           day: 'numeric',
           month: 'long',
@@ -460,7 +468,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
     });
 
     return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
-  }, [filteredEvents]);
+  }, [filteredEvents, dateLocale, t]);
 
   // Month Grid Calculation Helpers
   const monthData = useMemo(() => {
@@ -490,9 +498,18 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
       firstDayIndex,
       daysInMonth,
       dayEventsMap,
-      monthName: currentMonthDate.toLocaleDateString('hi-IN', { month: 'long', year: 'numeric' }),
+      monthName: currentMonthDate.toLocaleDateString(dateLocale, { month: 'long', year: 'numeric' }),
     };
-  }, [currentMonthDate, events]);
+  }, [currentMonthDate, events, dateLocale]);
+
+  const weekdayLabels = useMemo(() => {
+    const base = new Date(2024, 0, 7); // Sunday
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(base);
+      d.setDate(base.getDate() + i);
+      return d.toLocaleDateString(dateLocale, { weekday: 'short' });
+    });
+  }, [dateLocale]);
 
   const selectedDayEvents = useMemo(() => {
     if (!selectedDayDate) return [];
@@ -507,32 +524,32 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
   const formatEventDateTime = (start: GoogleCalendarEvent['start'], end: GoogleCalendarEvent['end']) => {
     if (start?.date && !start?.dateTime) {
       return {
-        dateStr: new Date(start.date).toLocaleDateString('hi-IN', {
+        dateStr: new Date(start.date).toLocaleDateString(dateLocale, {
           month: 'short',
           day: 'numeric',
           weekday: 'short',
         }),
-        timeStr: 'पूरे दिन (All Day)',
+        timeStr: t('ws.calendar.allDay'),
       };
     }
-    if (!start?.dateTime) return { dateStr: 'तारीख अज्ञात', timeStr: '' };
+    if (!start?.dateTime) return { dateStr: t('ws.calendar.unknownDate'), timeStr: '' };
 
     const startDate = new Date(start.dateTime);
     const endDate = end?.dateTime ? new Date(end.dateTime) : null;
 
-    const dateStr = startDate.toLocaleDateString('hi-IN', {
+    const dateStr = startDate.toLocaleDateString(dateLocale, {
       month: 'short',
       day: 'numeric',
       weekday: 'short',
     });
 
-    const startTime = startDate.toLocaleTimeString('hi-IN', {
+    const startTime = startDate.toLocaleTimeString(dateLocale, {
       hour: '2-digit',
       minute: '2-digit',
     });
 
     const endTime = endDate
-      ? endDate.toLocaleTimeString('hi-IN', {
+      ? endDate.toLocaleTimeString(dateLocale, {
           hour: '2-digit',
           minute: '2-digit',
         })
@@ -552,9 +569,9 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="वापस जाएं"
+            aria-label={t('ws.common.back')}
             className="p-2 rounded-xl bg-[#14161f] border border-[#262935] hover:bg-slate-800 text-slate-300 hover:text-white transition-all cursor-pointer active:scale-95"
-            title="वापस जाएं"
+            title={t('ws.common.back')}
           >
             <ChevronRight className="w-4 h-4 rotate-180" aria-hidden="true" />
           </button>
@@ -565,20 +582,20 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-sm sm:text-base font-bold text-white tracking-wide">
-                  Google Calendar
+                  {t('ws.calendar.title')}
                 </h1>
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isLocalMode ? 'bg-amber-950/80 border border-amber-500/40 text-amber-300' : 'bg-blue-950/80 border border-blue-500/40 text-blue-300'}`}>
-                  {isLocalMode ? '📁 स्थानीय मोड (Offline)' : 'v3 Live Sync'}
+                  {isLocalMode ? t('ws.calendar.localModeBadge') : t('ws.calendar.liveSyncBadge')}
                 </span>
                 {totalConflictsCount > 0 && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-950 border border-rose-500/50 text-rose-300 flex items-center gap-1 animate-pulse">
                     <AlertTriangle className="w-3 h-3 text-rose-400" />
-                    <span>{totalConflictsCount} टकराव</span>
+                    <span>{t('ws.calendar.conflictsCount', { count: totalConflictsCount })}</span>
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                शेड्यूल, मीटिंग्स, माह दृश्य एवं समय टकराव (Conflict) डिटेक्शन
+                {t('ws.calendar.subtitle')}
               </p>
             </div>
           </div>
@@ -592,15 +609,15 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 className={`px-3 py-1.5 rounded-xl ${accentStyles.btn} text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-md active:scale-95 transition-all`}
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>+ नया इवेंट</span>
+                <span>{t('ws.calendar.newEventBtn')}</span>
               </button>
               <button
                 type="button"
                 onClick={loadEvents}
                 disabled={isLoading}
-                aria-label="कैलेंडर इवेंट्स रिफ्रेश करें"
+                aria-label={t('ws.common.refresh')}
                 className="p-2 rounded-xl bg-[#111318] border border-[#262935] hover:bg-slate-800 text-slate-300 cursor-pointer active:scale-95 transition-all"
-                title="रिफ्रेश करें"
+                title={t('ws.common.refresh')}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-blue-400' : ''}`} aria-hidden="true" />
               </button>
@@ -632,9 +649,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
           <div className="p-3.5 rounded-2xl bg-[#141622] border border-amber-500/30 text-amber-200/90 text-xs flex items-center justify-between shadow-xl animate-fadeIn">
             <div className="flex items-start sm:items-center gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5 sm:mt-0" />
-              <span>
-                Google Calendar API क्लाउड प्रोजेक्ट (955036115539) में सक्षम नहीं है। कैलेंडर <strong>स्थानीय (Offline/Local) मोड</strong> में पूरी तरह सक्रिय है। आपके सभी इवेंट्स, शेड्यूल एवं समय टकराव (Conflict Detection) सुरक्षित रूप से कार्य कर रहे हैं।
-              </span>
+              <span>{t('ws.calendar.localModeNotice')}</span>
             </div>
           </div>
         )}
@@ -661,9 +676,9 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
             <div className="w-16 h-16 rounded-3xl bg-blue-950/70 border border-blue-500/40 flex items-center justify-center mb-4 shadow-xl">
               <CalendarDays className="w-8 h-8 text-blue-400" />
             </div>
-            <h2 className="text-lg font-bold text-white mb-2">Connect Google Workspace</h2>
+            <h2 className="text-lg font-bold text-white mb-2">{t('ws.common.connectTitle')}</h2>
             <p className="text-xs text-slate-400 leading-relaxed mb-6">
-              एक बार Google Workspace कनेक्ट करें — आपका कैलेंडर, Gmail, Drive, Docs, Slides, Forms, Tasks, Contacts और Classroom सभी एक साथ अनलॉक हो जाते हैं।
+              {t('ws.calendar.connectDesc')}
             </p>
 
             <button
@@ -676,7 +691,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
                 <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
               </svg>
-              <span>Connect Google Workspace</span>
+              <span>{t('ws.common.connectBtn')}</span>
             </button>
 
             <button
@@ -687,7 +702,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
               }}
               className="mt-3 text-xs text-slate-400 hover:text-slate-200 underline cursor-pointer"
             >
-              या स्थानीय कैलेंडर (Offline Mode) के रूप में सीधे उपयोग करें
+              {t('ws.calendar.useOfflineBtn')}
             </button>
           </div>
         ) : (
@@ -705,7 +720,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   }`}
                 >
                   <ListFilter className="w-3.5 h-3.5" />
-                  <span>एजेंडा (Agenda & Conflicts)</span>
+                  <span>{t('ws.calendar.tabAgenda')}</span>
                 </button>
                 <button
                   onClick={() => setActiveView('month')}
@@ -716,7 +731,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   }`}
                 >
                   <LayoutGrid className="w-3.5 h-3.5" />
-                  <span>माह दृश्य (Month Grid)</span>
+                  <span>{t('ws.calendar.tabMonth')}</span>
                 </button>
                 <button
                   onClick={() => setActiveView('upcoming')}
@@ -726,7 +741,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                   }`}
                 >
-                  आगामी (Upcoming)
+                  {t('ws.calendar.tabUpcoming')}
                 </button>
                 <button
                   onClick={() => setActiveView('today')}
@@ -736,12 +751,14 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                   }`}
                 >
-                  आज ({events.filter((e) => {
-                    const t = new Date(e.start.dateTime || e.start.date || '').getTime();
-                    const now = new Date();
-                    const s = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-                    return t >= s && t < s + 86400000;
-                  }).length})
+                  {t('ws.calendar.tabToday', {
+                    count: events.filter((e) => {
+                      const ts = new Date(e.start.dateTime || e.start.date || '').getTime();
+                      const now = new Date();
+                      const s = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+                      return ts >= s && ts < s + 86400000;
+                    }).length,
+                  })}
                 </button>
                 <button
                   onClick={() => setActiveView('all')}
@@ -751,7 +768,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                   }`}
                 >
-                  सभी ({events.length})
+                  {t('ws.calendar.tabAll', { count: events.length })}
                 </button>
               </div>
 
@@ -762,7 +779,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="इवेंट खोजें..."
+                  placeholder={t('ws.calendar.searchPlaceholder')}
                   className="w-full bg-[#151722] border border-[#272a38] rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition-colors"
                 />
               </div>
@@ -777,16 +794,16 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   </div>
                   <div>
                     <h4 className="text-sm font-bold text-amber-200">
-                      शेड्यूलिंग टकराव पहचाना गया ({totalConflictsCount} Overlaps)
+                      {t('ws.calendar.conflictBannerTitle', { count: totalConflictsCount })}
                     </h4>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      नीचे लाल चेतावनियों वाले इवेंट्स एक ही समय पर ओवरलैप हो रहे हैं। आप सीधे उनका समय बदल सकते हैं।
+                      {t('ws.calendar.conflictBannerDesc')}
                     </p>
                   </div>
                 </div>
                 <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-[10px] font-bold text-amber-300">
                   <Clock className="w-3.5 h-3.5" />
-                  <span>CONFLICT DETECTED</span>
+                  <span>{t('ws.calendar.conflictBadge')}</span>
                 </div>
               </div>
             )}
@@ -804,7 +821,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                         setCurrentMonthDate(prev);
                       }}
                       className="p-1.5 rounded-xl bg-[#161823] hover:bg-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                      title="पिछला महीना"
+                      title={t('ws.calendar.prevMonth')}
                     >
                       <ChevronLeft className="w-4 h-4" />
                     </button>
@@ -818,7 +835,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                         setCurrentMonthDate(next);
                       }}
                       className="p-1.5 rounded-xl bg-[#161823] hover:bg-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                      title="अगला महीना"
+                      title={t('ws.calendar.nextMonth')}
                     >
                       <ChevronRight className="w-4 h-4" />
                     </button>
@@ -832,7 +849,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                     }}
                     className="px-3 py-1.5 rounded-xl bg-[#151722] border border-[#262935] hover:border-blue-500/50 text-xs font-semibold text-blue-300 cursor-pointer"
                   >
-                    आज (Today)
+                    {t('ws.calendar.todayLabel')}
                   </button>
                 </div>
 
@@ -840,18 +857,16 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 <div className="p-4 rounded-3xl bg-[#0d0f16] border border-[#202330]">
                   {/* Day Names Header */}
                   <div className="grid grid-cols-7 gap-1 text-center mb-2">
-                    {['रवि (Sun)', 'सोम (Mon)', 'मंगल (Tue)', 'बुध (Wed)', 'गुरु (Thu)', 'शुक्र (Fri)', 'शनि (Sat)'].map(
-                      (d, idx) => (
-                        <div
-                          key={d}
-                          className={`text-[10px] sm:text-xs font-bold py-1 ${
-                            idx === 0 || idx === 6 ? 'text-slate-500' : 'text-slate-400'
-                          }`}
-                        >
-                          {d}
-                        </div>
-                      )
-                    )}
+                    {weekdayLabels.map((d, idx) => (
+                      <div
+                        key={idx}
+                        className={`text-[10px] sm:text-xs font-bold py-1 ${
+                          idx === 0 || idx === 6 ? 'text-slate-500' : 'text-slate-400'
+                        }`}
+                      >
+                        {d}
+                      </div>
+                    ))}
                   </div>
 
                   {/* Day Cells Grid */}
@@ -930,12 +945,12 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                                     : 'bg-blue-950/60 text-blue-300 border border-blue-500/30'
                                 }`}
                               >
-                                {ev.summary || 'इवेंट'}
+                                {ev.summary || t('ws.calendar.untitledEvent')}
                               </div>
                             ))}
                             {dayEvents.length > 2 && (
                               <div className="text-[8px] text-slate-500 font-bold px-0.5">
-                                +{dayEvents.length - 2} और
+                                {t('ws.calendar.moreEvents', { count: dayEvents.length - 2 })}
                               </div>
                             )}
                           </div>
@@ -952,12 +967,15 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                       <div className="flex items-center gap-2">
                         <Clock className="w-4 h-4 text-blue-400" />
                         <h3 className="text-xs sm:text-sm font-bold text-white">
-                          {selectedDayDate.toLocaleDateString('hi-IN', {
-                            weekday: 'long',
-                            day: 'numeric',
-                            month: 'long',
-                            year: 'numeric',
-                          })} के इवेंट्स ({selectedDayEvents.length})
+                          {t('ws.calendar.selectedDayHeading', {
+                            date: selectedDayDate.toLocaleDateString(dateLocale, {
+                              weekday: 'long',
+                              day: 'numeric',
+                              month: 'long',
+                              year: 'numeric',
+                            }),
+                            count: selectedDayEvents.length,
+                          })}
                         </h3>
                       </div>
                       <button
@@ -970,13 +988,13 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                         className="px-2.5 py-1 rounded-xl bg-blue-600 hover:bg-blue-500 text-[11px] font-bold text-white flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <Plus className="w-3 h-3" />
-                        <span>इस दिन जोड़ें</span>
+                        <span>{t('ws.calendar.addOnDayBtn')}</span>
                       </button>
                     </div>
 
                     {selectedDayEvents.length === 0 ? (
                       <p className="text-xs text-slate-500 py-3 text-center">
-                        इस दिन कोई इवेंट नहीं है।
+                        {t('ws.calendar.noEventsOnDay')}
                       </p>
                     ) : (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
@@ -996,7 +1014,11 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                               {conflict?.hasConflict && (
                                 <div className="mb-2 px-2 py-0.5 rounded-md bg-rose-950 border border-rose-500/50 text-[10px] font-bold text-rose-300 flex items-center gap-1">
                                   <AlertTriangle className="w-3 h-3 text-rose-400" />
-                                  <span>समय टकराव: "{conflict.conflictingEvents[0]?.summary || 'अन्य इवेंट'}" के साथ ओवरलैप</span>
+                                  <span>
+                                    {t('ws.calendar.overlapWarning', {
+                                      title: conflict.conflictingEvents[0]?.summary || t('ws.calendar.otherEvent'),
+                                    })}
+                                  </span>
                                 </div>
                               )}
                               <div className="flex items-center justify-between mb-1">
@@ -1004,7 +1026,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                                 <button
                                   onClick={() => setDeleteEventTarget(ev)}
                                   className="text-slate-400 hover:text-rose-400 p-1"
-                                  title="हटाएं"
+                                  title={t('ws.common.delete')}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1032,9 +1054,9 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 {agendaGroupedEvents.length === 0 ? (
                   <div className="p-12 text-center text-xs text-slate-400 flex flex-col items-center justify-center space-y-3 bg-[#0d0f16]/60 rounded-3xl border border-[#202330]">
                     <CalendarCheck className="w-10 h-10 text-slate-600" />
-                    <div className="font-semibold text-slate-300">कोई एजेंडा इवेंट नहीं मिला</div>
+                    <div className="font-semibold text-slate-300">{t('ws.calendar.noAgendaTitle')}</div>
                     <p className="text-[11px] text-slate-500 max-w-sm">
-                      नया शेड्यूल बनाने के लिए "+ नया इवेंट" पर क्लिक करें।
+                      {t('ws.calendar.noAgendaDesc')}
                     </p>
                   </div>
                 ) : (
@@ -1047,7 +1069,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                           {group.label}
                         </h3>
                         <span className="text-[10px] text-slate-500">
-                          ({group.events.length} इवेंट्स)
+                          {t('ws.calendar.eventsCountBadge', { count: group.events.length })}
                         </span>
                       </div>
 
@@ -1072,7 +1094,9 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-rose-950/90 border border-rose-500/60 text-[10px] font-bold text-rose-200 mb-1">
                                     <AlertTriangle className="w-3 h-3 text-rose-400 animate-pulse" />
                                     <span>
-                                      ⏰ शेड्यूलिंग टकराव! "{conflict.conflictingEvents[0]?.summary || 'अन्य इवेंट'}" के साथ समय टकरा रहा है
+                                      {t('ws.calendar.overlapWarning', {
+                                        title: conflict.conflictingEvents[0]?.summary || t('ws.calendar.otherEvent'),
+                                      })}
                                     </span>
                                   </div>
                                 )}
@@ -1083,7 +1107,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                                   </span>
                                   {ev.status === 'confirmed' && (
                                     <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300">
-                                      सत्यापित
+                                      {t('ws.calendar.confirmedBadge')}
                                     </span>
                                   )}
                                 </div>
@@ -1110,7 +1134,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="p-2 rounded-xl bg-[#141620] border border-[#262935] hover:bg-slate-800 text-slate-300 hover:text-white transition-colors text-xs flex items-center gap-1"
-                                    title="Google Calendar में खोलें"
+                                    title={t('ws.calendar.openInCalendar')}
                                   >
                                     <ExternalLink className="w-3.5 h-3.5" />
                                   </a>
@@ -1118,7 +1142,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                                 <button
                                   onClick={() => setDeleteEventTarget(ev)}
                                   className="p-2 rounded-xl bg-[#141620] border border-[#262935] hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
-                                  title="इवेंट हटाएं"
+                                  title={t('ws.calendar.deleteEventTitle')}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1139,16 +1163,16 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 {isLoading ? (
                   <div className="p-12 text-center text-xs text-slate-400 flex flex-col items-center justify-center space-y-3">
                     <RefreshCw className="w-6 h-6 animate-spin text-blue-400" />
-                    <span>कैलेंडर इवेंट्स सिंक किए जा रहे हैं...</span>
+                    <span>{t('ws.calendar.syncingEvents')}</span>
                   </div>
                 ) : filteredEvents.length === 0 ? (
                   <div className="p-12 text-center text-xs text-slate-400 flex flex-col items-center justify-center space-y-3 bg-[#0d0f16]/60 rounded-3xl border border-[#202330]">
                     <CalendarCheck className="w-10 h-10 text-slate-600" />
-                    <div className="font-semibold text-slate-300">कोई इवेंट नहीं मिला</div>
+                    <div className="font-semibold text-slate-300">{t('ws.calendar.noEventsTitle')}</div>
                     <p className="text-[11px] text-slate-500 max-w-sm">
                       {searchQuery
-                        ? 'आपकी खोज से मेल खाता कोई इवेंट नहीं है।'
-                        : 'इस समय सीमा में कोई शेड्यूल किया गया इवेंट नहीं है।'}
+                        ? t('ws.calendar.noSearchResults')
+                        : t('ws.calendar.noEventsInRange')}
                     </p>
                   </div>
                 ) : (
@@ -1170,7 +1194,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                             {conflict?.hasConflict && (
                               <div className="mb-2 px-2 py-0.5 rounded-md bg-rose-950 border border-rose-500/50 text-[10px] font-bold text-rose-300 flex items-center gap-1">
                                 <AlertTriangle className="w-3 h-3 text-rose-400" />
-                                <span>समय टकराव (Conflict Detected)</span>
+                                <span>{t('ws.calendar.conflictBadge')}</span>
                               </div>
                             )}
 
@@ -1186,16 +1210,16 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="text-[10px] text-slate-400 hover:text-blue-300 flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity"
-                                  title="Google Calendar में देखें"
+                                  title={t('ws.calendar.openInCalendar')}
                                 >
-                                  <span>खोलें</span>
+                                  <span>{t('ws.calendar.openBtn')}</span>
                                   <ExternalLink className="w-3 h-3" />
                                 </a>
                               )}
                             </div>
 
                             <h3 className="text-sm font-bold text-slate-100 mb-1 group-hover:text-blue-200 transition-colors">
-                              {ev.summary || 'अनाम इवेंट (No Title)'}
+                              {ev.summary || t('ws.calendar.untitledEvent')}
                             </h3>
 
                             {ev.location && (
@@ -1215,14 +1239,14 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                           <div className="flex items-center justify-between pt-3 border-t border-[#1a1c27] mt-2">
                             <span className="text-[10px] text-slate-500">
                               {ev.attendees && ev.attendees.length > 0
-                                ? `${ev.attendees.length} प्रतिभागी`
-                                : 'व्यक्तिगत इवेंट'}
+                                ? t('ws.calendar.attendeesCount', { count: ev.attendees.length })
+                                : t('ws.calendar.personalEvent')}
                             </span>
 
                             <button
                               onClick={() => setDeleteEventTarget(ev)}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 transition-colors cursor-pointer"
-                              title="इवेंट हटाएं"
+                              title={t('ws.calendar.deleteEventTitle')}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1245,7 +1269,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-[#202330]">
               <div className="flex items-center gap-2">
                 <CalendarDays className="w-4 h-4 text-blue-400" />
-                <h3 className="text-sm font-bold text-white">नया कैलेंडर इवेंट जोड़ें</h3>
+                <h3 className="text-sm font-bold text-white">{t('ws.calendar.createModalTitle')}</h3>
               </div>
               <button
                 onClick={() => setShowCreateModal(false)}
@@ -1263,20 +1287,20 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   className="px-2.5 py-1 rounded-lg bg-indigo-950/80 border border-indigo-500/40 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-900/60 flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <Sparkles className="w-3 h-3 text-indigo-400" />
-                  <span>AI चैट से ऑटो-फिल करें</span>
+                  <span>{t('ws.calendar.aiAutofillBtn')}</span>
                 </button>
               </div>
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  इवेंट का शीर्षक (Title) *
+                  {t('ws.calendar.eventTitleLabel')}
                 </label>
                 <input
                   type="text"
                   required
                   value={eventSummary}
                   onChange={(e) => setEventSummary(e.target.value)}
-                  placeholder={`उदा. ${brand.englishName} स्प्रिंट रिव्यु या क्लाइंट कॉल`}
+                  placeholder={t('ws.calendar.eventTitlePlaceholder', { brand: activeBrand })}
                   className="w-full bg-[#151722] border border-[#272a38] rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -1284,7 +1308,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    शुरुआत का समय (Start) *
+                    {t('ws.calendar.startTimeLabel')}
                   </label>
                   <input
                     type="datetime-local"
@@ -1296,7 +1320,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    समाप्ति का समय (End) *
+                    {t('ws.calendar.endTimeLabel')}
                   </label>
                   <input
                     type="datetime-local"
@@ -1310,26 +1334,26 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  स्थान (Location / Video Link)
+                  {t('ws.calendar.locationLabel')}
                 </label>
                 <input
                   type="text"
                   value={eventLocation}
                   onChange={(e) => setEventLocation(e.target.value)}
-                  placeholder="उदा. वीडियो मीटिंग लिंक या कॉन्फ्रेंस हॉल"
+                  placeholder={t('ws.calendar.locationPlaceholder')}
                   className="w-full bg-[#151722] border border-[#272a38] rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                 />
               </div>
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  विवरण (Description / Agenda)
+                  {t('ws.calendar.descriptionLabel')}
                 </label>
                 <textarea
                   rows={3}
                   value={eventDescription}
                   onChange={(e) => setEventDescription(e.target.value)}
-                  placeholder="इवेंट का मुख्य एजेंडा या नोट्स..."
+                  placeholder={t('ws.calendar.descriptionPlaceholder')}
                   className="w-full bg-[#151722] border border-[#272a38] rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
                 />
               </div>
@@ -1340,7 +1364,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   onClick={() => setShowCreateModal(false)}
                   className="px-4 py-2 rounded-xl bg-[#161822] hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
                 >
-                  रद्द करें
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1350,10 +1374,10 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                   {isCreating ? (
                     <>
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>जोड़ा जा रहा है...</span>
+                      <span>{t('ws.calendar.saving')}</span>
                     </>
                   ) : (
-                    <span>कैलेंडर में सेव करें</span>
+                    <span>{t('ws.calendar.saveEventBtn')}</span>
                   )}
                 </button>
               </div>
@@ -1370,10 +1394,10 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
               <Trash2 className="w-6 h-6" />
             </div>
             <h3 className="text-base font-bold text-white mb-2">
-              क्या आप इस इवेंट को हटाना चाहते हैं?
+              {t('ws.calendar.deleteConfirmTitle')}
             </h3>
             <p className="text-xs text-slate-300 leading-relaxed mb-4">
-              यह इवेंट आपके Google Calendar से स्थायी रूप से हटा दिया जाएगा:
+              {t('ws.calendar.deleteConfirmDesc')}
             </p>
             <div className="p-3 rounded-xl bg-[#181b26] border border-[#282c3c] text-xs font-semibold text-rose-300 mb-6">
               "{deleteEventTarget.summary}"
@@ -1386,7 +1410,7 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 disabled={isDeleting}
                 className="px-4 py-2 rounded-xl bg-[#1a1d29] hover:bg-slate-800 text-xs text-slate-300 font-semibold cursor-pointer"
               >
-                रद्द करें (Cancel)
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1397,10 +1421,10 @@ export const GoogleCalendarManager: React.FC<GoogleCalendarManagerProps> = ({
                 {isDeleting ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>हटाया जा रहा है...</span>
+                    <span>{t('ws.common.deleting')}</span>
                   </>
                 ) : (
-                  <span>हाँ, इवेंट हटाएं</span>
+                  <span>{t('ws.common.confirmDelete')}</span>
                 )}
               </button>
             </div>

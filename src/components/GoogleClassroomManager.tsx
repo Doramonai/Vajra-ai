@@ -26,6 +26,7 @@ import {
 } from '../lib/googleClassroom';
 import { ThemeAccent } from '../types';
 import { auth } from '../lib/firebase';
+import { useI18n } from '../i18n';
 
 interface GoogleClassroomManagerProps {
   themeAccent: ThemeAccent;
@@ -33,6 +34,8 @@ interface GoogleClassroomManagerProps {
 }
 
 export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ themeAccent, onBack }) => {
+  const { t, uiLanguage } = useI18n();
+  const dateLocale = uiLanguage === 'hi-Latn' ? 'en-IN' : uiLanguage || undefined;
   const [user, setUser] = useState(auth.currentUser);
   const [token, setToken] = useState<string | null>(null);
   const [courses, setCourses] = useState<ClassroomCourse[]>([]);
@@ -50,11 +53,11 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
       const data = await listCourses(accessToken);
       setCourses(data);
     } catch (err: any) {
-      setError(err.message || 'Classroom पाठ्यक्रम लोड करने में समस्या आई');
+      setError(err.message || t('ws.classroom.errLoadCourses'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     return subscribeToAuth((accessToken, u) => {
@@ -77,7 +80,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
     try {
       await googleSignIn();
     } catch (err: any) {
-      setError(err.message || 'Google साइन-इन विफल रहा');
+      setError(err.message || t('ws.common.errSignIn'));
     } finally {
       setIsSigningIn(false);
     }
@@ -96,7 +99,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
       setCoursework(cw);
       setAnnouncements(ann);
     } catch (err: any) {
-      setError(err.message || 'Coursework और Announcements लोड करने में त्रुटि');
+      setError(err.message || t('ws.classroom.errLoadDetails'));
     } finally {
       setLoading(false);
     }
@@ -106,7 +109,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
     if (!dueDate) return null;
     try {
       const d = new Date(dueDate.year, dueDate.month - 1, dueDate.day);
-      return d.toLocaleDateString('hi-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+      return d.toLocaleDateString(dateLocale, { day: 'numeric', month: 'short', year: 'numeric' });
     } catch {
       return `${dueDate.day}/${dueDate.month}/${dueDate.year}`;
     }
@@ -121,6 +124,8 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
       ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white'
       : 'bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white';
 
+  const connectedEmail = user?.email || getWorkspaceSessionInfo()?.email;
+
   return (
     <div className="flex flex-col min-h-screen bg-[#08090C] text-slate-100 font-sans">
       <header className="px-4 py-3 flex items-center justify-between gap-4 border-b border-[#262935] bg-[#08090C]/90 backdrop-blur-md sticky top-0 z-20 safe-top">
@@ -128,21 +133,21 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
           <button
             type="button"
             onClick={onBack}
-            aria-label="वापस जाएँ"
+            aria-label={t('ws.common.back')}
             className="p-2 bg-[#151821] border border-[#262935] rounded-xl hover:bg-[#1E222E] text-slate-300 hover:text-white cursor-pointer shrink-0"
-            title="वापस जाएँ"
+            title={t('ws.common.back')}
           >
             <ArrowLeft className="w-5 h-5" aria-hidden="true" />
           </button>
           <div className="min-w-0">
             <h2 className="text-base font-display font-bold text-white flex items-center gap-2 truncate">
               <BookOpen className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Google Classroom</span>
+              <span>{t('ws.classroom.title')}</span>
             </h2>
             <p className="text-[11px] text-slate-400 truncate">
-              {user?.email || getWorkspaceSessionInfo()?.email
-                ? `कनेक्टेड: ${user?.email || getWorkspaceSessionInfo()?.email}`
-                : 'पाठ्यक्रम, असाइनमेंट और घोषणाएँ (Read-Only Free Tier)'}
+              {connectedEmail
+                ? t('ws.common.connectedWithEmail', { email: connectedEmail })
+                : t('ws.classroom.subtitle')}
             </p>
           </div>
         </div>
@@ -154,8 +159,9 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                 type="button"
                 onClick={() => (selectedCourse ? handleSelectCourse(selectedCourse) : fetchCourses(token))}
                 disabled={loading}
+                aria-label={t('ws.common.refresh')}
                 className="p-2 bg-[#151821] border border-[#262935] rounded-xl hover:bg-[#1E222E] text-slate-300 hover:text-white cursor-pointer disabled:opacity-50"
-                title="रिफ्रेश करें"
+                title={t('ws.common.refresh')}
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -170,7 +176,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                 className="px-3 py-2 text-xs bg-[#151821] border border-[#262935] rounded-xl hover:bg-[#1E222E] text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Disconnect</span>
+                <span>{t('ws.common.disconnect')}</span>
               </button>
             </>
           )}
@@ -184,9 +190,9 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
               <BookOpen className="w-6 h-6 text-emerald-400" />
             </div>
             <div className="space-y-1.5">
-              <h3 className="text-base font-bold text-white">Connect Google Workspace</h3>
+              <h3 className="text-base font-bold text-white">{t('ws.common.connectTitle')}</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                एक बार Google Workspace से जुड़ें — Classroom के साथ Gmail, Docs, Calendar, Drive, Slides, Forms, Tasks और Contacts सभी स्वतः अनलॉक हो जाते हैं।
+                {t('ws.classroom.connectDesc')}
               </p>
             </div>
             {error && (
@@ -202,11 +208,11 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
               className={`${accentBtn} px-5 py-3 rounded-xl text-sm font-semibold shadow-lg cursor-pointer inline-flex items-center gap-2 disabled:opacity-50`}
             >
               {isSigningIn && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>{isSigningIn ? 'प्रमाणीकरण जारी...' : 'Connect Google Workspace'}</span>
+              <span>{isSigningIn ? t('ws.common.authenticating') : t('ws.common.connectBtn')}</span>
             </button>
             <div className="pt-2 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>100% निःशुल्क Google Classroom Read-Only OAuth</span>
+              <span>{t('ws.classroom.freeOauthBadge')}</span>
             </div>
           </div>
         ) : (
@@ -221,14 +227,14 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
             {loading && courses.length === 0 ? (
               <div className="flex items-center justify-center py-16 text-slate-400 gap-2 text-xs">
                 <Loader2 className="w-5 h-5 animate-spin" />
-                <span>Classroom डेटा लोड हो रहा है...</span>
+                <span>{t('ws.classroom.loadingData')}</span>
               </div>
             ) : !selectedCourse ? (
               courses.length === 0 ? (
                 <div className="p-8 rounded-2xl bg-[#111318] border border-[#262935] text-center space-y-2">
-                  <p className="text-sm font-semibold text-slate-200">कोई सक्रिय Classroom कोर्स नहीं मिला</p>
+                  <p className="text-sm font-semibold text-slate-200">{t('ws.classroom.noCoursesTitle')}</p>
                   <p className="text-xs text-slate-400">
-                    आपके इस Google खाते में वर्तमान में कोई Active पाठ्यक्रम उपलब्ध नहीं है।
+                    {t('ws.classroom.noCoursesDesc')}
                   </p>
                 </div>
               ) : (
@@ -247,7 +253,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                         )}
                       </div>
                       <div className="flex items-center justify-between pt-2 border-t border-[#1e212c] text-[11px] text-emerald-400 font-medium">
-                        <span>कोर्स विवरण देखें →</span>
+                        <span>{t('ws.classroom.viewCourseDetails')}</span>
                         {c.alternateLink && (
                           <a
                             href={c.alternateLink}
@@ -255,7 +261,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                             rel="noopener noreferrer"
                             onClick={(e) => e.stopPropagation()}
                             className="p-1 text-slate-400 hover:text-white rounded-lg"
-                            title="Google Classroom में खोलें"
+                            title={t('ws.classroom.openInClassroom')}
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
@@ -279,7 +285,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                       className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1 mb-1 cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>सभी पाठ्यक्रमों पर वापस जाएँ</span>
+                      <span>{t('ws.classroom.backToCourses')}</span>
                     </button>
                     <h3 className="text-lg font-bold text-white">{selectedCourse.name}</h3>
                     {selectedCourse.section && (
@@ -293,7 +299,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                       rel="noopener noreferrer"
                       className="px-3 py-2 rounded-xl bg-[#151821] border border-[#262935] text-xs text-slate-200 hover:text-white inline-flex items-center gap-1.5"
                     >
-                      <span>Classroom में खोलें</span>
+                      <span>{t('ws.classroom.openClassroomBtn')}</span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   )}
@@ -302,7 +308,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                 {loading ? (
                   <div className="flex items-center justify-center py-12 text-slate-400 gap-2 text-xs">
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>असाइनमेंट व घोषणाएँ लोड हो रही हैं...</span>
+                    <span>{t('ws.classroom.loadingDetails')}</span>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -311,12 +317,12 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                       <div className="flex items-center justify-between">
                         <h4 className="font-bold text-sm text-white flex items-center gap-2">
                           <ClipboardList className="w-4 h-4 text-emerald-400" />
-                          <span>Coursework / असाइनमेंट ({coursework.length})</span>
+                          <span>{t('ws.classroom.courseworkHeading', { count: coursework.length })}</span>
                         </h4>
                       </div>
                       {coursework.length === 0 ? (
                         <p className="text-xs text-slate-500 py-4 text-center">
-                          इस कोर्स में अभी कोई असाइनमेंट नहीं है।
+                          {t('ws.classroom.noCoursework')}
                         </p>
                       ) : (
                         <ul className="space-y-2">
@@ -335,7 +341,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="text-slate-400 hover:text-white shrink-0"
-                                      title="असाइनमेंट खोलें"
+                                      title={t('ws.classroom.openAssignment')}
                                     >
                                       <ExternalLink className="w-3.5 h-3.5" />
                                     </a>
@@ -347,7 +353,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                                 {formattedDue && (
                                   <div className="inline-flex items-center gap-1 text-[10px] text-amber-300 font-medium">
                                     <Calendar className="w-3 h-3" />
-                                    <span>अंतिम तिथि: {formattedDue}</span>
+                                    <span>{t('ws.common.dueDateLabel', { date: formattedDue })}</span>
                                   </div>
                                 )}
                               </li>
@@ -361,11 +367,11 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                     <section className="p-4 rounded-2xl bg-[#111318] border border-[#262935] space-y-3">
                       <h4 className="font-bold text-sm text-white flex items-center gap-2">
                         <Megaphone className="w-4 h-4 text-sky-400" />
-                        <span>घोषणाएँ / Announcements ({announcements.length})</span>
+                        <span>{t('ws.classroom.announcementsHeading', { count: announcements.length })}</span>
                       </h4>
                       {announcements.length === 0 ? (
                         <p className="text-xs text-slate-500 py-4 text-center">
-                          इस कोर्स में अभी कोई घोषणा नहीं है।
+                          {t('ws.classroom.noAnnouncements')}
                         </p>
                       ) : (
                         <ul className="space-y-2">
@@ -375,7 +381,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                               className="p-3 rounded-xl bg-[#08090C] border border-[#262935] flex items-start justify-between gap-2"
                             >
                               <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
-                                {a.text || '(अनाउंसमेंट विवरण उपलब्ध नहीं)'}
+                                {a.text || t('ws.classroom.noAnnouncementText')}
                               </p>
                               {a.alternateLink && (
                                 <a
@@ -383,7 +389,7 @@ export const GoogleClassroomManager: React.FC<GoogleClassroomManagerProps> = ({ 
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="text-slate-400 hover:text-white shrink-0 mt-0.5"
-                                  title="घोषणा खोलें"
+                                  title={t('ws.classroom.openAnnouncement')}
                                 >
                                   <ExternalLink className="w-3.5 h-3.5" />
                                 </a>

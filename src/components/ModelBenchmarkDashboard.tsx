@@ -37,11 +37,13 @@ import { AVAILABLE_MODELS } from '../lib/models';
 import { authenticatedFetch } from '../lib/firebase';
 import { apiUrl } from '../lib/apiBase';
 import { AppScreen, ThemeAccent, ProviderBenchmarkMetric } from '../types';
+import { useI18n } from '../i18n';
+import type { TranslationKey } from '../i18n/types';
 
 interface ProviderConfig {
   id: 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter' | 'sarvam';
   name: string;
-  tagline: string;
+  taglineKey: TranslationKey;
   accentColor: string;
   badgeBg: string;
   defaultModelId: string;
@@ -52,7 +54,7 @@ const PROVIDERS: ProviderConfig[] = [
   {
     id: 'groq',
     name: 'Groq Cloud',
-    tagline: 'LPU Ultra-Fast Inference',
+    taglineKey: 'bench.providerGroqTagline',
     accentColor: '#f59e0b',
     badgeBg: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
     defaultModelId: 'openai/gpt-oss-120b',
@@ -61,7 +63,7 @@ const PROVIDERS: ProviderConfig[] = [
   {
     id: 'nvidia',
     name: 'NVIDIA NIM',
-    tagline: 'GPU Accelerated Heavy Reasoning',
+    taglineKey: 'bench.providerNvidiaTagline',
     accentColor: '#10b981',
     badgeBg: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
     defaultModelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
@@ -70,7 +72,7 @@ const PROVIDERS: ProviderConfig[] = [
   {
     id: 'gemini',
     name: 'Google Gemini',
-    tagline: 'Dynamic Thinking & Multimodal',
+    taglineKey: 'bench.providerGeminiTagline',
     accentColor: '#38bdf8',
     badgeBg: 'bg-sky-500/10 text-sky-300 border-sky-500/30',
     defaultModelId: 'gemini-helium',
@@ -79,7 +81,7 @@ const PROVIDERS: ProviderConfig[] = [
   {
     id: 'cloudflare',
     name: 'Cloudflare Workers AI',
-    tagline: 'Edge Serverless LLM Inference',
+    taglineKey: 'bench.providerCloudflareTagline',
     accentColor: '#f97316',
     badgeBg: 'bg-orange-500/10 text-orange-300 border-orange-500/30',
     defaultModelId: '@cf/google/gemma-4-26b-a4b-it',
@@ -88,7 +90,7 @@ const PROVIDERS: ProviderConfig[] = [
   {
     id: 'openrouter',
     name: 'OpenRouter Free',
-    tagline: 'Global Open-Weight Cascade',
+    taglineKey: 'bench.providerOpenrouterTagline',
     accentColor: '#a855f7',
     badgeBg: 'bg-purple-500/10 text-purple-300 border-purple-500/30',
     defaultModelId: 'openrouter/free',
@@ -97,7 +99,7 @@ const PROVIDERS: ProviderConfig[] = [
   {
     id: 'sarvam',
     name: 'Sarvam AI Indic',
-    tagline: 'Sovereign Indian Languages & Reasoning',
+    taglineKey: 'bench.providerSarvamTagline',
     accentColor: '#14b8a6',
     badgeBg: 'bg-teal-500/10 text-teal-300 border-teal-500/30',
     defaultModelId: 'sarvam-105b',
@@ -107,44 +109,44 @@ const PROVIDERS: ProviderConfig[] = [
 
 interface BenchmarkPreset {
   id: string;
-  name: string;
-  description: string;
+  nameKey: TranslationKey;
+  descriptionKey: TranslationKey;
   prompt: string;
 }
 
 const PRESET_QUERIES: BenchmarkPreset[] = [
   {
     id: 'reasoning',
-    name: 'तार्किक पहेली (Fast Reasoning)',
-    description: 'A logic puzzle testing concise reasoning & deduction',
+    nameKey: 'bench.presetReasoningName',
+    descriptionKey: 'bench.presetReasoningDesc',
     prompt:
       'A farmer has 17 sheep, and all but 9 die. How many sheep are left alive? State the answer clearly in the first sentence and provide a concise 2-sentence explanation.',
   },
   {
     id: 'coding',
-    name: 'एल्गोरिदम कोड (O(log n) Fibonacci)',
-    description: 'Code synthesis with complexity analysis and docstring',
+    nameKey: 'bench.presetCodingName',
+    descriptionKey: 'bench.presetCodingDesc',
     prompt:
       'Write an optimized Python 3 function to compute the nth Fibonacci number using matrix exponentiation in O(log n) time. Include type annotations, brief docstring, and return only the code with explanation.',
   },
   {
     id: 'knowledge',
-    name: 'संक्षिप्त ज्ञान (CPU Caches)',
-    description: 'Factual knowledge retrieval & technical comparison',
+    nameKey: 'bench.presetKnowledgeName',
+    descriptionKey: 'bench.presetKnowledgeDesc',
     prompt:
       'Explain the key differences between L1, L2, and L3 CPU cache in terms of typical latency, capacity, and architectural placement. Format as 3 crisp bullet points.',
   },
   {
     id: 'indic',
-    name: 'भारतीय भाषा (Indic Multilingual)',
-    description: 'Hindi language fluency, comprehension, and reasoning',
+    nameKey: 'bench.presetIndicName',
+    descriptionKey: 'bench.presetIndicDesc',
     prompt:
       'कृत्रिम बुद्धिमत्ता (Artificial Intelligence) के भारतीय शिक्षा और कृषि क्षेत्र में 3 मुख्य लाभ तथा 2 प्रमुख सावधानियां संक्षेप में स्पष्ट कीजिए। उत्तर सटीक और बिंदुवार होना चाहिए।',
   },
   {
     id: 'fast_summary',
-    name: 'त्वरित सारांश (Quantum Computing)',
-    description: 'High-density educational summary under 80 words',
+    nameKey: 'bench.presetSummaryName',
+    descriptionKey: 'bench.presetSummaryDesc',
     prompt:
       'Explain quantum computing superposition and entanglement to a 12-year-old student using a coin-flip analogy. Keep the response strictly under 70 words.',
   },
@@ -182,9 +184,11 @@ const STORAGE_KEY = 'tattva_model_benchmark_history_v1';
 
 export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = ({
   onNavigate,
-  language = 'hi',
   onSendToChat,
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const isDevanagariUi = /^(hi|mr|ne|mai|doi|kok|sa|brx)\b/i.test(uiLanguage);
+  const brandName = isDevanagariUi ? 'तत्व AI' : 'Tattva AI';
   // State
   const [selectedPresetId, setSelectedPresetId] = useState<string>('reasoning');
   const [customPrompt, setCustomPrompt] = useState<string>(PRESET_QUERIES[0].prompt);
@@ -492,7 +496,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
         ...initialMetric,
         status: 'error',
         totalLatencyMs: totalMs,
-        error: isAborted ? 'Benchmark probe aborted by user' : err.message || 'Network request failed',
+        error: isAborted ? t('bench.probeAborted') : err.message || t('bench.networkFailed'),
       };
 
       setMetrics((prev) => ({
@@ -621,9 +625,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
   const handleCopySummary = async () => {
     const lines = [
       '========================================',
-      '⚡ Tattva AI — Model Benchmark Summary',
-      `Timestamp: ${new Date().toISOString()}`,
-      `Prompt Tested: "${customPrompt.slice(0, 80)}..."`,
+      t('bench.copyHeader', { brand: brandName }),
+      `${t('bench.copyTimestamp')}: ${new Date().toISOString()}`,
+      `${t('bench.copyPrompt')}: "${customPrompt.slice(0, 80)}..."`,
       '----------------------------------------',
     ];
 
@@ -631,12 +635,25 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
       const m = metrics[p.id];
       if (m && m.status === 'success') {
         lines.push(
-          `${p.name} (${m.modelId}): TTFT ${m.ttftMs}ms | Latency ${m.totalLatencyMs}ms | Speed ${m.tokensPerSec} t/s | Output ${m.completionTokens} tokens`
+          t('bench.copyRowSuccess', {
+            provider: p.name,
+            model: m.modelId,
+            ttft: String(m.ttftMs),
+            latency: String(m.totalLatencyMs),
+            speed: String(m.tokensPerSec),
+            tokens: String(m.completionTokens),
+          })
         );
       } else if (m && m.status === 'error') {
-        lines.push(`${p.name} (${m.modelId}): ERROR - ${m.error || 'Failed'}`);
+        lines.push(
+          t('bench.copyRowError', {
+            provider: p.name,
+            model: m.modelId,
+            error: m.error || t('bench.failed'),
+          })
+        );
       } else {
-        lines.push(`${p.name}: Not tested in current session`);
+        lines.push(t('bench.copyRowUntested', { provider: p.name }));
       }
     }
     lines.push('========================================');
@@ -720,19 +737,19 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
           <button
             onClick={() => onNavigate('chat')}
             className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
-            title="वापस चैट पर जाएं (Back to Chat)"
+            title={t('bench.backToChat')}
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div className="flex items-center gap-2 text-xs md:text-sm text-slate-400 truncate">
             <span className="hover:text-slate-200 cursor-pointer" onClick={() => onNavigate('chat')}>
-              तत्त्व AI
+              {brandName}
             </span>
             <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-            <span className="text-slate-300 font-medium">इन्फ्रास्ट्रक्चर</span>
+            <span className="text-slate-300 font-medium">{t('bench.breadcrumbInfra')}</span>
             <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />
             <span className="text-cyan-400 font-semibold truncate">
-              {language === 'hi' ? 'मॉडल बेंचमार्क डैशबोर्ड' : 'Model Benchmark Dashboard'}
+              {t('bench.breadcrumbDashboard')}
             </span>
           </div>
         </div>
@@ -743,30 +760,30 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             onClick={fetchServerSummary}
             disabled={summaryLoading}
             className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 bg-slate-900 border border-slate-700/80 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
-            title="सर्वर टेलीमेट्री ताज़ा करें"
+            title={t('bench.refreshTitle')}
           >
             <RotateCw className={`w-3.5 h-3.5 ${summaryLoading ? 'animate-spin text-cyan-400' : ''}`} />
-            <span>रिफ्रेश</span>
+            <span>{t('bench.refresh')}</span>
           </button>
 
           <button
             onClick={handleCopySummary}
             className="hidden md:flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 bg-slate-900 border border-slate-700/80 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
-            title="सारांश क्लिपबोर्ड पर कॉपी करें"
+            title={t('bench.copySummaryTitle')}
           >
             {copiedState === 'summary' ? (
               <Check className="w-3.5 h-3.5 text-emerald-400" />
             ) : (
               <Copy className="w-3.5 h-3.5 text-slate-400" />
             )}
-            <span>{copiedState === 'summary' ? 'कॉपी हुआ!' : 'कॉपी सारांश'}</span>
+            <span>{copiedState === 'summary' ? t('bench.copied') : t('bench.copySummary')}</span>
           </button>
 
           <div className="hidden lg:flex items-center gap-1 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
             <button
               onClick={handleExportJson}
               className="px-2.5 py-1 text-xs text-slate-300 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
-              title="JSON प्रारूप में डाउनलोड करें"
+              title={t('bench.exportJsonTitle')}
             >
               <Download className="w-3 h-3 text-cyan-400" />
               <span>JSON</span>
@@ -775,7 +792,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <button
               onClick={handleExportCsv}
               className="px-2.5 py-1 text-xs text-slate-300 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
-              title="CSV प्रारूप में डाउनलोड करें"
+              title={t('bench.exportCsvTitle')}
             >
               <Download className="w-3 h-3 text-emerald-400" />
               <span>CSV</span>
@@ -793,14 +810,12 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             {isRunning ? (
               <>
                 <Square className="w-4 h-4 fill-current" />
-                <span>परीक्षण रोकें (Stop)</span>
+                <span>{t('bench.stopProbe')}</span>
               </>
             ) : (
               <>
                 <Play className="w-4 h-4 fill-current" />
-                <span>
-                  {language === 'hi' ? 'सभी 6 प्रोवाइडर टेस्ट करें' : 'Run Benchmark Probe'}
-                </span>
+                <span>{t('bench.runAll')}</span>
               </>
             )}
           </button>
@@ -814,21 +829,17 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
           <div>
             <div className="flex items-center gap-2 text-xs font-medium text-cyan-400 mb-1">
               <Gauge className="w-4 h-4" />
-              <span>रियल-टाइम AI इन्फ्रास्ट्रक्चर मेट्रिक्स</span>
+              <span>{t('bench.subtitleEyebrow')}</span>
               <span aria-hidden="true" className="text-slate-600">
                 ·
               </span>
-              <span className="text-slate-400">6 प्रोवाइडर मैट्रिक्स</span>
+              <span className="text-slate-400">{t('bench.subtitleMatrix')}</span>
             </div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white">
-              {language === 'hi'
-                ? 'मॉडल विलंबता व टोकन गति बेंचमार्क'
-                : 'Model Latency & Token Speed Benchmark'}
+              {t('bench.mainHeading')}
             </h1>
             <p className="text-xs md:text-sm text-slate-400 mt-1 max-w-3xl">
-              प्रत्येक AI प्रोवाइडर के प्रथम टोकन का समय (TTFT ms), पूर्ण विलंबता (Total
-              Latency), वास्तविक टोकन आउटपुट दर (Tokens/Sec) और सर्किट ब्रेकर स्थिति का निष्पक्ष
-              विश्लेषण।
+              {t('bench.mainDesc')}
             </p>
           </div>
 
@@ -842,9 +853,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                     ? 'bg-cyan-500/20 text-cyan-300 font-bold'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
-                title="सभी प्रोवाइडर एक साथ टेस्ट करें"
+                title={t('bench.modeParallelTitle')}
               >
-                समानांतर (Parallel)
+                {t('bench.modeParallel')}
               </button>
               <button
                 onClick={() => setExecutionMode('sequential')}
@@ -853,9 +864,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                     ? 'bg-cyan-500/20 text-cyan-300 font-bold'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
-                title="एक-एक करके क्रमबद्ध टेस्ट करें"
+                title={t('bench.modeSequentialTitle')}
               >
-                क्रमबद्ध (Sequential)
+                {t('bench.modeSequential')}
               </button>
             </div>
 
@@ -866,7 +877,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                 onChange={(e) => setUseStreaming(e.target.checked)}
                 className="w-3.5 h-3.5 rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0"
               />
-              <span>SSE स्ट्रीमिंग</span>
+              <span>{t('bench.sseStreaming')}</span>
             </label>
           </div>
         </div>
@@ -878,9 +889,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
               <span className="flex items-center gap-1.5">
                 <Zap className="w-3.5 h-3.5 text-amber-400" />
-                <span>न्यूनतम TTFT (प्रथम टोकन)</span>
+                <span>{t('bench.kpiLowestTtft')}</span>
               </span>
-              <span className="text-[11px] font-mono text-slate-500">First Byte</span>
+              <span className="text-[11px] font-mono text-slate-500">{t('bench.kpiFirstByte')}</span>
             </div>
             {lowestTtftWinner ? (
               <div>
@@ -899,7 +910,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               </div>
             ) : (
               <div className="text-xs text-slate-500 py-3">
-                परीक्षण चलाने के बाद विजेता प्रदर्शित होगा
+                {t('bench.winnerPlaceholder')}
               </div>
             )}
           </div>
@@ -909,9 +920,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
               <span className="flex items-center gap-1.5">
                 <Gauge className="w-3.5 h-3.5 text-emerald-400" />
-                <span>सर्वोच्च जनरेशन गति (Throughput)</span>
+                <span>{t('bench.kpiTopSpeed')}</span>
               </span>
-              <span className="text-[11px] font-mono text-slate-500">Speed</span>
+              <span className="text-[11px] font-mono text-slate-500">{t('bench.kpiSpeed')}</span>
             </div>
             {fastestSpeedWinner ? (
               <div>
@@ -930,7 +941,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               </div>
             ) : (
               <div className="text-xs text-slate-500 py-3">
-                परीक्षण चलाने के बाद विजेता प्रदर्शित होगा
+                {t('bench.winnerPlaceholder')}
               </div>
             )}
           </div>
@@ -940,9 +951,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
               <span className="flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                <span>न्यूनतम कुल समय (Total E2E)</span>
+                <span>{t('bench.kpiLowestTotal')}</span>
               </span>
-              <span className="text-[11px] font-mono text-slate-500">End-to-End</span>
+              <span className="text-[11px] font-mono text-slate-500">{t('bench.kpiEndToEnd')}</span>
             </div>
             {lowestTotalLatencyWinner ? (
               <div>
@@ -961,7 +972,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               </div>
             ) : (
               <div className="text-xs text-slate-500 py-3">
-                परीक्षण चलाने के बाद विजेता प्रदर्शित होगा
+                {t('bench.winnerPlaceholder')}
               </div>
             )}
           </div>
@@ -971,9 +982,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-                <span>सर्किट ब्रेकर स्थिति (Resilience)</span>
+                <span>{t('bench.kpiResilience')}</span>
               </span>
-              <span className="text-[11px] font-mono text-slate-500">Circuits</span>
+              <span className="text-[11px] font-mono text-slate-500">{t('bench.kpiCircuits')}</span>
             </div>
             <div>
               <div className="flex items-baseline gap-2">
@@ -984,10 +995,10 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                   }
                   /6
                 </span>
-                <span className="text-xs text-slate-400">स्वस्थ (Closed)</span>
+                <span className="text-xs text-slate-400">{t('bench.kpiHealthyClosed')}</span>
               </div>
               <div className="mt-2 text-xs text-slate-300 font-medium">
-                Cascade Router Active
+                {t('bench.cascadeActive')}
               </div>
               <div className="text-[11px] text-slate-500">
                 Groq → NVIDIA → Gemini → Cloudflare
@@ -1002,11 +1013,11 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <div className="flex items-center gap-2">
               <FileText className="w-4 h-4 text-cyan-400" />
               <h2 className="text-sm font-semibold text-slate-200">
-                मानकीकृत बेंचमार्क क्वेरी (Benchmark Probe Templates)
+                {t('bench.templatesHeading')}
               </h2>
             </div>
             <div className="text-xs text-slate-400">
-              सटीक तुलना के लिए सभी प्रोवाइडर पर एक ही प्रॉम्प्ट भेजा जाएगा
+              {t('bench.templatesSub')}
             </div>
           </div>
 
@@ -1024,9 +1035,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                       : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-900 hover:text-white'
                   }`}
                 >
-                  <div className="text-xs font-semibold truncate">{preset.name}</div>
+                  <div className="text-xs font-semibold truncate">{t(preset.nameKey)}</div>
                   <div className="text-[11px] text-slate-400 mt-1 line-clamp-1">
-                    {preset.description}
+                    {t(preset.descriptionKey)}
                   </div>
                 </button>
               );
@@ -1036,10 +1047,12 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
           {/* Query Prompt Textarea */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span className="font-medium">जांच प्रॉम्प्ट (Test Prompt):</span>
+              <span className="font-medium">{t('bench.testPromptLabel')}</span>
               <span className="font-mono text-slate-500">
-                {customPrompt.trim().split(/\s+/).filter(Boolean).length} शब्द · ~
-                {Math.round(customPrompt.trim().split(/\s+/).filter(Boolean).length * 1.33)} टोकन
+                {t('bench.promptStats', {
+                  words: String(customPrompt.trim().split(/\s+/).filter(Boolean).length),
+                  tokens: String(Math.round(customPrompt.trim().split(/\s+/).filter(Boolean).length * 1.33)),
+                })}
               </span>
             </div>
             <textarea
@@ -1050,7 +1063,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               }}
               rows={2}
               className="w-full bg-[#080b12] border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 transition-colors font-mono resize-y"
-              placeholder="बेंचमार्क परीक्षण के लिए प्रॉम्प्ट लिखें..."
+              placeholder={t('bench.promptPlaceholder')}
             />
           </div>
         </section>
@@ -1063,10 +1076,10 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-cyan-400" />
                 <h3 className="text-sm font-semibold text-slate-200">
-                  विलंबता तुलना (Latency: TTFT vs Total ms)
+                  {t('bench.chartLatencyTitle')}
                 </h3>
               </div>
-              <div className="text-[11px] text-slate-400 font-mono">कम समय = श्रेष्ठ</div>
+              <div className="text-[11px] text-slate-400 font-mono">{t('bench.lowerIsBetter')}</div>
             </div>
 
             <div className="space-y-3.5 pt-1">
@@ -1092,7 +1105,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                         <span className="font-medium text-slate-200">{p.name}</span>
                         {isFastest && (
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">
-                            ⚡ Fastest
+                            {t('bench.fastestBadge')}
                           </span>
                         )}
                       </div>
@@ -1107,12 +1120,12 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                           </>
                         ) : m?.status === 'running' ? (
                           <span className="text-cyan-400 animate-pulse text-[11px]">
-                            मापन जारी...
+                            {t('bench.measuring')}
                           </span>
                         ) : m?.status === 'error' ? (
-                          <span className="text-rose-400 text-[11px]">त्रुटि (Error)</span>
+                          <span className="text-rose-400 text-[11px]">{t('bench.statusError')}</span>
                         ) : (
-                          <span className="text-slate-600 text-[11px]">प्रतीक्षारत</span>
+                          <span className="text-slate-600 text-[11px]">{t('bench.statusWaiting')}</span>
                         )}
                       </div>
                     </div>
@@ -1150,11 +1163,11 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <div className="flex items-center gap-4 text-[11px] text-slate-400 pt-2 border-t border-slate-800/60">
               <div className="flex items-center gap-1.5">
                 <div className="w-3 h-2 rounded-xs bg-cyan-400" />
-                <span>गहरा रंग: TTFT (प्रथम टोकन)</span>
+                <span>{t('bench.legendTtft')}</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <div className="w-3 h-2 rounded-xs bg-cyan-400/30 border border-cyan-400/50" />
-                <span>हल्का रंग: कुल विलंबता (Full Response)</span>
+                <span>{t('bench.legendTotal')}</span>
               </div>
             </div>
           </div>
@@ -1165,10 +1178,10 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               <div className="flex items-center gap-2">
                 <Gauge className="w-4 h-4 text-emerald-400" />
                 <h3 className="text-sm font-semibold text-slate-200">
-                  टोकन जनरेशन गति (Output Speed: Tokens/Sec)
+                  {t('bench.chartSpeedTitle')}
                 </h3>
               </div>
-              <div className="text-[11px] text-slate-400 font-mono">अधिक गति = श्रेष्ठ</div>
+              <div className="text-[11px] text-slate-400 font-mono">{t('bench.higherIsBetter')}</div>
             </div>
 
             <div className="space-y-3.5 pt-1">
@@ -1192,7 +1205,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                         <span className="font-medium text-slate-200">{p.name}</span>
                         {isTopSpeed && (
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
-                            🚀 Top Speed
+                            {t('bench.topSpeedBadge')}
                           </span>
                         )}
                       </div>
@@ -1209,12 +1222,12 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                           </>
                         ) : m?.status === 'running' ? (
                           <span className="text-cyan-400 animate-pulse text-[11px]">
-                            मापन जारी...
+                            {t('bench.measuring')}
                           </span>
                         ) : m?.status === 'error' ? (
-                          <span className="text-rose-400 text-[11px]">त्रुटि (Error)</span>
+                          <span className="text-rose-400 text-[11px]">{t('bench.statusError')}</span>
                         ) : (
-                          <span className="text-slate-600 text-[11px]">प्रतीक्षारत</span>
+                          <span className="text-slate-600 text-[11px]">{t('bench.statusWaiting')}</span>
                         )}
                       </div>
                     </div>
@@ -1253,7 +1266,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <div className="flex items-center gap-2">
               <BarChart3 className="w-4 h-4 text-cyan-400" />
               <h2 className="text-sm font-semibold text-slate-200">
-                पूर्ण प्रदाता मैट्रिक्स (Full Multi-Provider Telemetry Matrix)
+                {t('bench.matrixHeading')}
               </h2>
             </div>
 
@@ -1265,22 +1278,22 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                   type="text"
                   value={searchFilter}
                   onChange={(e) => setSearchFilter(e.target.value)}
-                  placeholder="मॉडल या प्रोवाइडर खोजें..."
+                  placeholder={t('bench.searchPlaceholder')}
                   className="bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 w-44"
                 />
               </div>
 
               <div className="flex items-center gap-1.5 text-xs text-slate-400">
-                <span>क्रम:</span>
+                <span>{t('bench.sortLabel')}</span>
                 <select
                   value={sortBy}
                   onChange={(e: any) => setSortBy(e.target.value)}
                   className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
                 >
-                  <option value="speed">सर्वाधिक गति (Speed t/s)</option>
-                  <option value="ttft">न्यूनतम TTFT (First Token)</option>
-                  <option value="latency">न्यूनतम कुल समय (Latency ms)</option>
-                  <option value="provider">नाम (Provider Name)</option>
+                  <option value="speed">{t('bench.sortSpeed')}</option>
+                  <option value="ttft">{t('bench.sortTtft')}</option>
+                  <option value="latency">{t('bench.sortLatency')}</option>
+                  <option value="provider">{t('bench.sortProvider')}</option>
                 </select>
               </div>
             </div>
@@ -1291,15 +1304,15 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             <table className="w-full text-left text-xs">
               <thead className="bg-[#090d16] text-slate-400 border-b border-slate-800 font-medium">
                 <tr>
-                  <th className="py-3 px-4">प्रोवाइडर (Provider)</th>
-                  <th className="py-3 px-4">मॉडल (Target Model)</th>
+                  <th className="py-3 px-4">{t('bench.colProvider')}</th>
+                  <th className="py-3 px-4">{t('bench.colModel')}</th>
                   <th className="py-3 px-4 text-right">TTFT (ms)</th>
-                  <th className="py-3 px-4 text-right">कुल समय (ms)</th>
-                  <th className="py-3 px-4 text-right">टोकन (Out/In)</th>
-                  <th className="py-3 px-4 text-right">गति (Tokens/s)</th>
-                  <th className="py-3 px-4 text-center">सर्किट स्थिति</th>
-                  <th className="py-3 px-4 text-center">स्थिति</th>
-                  <th className="py-3 px-4 text-center">कार्रवाई</th>
+                  <th className="py-3 px-4 text-right">{t('bench.colTotalTime')}</th>
+                  <th className="py-3 px-4 text-right">{t('bench.colTokens')}</th>
+                  <th className="py-3 px-4 text-right">{t('bench.colSpeed')}</th>
+                  <th className="py-3 px-4 text-center">{t('bench.colCircuit')}</th>
+                  <th className="py-3 px-4 text-center">{t('bench.colStatus')}</th>
+                  <th className="py-3 px-4 text-center">{t('bench.colAction')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
@@ -1329,7 +1342,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                             checked={isEnabled}
                             onChange={() => toggleProvider(p.id)}
                             className="w-3.5 h-3.5 rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-0 cursor-pointer"
-                            title="इस प्रोवाइडर को बेंचमार्क में शामिल करें / हटाएं"
+                            title={t('bench.toggleProviderTitle')}
                           />
                           <div>
                             <div className="font-sans font-semibold text-slate-200 flex items-center gap-1.5">
@@ -1340,7 +1353,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                               <span>{p.name}</span>
                             </div>
                             <div className="text-[10px] text-slate-500 font-sans">
-                              {p.tagline}
+                              {t(p.taglineKey)}
                             </div>
                           </div>
                         </div>
@@ -1372,7 +1385,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                           <span className="text-amber-300 font-semibold">{m.ttftMs}</span>
                         ) : isRunningThis ? (
                           <span className="text-cyan-400 animate-pulse text-[11px]">
-                            मापन...
+                            {t('bench.measuringShort')}
                           </span>
                         ) : isError ? (
                           <span className="text-slate-600">—</span>
@@ -1389,10 +1402,10 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                           </span>
                         ) : isRunningThis ? (
                           <span className="text-cyan-400 animate-pulse text-[11px]">
-                            मापन...
+                            {t('bench.measuringShort')}
                           </span>
                         ) : isError ? (
-                          <span className="text-rose-400 text-[11px]">त्रुटि</span>
+                          <span className="text-rose-400 text-[11px]">{t('bench.errorShort')}</span>
                         ) : (
                           <span className="text-slate-600">—</span>
                         )}
@@ -1421,7 +1434,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                           </span>
                         ) : isRunningThis ? (
                           <span className="text-cyan-400 animate-pulse text-[11px]">
-                            स्ट्रीम...
+                            {t('bench.streamingShort')}
                           </span>
                         ) : (
                           <span className="text-slate-600">—</span>
@@ -1448,12 +1461,12 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                         {isRunningThis ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-cyan-400">
                             <RotateCw className="w-3 h-3 animate-spin" />
-                            <span>प्रक्रिया...</span>
+                            <span>{t('bench.statusRunning')}</span>
                           </span>
                         ) : isSuccess ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>सफल</span>
+                            <span>{t('bench.statusSuccess')}</span>
                           </span>
                         ) : isError ? (
                           <span
@@ -1462,10 +1475,10 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                             onClick={() => setSelectedInspection(m)}
                           >
                             <AlertCircle className="w-3.5 h-3.5" />
-                            <span>विफल</span>
+                            <span>{t('bench.failed')}</span>
                           </span>
                         ) : (
-                          <span className="text-[11px] text-slate-500">प्रतीक्षारत</span>
+                          <span className="text-[11px] text-slate-500">{t('bench.statusWaiting')}</span>
                         )}
                       </td>
 
@@ -1476,7 +1489,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                             onClick={() => handleRunSingle(p)}
                             disabled={isRunning}
                             className="p-1.5 rounded-md hover:bg-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                            title={`${p.name} का पुनः परीक्षण करें`}
+                            title={t('bench.retestProviderTitle', { provider: p.name })}
                           >
                             <Play className="w-3.5 h-3.5 fill-current" />
                           </button>
@@ -1485,9 +1498,9 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                             <button
                               onClick={() => setSelectedInspection(m)}
                               className="px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-cyan-300 text-[11px] transition-colors cursor-pointer"
-                              title="मॉडल उत्तर व मेट्रिक्स देखें"
+                              title={t('bench.viewOutputTitle')}
                             >
-                              आउटपुट
+                              {t('bench.outputBtn')}
                             </button>
                           )}
                         </div>
@@ -1504,30 +1517,26 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
         <section className="bg-[#0e1424]/60 border border-slate-800/80 rounded-2xl p-5 space-y-3">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
             <Cpu className="w-4 h-4 text-cyan-400" />
-            <span>इन्फ्रास्ट्रक्चर व मापन पद्धति (Measurement Methodology & Architecture)</span>
+            <span>{t('bench.methodologyHeading')}</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-400 font-sans leading-relaxed">
             <div>
               <strong className="text-slate-200 block mb-1">
-                1. TTFT (Time To First Token):
+                {t('bench.method1Title')}
               </strong>
-              सर्वर को HTTP POST अनुरोध प्रेषित करने से लेकर प्रथम टेक्स्ट टोकन स्ट्रीम
-              (SSE chunk) प्राप्त होने तक का मिलीसेकंड समय। यह नेटवर्क और मॉडल प्रीफिल लेटेंसी को
-              दर्शाता है।
+              {t('bench.method1Desc')}
             </div>
             <div>
               <strong className="text-slate-200 block mb-1">
-                2. टोकन थ्रूपुट (Tokens / Sec):
+                {t('bench.method2Title')}
               </strong>
-              प्रथम टोकन के आगमन से लेकर पूर्णता तक जनरेट किए गए वास्तविक टोकन की संख्या
-              प्रति सेकंड। Groq LPU सामान्यतः उच्चतम 200–500 t/s गति प्रदान करता है।
+              {t('bench.method2Desc')}
             </div>
             <div>
               <strong className="text-slate-200 block mb-1">
-                3. सर्किट ब्रेकर व फॉलबैक:
+                {t('bench.method3Title')}
               </strong>
-              यदि किसी प्रोवाइडर पर 429 कोटा या सर्वर एरर आती है, तो तत्त्व AI सर्किट ब्रेकर
-              उसे HALF_OPEN / OPEN मोड में रखकर स्वचालित रूप से अगले प्रोवाइडर पर शिफ्ट कर देता है।
+              {t('bench.method3Desc', { brand: brandName })}
             </div>
           </div>
         </section>
@@ -1539,7 +1548,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
           <div className="bg-[#0e1424] border border-slate-700 w-full max-w-2xl rounded-2xl p-6 shadow-2xl flex flex-col max-h-[85vh] space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
-                <div className="text-xs text-cyan-400 font-mono">आउटपुट विवरण व मेट्रिक्स</div>
+                <div className="text-xs text-cyan-400 font-mono">{t('bench.inspectorEyebrow')}</div>
                 <h3 className="text-base font-bold text-white">
                   {selectedInspection.providerName} — {selectedInspection.modelId}
                 </h3>
@@ -1547,6 +1556,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               <button
                 onClick={() => setSelectedInspection(null)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label={t('common.close')}
               >
                 ✕
               </button>
@@ -1561,19 +1571,19 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px]">कुल समय</span>
+                <span className="text-slate-500 block text-[10px]">{t('bench.inspectorTotalTime')}</span>
                 <span className="text-cyan-300 font-bold tabular-nums">
                   {selectedInspection.totalLatencyMs} ms
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px]">टोकन आउटपुट</span>
+                <span className="text-slate-500 block text-[10px]">{t('bench.inspectorTokenOut')}</span>
                 <span className="text-white font-bold tabular-nums">
                   {selectedInspection.completionTokens} tokens
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block text-[10px]">जनरेशन गति</span>
+                <span className="text-slate-500 block text-[10px]">{t('bench.inspectorSpeed')}</span>
                 <span className="text-emerald-400 font-bold tabular-nums">
                   {selectedInspection.tokensPerSec} t/s
                 </span>
@@ -1585,10 +1595,10 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
               {selectedInspection.status === 'error' ? (
                 <div className="text-rose-400 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>त्रुटि: {selectedInspection.error || 'अज्ञात त्रुटि'}</span>
+                  <span>{t('bench.inspectorErrorPrefix', { error: selectedInspection.error || t('bench.unknownError') })}</span>
                 </div>
               ) : (
-                selectedInspection.fullOutput || 'कोई उत्तर उपलब्ध नहीं है।'
+                selectedInspection.fullOutput || t('bench.noOutput')
               )}
             </div>
 
@@ -1615,7 +1625,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                   ) : (
                     <Copy className="w-3.5 h-3.5 text-slate-400" />
                   )}
-                  <span>{copiedState === 'inspector' ? 'कॉपी हुआ!' : 'कॉपी करें'}</span>
+                  <span>{copiedState === 'inspector' ? t('bench.copied') : t('bench.copyBtn')}</span>
                 </button>
 
                 {onSendToChat && selectedInspection.fullOutput && (
@@ -1628,7 +1638,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
                     className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-slate-950 flex items-center gap-1.5 cursor-pointer"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span>चैट में भेजें (Open in Chat)</span>
+                    <span>{t('bench.openInChat')}</span>
                   </button>
                 )}
               </div>

@@ -1,16 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isImageGenerationIntent } from '../src/lib/intentDetection.ts';
+import { isImageGenerationIntent, shouldTriggerImageGenerationFromDecision } from '../src/lib/intentDetection.ts';
 import { routeAutoHybridCascade, routeAutoHybridCascadeAsync } from '../src/lib/cascadeManager.ts';
 import { toSafeIsoHeader } from '../src/lib/firebase.ts';
 
-test('isImageGenerationIntent triggers on explicit image/art prompts across English, Hindi, and Hinglish', () => {
-  assert.equal(isImageGenerationIntent('A majestic Royal Bengal Tiger with glowing amber eyes and fierce stripes in a dense moonlit Indian forest'), true);
+test('isImageGenerationIntent triggers on explicit image/art prompts across English, Hindi, and Hinglish and semantic gate fails safe', () => {
+  // Noun-only description without an explicit request must NOT trigger local fallback regex
+  assert.equal(isImageGenerationIntent('A majestic Royal Bengal Tiger with glowing amber eyes and fierce stripes in a dense moonlit Indian forest'), false);
   assert.equal(isImageGenerationIntent('Generate an image of a futuristic cyber robot in neon city at night'), true);
   assert.equal(isImageGenerationIntent('चित्र बनाओ हिमालय के पहाड़ों पर सुंदर सूर्यास्त का'), true);
   assert.equal(isImageGenerationIntent('Draw a peaceful village morning scene'), true);
   assert.equal(isImageGenerationIntent('ek cute cat ki photo banao'), true);
+
+  // Semantic output-artifact gating rule
+  assert.equal(shouldTriggerImageGenerationFromDecision({ route: 'IMAGE_GENERATION', requestedOutput: 'image', confidence: 0.92 }), true);
+  assert.equal(shouldTriggerImageGenerationFromDecision({ route: 'IMAGE_GENERATION', requestedOutput: 'image', confidence: 0.6 }), false);
+  assert.equal(shouldTriggerImageGenerationFromDecision({ route: 'TEXT_CHAT', requestedOutput: 'text', confidence: 0.99 }), false);
+  assert.equal(shouldTriggerImageGenerationFromDecision(null, { explicitUiAction: true }), true);
 });
 
 test('isImageGenerationIntent does NOT hijack chat, coding, email, planning, or 3D animation prompts', () => {

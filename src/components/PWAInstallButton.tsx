@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { Download, Share2, PlusSquare, X } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 interface PWAInstallButtonProps {
   className?: string;
@@ -11,6 +12,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   className = '',
   variant = 'pill',
 }) => {
+  const { t } = useI18n();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -28,7 +30,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           className={`flex items-center gap-2.5 w-full p-2.5 rounded-xl bg-violet-600/20 border border-violet-500/40 text-violet-300 hover:bg-violet-600/30 text-xs font-semibold transition-all ${className}`}
         >
           <Download className="w-4 h-4 text-violet-400" />
-          <span>ऐप इनस्टॉल करें (Install App)</span>
+          <span>{t('pwa.installApp')}</span>
         </button>
       );
     }
@@ -39,7 +41,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold shadow-md shadow-violet-600/30 transition-all active:scale-95 ${className}`}
       >
         <Download className="w-3.5 h-3.5" />
-        <span>Install App</span>
+        <span>{t('pwa.installApp')}</span>
       </button>
     );
   }
@@ -71,19 +73,19 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   <PlusSquare className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold">iPhone / iPad पर Install करें</h3>
-                  <p className="text-[11px] text-slate-400">Home screen पर जोड़ें</p>
+                  <h3 className="text-sm font-bold">{t('pwa.iosTitle')}</h3>
+                  <p className="text-[11px] text-slate-400">{t('pwa.iosSubtitle')}</p>
                 </div>
               </div>
 
               <div className="space-y-2 text-xs text-slate-300 bg-slate-950 p-3.5 rounded-xl border border-slate-800">
                 <p className="flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-violet-400">1</span>
-                  Safari ब्राउज़र में <strong>Share</strong> बटन दबाएं।
+                  {t('pwa.iosStep1')}
                 </p>
                 <p className="flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-violet-400">2</span>
-                  नीचे स्क्रॉल करें और <strong>Add to Home Screen</strong> चुनें।
+                  {t('pwa.iosStep2')}
                 </p>
               </div>
 
@@ -91,7 +93,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 onClick={() => setShowIOSGuide(false)}
                 className="mt-4 w-full rounded-xl bg-violet-600 py-2.5 text-xs font-bold text-white hover:bg-violet-500 transition-colors"
               >
-                समझ गया
+                {t('pwa.gotIt')}
               </button>
             </div>
           </div>

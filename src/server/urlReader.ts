@@ -10,9 +10,15 @@
  * - Explicit untrusted-data wrapping for prompt-injection isolation
  */
 
-import dns from 'node:dns';
 import net from 'node:net';
-import { wrapUntrustedExternalData } from '../lib/securityShield.ts';
+import {
+  assertSafePublicUrl,
+  isPrivateOrDisallowedIp,
+  isSafePublicHttpUrl,
+  safeFetchPublicUrl,
+  wrapUntrustedExternalData,
+  type SafeFetchPublicUrlOptions,
+} from '../lib/securityShield.ts';
 
 export const URL_READER_TIMEOUT_MS = 12_000;
 export const URL_READER_MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
@@ -36,7 +42,7 @@ export type UrlReadStatus =
   | 'too_large'
   | 'error';
 
-export type UrlReadStage = 'validating' | 'fetching' | 'extracting' | 'complete';
+export type UrlReadStage = 'validating' | 'safety_check' | 'fetching' | 'extracting' | 'complete';
 
 export interface UrlPreviewMetadata {
   url: string;
@@ -51,6 +57,7 @@ export interface UrlPreviewMetadata {
   charCount: number;
   cached: boolean;
   truncated: boolean;
+  durationMs?: number;
   note?: string;
 }
 
@@ -59,7 +66,12 @@ export interface UrlReadResult extends UrlPreviewMetadata {
 }
 
 export interface UrlReaderOptions {
+  /** Test-only custom fetch seam; production callers MUST NOT pass this. */
   fetchFn?: typeof fetch;
+  /** Test-only injection seam for pinned Node HTTP transport. */
+  httpRequestImpl?: SafeFetchPublicUrlOptions['httpRequestImpl'];
+  /** Test-only injection seam for pinned Node HTTPS transport. */
+  httpsRequestImpl?: SafeFetchPublicUrlOptions['httpsRequestImpl'];
   dnsLookupFn?: (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
   timeoutMs?: number;
   maxBodyBytes?: number;
@@ -78,20 +90,6 @@ const SKIP_BINARY_EXTENSIONS = new Set([
 
 const ALLOWED_CONTENT_TYPE_RE = /^(?:text\/html|application\/xhtml\+xml|text\/plain)(?:\s*;|$)/i;
 
-const IPV4_DISALLOWED_CIDRS: Array<[number, number]> = [
-  [0x00000000, 8],  // 0.0.0.0/8
-  [0x0a000000, 8],  // 10.0.0.0/8
-  [0x64400000, 10], // 100.64.0.0/10
-  [0x7f000000, 8],  // 127.0.0.0/8
-  [0xa9fe0000, 16], // 169.254.0.0/16
-  [0xac100000, 12], // 172.16.0.0/12
-  [0xc0000000, 24], // 192.0.0.0/24
-  [0xc0a80000, 16], // 192.168.0.0/16
-  [0xc6120000, 15], // 198.18.0.0/15
-  [0xe0000000, 4],  // 224.0.0.0/4
-  [0xf0000000, 4],  // 240.0.0.0/4
-];
-
 interface CacheEntry {
   expiresAt: number;
   result: UrlReadResult;
@@ -103,97 +101,10 @@ export function clearUrlReaderCacheForTests(): void {
   urlCache.clear();
 }
 
-function parseIpv4ToUint32(ip: string): number | null {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return null;
-  let value = 0;
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const n = Number.parseInt(part, 10);
-    if (n < 0 || n > 255) return null;
-    value = ((value << 8) | n) >>> 0;
-  }
-  return value;
-}
-
-function isDisallowedIpv4(ip: string): boolean {
-  const num = parseIpv4ToUint32(ip);
-  if (num === null) return true;
-  for (const [base, prefix] of IPV4_DISALLOWED_CIDRS) {
-    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-    if ((num & mask) === (base & mask)) return true;
-  }
-  return false;
-}
-
-function expandIpv6(raw: string): number[] | null {
-  let addr = raw.trim().toLowerCase().split('%')[0];
-  // Handle embedded dotted IPv4 tail (e.g. ::ffff:127.0.0.1)
-  if (addr.includes('.')) {
-    const lastColon = addr.lastIndexOf(':');
-    if (lastColon === -1) return null;
-    const v4Part = addr.slice(lastColon + 1);
-    const v4Num = parseIpv4ToUint32(v4Part);
-    if (v4Num === null) return null;
-    const hi = ((v4Num >>> 16) & 0xffff).toString(16);
-    const lo = (v4Num & 0xffff).toString(16);
-    addr = `${addr.slice(0, lastColon)}:${hi}:${lo}`;
-  }
-  const dbl = addr.split('::');
-  if (dbl.length > 2) return null;
-  const left = dbl[0] ? dbl[0].split(':').filter(Boolean) : [];
-  const right = dbl.length === 2 && dbl[1] ? dbl[1].split(':').filter(Boolean) : [];
-  const missing = 8 - (left.length + right.length);
-  if (dbl.length === 1 && missing !== 0) return null;
-  if (dbl.length === 2 && missing < 0) return null;
-  const groups = dbl.length === 2 ? [...left, ...new Array<string>(missing).fill('0'), ...right] : left;
-  if (groups.length !== 8) return null;
-  const nums: number[] = [];
-  for (const g of groups) {
-    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
-    nums.push(Number.parseInt(g, 16));
-  }
-  return nums;
-}
-
 export function isDisallowedIp(rawIp: string): boolean {
   const cleaned = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0];
-  const family = net.isIP(cleaned);
-  if (family === 4) return isDisallowedIpv4(cleaned);
-  if (family !== 6) return true;
-
-  const groups = expandIpv6(cleaned);
-  if (!groups) return true;
-
-  // :: (unspecified) and ::1 (loopback)
-  const firstSevenZero = groups.slice(0, 7).every((g) => g === 0);
-  if (firstSevenZero && (groups[7] === 0 || groups[7] === 1)) return true;
-
-  // fc00::/7 (unique local)
-  if ((groups[0] & 0xfe00) === 0xfc00) return true;
-
-  // fe80::/10 (link-local)
-  if ((groups[0] & 0xffc0) === 0xfe80) return true;
-
-  // ff00::/8 (multicast)
-  if ((groups[0] & 0xff00) === 0xff00) return true;
-
-  // IPv4-mapped IPv6 (::ffff:0:0/96) -> check mapped IPv4
-  if (
-    groups[0] === 0 &&
-    groups[1] === 0 &&
-    groups[2] === 0 &&
-    groups[3] === 0 &&
-    groups[4] === 0 &&
-    groups[5] === 0xffff
-  ) {
-    const hi = groups[6];
-    const lo = groups[7];
-    const mappedV4 = `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
-    return isDisallowedIpv4(mappedV4);
-  }
-
-  return false;
+  if (net.isIP(cleaned) === 0) return true;
+  return isPrivateOrDisallowedIp(cleaned);
 }
 
 function getDomainLabel(rawUrl: string): string {
@@ -254,58 +165,27 @@ export function extractUrlsFromMessage(text: string, maxUrls: number = URL_READE
 export async function validateAndResolvePublicUrl(
   rawUrl: string,
   dnsLookupFn?: (hostname: string) => Promise<Array<{ address: string; family?: number }>>
-): Promise<{ safe: true; url: URL } | { safe: false; reason: string }> {
+): Promise<
+  | { safe: true; url: URL; resolvedAddress?: string; resolvedFamily?: 4 | 6 }
+  | { safe: false; reason: string }
+> {
   const input = String(rawUrl || '').trim();
   if (!input) return { safe: false, reason: 'Empty URL.' };
   if (input.length > URL_READER_MAX_URL_LENGTH) {
     return { safe: false, reason: 'URL exceeds maximum allowed length (2048 chars).' };
   }
 
-  let parsed: URL;
-  try {
-    parsed = new URL(input);
-  } catch {
-    return { safe: false, reason: 'Invalid URL syntax.' };
+  const check = await assertSafePublicUrl(input, dnsLookupFn ? { dnsLookupFn } : {});
+  if (!check.safe || !check.url) {
+    return { safe: false, reason: check.reason || 'Blocked unsafe external URL.' };
   }
 
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { safe: false, reason: `Unsupported protocol "${parsed.protocol}" — only http/https allowed.` };
-  }
-  if (parsed.username || parsed.password) {
-    return { safe: false, reason: 'URLs with embedded credentials are blocked for safety.' };
-  }
-
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
-    return { safe: false, reason: 'Local/internal hostnames are blocked for safety.' };
-  }
-
-  if (net.isIP(host) !== 0) {
-    if (isDisallowedIp(host)) {
-      return { safe: false, reason: `Blocked for safety (disallowed IP ${host}).` };
-    }
-    return { safe: true, url: parsed };
-  }
-
-  const resolver = dnsLookupFn || ((h: string) => dns.promises.lookup(h, { all: true }));
-  let records: Array<{ address: string; family?: number }>;
-  try {
-    records = await resolver(host);
-  } catch {
-    return { safe: false, reason: `DNS resolution failed for "${host}".` };
-  }
-
-  if (!Array.isArray(records) || records.length === 0) {
-    return { safe: false, reason: `DNS resolution returned no addresses for "${host}".` };
-  }
-
-  for (const rec of records) {
-    if (!rec?.address || isDisallowedIp(rec.address)) {
-      return { safe: false, reason: `Blocked for safety (host "${host}" resolves to a private/disallowed IP).` };
-    }
-  }
-
-  return { safe: true, url: parsed };
+  return {
+    safe: true,
+    url: check.url,
+    resolvedAddress: check.resolvedAddress,
+    resolvedFamily: check.resolvedFamily,
+  };
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -509,6 +389,13 @@ async function readBodyWithByteLimit(
       }
       chunks.push(value);
     }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/exceeds maximum allowed size/i.test(msg)) {
+      controller.abort();
+      return { text: '', tooLarge: true };
+    }
+    throw err;
   } finally {
     reader.releaseLock();
   }
@@ -528,10 +415,12 @@ function truncateText(text: string, maxChars: number): { text: string; truncated
 export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions = {}): Promise<UrlReadResult> {
   const timeoutMs = options.timeoutMs ?? URL_READER_TIMEOUT_MS;
   const maxBodyBytes = options.maxBodyBytes ?? URL_READER_MAX_BODY_BYTES;
-  const fetchImpl = options.fetchFn ?? fetch;
   const domain = getDomainLabel(rawUrl);
+  const fetchStartedAt = Date.now();
   const stageHistory: UrlReadStage[] = [];
+  let currentStage: UrlReadStage = 'validating';
   const emitStage = (stage: UrlReadStage, status: UrlReadStatus = 'reading', finalUrl?: string) => {
+    currentStage = stage;
     if (!stageHistory.includes(stage)) {
       stageHistory.push(stage);
     }
@@ -548,6 +437,7 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
         charCount: 0,
         cached: false,
         truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
       });
     } catch {
       // non-fatal progress callback error
@@ -556,22 +446,61 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
 
   emitStage('validating', 'reading');
 
-  const initialValidation = await validateAndResolvePublicUrl(rawUrl, options.dnsLookupFn);
-  if (initialValidation.safe === false) {
+  const trimmedInput = String(rawUrl || '').trim();
+  if (!trimmedInput) {
     return {
       url: rawUrl,
       domain,
       title: domain,
       status: 'blocked',
+      stage: currentStage,
+      stageHistory: [...stageHistory],
       charCount: 0,
       cached: false,
       truncated: false,
-      note: initialValidation.reason,
+      durationMs: Math.max(0, Date.now() - fetchStartedAt),
+      note: 'Empty URL.',
+      text: '',
+    };
+  }
+  if (trimmedInput.length > URL_READER_MAX_URL_LENGTH) {
+    return {
+      url: rawUrl,
+      domain,
+      title: domain,
+      status: 'blocked',
+      stage: currentStage,
+      stageHistory: [...stageHistory],
+      charCount: 0,
+      cached: false,
+      truncated: false,
+      durationMs: Math.max(0, Date.now() - fetchStartedAt),
+      note: 'URL exceeds maximum allowed length (2048 chars).',
       text: '',
     };
   }
 
-  const cacheKey = normalizeUrlForCache(initialValidation.url.toString());
+  emitStage('safety_check', 'reading');
+
+  const syntaxCheck = isSafePublicHttpUrl(trimmedInput);
+  if (!syntaxCheck.safe || !syntaxCheck.url) {
+    return {
+      url: rawUrl,
+      domain,
+      title: domain,
+      status: 'blocked',
+      stage: currentStage,
+      stageHistory: [...stageHistory],
+      charCount: 0,
+      cached: false,
+      truncated: false,
+      durationMs: Math.max(0, Date.now() - fetchStartedAt),
+      note: syntaxCheck.reason || 'Blocked unsafe external URL.',
+      text: '',
+    };
+  }
+
+  const cacheKey = normalizeUrlForCache(syntaxCheck.url.toString());
   if (!options.skipCache) {
     const cached = getCachedResult(cacheKey);
     if (cached) {
@@ -580,126 +509,70 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
     }
   }
 
-  let currentUrl = initialValidation.url;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  emitStage('fetching', 'reading', currentUrl.toString());
+  emitStage('fetching', 'reading', cacheKey);
 
   try {
-    let response: Response | null = null;
-    for (let hop = 0; hop <= URL_READER_MAX_REDIRECTS; hop++) {
-      response = await fetchImpl(currentUrl.toString(), {
+    const response = await safeFetchPublicUrl(
+      cacheKey,
+      {
         method: 'GET',
-        redirect: 'manual',
         signal: controller.signal,
         headers: {
           'User-Agent': URL_READER_USER_AGENT,
           'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1',
           'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
         },
-      });
-
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get('location');
-        if (!location) {
-          return {
-            url: cacheKey,
-            finalUrl: currentUrl.toString(),
-            domain: getDomainLabel(currentUrl.toString()),
-            title: getDomainLabel(currentUrl.toString()),
-            status: 'error',
-            charCount: 0,
-            cached: false,
-            truncated: false,
-            note: `Redirect response (HTTP ${response.status}) lacked a Location header.`,
-            text: '',
-          };
-        }
-        if (hop === URL_READER_MAX_REDIRECTS) {
-          return {
-            url: cacheKey,
-            finalUrl: currentUrl.toString(),
-            domain: getDomainLabel(currentUrl.toString()),
-            title: getDomainLabel(currentUrl.toString()),
-            status: 'blocked',
-            charCount: 0,
-            cached: false,
-            truncated: false,
-            note: `Exceeded maximum redirect limit (${URL_READER_MAX_REDIRECTS}).`,
-            text: '',
-          };
-        }
-        let nextUrlStr: string;
-        try {
-          nextUrlStr = new URL(location, currentUrl).toString();
-        } catch {
-          return {
-            url: cacheKey,
-            finalUrl: currentUrl.toString(),
-            domain: getDomainLabel(currentUrl.toString()),
-            title: getDomainLabel(currentUrl.toString()),
-            status: 'blocked',
-            charCount: 0,
-            cached: false,
-            truncated: false,
-            note: 'Invalid redirect target URL.',
-            text: '',
-          };
-        }
-        const hopValidation = await validateAndResolvePublicUrl(nextUrlStr, options.dnsLookupFn);
-        if (hopValidation.safe === false) {
-          return {
-            url: cacheKey,
-            finalUrl: nextUrlStr,
-            domain: getDomainLabel(currentUrl.toString()),
-            title: getDomainLabel(currentUrl.toString()),
-            status: 'blocked',
-            charCount: 0,
-            cached: false,
-            truncated: false,
-            note: `Redirect blocked: ${hopValidation.reason}`,
-            text: '',
-          };
-        }
-        currentUrl = hopValidation.url;
-        continue;
+      },
+      {
+        maxRedirects: URL_READER_MAX_REDIRECTS,
+        timeoutMs,
+        maxResponseBytes: maxBodyBytes,
+        ...(options.dnsLookupFn ? { dnsLookupFn: options.dnsLookupFn } : {}),
+        ...(options.fetchFn ? { fetchImpl: options.fetchFn } : {}),
+        ...(options.httpRequestImpl ? { httpRequestImpl: options.httpRequestImpl } : {}),
+        ...(options.httpsRequestImpl ? { httpsRequestImpl: options.httpsRequestImpl } : {}),
       }
-      break;
-    }
+    );
 
-    if (!response) {
-      throw new Error('No response received.');
-    }
-
-    const finalUrl = currentUrl.toString();
+    const finalUrl = response.url || cacheKey;
     const finalDomain = getDomainLabel(finalUrl);
 
     if (response.status === 403 || response.status === 429) {
+      await response.body?.cancel().catch(() => {});
       return {
         url: cacheKey,
         finalUrl,
         domain: finalDomain,
         title: finalDomain,
         status: 'blocked',
+        stage: currentStage,
+        stageHistory: [...stageHistory],
         charCount: 0,
         cached: false,
         truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
         note: `Site blocked automated fetch (HTTP ${response.status}).`,
         text: '',
       };
     }
 
     if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
       return {
         url: cacheKey,
         finalUrl,
         domain: finalDomain,
         title: finalDomain,
         status: 'error',
+        stage: currentStage,
+        stageHistory: [...stageHistory],
         charCount: 0,
         cached: false,
         truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
         note: `HTTP ${response.status} while fetching page.`,
         text: '',
       };
@@ -707,6 +580,7 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
 
     const contentType = (response.headers.get('content-type') || '').trim();
     if (!ALLOWED_CONTENT_TYPE_RE.test(contentType)) {
+      await response.body?.cancel().catch(() => {});
       controller.abort();
       return {
         url: cacheKey,
@@ -714,9 +588,12 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
         domain: finalDomain,
         title: finalDomain,
         status: 'unsupported_type',
+        stage: currentStage,
+        stageHistory: [...stageHistory],
         charCount: 0,
         cached: false,
         truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
         note: `Unsupported content type: ${contentType || 'unknown'}.`,
         text: '',
       };
@@ -731,9 +608,12 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
         domain: finalDomain,
         title: finalDomain,
         status: 'too_large',
+        stage: currentStage,
+        stageHistory: [...stageHistory],
         charCount: 0,
         cached: false,
         truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
         note: `Page exceeded the ${Math.round(maxBodyBytes / (1024 * 1024))} MB size cap.`,
         text: '',
       };
@@ -764,6 +644,7 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
       charCount: truncatedInfo.text.length,
       cached: false,
       truncated: truncatedInfo.truncated,
+      durationMs: Math.max(0, Date.now() - fetchStartedAt),
       ...(isJsOnly
         ? { note: 'This site relies heavily on JavaScript, so full content could not be read.' }
         : {}),
@@ -775,16 +656,77 @@ export async function fetchPublicUrl(rawUrl: string, options: UrlReaderOptions =
     }
     return result;
   } catch (err: unknown) {
-    const isAbort = err instanceof Error && (err.name === 'AbortError' || /abort|timeout/i.test(err.message));
+    const errMessage = err instanceof Error ? err.message : String(err || '');
+    const errName = err instanceof Error ? err.name : '';
+
+    if (/exceeds maximum allowed size|body.*too large|size cap/i.test(errMessage)) {
+      return {
+        url: cacheKey,
+        domain,
+        title: domain,
+        status: 'too_large',
+        stage: currentStage,
+        stageHistory: [...stageHistory],
+        charCount: 0,
+        cached: false,
+        truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
+        note: `Page exceeded the ${Math.round(maxBodyBytes / (1024 * 1024))} MB size cap.`,
+        text: '',
+      };
+    }
+
+    if (/exceeded maximum redirect hops/i.test(errMessage)) {
+      return {
+        url: cacheKey,
+        domain,
+        title: domain,
+        status: 'blocked',
+        stage: currentStage,
+        stageHistory: [...stageHistory],
+        charCount: 0,
+        cached: false,
+        truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
+        note: `Exceeded maximum redirect limit (${URL_READER_MAX_REDIRECTS}).`,
+        text: '',
+      };
+    }
+
+    const isBlockedSecurity =
+      /\bblocked\b|private|loopback|disallowed|reserved|rebinding|unsupported url scheme|embedded credentials|hostname|dns resolution|unable to pin|pinned.*transport.*unavailable/i.test(
+        errMessage
+      );
+    if (isBlockedSecurity) {
+      return {
+        url: cacheKey,
+        domain,
+        title: domain,
+        status: 'blocked',
+        stage: currentStage,
+        stageHistory: [...stageHistory],
+        charCount: 0,
+        cached: false,
+        truncated: false,
+        durationMs: Math.max(0, Date.now() - fetchStartedAt),
+        note: errMessage.slice(0, 140) || 'Blocked unsafe external URL.',
+        text: '',
+      };
+    }
+
+    const isTimeout = errName === 'AbortError' || errName === 'TimeoutError' || /abort|timeout|timed out/i.test(errMessage);
     return {
       url: cacheKey,
       domain,
       title: domain,
-      status: isAbort ? 'timeout' : 'error',
+      status: isTimeout ? 'timeout' : 'error',
+      stage: currentStage,
+      stageHistory: [...stageHistory],
       charCount: 0,
       cached: false,
       truncated: false,
-      note: isAbort ? `Timed out after ${timeoutMs}ms.` : (err instanceof Error ? err.message.slice(0, 140) : 'Network error.'),
+      durationMs: Math.max(0, Date.now() - fetchStartedAt),
+      note: isTimeout ? `Timed out after ${timeoutMs}ms.` : (errMessage.slice(0, 140) || 'Network error.'),
       text: '',
     };
   } finally {

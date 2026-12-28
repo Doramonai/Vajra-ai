@@ -170,15 +170,21 @@ describe('Chat Empty Response Fix — SSE & JSON Recovery', () => {
 
   it('server.ts and src/App.tsx enforce SSE anti-buffering, >240s requestTimeout, and non-empty sanitization guards', () => {
     const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
-    const chatHandlerSrc = [
-      serverSrc,
-      fs.readFileSync(path.resolve('src/server/chat/chatRouter.ts'), 'utf8'),
-      fs.readFileSync(path.resolve('src/server/chat/chatStreamFlow.ts'), 'utf8'),
-      fs.readFileSync(path.resolve('src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
-    ].join('\n');
+    const optionalChatFiles = [
+      'src/server/chat/chatRouter.ts',
+      'src/server/chat/chatStreamFlow.ts',
+      'src/server/chat/chatNonStreamFlow.ts',
+    ]
+      .map((p) => path.resolve(p))
+      .filter((p) => fs.existsSync(p))
+      .map((p) => fs.readFileSync(p, 'utf8'));
+    const chatHandlerSrc = [serverSrc, ...optionalChatFiles].join('\n');
     const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
 
-    assert.match(serverSrc, /server\.requestTimeout\s*=\s*(?:300_?000|420_?000|540_?000)/);
+    const timeoutMatch = serverSrc.match(/server\.requestTimeout\s*=\s*([\d_]+)/);
+    assert.ok(timeoutMatch, 'Expected server.requestTimeout assignment');
+    const timeoutVal = Number(timeoutMatch[1].replaceAll('_', ''));
+    assert.ok(timeoutVal > 240_000, `Expected server.requestTimeout > 240_000, got ${timeoutVal}`);
     assert.match(chatHandlerSrc, /X-Accel-Buffering',\s*'no'/);
     assert.match(chatHandlerSrc, /no-cache,\s*no-transform/);
     assert.match(chatHandlerSrc, /inspectOpenAiCompatHttp200Body/);

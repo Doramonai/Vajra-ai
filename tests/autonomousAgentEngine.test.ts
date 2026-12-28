@@ -14,6 +14,7 @@ import {
   computeLexicalConsensusMetrics,
   AGENT_TOOLS,
 } from '../src/lib/autonomousAgentEngine.ts';
+import { resetGovernorForTests } from '../src/lib/upstreamGovernor.ts';
 
 let httpServer: http.Server;
 let baseUrl = '';
@@ -263,6 +264,7 @@ describe('Autonomous Agent Engine Suite', () => {
     delete process.env.OPENROUTER_API_KEY;
 
     try {
+      resetGovernorForTests();
       // Case A: 0 keys -> unavailable
       const zeroRes = await evaluateMultiModelConsensus('Explain solar energy', 'obs', { scopedKeys: {} });
       assert.equal(zeroRes.evaluated, false);
@@ -271,6 +273,7 @@ describe('Autonomous Agent Engine Suite', () => {
       assert.equal(zeroRes.crossModelConsensusAchieved, false);
 
       // Case B: 1 model responds, 1 fails HTTP 503 -> insufficient_models (never 100%)
+      resetGovernorForTests();
       globalThis.fetch = (async (url: string | URL | Request) => {
         if (String(url).includes('api.groq.com')) {
           return new Response(
@@ -290,6 +293,7 @@ describe('Autonomous Agent Engine Suite', () => {
       assert.equal(oneRes.models.find((m) => m.available)?.agreementScore, null);
 
       // Case C: 2 agreeing multilingual models -> high agreement with real lexical overlap score
+      resetGovernorForTests();
       globalThis.fetch = (async (url: string | URL | Request) => {
         if (String(url).includes('api.groq.com')) {
           return new Response(
@@ -315,6 +319,7 @@ describe('Autonomous Agent Engine Suite', () => {
       assert.ok((agreeRes.averageAgreementScore ?? 0) >= 0.35);
 
       // Case D: 2 divergent models -> divergent, crossModelConsensusAchieved: false
+      resetGovernorForTests();
       globalThis.fetch = (async (url: string | URL | Request) => {
         if (String(url).includes('api.groq.com')) {
           return new Response(
@@ -339,6 +344,7 @@ describe('Autonomous Agent Engine Suite', () => {
       assert.equal(divRes.crossModelConsensusAchieved, false);
       assert.ok((divRes.averageAgreementScore ?? 1) < 0.25);
     } finally {
+      resetGovernorForTests();
       globalThis.fetch = prevFetch;
       Object.entries(prevEnv).forEach(([k, v]) => {
         if (v === undefined) delete process.env[k];

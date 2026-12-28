@@ -216,15 +216,29 @@ export class ChromaClient {
     }
   }
 
-  public getPersistenceTelemetry() {
+  public getPersistenceTelemetry(scope?: { uid?: string; collectionName?: string; staleAfterMs?: number }) {
     let totalDimensionMismatches = 0;
     for (const c of this.collections.values()) {
       totalDimensionMismatches += c.countDimensionMismatches();
     }
-    const supHealth = getSupabasePersistenceHealth();
+    const supHealth = getSupabasePersistenceHealth(scope);
     const externalConfigured = Boolean(
       process.env.CHROMA_SERVER_URL || process.env.CHROMA_HTTP_URL
     );
+    const persistenceType: 'supabase_verified' | 'local_fallback_degraded' | 'local_only' =
+      supHealth.supabaseConfigured
+        ? supHealth.writeVerified && !supHealth.lastError
+          ? 'supabase_verified'
+          : 'local_fallback_degraded'
+        : 'local_only';
+    const deploymentMode:
+      | 'embedded_persistent_client'
+      | 'http_client_configured_unverified'
+      | 'http_client_verified' = externalConfigured
+      ? this.externalHttpVerified
+        ? 'http_client_verified'
+        : 'http_client_configured_unverified'
+      : 'embedded_persistent_client';
     return {
       activePath: this.activePath,
       customStorePathConfigured: Boolean(this.customStorePath),
@@ -238,16 +252,24 @@ export class ChromaClient {
       collectionsCount: this.collections.size,
       totalVectors: this.countTotalVectors(),
       externalHttpReachable: this.externalHttpVerified,
+      externalHttpVerified: this.externalHttpVerified,
+      remoteConnectionVerified: this.externalHttpVerified,
       externalHttpUrl: this.externalHttpUrl,
       externalHttpLastCheckedAt: this.externalHttpLastCheckedAt,
       externalHttpError: this.externalHttpError,
       externalHttpConfigured: externalConfigured,
       externalChromaUrlConfigured: externalConfigured,
       externalChromaWarning:
-        externalConfigured && !this.externalHttpVerified ? 'Chroma server unreachable' : null,
+        externalConfigured && !this.externalHttpVerified
+          ? 'CHROMA_SERVER_URL configured but unverified/unreachable; using embedded JSON store fallback.'
+          : null,
       storageEngineKind: 'embedded_json_persistent_store',
-      deploymentMode: 'hybrid',
-      persistenceVerified: !this.lastWriteError && Boolean(this.lastPersistedAt || supHealth.writeVerified),
+      deploymentMode,
+      persistenceType,
+      persistenceVerified:
+        !this.lastWriteError &&
+        !supHealth.lastError &&
+        Boolean(this.lastPersistedAt || supHealth.writeVerified),
       supabaseConfigured: supHealth.supabaseConfigured,
       supabaseReadVerified: supHealth.readVerified,
       supabaseWriteVerified: supHealth.writeVerified,

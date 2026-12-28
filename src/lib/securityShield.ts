@@ -264,13 +264,23 @@ export function isSafePublicHttpUrl(rawUrl: string): { safe: boolean; url?: URL;
     return { safe: false, reason: 'Blocked URL with empty hostname.' };
   }
   if (
+    (!host.includes('.') && !isAnyIpLiteral(host)) ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host.endsWith('.localdomain') ||
+    host.endsWith('.svc') ||
+    host.endsWith('.cluster.local') ||
+    host.endsWith('.home.arpa') ||
+    host.endsWith('.intranet') ||
+    host.endsWith('.corp') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home') ||
     host === 'metadata' ||
     host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    host === 'instance-data' ||
     host === '169.254.169.254'
   ) {
     return { safe: false, reason: `Blocked private or internal hostname "${host}".` };
@@ -489,6 +499,16 @@ function wrapResponseWithByteCap(res: Response, maxBytes: number, finalUrl: stri
 
   const nullBodyStatus = res.status === 204 || res.status === 205 || res.status === 304;
   if (!res.body || nullBodyStatus || typeof ReadableStream === 'undefined') {
+    if (!res.url && finalUrl) {
+      try {
+        Object.defineProperty(res, 'url', {
+          get: () => finalUrl,
+          configurable: true,
+        });
+      } catch {
+        // ignore if non-configurable
+      }
+    }
     return res;
   }
 
@@ -774,9 +794,12 @@ export async function safeFetchPublicUrl(
     globalThis.fetch !== DEFAULT_GLOBAL_FETCH &&
     !options.httpRequestImpl &&
     !options.httpsRequestImpl;
-  const useNodePinnedTransport = !options.fetchImpl && !isCustomTestFetch && Boolean(httpMod && httpsMod);
-  const fetchFn = options.fetchImpl || globalThis.fetch;
+  const useNodePinnedTransport = !options.fetchImpl && !isCustomTestFetch;
+  const fetchFn = options.fetchImpl || (isCustomTestFetch ? globalThis.fetch : undefined);
 
+  if (useNodePinnedTransport && (!httpMod || !httpsMod) && !options.httpRequestImpl && !options.httpsRequestImpl) {
+    throw new Error('Pinned Node HTTP/HTTPS transport is unavailable; refusing unpinned fallback.');
+  }
   if (!useNodePinnedTransport && typeof fetchFn !== 'function') {
     throw new Error('Fetch implementation is unavailable.');
   }
@@ -823,6 +846,9 @@ export async function safeFetchPublicUrl(
           revalidationCheck.reason ||
             'Blocked potential DNS rebinding attack: target IP changed to private or disallowed address.'
         );
+      }
+      if (typeof fetchFn !== 'function') {
+        throw new Error('Fetch implementation is unavailable.');
       }
       res = await fetchFn(revalidationCheck.url.toString(), {
         ...activeFetchInit,

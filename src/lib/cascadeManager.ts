@@ -17,6 +17,8 @@ import {
   isAppBuildIntent,
   isCalculationIntent,
   isLiveDataSearchIntent,
+  shouldTriggerImageGenerationFromDecision,
+  type SemanticImageRoute,
 } from './intentDetection.ts';
 import { apiUrl } from './apiBase.ts';
 
@@ -49,6 +51,8 @@ export interface CascadeRoutingDecision {
   confidence: number;
   reason: string;
   translatedPrompt?: string;
+  requestedOutput?: 'image' | 'text';
+  semanticRoute?: SemanticImageRoute;
 }
 
 const ANALYSIS_EXCLUSION_REGEX =
@@ -130,12 +134,45 @@ export async function routeAutoHybridCascadeAsync(
         const confidence = typeof data.confidence === 'number' ? data.confidence : 0.94;
         const reason = data.reason || 'Semantic AI Router decision (zero-keyword mode).';
 
-        if (data?.intent === 'IMAGE_EDITING') {
+        const semanticRoute: SemanticImageRoute | undefined =
+          data?.route === 'IMAGE_GENERATION' || data?.route === 'IMAGE_EDIT' || data?.route === 'TEXT_CHAT'
+            ? data.route
+            : data?.intent === 'IMAGE_GENERATION'
+            ? 'IMAGE_GENERATION'
+            : data?.intent === 'IMAGE_EDITING'
+            ? 'IMAGE_EDIT'
+            : undefined;
+        const requestedOutput: 'image' | 'text' =
+          data?.requestedOutput === 'image' || data?.requestedOutput === 'text'
+            ? data.requestedOutput
+            : semanticRoute === 'IMAGE_GENERATION' || semanticRoute === 'IMAGE_EDIT'
+            ? 'image'
+            : 'text';
+        const allowImageTrigger = shouldTriggerImageGenerationFromDecision({
+          route: semanticRoute ?? 'TEXT_CHAT',
+          requestedOutput,
+          confidence,
+        });
+
+        if (data?.intent === 'IMAGE_EDITING' || semanticRoute === 'IMAGE_EDIT') {
+          if (!allowImageTrigger) {
+            return {
+              intent: 'GENERAL_CHAT',
+              targetEndpoint: '/api/chat',
+              recommendedModel: selectedModel,
+              confidence,
+              requestedOutput: 'text',
+              semanticRoute: 'TEXT_CHAT',
+              reason: 'Fail-safe to TEXT_CHAT: semantic image edit decision lacked high confidence.',
+            };
+          }
           return {
             intent: 'IMAGE_EDITING',
             targetEndpoint: '/api/generate-image',
             recommendedModel: 'black-forest-labs/FLUX.1-Kontext-dev',
             confidence,
+            requestedOutput: 'image',
+            semanticRoute: 'IMAGE_EDIT',
             reason,
             translatedPrompt:
               typeof data.englishEditInstruction === 'string' && data.englishEditInstruction.trim()
@@ -149,15 +186,30 @@ export async function routeAutoHybridCascadeAsync(
             targetEndpoint: '/api/chat',
             recommendedModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
             confidence,
+            requestedOutput: 'text',
+            semanticRoute: 'TEXT_CHAT',
             reason,
           };
         }
-        if (!hasImageAttachment && !hasDocumentAttachment && data?.intent === 'IMAGE_GENERATION') {
+        if (!hasImageAttachment && !hasDocumentAttachment && (data?.intent === 'IMAGE_GENERATION' || semanticRoute === 'IMAGE_GENERATION')) {
+          if (!allowImageTrigger) {
+            return {
+              intent: 'GENERAL_CHAT',
+              targetEndpoint: '/api/chat',
+              recommendedModel: selectedModel,
+              confidence,
+              requestedOutput: 'text',
+              semanticRoute: 'TEXT_CHAT',
+              reason: 'Fail-safe to TEXT_CHAT: semantic router did not return high-confidence image output.',
+            };
+          }
           return {
             intent: 'IMAGE_GENERATION',
             targetEndpoint: '/api/generate-image',
             recommendedModel: 'black-forest-labs/flux-3-image-klein',
             confidence,
+            requestedOutput: 'image',
+            semanticRoute: 'IMAGE_GENERATION',
             reason,
           };
         }
@@ -263,10 +315,22 @@ export async function routeAutoHybridCascadeAsync(
         }
       }
     } catch {
-      // Fallback strictly when classifier endpoint is offline/unreachable
+      // Fail safe to TEXT_CHAT for image decisions whenever the semantic router fails or times out
     }
   }
-  return routeAutoHybridCascade(prompt, hasImageAttachment, hasDocumentAttachment, selectedModel);
+  const fallback = routeAutoHybridCascade(prompt, hasImageAttachment, hasDocumentAttachment, selectedModel);
+  if (fallback.intent === 'IMAGE_GENERATION' || fallback.intent === 'IMAGE_EDITING') {
+    return {
+      intent: 'GENERAL_CHAT',
+      targetEndpoint: '/api/chat',
+      recommendedModel: selectedModel,
+      confidence: 0,
+      requestedOutput: 'text',
+      semanticRoute: 'TEXT_CHAT',
+      reason: 'Semantic router unavailable — failing safe to TEXT_CHAT instead of triggering image generation.',
+    };
+  }
+  return { ...fallback, requestedOutput: 'text', semanticRoute: 'TEXT_CHAT' };
 }
 
 /**

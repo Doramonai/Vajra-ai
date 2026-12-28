@@ -19,6 +19,7 @@ import { googleSignIn, getAccessToken, subscribeToAuth } from '../lib/googleDocs
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { ThemeAccent, ChatSession } from '../types';
 import { sanitizeRichHtml } from '../utils/htmlSanitize';
+import { useI18n } from '../i18n';
 import {
   ArrowLeft,
   Mail,
@@ -61,7 +62,10 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
   sessions = [],
   currentSessionId,
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const isDevanagariUi = /^(hi|mr|ne|mai|doi|kok|sa|brx)\b/i.test(uiLanguage);
   const brand = resolveActiveBrandIdentity(appName);
+  const activeBrand = isDevanagariUi ? brand.fullName : brand.englishName;
   const [messages, setMessages] = useState<GmailMessageSummary[]>([]);
   const [selectedMessage, setSelectedMessage] = useState<GmailMessageDetail | null>(null);
   const [userProfile, setUserProfile] = useState<GmailUserProfile | null>(null);
@@ -144,7 +148,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
         loadProfile();
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Google प्रमाणीकरण विफल रहा।');
+      setErrorMsg(err.message || t('ws.common.errSignIn'));
     }
   };
 
@@ -194,7 +198,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
 
       setMessages(res.messages);
     } catch (err: any) {
-      setErrorMsg(err.message || 'ईमेल लोड करने में समस्या आई।');
+      setErrorMsg(err.message || t('ws.gmail.errLoad'));
     } finally {
       setIsLoadingList(false);
     }
@@ -223,7 +227,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
         );
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'ईमेल विवरण लोड नहीं हो सका।');
+      setErrorMsg(err.message || t('ws.gmail.errLoadDetail'));
     } finally {
       setIsLoadingDetail(false);
     }
@@ -232,7 +236,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
   // Execution of Send Email after user confirmed in modal
   const handleExecuteSend = async () => {
     if (!composeTo.trim()) {
-      setErrorMsg('कृपया प्राप्तकर्ता (To) का ईमेल पता भरें।');
+      setErrorMsg(t('ws.gmail.errRecipientRequired'));
       setConfirmSendModal(false);
       return;
     }
@@ -242,19 +246,19 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
 
     try {
       const token = await getAccessToken();
-      if (!token) throw new Error('प्रमाणीकरण टोकन अनुपलब्ध है।');
+      if (!token) throw new Error(t('ws.common.errAuthRequired'));
 
       await sendGmailMessage(
         {
           to: composeTo.trim(),
-          subject: composeSubject.trim() || '(बिना विषय)',
+          subject: composeSubject.trim() || t('ws.gmail.noSubject'),
           body: composeBody.trim() || '',
           cc: composeCc.trim() || undefined,
         },
         token
       );
 
-      setSuccessMsg(`ईमेल सफलतापूर्वक "${composeTo}" को भेज दिया गया!`);
+      setSuccessMsg(t('ws.gmail.sentSuccess', { email: composeTo }));
       setTimeout(() => setSuccessMsg(null), 5000);
       setConfirmSendModal(false);
       setShowComposeModal(false);
@@ -268,7 +272,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
         loadEmails('SENT');
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'ईमेल भेजने में विफल।');
+      setErrorMsg(err.message || t('ws.gmail.errSend'));
     } finally {
       setIsSending(false);
     }
@@ -293,11 +297,11 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
       if (selectedMessage?.id === confirmDeleteTarget.id) {
         setSelectedMessage(null);
       }
-      setSuccessMsg('ईमेल को ट्रैश में स्थानांतरित कर दिया गया।');
+      setSuccessMsg(t('ws.gmail.trashedSuccess'));
       setTimeout(() => setSuccessMsg(null), 4000);
       setConfirmDeleteTarget(null);
     } catch (err: any) {
-      setErrorMsg(err.message || 'ईमेल हटाने में विफल।');
+      setErrorMsg(err.message || t('ws.gmail.errDelete'));
     } finally {
       setIsDeleting(false);
     }
@@ -308,21 +312,19 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
     const cur = sessions.find((s) => s.id === currentSessionId) || sessions[0];
     if (cur && cur.messages.length > 0) {
       const lastMsg = cur.messages[cur.messages.length - 1];
-      setComposeSubject(`फ़ॉलो-अप: ${cur.title || 'कार्य अपडेट'}`);
+      setComposeSubject(t('ws.gmail.aiFollowUpSubject', { title: cur.title || t('ws.gmail.defaultWorkUpdate') }));
       setComposeBody(
-        `नमस्ते,\n\nयह ईमेल हमारे हालिया विचार-विमर्श और कार्य के संदर्भ में है:\n\n"${lastMsg.content.slice(
-          0,
-          250
-        )}..."\n\nकृपया अपने विचार और फ़ीडबैक साझा करें।\n\nधन्यवाद,\n${
-          userProfile?.emailAddress || `${brand.englishName} User`
-        }`
+        t('ws.gmail.aiFollowUpBody', {
+          snippet: lastMsg.content.slice(0, 250),
+          sender: userProfile?.emailAddress || t('ws.gmail.defaultSenderName', { brand: activeBrand }),
+        })
       );
     } else {
-      setComposeSubject('महत्वपूर्ण अपडेट एवं बैठक सारांश');
+      setComposeSubject(t('ws.gmail.aiDefaultSubject'));
       setComposeBody(
-        `नमस्ते टीम,\n\nआज के प्राथमिक लक्ष्यों और आगामी परियोजनाओं पर एक त्वरित अपडेट साझा कर रहा हूँ।\n\nसस्नेह,\n${
-          userProfile?.emailAddress || ''
-        }`
+        t('ws.gmail.aiDefaultBody', {
+          sender: userProfile?.emailAddress || '',
+        })
       );
     }
   };
@@ -330,7 +332,9 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
   const handleReplyToMessage = (msg: GmailMessageDetail) => {
     setComposeTo(msg.from);
     setComposeSubject(msg.subject.startsWith('Re:') ? msg.subject : `Re: ${msg.subject}`);
-    setComposeBody(`\n\n--- मूल संदेश (${msg.date}) ---\n>${msg.bodyText?.slice(0, 300) || msg.snippet}\n`);
+    setComposeBody(
+      `\n\n--- ${t('ws.gmail.originalMessageLabel', { date: msg.date })} ---\n>${msg.bodyText?.slice(0, 300) || msg.snippet}\n`
+    );
     setShowComposeModal(true);
   };
 
@@ -369,7 +373,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">चैट पर वापस</span>
+            <span className="hidden sm:inline">{t('ws.common.back')}</span>
           </button>
           <div className="flex items-center gap-2">
             <div className="p-1.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-400">
@@ -377,23 +381,23 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             </div>
             <div>
               <div className="font-display font-bold text-sm sm:text-base text-white tracking-tight flex items-center gap-1.5">
-                <span>Gmail प्रबंधक</span>
+                <span>{t('ws.gmail.title')}</span>
                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-rose-950 text-rose-400 border border-rose-500/30">
-                  Workspace
+                  {t('ws.common.workspaceSuite')}
                 </span>
               </div>
               {isSyncing ? (
                 <div className="flex items-center gap-1.5 text-[10px] text-rose-400 font-mono animate-pulse">
                   <RefreshCw className="w-2.5 h-2.5 animate-spin text-rose-400" />
-                  <span>Gmail API सिंक हो रहा है...</span>
+                  <span>{t('ws.gmail.syncingLabel')}</span>
                 </div>
               ) : (
                 <span className="text-[10px] text-slate-400 hidden sm:flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
                   <span>
                     {userProfile?.emailAddress
-                      ? `${userProfile.emailAddress} (100% लाइव सिंक)`
-                      : 'Google Workspace के साथ 100% लाइव सिंक'}
+                      ? t('ws.common.connectedWithEmail', { email: userProfile.emailAddress })
+                      : t('ws.gmail.liveSyncSubtitle')}
                   </span>
                 </span>
               )}
@@ -409,14 +413,14 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md cursor-pointer ${accentStyles.btn}`}
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>नया ईमेल (Compose)</span>
+                <span>{t('ws.gmail.composeBtn')}</span>
               </button>
 
               <button
                 onClick={() => loadEmails()}
                 disabled={isSyncing}
                 className="p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-                title="रिफ्रेश करें"
+                title={t('ws.common.refresh')}
               >
                 <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-rose-400' : ''}`} />
               </button>
@@ -427,7 +431,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md cursor-pointer ${accentStyles.btn}`}
             >
               <Mail className="w-3.5 h-3.5" />
-              <span>Connect Google Workspace</span>
+              <span>{t('ws.common.connectBtn')}</span>
             </button>
           )}
         </div>
@@ -465,17 +469,17 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             <Mail className="w-8 h-8" />
           </div>
           <h2 className="text-xl font-display font-bold text-white mb-2">
-            Connect Google Workspace
+            {t('ws.common.connectTitle')}
           </h2>
           <p className="text-xs text-slate-400 mb-6 leading-relaxed">
-            एक बार Google Workspace कनेक्ट करें और Gmail, Calendar, Drive, Docs, Slides, Forms, Tasks, Contacts व Classroom सभी को एक साथ अनलॉक करें।
+            {t('ws.gmail.connectDesc')}
           </p>
           <button
             onClick={handleSignIn}
             className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-xl cursor-pointer ${accentStyles.btn}`}
           >
             <Mail className="w-4 h-4" />
-            <span>Connect Google Workspace</span>
+            <span>{t('ws.common.connectBtn')}</span>
           </button>
         </div>
       ) : (
@@ -487,7 +491,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
-                placeholder="ईमेल खोजें (उदा. from:google)..."
+                placeholder={t('ws.gmail.searchPlaceholder')}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -511,7 +515,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             {/* Folder Navigation */}
             <div className="space-y-1 bg-[#11131a] p-2 rounded-2xl border border-[#262935]">
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider px-2 py-1 block">
-                फ़ोल्डर्स
+                {t('ws.gmail.foldersHeading')}
               </span>
 
               <button
@@ -528,7 +532,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <Inbox className="w-3.5 h-3.5 text-rose-400" />
-                  <span>इनबॉक्स (Inbox)</span>
+                  <span>{t('ws.gmail.folderInbox')}</span>
                 </div>
               </button>
 
@@ -546,7 +550,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <Clock className="w-3.5 h-3.5 text-amber-400" />
-                  <span>अपठित (Unread)</span>
+                  <span>{t('ws.gmail.folderUnread')}</span>
                 </div>
               </button>
 
@@ -564,7 +568,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <Send className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>भेजे गए (Sent)</span>
+                  <span>{t('ws.gmail.folderSent')}</span>
                 </div>
               </button>
 
@@ -582,7 +586,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <Star className="w-3.5 h-3.5 text-amber-300" />
-                  <span>तारांकित (Starred)</span>
+                  <span>{t('ws.gmail.folderStarred')}</span>
                 </div>
               </button>
             </div>
@@ -591,10 +595,10 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#121520] to-[#0d0f17] border border-[#262935] space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-rose-300">
                 <Sparkles className="w-3.5 h-3.5 text-rose-400" />
-                <span>AI स्मार्ट ईमेल असिस्टेंट</span>
+                <span>{t('ws.gmail.aiAssistantTitle')}</span>
               </div>
               <p className="text-[11px] text-slate-400 leading-snug">
-                सक्रिय चैट वार्तालाप से पेशेवर ईमेल ड्राफ़्ट तैयार करें।
+                {t('ws.gmail.aiAssistantDesc')}
               </p>
               <button
                 onClick={() => {
@@ -604,7 +608,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 className="w-full py-2 px-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5 text-rose-400" />
-                <span>चैट से ड्राफ़्ट बनाएं</span>
+                <span>{t('ws.gmail.draftFromChatBtn')}</span>
               </button>
             </div>
           </div>
@@ -620,13 +624,13 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               {isLoadingList ? (
                 <div className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-rose-400" />
-                  <span>ईमेल लोड हो रहे हैं...</span>
+                  <span>{t('ws.gmail.loadingEmails')}</span>
                 </div>
               ) : messages.length === 0 ? (
                 <div className="p-8 rounded-2xl bg-[#11131a]/60 border border-dashed border-[#262935] text-center space-y-2">
                   <Mail className="w-8 h-8 text-slate-600 mx-auto" />
-                  <p className="text-xs text-slate-400">इस फ़ोल्डर में कोई ईमेल नहीं मिला।</p>
-                  <p className="text-[11px] text-slate-500">ऊपर 'नया ईमेल' बटन का उपयोग करके संदेश भेजें!</p>
+                  <p className="text-xs text-slate-400">{t('ws.gmail.emptyTitle')}</p>
+                  <p className="text-[11px] text-slate-500">{t('ws.gmail.emptyDesc')}</p>
                 </div>
               ) : (
                 messages.map((msg) => {
@@ -680,7 +684,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                           setConfirmDeleteTarget(msg);
                         }}
                         className="opacity-0 group-hover:opacity-100 absolute bottom-2.5 right-2.5 p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-opacity"
-                        title="ट्रैश में डालें"
+                        title={t('ws.gmail.moveToTrash')}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -706,12 +710,12 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                       className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1 transition-colors cursor-pointer"
                     >
                       <Reply className="w-3 h-3 text-rose-400" />
-                      <span>उत्तर दें (Reply)</span>
+                      <span>{t('ws.gmail.replyBtn')}</span>
                     </button>
                     <button
                       onClick={() => setConfirmDeleteTarget(selectedMessage)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                      title="ट्रैश में डालें"
+                      title={t('ws.gmail.moveToTrash')}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -729,13 +733,15 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                     {selectedMessage.subject}
                   </h3>
                   <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2 pt-1">
-                    <span className="font-semibold text-slate-200">प्रेषक: {selectedMessage.from}</span>
+                    <span className="font-semibold text-slate-200">
+                      {t('ws.gmail.fromLabel', { from: selectedMessage.from })}
+                    </span>
                     <span>·</span>
                     <span className="font-mono text-[10px] text-slate-500">{selectedMessage.date}</span>
                   </div>
                   {selectedMessage.to && (
                     <div className="text-[11px] text-slate-500">
-                      प्रति: {selectedMessage.to}
+                      {t('ws.gmail.toLabel', { to: selectedMessage.to })}
                     </div>
                   )}
                 </div>
@@ -764,7 +770,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             <div className="flex items-center justify-between pb-2 border-b border-[#262935]">
               <h3 className="font-display font-bold text-sm text-white flex items-center gap-2">
                 <Mail className="w-4 h-4 text-rose-400" />
-                <span>नया ईमेल लिखें (Compose Email)</span>
+                <span>{t('ws.gmail.composeModalTitle')}</span>
               </h3>
               <button
                 onClick={() => setShowComposeModal(false)}
@@ -777,7 +783,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
             <div className="space-y-2.5">
               <div>
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                  प्राप्तकर्ता (To) *
+                  {t('ws.gmail.recipientLabel')}
                 </label>
                 <input
                   type="email"
@@ -790,7 +796,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
 
               <div>
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                  Cc (वैकल्पिक)
+                  {t('ws.gmail.ccLabel')}
                 </label>
                 <input
                   type="text"
@@ -803,11 +809,11 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
 
               <div>
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                  विषय (Subject)
+                  {t('ws.gmail.subjectLabel')}
                 </label>
                 <input
                   type="text"
-                  placeholder="ईमेल का विषय..."
+                  placeholder={t('ws.gmail.subjectPlaceholder')}
                   value={composeSubject}
                   onChange={(e) => setComposeSubject(e.target.value)}
                   className="w-full bg-[#090b10] border border-[#262935] focus:border-rose-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
@@ -817,7 +823,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                    संदेश मुख्य भाग (Body)
+                    {t('ws.gmail.bodyLabel')}
                   </label>
                   <button
                     type="button"
@@ -825,12 +831,12 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                     className="text-[10px] font-semibold text-rose-300 hover:text-rose-200 flex items-center gap-1 cursor-pointer"
                   >
                     <Sparkles className="w-3 h-3 text-rose-400" />
-                    <span>AI चैट से ड्राफ़्ट करें</span>
+                    <span>{t('ws.gmail.aiDraftBtn')}</span>
                   </button>
                 </div>
                 <textarea
                   rows={6}
-                  placeholder="यहाँ अपना ईमेल संदेश लिखें..."
+                  placeholder={t('ws.gmail.bodyPlaceholder')}
                   value={composeBody}
                   onChange={(e) => setComposeBody(e.target.value)}
                   className="w-full bg-[#090b10] border border-[#262935] focus:border-rose-500 rounded-xl p-3 text-xs text-white placeholder-slate-500 outline-none resize-none custom-scrollbar"
@@ -844,7 +850,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 onClick={() => setShowComposeModal(false)}
                 className="px-3 py-2 rounded-xl text-xs text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               >
-                रद्द करें
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -853,7 +859,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md disabled:opacity-50 cursor-pointer ${accentStyles.btn}`}
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>भेजने के लिए समीक्षा करें</span>
+                <span>{t('ws.gmail.reviewToSendBtn')}</span>
               </button>
             </div>
           </div>
@@ -866,19 +872,19 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
           <div className="w-full max-w-md rounded-3xl bg-[#11131a] border border-amber-500/40 p-5 shadow-2xl space-y-4">
             <div className="flex items-center gap-2.5 text-amber-300 font-bold text-sm">
               <Shield className="w-5 h-5 text-amber-400" />
-              <span>ईमेल भेजने की पुष्टि (Confirmation)</span>
+              <span>{t('ws.gmail.confirmSendTitle')}</span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              क्या आप वाकई यह ईमेल भेजना चाहते हैं? यह आपके आधिकारिक Gmail खाते से भेजा जाएगा।
+              {t('ws.gmail.confirmSendDesc')}
             </p>
             <div className="p-3 rounded-xl bg-black/40 border border-white/5 space-y-1 text-xs">
               <div>
-                <strong className="text-slate-400">प्राप्तकर्ता:</strong>{' '}
+                <strong className="text-slate-400">{t('ws.gmail.confirmRecipientLabel')}</strong>{' '}
                 <span className="text-white font-mono">{composeTo}</span>
               </div>
               <div>
-                <strong className="text-slate-400">विषय:</strong>{' '}
-                <span className="text-amber-200">{composeSubject || '(बिना विषय)'}</span>
+                <strong className="text-slate-400">{t('ws.gmail.confirmSubjectLabel')}</strong>{' '}
+                <span className="text-amber-200">{composeSubject || t('ws.gmail.noSubject')}</span>
               </div>
             </div>
 
@@ -888,7 +894,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 disabled={isSending}
                 className="px-3.5 py-2 rounded-xl text-xs text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               >
-                संशोधित करें
+                {t('ws.gmail.editBtn')}
               </button>
               <button
                 onClick={handleExecuteSend}
@@ -900,7 +906,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 ) : (
                   <Send className="w-3.5 h-3.5" />
                 )}
-                <span>हाँ, ईमेल भेजें</span>
+                <span>{t('ws.gmail.confirmSendBtn')}</span>
               </button>
             </div>
           </div>
@@ -913,10 +919,10 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
           <div className="w-full max-w-sm rounded-3xl bg-[#11131a] border border-rose-500/50 p-5 shadow-2xl space-y-4">
             <div className="flex items-center gap-2 text-rose-400 font-bold text-sm">
               <Trash2 className="w-4 h-4" />
-              <span>ईमेल ट्रैश करने की पुष्टि</span>
+              <span>{t('ws.gmail.confirmTrashTitle')}</span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              क्या आप वाकई इस ईमेल को अपने Gmail ट्रैश में डालना चाहते हैं?
+              {t('ws.gmail.confirmTrashDesc')}
             </p>
             <div className="p-2.5 rounded-xl bg-black/40 border border-white/5 text-xs text-slate-200 font-medium truncate">
               "{confirmDeleteTarget.subject}"
@@ -927,7 +933,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 disabled={isDeleting}
                 className="px-3 py-1.5 rounded-xl text-xs text-slate-400 hover:text-white"
               >
-                रद्द करें
+                {t('common.cancel')}
               </button>
               <button
                 onClick={handleExecuteTrash}
@@ -939,7 +945,7 @@ export const GoogleGmailManager: React.FC<GoogleGmailManagerProps> = ({
                 ) : (
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
-                <span>हटाएं (Move to Trash)</span>
+                <span>{t('ws.gmail.moveToTrash')}</span>
               </button>
             </div>
           </div>

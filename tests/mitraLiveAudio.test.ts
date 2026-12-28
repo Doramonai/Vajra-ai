@@ -103,13 +103,17 @@ test('extractWaveformSamples produces bounded normalized points', () => {
   assert.equal(bins[1], -1); // peak magnitude in middle bin is -32768 -> -1
 });
 
-test('normalizeLiveModel maps non-live models like gemini-4-hydrogen safely to gemini-3.8-live', () => {
+test('normalizeLiveModel maps non-live models safely to PRIMARY_LIVE_MODEL and preserves supported live models', () => {
   const res = normalizeLiveModel('gemini-4-hydrogen');
   assert.equal(res.model, PRIMARY_LIVE_MODEL);
   assert.equal(res.coercedFrom, 'gemini-4-hydrogen');
 
-  const legacyAudio = normalizeLiveModel('gemini-live-1');
-  assert.equal(legacyAudio.model, BACKUP_LIVE_MODEL);
+  const primaryLive = normalizeLiveModel('gemini-live-1');
+  assert.equal(primaryLive.model, PRIMARY_LIVE_MODEL);
+  assert.equal(primaryLive.coercedFrom, undefined);
+
+  const backupLive = normalizeLiveModel('gemini-3.8-live');
+  assert.equal(backupLive.model, BACKUP_LIVE_MODEL);
 
   const thinkingLive = normalizeLiveModel('gemini-3.8-live-extended-thinking');
   assert.equal(thinkingLive.model, 'gemini-3.8-live-extended-thinking');

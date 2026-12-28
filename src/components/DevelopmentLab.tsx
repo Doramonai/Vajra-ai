@@ -66,6 +66,7 @@ import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from 
 import { getFirebaseAuthHeaders } from '../lib/firebase';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface DevelopmentLabProps {
   appName: string;
@@ -305,6 +306,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   onBack,
   onSendToChat,
 }) => {
+  const { t } = useI18n();
   const [buildTarget, setBuildTarget] = useState<DevLabBuildTarget>(initialDraft?.target || 'mobile_apk');
   const [promptInput, setPromptInput] = useState<string>(initialDraft?.prompt || '');
   const [isBuilding, setIsBuilding] = useState(false);
@@ -615,9 +617,9 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     };
     const cleanHdr = (v: unknown) => {
       if (typeof v !== 'string') return '';
-      const t = v.trim();
-      if (!t || t.includes('•') || /\*{3,}/.test(t) || t.startsWith('[REDACTED')) return '';
-      return t;
+      const trimmed = v.trim();
+      if (!trimmed || trimmed.includes('•') || /\*{3,}/.test(trimmed) || trimmed.startsWith('[REDACTED')) return '';
+      return trimmed;
     };
     if (cleanHdr(customGeminiKey)) headers['x-gemini-api-key'] = cleanHdr(customGeminiKey);
     if (cleanHdr(customGroqKey)) headers['x-groq-api-key'] = cleanHdr(customGroqKey);
@@ -699,10 +701,10 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     setBuildEngine('local');
     setBuildStatusLabel(
       action === 'fix'
-        ? 'कोड ऑडिट और बग फिक्स चल रहा है...'
+        ? t('devlab.statusFixing')
         : action === 'refine'
-        ? 'कोड अपडेट तैयार हो रहा है...'
-        : `बिल्ड हो रहा है (${primaryModel === 'auto' ? 'Smart Cascade' : primaryModel})...`
+        ? t('devlab.statusRefining')
+        : t('devlab.statusBuilding', { model: primaryModel === 'auto' ? 'Smart Cascade' : primaryModel })
     );
     setAgentSteps([]);
     setBuildError(null);
@@ -758,11 +760,11 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       if (err?.name === 'AbortError') {
         setBuildError(
           buildCanceledRef.current
-            ? 'बिल्ड रद्द कर दिया गया।'
-            : 'बिल्ड समय-सीमा (4 मिनट) समाप्त हुई — कृपया सरल प्रॉम्प्ट या दूसरा मॉडल चुनें।'
+            ? t('devlab.buildCancelled')
+            : t('devlab.buildTimedOut')
         );
       } else {
-        setBuildError(err?.message || 'प्रोजेक्ट बिल्ड करने में त्रुटि आई।');
+        setBuildError(err?.message || t('devlab.buildFailed'));
       }
     } finally {
       clearTimeout(timer);
@@ -789,7 +791,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     if (!rawName || !project) return;
     const cleanName = rawName.replace(/^\/+/, '');
     if (project.files.some((f) => f.path === cleanName)) {
-      setBuildError(`फ़ाइल "${cleanName}" पहले से मौजूद है!`);
+      setBuildError(t('devlab.fileAlreadyExists', { name: cleanName }));
       return;
     }
     setBuildError(null);
@@ -818,7 +820,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
 
   const handleDeleteFile = (filePath: string) => {
     if (!project || project.files.length <= 1) {
-      setBuildError('प्रोजेक्ट में कम से कम एक फ़ाइल रहनी चाहिए!');
+      setBuildError(t('devlab.minOneFileError'));
       return;
     }
     setBuildError(null);
@@ -892,7 +894,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
             className="px-2.5 py-1.5 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:border-slate-500 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">चैट पर लौटें</span>
+            <span className="hidden sm:inline">{t('devlab.backToChat')}</span>
           </button>
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-emerald-500/20 to-cyan-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
@@ -901,7 +903,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="text-xs sm:text-sm font-bold text-white truncate">
-                  {appName} डेवलपमेंट लैब्स (Development Labs)
+                  {t('devlab.headerTitle', { appName })}
                 </h1>
                 <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/40">
                   IDE Studio
@@ -922,16 +924,16 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 type="button"
                 onClick={() => setShowSavedApps((prev) => !prev)}
                 className="px-2.5 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-cyan-500/50 text-cyan-300 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-                title="लाइब्रेरी से पुराने ऐप्स खोलें"
+                title={t('devlab.savedAppsTitle')}
               >
                 <FolderOpen className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">सेव्ड ({savedApps.length})</span>
+                <span className="hidden sm:inline">{t('devlab.savedAppsLabel', { count: String(savedApps.length) })}</span>
               </button>
               {showSavedApps && (
                 <div className="absolute right-0 mt-2 w-72 max-h-80 overflow-y-auto rounded-2xl bg-[#131620] border border-[#2a2f40] shadow-2xl p-2 space-y-1 z-40">
                   <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
-                    <span>लाइब्रेरी प्रोजेक्ट्स</span>
-                    <button type="button" onClick={() => setShowSavedApps(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                    <span>{t('devlab.libraryProjects')}</span>
+                    <button type="button" onClick={() => setShowSavedApps(false)} className="text-slate-400 hover:text-white cursor-pointer" aria-label={t('common.close')}>
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -978,16 +980,16 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
               value={primaryModel}
               onChange={(e) => onModelChange(e.target.value)}
               className="bg-transparent text-[11px] font-semibold text-slate-200 focus:outline-none cursor-pointer max-w-[150px] sm:max-w-[210px]"
-              aria-label="Supported Coding Model Selector"
+              aria-label={t('devlab.modelSelectorAria')}
             >
-              <optgroup label="⚡ समर्थित कोडिंग मॉडल्स (Supported Coding Models)" className="bg-[#111318] text-emerald-400 font-bold">
+              <optgroup label={t('devlab.supportedModelsGroup')} className="bg-[#111318] text-emerald-400 font-bold">
                 {SUPPORTED_CODING_MODELS.map((m) => (
                   <option key={m.id} value={m.id} className="bg-[#111318] text-slate-100">
                     [{m.badge}] {m.label}
                   </option>
                 ))}
               </optgroup>
-              <optgroup label="🌐 सभी उपलब्ध मॉडल्स (All Available Models)" className="bg-[#111318] text-slate-400 font-bold">
+              <optgroup label={t('devlab.allModelsGroup')} className="bg-[#111318] text-slate-400 font-bold">
                 {AVAILABLE_MODELS.filter((m) => !m.backgroundOnly && m.userSelectableInChat !== false).map((m) => (
                   <option key={m.id} value={m.id} className="bg-[#111318] text-slate-100">
                     {m.name}
@@ -1003,7 +1005,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 type="button"
                 onClick={handleDownloadHtml}
                 className="px-2.5 py-1.5 rounded-xl bg-[#111318] border border-[#262935] hover:border-cyan-500/50 text-cyan-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                title="Download Single-File HTML"
+                title={t('devlab.downloadHtmlTitle')}
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>.HTML</span>
@@ -1013,7 +1015,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 type="button"
                 onClick={handleDownloadApkOrSourceZip}
                 className="px-2.5 py-1.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                title="Download Android Capacitor/Gradle APK Project ZIP or Source ZIP"
+                title={t('devlab.downloadZipTitle')}
               >
                 <FileArchive className="w-3.5 h-3.5" />
                 <span>{buildTarget === 'mobile_apk' || project.target === 'mobile_apk' ? '.ZIP (APK)' : '.ZIP'}</span>
@@ -1023,10 +1025,10 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 type="button"
                 onClick={handlePushBackToChat}
                 className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-[11px] font-bold flex items-center gap-1 shadow-md cursor-pointer transition-all active:scale-95"
-                title="इस प्रोजेक्ट को सक्रिय चैट में भेजें"
+                title={t('devlab.sendToChatTitle')}
               >
                 <MessageSquarePlus className="w-3.5 h-3.5" />
-                <span>चैट में भेजें</span>
+                <span>{t('devlab.sendToChatBtn')}</span>
               </button>
             </>
           )}
@@ -1068,7 +1070,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
               value={promptInput}
               onChange={(e) => setPromptInput(e.target.value)}
               rows={3}
-              placeholder="बताएं कि आप क्या बनाना चाहते हैं (जैसे: Android Expense Tracker APK, 3D Solar Orbit Simulation, Live Currency Chart, Startup Pitch Slides, या Full-Stack App)..."
+              placeholder={t('devlab.promptPlaceholder')}
               className="w-full px-3 py-2.5 rounded-xl bg-[#08090C] border border-[#262935] focus:border-emerald-500 focus:outline-none text-xs text-slate-100 placeholder-slate-500 resize-y"
             />
 
@@ -1101,13 +1103,13 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
                     <span className="truncate">
-                      {buildStatusLabel || `बिल्ड हो रहा है...`} ({formatElapsed(buildElapsedSec)})
+                      {buildStatusLabel || t('devlab.buildingShort')} ({formatElapsed(buildElapsedSec)})
                     </span>
                   </>
                 ) : (
                   <>
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>{project ? 'प्रोजेक्ट रिजनरेट करें' : 'ऐप बिल्ड करें (Build App)'}</span>
+                    <span>{project ? t('devlab.rebuildProject') : t('devlab.buildApp')}</span>
                   </>
                 )}
               </button>
@@ -1118,20 +1120,20 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     type="button"
                     onClick={() => setIsRefining(true)}
                     className="py-2.5 px-3 rounded-xl bg-indigo-950/80 border border-indigo-500/40 hover:bg-indigo-900 text-indigo-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-                    title="AI से कोड में नया फ़ीचर या सुधार करवाएं"
+                    title={t('devlab.refineTitle')}
                   >
                     <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                    <span className="hidden sm:inline">सुधारें</span>
+                    <span className="hidden sm:inline">{t('devlab.refineBtn')}</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => handleBuildProject('बग फिक्स करें और कोड को बिना किसी त्रुटि के सुचारू रूप से चलाएं', buildTarget, 'fix')}
+                    onClick={() => handleBuildProject(t('devlab.defaultFixPrompt'), buildTarget, 'fix')}
                     className="py-2.5 px-3 rounded-xl bg-rose-950/70 border border-rose-500/40 hover:bg-rose-900 text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-                    title="AI बग फिक्स: कंसोल एरर और कोड इश्यू ठीक करें"
+                    title={t('devlab.bugFixTitle')}
                   >
                     <Bug className="w-3.5 h-3.5 text-rose-400" />
-                    <span className="hidden sm:inline">बग फिक्स</span>
+                    <span className="hidden sm:inline">{t('devlab.bugFixBtn')}</span>
                   </button>
                 </>
               )}
@@ -1143,12 +1145,13 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-indigo-300 flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-indigo-400" />
-                    <span>AI कोड सुधार निर्देश (Refine Code)</span>
+                    <span>{t('devlab.refineHeading')}</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => setIsRefining(false)}
                     className="text-slate-400 hover:text-white"
+                    aria-label={t('common.close')}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1157,7 +1160,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   type="text"
                   value={refinePromptInput}
                   onChange={(e) => setRefinePromptInput(e.target.value)}
-                  placeholder="जैसे: डार्क मोड टॉगल जोड़ें, कैमरा स्पीड कंट्रोल बढ़ाएं, या रिसेट बटन दें..."
+                  placeholder={t('devlab.refinePlaceholder')}
                   className="w-full px-2.5 py-1.5 rounded-lg bg-[#08090C] border border-[#262935] text-xs text-white focus:outline-none focus:border-indigo-400"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && refinePromptInput.trim()) {
@@ -1171,7 +1174,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     onClick={() => setIsRefining(false)}
                     className="px-2.5 py-1 rounded-md text-[10px] text-slate-400 hover:text-white cursor-pointer"
                   >
-                    रद्द करें
+                    {t('common.cancel')}
                   </button>
                   <button
                     type="button"
@@ -1179,7 +1182,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     onClick={() => handleBuildProject(refinePromptInput, buildTarget, 'refine')}
                     className="px-3 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
                   >
-                    अपडेट लागू करें
+                    {t('devlab.applyUpdateBtn')}
                   </button>
                 </div>
               </div>
@@ -1191,7 +1194,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <RefreshCw className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
                     <span className="text-[11px] font-semibold text-emerald-200 truncate">
-                      {buildStatusLabel || 'कोड बिल्ड हो रहा है...'}
+                      {buildStatusLabel || t('devlab.buildingShort')}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -1203,7 +1206,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                       onClick={handleCancelBuild}
                       className="px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 hover:bg-rose-900 text-rose-200 text-[10px] font-semibold cursor-pointer transition-colors"
                     >
-                      रद्द करें
+                      {t('common.cancel')}
                     </button>
                   </div>
                 </div>
@@ -1274,7 +1277,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                           type="button"
                           onClick={() => handleDeleteFile(f.path)}
                           className="pr-1.5 pl-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                          title={`फ़ाइल ${f.path} हटाएं`}
+                          title={t('devlab.deleteFileTitle', { path: f.path })}
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -1288,17 +1291,17 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     type="button"
                     onClick={() => setIsCreatingFile(true)}
                     className="px-2 py-1 rounded-lg bg-[#08090C] border border-dashed border-[#262935] hover:border-emerald-500 text-[10px] text-emerald-300 flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
-                    title="नई फ़ाइल जोड़ें (e.g. style.css, script.js)"
+                    title={t('devlab.newFileTitle')}
                   >
                     <Plus className="w-3 h-3" />
-                    <span>नई फ़ाइल</span>
+                    <span>{t('devlab.newFileBtn')}</span>
                   </button>
                 )}
 
                 {!project && (
                   <span className="text-[11px] text-slate-500 flex items-center gap-1.5 px-1">
                     <FileCode2 className="w-3.5 h-3.5" />
-                    Source Files (Build के बाद यहाँ दिखाई देंगी)
+                    {t('devlab.sourceFilesHint')}
                   </span>
                 )}
               </div>
@@ -1310,7 +1313,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     type="button"
                     onClick={() => setShowFileTree((prev) => !prev)}
                     className={`p-1 rounded-lg bg-[#08090C] border border-[#262935] text-slate-300 hover:text-white cursor-pointer`}
-                    title={showFileTree ? 'फ़ाइल ट्री छुपाएं' : 'फ़ाइल ट्री दिखाएं'}
+                    title={showFileTree ? t('devlab.hideFileTree') : t('devlab.showFileTree')}
                   >
                     {showFileTree ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
                   </button>
@@ -1324,7 +1327,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                       bottomTab === 'editor' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    कोड एडिटर
+                    {t('devlab.codeEditorTab')}
                   </button>
                   <button
                     type="button"
@@ -1334,7 +1337,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     }`}
                   >
                     <Terminal className="w-3 h-3" />
-                    <span>कंसोल</span>
+                    <span>{t('devlab.consoleTab')}</span>
                     {errorCount > 0 && (
                       <span className="w-3.5 h-3.5 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
                         {errorCount}
@@ -1368,7 +1371,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
             {/* Inline New File Creator Bar */}
             {isCreatingFile && (
               <div className="px-3 py-2 bg-[#0c0f16] border-b border-[#262935] flex items-center gap-2 animate-fadeIn">
-                <span className="text-[11px] text-slate-400 font-mono">नाम:</span>
+                <span className="text-[11px] text-slate-400 font-mono">{t('devlab.fileNameLabel')}</span>
                 <input
                   type="text"
                   value={newFileNameInput}
@@ -1386,14 +1389,14 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   onClick={handleCreateNewFile}
                   className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
                 >
-                  बनाएं
+                  {t('devlab.createBtn')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsCreatingFile(false)}
                   className="px-2 py-1 rounded text-slate-400 hover:text-white text-xs cursor-pointer"
                 >
-                  रद्द करें
+                  {t('common.cancel')}
                 </button>
               </div>
             )}
@@ -1428,7 +1431,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     })}
                     {!project && (
                       <div className="px-1.5 py-2 text-[10px] text-slate-600">
-                        बिल्ड के बाद फ़ाइलें यहाँ दिखेंगी
+                        {t('devlab.filesAfterBuild')}
                       </div>
                     )}
                   </aside>
@@ -1453,7 +1456,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                       }
                     }}
                     spellCheck={false}
-                    placeholder="// कोड यहाँ संपादित करें — index.html, style.css, या script.js में बदलाव तुरंत दाईं ओर लाइव दिखेगा!"
+                    placeholder={t('devlab.editorPlaceholder')}
                     className="flex-1 w-full p-3 bg-[#090b10] text-slate-200 font-mono text-[11px] leading-relaxed focus:outline-none resize-none min-h-[260px]"
                   />
                 </div>
@@ -1467,14 +1470,14 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] text-slate-500">
-                      {consoleLogs.length} संदेश
+                      {t('devlab.consoleMessages', { count: String(consoleLogs.length) })}
                     </span>
                     <button
                       type="button"
                       onClick={() => setConsoleLogs([])}
                       className="px-2 py-0.5 rounded bg-[#111318] border border-[#262935] hover:border-slate-500 text-slate-300 text-[10px] cursor-pointer"
                     >
-                      कंसोल साफ करें (Clear)
+                      {t('devlab.clearConsole')}
                     </button>
                   </div>
                 </div>
@@ -1482,8 +1485,8 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 select-text">
                   {consoleLogs.length === 0 ? (
                     <div className="text-slate-500 text-center py-6 text-[11px] space-y-1">
-                      <div>कोई कंसोल लॉग नहीं। प्रीव्यू में कोड रन होते ही `console.log` और एरर्स यहाँ दिखाई देंगे।</div>
-                      <div className="text-[10px] text-cyan-400/80 font-mono">टर्मिनल कमांड आज़माएं: help • ls • cat index.html • fix • ai &lt;prompt&gt; • clear</div>
+                      <div>{t('devlab.noLogsHint')}</div>
+                      <div className="text-[10px] text-cyan-400/80 font-mono">{t('devlab.terminalTryHint')}</div>
                     </div>
                   ) : (
                     consoleLogs.map((log) => (
@@ -1522,7 +1525,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   <div className="mt-2 p-2 rounded-xl bg-rose-950/60 border border-rose-500/40 flex items-center justify-between gap-2">
                     <span className="text-[10px] text-rose-200 flex items-center gap-1.5">
                       <Bug className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                      <span>{errorCount} runtime error(s) detected in live preview</span>
+                      <span>{t('devlab.runtimeErrorsCount', { count: String(errorCount) })}</span>
                     </span>
                     <button
                       type="button"
@@ -1579,7 +1582,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     type="text"
                     value={terminalCmd}
                     onChange={(e) => setTerminalCmd(e.target.value)}
-                    placeholder="टर्मिनल कमांड (help, ls, cat index.html, fix, ai <prompt>)..."
+                    placeholder={t('devlab.terminalPlaceholder')}
                     className="flex-1 bg-transparent text-[11px] text-slate-200 placeholder-slate-600 focus:outline-none font-mono"
                   />
                   <button
@@ -1600,7 +1603,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
           <div className="px-3.5 py-2.5 border-b border-[#262935] bg-[#0d1017] flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-400" />
-              <span className="text-xs font-bold text-slate-100">लाइव प्रीव्यू स्टेज</span>
+              <span className="text-xs font-bold text-slate-100">{t('devlab.livePreviewTitle')}</span>
               {project?.slides && project.slides.length > 0 && (
                 <div className="flex items-center bg-[#08090C] border border-[#262935] rounded-lg p-0.5 ml-1">
                   <button
@@ -1637,7 +1640,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                     className={`px-2 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
                       executionMode === 'html5' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
                     }`}
-                    title="Fast Standalone HTML5 / Canvas / Three.js Sandbox"
+                    title={t('devlab.html5SandboxTitle')}
                   >
                     <Globe className="w-3 h-3" />
                     <span>HTML5</span>
@@ -1699,7 +1702,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   setPreviewKey((k) => k + 1);
                 }}
                 className="p-1.5 rounded-lg bg-[#08090C] border border-[#262935] text-slate-300 hover:text-white cursor-pointer"
-                title="Refresh Live Preview"
+                title={t('devlab.refreshPreviewTitle')}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
@@ -1708,7 +1711,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 type="button"
                 onClick={() => setIsFullscreen((f) => !f)}
                 className="p-1.5 rounded-lg bg-[#08090C] border border-[#262935] text-slate-300 hover:text-white cursor-pointer"
-                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Preview'}
+                title={isFullscreen ? t('devlab.exitFullscreen') : t('devlab.fullscreenPreview')}
               >
                 {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               </button>
@@ -1721,7 +1724,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
               <div className="flex items-start gap-2 min-w-0 flex-1">
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <span className="font-bold text-rose-300">रनटाइम एरर (Runtime Error): </span>
+                  <span className="font-bold text-rose-300">{t('devlab.runtimeErrorLabel')}: </span>
                   <span className="font-mono text-[11px] break-all">{runtimeError}</span>
                 </div>
               </div>
@@ -1739,7 +1742,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0 shadow-md"
               >
                 <Wrench className={`w-3.5 h-3.5 ${isBuilding ? 'animate-spin' : ''}`} />
-                <span>{isBuilding ? 'ठीक हो रहा है...' : '🔧 Auto-Fix Error'}</span>
+                <span>{isBuilding ? t('devlab.fixingShort') : t('devlab.autoFixErrorBtn')}</span>
               </button>
             </div>
           )}
@@ -1756,7 +1759,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 className="fixed top-4 right-4 z-50 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
-                <span>बंद करें</span>
+                <span>{t('common.close')}</span>
               </button>
             )}
 
@@ -1772,7 +1775,10 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   <span className="font-semibold flex items-center gap-1.5">
                     <Bug className={`w-3.5 h-3.5 shrink-0 ${projectValidation.errors.length > 0 ? 'text-rose-400' : 'text-amber-400'}`} />
                     <span>
-                      {projectValidation.errors.length} error(s), {projectValidation.warnings.length} warning(s) detected before preview
+                      {t('devlab.validationCounts', {
+                        errors: String(projectValidation.errors.length),
+                        warnings: String(projectValidation.warnings.length),
+                      })}
                     </span>
                   </span>
                   <div className="text-[10px] opacity-85 truncate">
@@ -1791,7 +1797,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                       .map((issue) => `[${issue.severity}] ${issue.file}${issue.line ? `:${issue.line}` : ''}: ${issue.message}`)
                       .join('\n');
                     handleBuildProject(
-                      'दिए गए pre-preview validation errors और warnings ठीक करें और पूरा प्रोजेक्ट बिना किसी त्रुटि के चलाने योग्य बनाएं।',
+                      t('devlab.validationFixPrompt'),
                       buildTarget,
                       'fix',
                       details
@@ -1802,7 +1808,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                   }`}
                 >
                   <Wrench className="w-3 h-3" />
-                  <span>Auto-Repair</span>
+                  <span>{t('devlab.autoRepairBtn')}</span>
                 </button>
               </div>
             )}
@@ -1812,10 +1818,9 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-emerald-500/20 to-cyan-500/20 border border-emerald-500/30 flex items-center justify-center">
                   <Rocket className="w-7 h-7 text-emerald-400" />
                 </div>
-                <h2 className="text-base font-bold text-white">Replit & Google AI Studio स्टाइल डेवलपमेंट लैब्स तैयार है</h2>
+                <h2 className="text-base font-bold text-white">{t('devlab.emptyTitle')}</h2>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  ऊपर समर्थित कोडिंग मॉडल्स (Laguna XS, GPT-OSS 120B/20B, Hydrogen, Kimi, Nemotron) में से चुनें, अपना विचार लिखें और <b>Build App</b> दबाएं।
-                  यहाँ Sandpack Live React/TS/NPM बंडलर, तेज़ HTML5/Canvas/3D प्रीव्यू, मल्टी-फ़ाइल एडिटर, इन-ब्राउज़र टर्मिनल, Android APK `.zip` बंडल और 1-क्लिक Auto-Fix Error सुविधा उपलब्ध है।
+                  {t('devlab.emptyDesc')}
                 </p>
               </div>
             ) : stageView === 'slides' && project.slides && project.slides.length > 0 ? (

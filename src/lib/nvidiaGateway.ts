@@ -1077,12 +1077,16 @@ export const NVIDIA_SECURITY_GUARD_MODELS = [
 
 export async function inspectPromptWithNvidiaSafetyGuard(
   promptText: string,
-  nvidiaKey: string
+  nvidiaKey: string,
+  options: { timeoutMs?: number } = {}
 ): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
   if (!nvidiaKey || !promptText || !promptText.trim()) return null;
   const t0 = Date.now();
+  const maxBudgetMs = Math.max(250, options.timeoutMs ?? 2500);
 
   for (const modelId of NVIDIA_SECURITY_GUARD_MODELS) {
+    const remainingMs = maxBudgetMs - (Date.now() - t0);
+    if (remainingMs <= 100) break;
     try {
       const res = await governedFetch(
         'https://integrate.api.nvidia.com/v1/chat/completions',
@@ -1098,7 +1102,7 @@ export async function inspectPromptWithNvidiaSafetyGuard(
             max_tokens: 48,
             temperature: 0.0,
           }),
-          signal: AbortSignal.timeout(4500),
+          signal: AbortSignal.timeout(remainingMs),
         },
         { provider: 'nvidia', model: modelId, skipCooldown: true }
       );

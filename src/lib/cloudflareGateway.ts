@@ -1317,13 +1317,17 @@ export async function synthesizeCloudflareTts(
 
 export async function inspectPromptWithCloudflareGuard(
   promptText: string,
-  creds: CloudflareCredentials
+  creds: CloudflareCredentials,
+  options: { timeoutMs?: number } = {}
 ): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
   if (!creds.accountId || !creds.apiToken || !promptText.trim()) return null;
   if (isCloudflareDailyQuotaExhausted(creds.accountId)) return null;
   const t0 = Date.now();
+  const maxBudgetMs = Math.max(250, options.timeoutMs ?? 2500);
 
   for (const modelId of CLOUDFLARE_SECURITY_MODELS) {
+    const remainingMs = maxBudgetMs - (Date.now() - t0);
+    if (remainingMs <= 100) break;
     try {
       const url = buildCloudflareAiUrl(creds.accountId, modelId);
       const res = await fetch(url, {
@@ -1335,7 +1339,7 @@ export async function inspectPromptWithCloudflareGuard(
         body: JSON.stringify({
           messages: [{ role: 'user', content: promptText.slice(0, 4000) }],
         }),
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(remainingMs),
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => '');

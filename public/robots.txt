@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /readyz
+Disallow: /livez
+Disallow: /healthz
+
+Sitemap: https://tatva-ai.app/sitemap.xml

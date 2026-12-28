@@ -77,6 +77,12 @@ export function recordSupabaseSuccess(
   }
 }
 
+const TRANSIENT_ERROR_TTL_MS = 45_000;
+
+function isTransientSupabaseError(msg: string): boolean {
+  return /timeout|timed\s*out|aborted|fetch failed|econnreset|socket hang up|network|502|503|504/i.test(msg);
+}
+
 export function recordSupabaseFailure(
   op: 'read' | 'write' | 'delete' | 'hydrate',
   errorMessage: string,
@@ -85,19 +91,23 @@ export function recordSupabaseFailure(
 ): void {
   const msg = String(errorMessage || 'Unknown Supabase error').slice(0, 300);
   const now = new Date().toISOString();
+  const isTransient = isTransientSupabaseError(msg);
   const apply = (target: SupabaseTelemetryState) => {
     target.lastError = msg;
     target.lastErrorAt = now;
     target.lastOperation = op;
     target.failureCount += 1;
   };
-  apply(supabaseTelemetryState);
-
   const exactKey = buildTelemetryScopeKey(uid, collectionName);
   if (exactKey) {
     const entry = supabaseScopedTelemetry.get(exactKey) || createEmptyTelemetryState();
     apply(entry);
     supabaseScopedTelemetry.set(exactKey, entry);
+  }
+  // Only update global telemetry for non-transient errors or when no user scope was provided,
+  // preventing a single user's transient timeout from poisoning all other users.
+  if (!exactKey || !isTransient) {
+    apply(supabaseTelemetryState);
   }
 }
 
@@ -122,6 +132,18 @@ export function getSupabasePersistenceHealth(scope?: {
   const staleAfterMs = Math.max(1000, Number(scope?.staleAfterMs) || 5 * 60 * 1000);
   const exactKey = buildTelemetryScopeKey(scope?.uid, scope?.collectionName);
   const state = (exactKey && supabaseScopedTelemetry.get(exactKey)) || (exactKey ? createEmptyTelemetryState() : supabaseTelemetryState);
+  // Auto-clear expired transient errors so a single timeout never sticks indefinitely
+  let effectiveLastError = state.lastError;
+  let effectiveLastErrorAt = state.lastErrorAt;
+  if (effectiveLastError && effectiveLastErrorAt && isTransientSupabaseError(effectiveLastError)) {
+    const errMs = Date.parse(effectiveLastErrorAt);
+    if (!Number.isNaN(errMs) && Date.now() - errMs > TRANSIENT_ERROR_TTL_MS) {
+      effectiveLastError = null;
+      effectiveLastErrorAt = null;
+      state.lastError = null;
+      state.lastErrorAt = null;
+    }
+  }
   const lastSuccessAt = state.lastWriteAt || state.lastReadAt || null;
   const lastSuccessMs = lastSuccessAt ? Date.parse(lastSuccessAt) : NaN;
   const isStale = Boolean(
@@ -132,14 +154,14 @@ export function getSupabasePersistenceHealth(scope?: {
   return {
     supabaseConfigured,
     scopeKey: exactKey || 'global',
-    readVerified: Boolean(supabaseConfigured && state.readVerified && !state.lastError && !isStale),
-    writeVerified: Boolean(supabaseConfigured && state.writeVerified && !state.lastError && !isStale),
+    readVerified: Boolean(supabaseConfigured && state.readVerified && !effectiveLastError && !isStale),
+    writeVerified: Boolean(supabaseConfigured && state.writeVerified && !effectiveLastError && !isStale),
     isStale,
     lastReadAt: state.lastReadAt,
     lastWriteAt: state.lastWriteAt,
     lastSuccessAt,
-    lastError: state.lastError,
-    lastErrorAt: state.lastErrorAt,
+    lastError: effectiveLastError,
+    lastErrorAt: effectiveLastErrorAt,
     failureCount: state.failureCount,
   };
 }

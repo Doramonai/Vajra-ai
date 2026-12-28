@@ -40,6 +40,10 @@ import {
   deleteGoogleForm,
 } from '../lib/googleForms';
 import { googleSignIn, getAccessToken, subscribeToAuth } from '../lib/googleDocs';
+import { useI18n } from '../i18n';
+import type { TranslationKey } from '../i18n/types';
+
+type FormsTranslate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
 interface GoogleFormsManagerProps {
   themeAccent: ThemeAccent;
@@ -48,146 +52,135 @@ interface GoogleFormsManagerProps {
   currentSessionId?: string;
 }
 
-const PREMADE_TEMPLATES: {
+function buildPremadeTemplates(t: FormsTranslate): {
   id: string;
   name: string;
   desc: string;
   title: string;
   description: string;
   questions: FormQuestionDraft[];
-}[] = [
-  {
-    id: 'customer_feedback',
-    name: 'ग्राहक संतुष्टि सर्वेक्षण (Customer Feedback)',
-    desc: 'उत्पाद व सेवा गुणवत्ता पर ग्राहकों से प्रतिक्रिया एकत्र करें',
-    title: 'ग्राहक संतुष्टि सर्वेक्षण 2026',
-    description: 'कृपया हमारे उत्पाद व सेवा के साथ अपने अनुभव को बेहतर बनाने के लिए 2 मिनट दें।',
-    questions: [
-      {
-        id: 'q1',
-        title: 'आपका पूरा नाम क्या है?',
-        type: 'TEXT',
-        required: true,
-      },
-      {
-        id: 'q2',
-        title: 'आपकी ईमेल आईडी दर्ज करें',
-        type: 'TEXT',
-        required: true,
-      },
-      {
-        id: 'q3',
-        title: 'हमारी समग्र सेवा से आप कितने संतुष्ट हैं?',
-        type: 'SCALE',
-        required: true,
-        scaleLow: 1,
-        scaleHigh: 5,
-        scaleLowLabel: 'बहुत असंतुष्ट',
-        scaleHighLabel: 'अत्यंत संतुष्ट',
-      },
-      {
-        id: 'q4',
-        title: 'आपको हमारे कौन से फीचर्स सबसे उपयोगी लगे?',
-        type: 'CHECKBOX',
-        required: false,
-        options: ['तेज़ AI रिस्पांस', 'गूगल वर्कस्पेस सिंक', 'ऑटो-लैंग्वेज चैट', 'वॉयस इंजन'],
-      },
-      {
-        id: 'q5',
-        title: 'क्या आप हमारे उत्पाद की सिफारिश किसी मित्र को करेंगे?',
-        type: 'RADIO',
-        required: true,
-        options: ['हाँ, अवश्य', 'शायद बाद में', 'नहीं'],
-      },
-      {
-        id: 'q6',
-        title: 'कोई अतिरिक्त सुझाव या फीडबैक साझा करें',
-        type: 'PARAGRAPH',
-        required: false,
-      },
-    ],
-  },
-  {
-    id: 'event_registration',
-    name: 'इवेंट / वेबिनार पंजीकरण (Event Registration)',
-    desc: 'सम्मेलन, वर्कशॉप या मीटअप के लिए प्रतिभागियों का पंजीकरण',
-    title: 'AI इनोवेशन सम्मिट 2026 पंजीकरण',
-    description: 'आगामी AI एवं तकनीकी कार्यशाला में शामिल होने के लिए अपना स्थान आरक्षित करें।',
-    questions: [
-      {
-        id: 'q1',
-        title: 'प्रतिभागी का पूरा नाम',
-        type: 'TEXT',
-        required: true,
-      },
-      {
-        id: 'q2',
-        title: 'ईमेल पता (पंजीकरण पुष्टि प्राप्त करने हेतु)',
-        type: 'TEXT',
-        required: true,
-      },
-      {
-        id: 'q3',
-        title: 'संपर्क नंबर (WhatsApp/Phone)',
-        type: 'TEXT',
-        required: true,
-      },
-      {
-        id: 'q4',
-        title: 'आप किस सत्र में भाग लेना चाहते हैं?',
-        type: 'RADIO',
-        required: true,
-        options: ['प्रातः सत्र (10 AM - 1 PM)', 'अपराह्न सत्र (2 PM - 5 PM)', 'पूर्ण दिवस पास'],
-      },
-      {
-        id: 'q5',
-        title: 'आपकी वर्तमान भूमिका या पेशा क्या है?',
-        type: 'DROP_DOWN',
-        required: true,
-        options: ['विद्यार्थी (Student)', 'सॉफ्टवेयर इंजीनियर', 'शोधकर्ता / वैज्ञानिक', 'व्यापारी / संस्थापक', 'अन्य'],
-      },
-    ],
-  },
-  {
-    id: 'employee_pulse',
-    name: 'कर्मचारी पल्स सर्वे (Employee Pulse Survey)',
-    desc: 'कंपनी संस्कृति और कार्य अनुभव पर आंतरिक टीम फीडबैक',
-    title: 'त्रैमासिक कर्मचारी अनुभव सर्वेक्षण',
-    description: 'यह सर्वेक्षण पूर्णतः गोपनीय है। आपके विचार कार्य वातावरण को बेहतर बनाने में सहायक होंगे।',
-    questions: [
-      {
-        id: 'q1',
-        title: 'आपका विभाग कौन सा है?',
-        type: 'DROP_DOWN',
-        required: true,
-        options: ['इंजीनियरिंग / टेक', 'उत्पाद / डिज़ाइन', 'मार्केटिंग व सेल्स', 'मानव संसाधन (HR)', 'ऑपरेशन्स'],
-      },
-      {
-        id: 'q2',
-        title: 'क्या आपको काम करने के लिए आवश्यक संसाधन व सहयोग प्राप्त होता है?',
-        type: 'RADIO',
-        required: true,
-        options: ['हमेशा', 'अधिकांशतः', 'कभी-कभी', 'शायद ही कभी'],
-      },
-      {
-        id: 'q3',
-        title: 'कार्य-जीवन संतुलन (Work-Life Balance) का स्तर कैसा है?',
-        type: 'SCALE',
-        required: true,
-        scaleLow: 1,
-        scaleHigh: 5,
-        scaleLowLabel: 'तनावपूर्ण',
-        scaleHighLabel: 'उत्कृष्ट संतुलन',
-      },
-      {
-        id: 'q4',
-        title: 'कंपनी संस्कृति को और बेहतर बनाने के लिए आपका मुख्य सुझाव क्या है?',
-        type: 'PARAGRAPH',
-        required: false,
-      },
-    ],
-  },
-];
+}[] {
+  return [
+    {
+      id: 'customer_feedback',
+      name: t('ws.forms.tpl1Name'),
+      desc: t('ws.forms.tpl1Desc'),
+      title: t('ws.forms.tpl1Title'),
+      description: t('ws.forms.tpl1Body'),
+      questions: [
+        { id: 'q1', title: t('ws.forms.tpl1Q1'), type: 'TEXT', required: true },
+        { id: 'q2', title: t('ws.forms.tpl1Q2'), type: 'TEXT', required: true },
+        {
+          id: 'q3',
+          title: t('ws.forms.tpl1Q3'),
+          type: 'SCALE',
+          required: true,
+          scaleLow: 1,
+          scaleHigh: 5,
+          scaleLowLabel: t('ws.forms.tpl1Q3Low'),
+          scaleHighLabel: t('ws.forms.tpl1Q3High'),
+        },
+        {
+          id: 'q4',
+          title: t('ws.forms.tpl1Q4'),
+          type: 'CHECKBOX',
+          required: false,
+          options: [
+            t('ws.forms.tpl1Q4O1'),
+            t('ws.forms.tpl1Q4O2'),
+            t('ws.forms.tpl1Q4O3'),
+            t('ws.forms.tpl1Q4O4'),
+          ],
+        },
+        {
+          id: 'q5',
+          title: t('ws.forms.tpl1Q5'),
+          type: 'RADIO',
+          required: true,
+          options: [t('ws.forms.tpl1Q5O1'), t('ws.forms.tpl1Q5O2'), t('ws.forms.tpl1Q5O3')],
+        },
+        { id: 'q6', title: t('ws.forms.tpl1Q6'), type: 'PARAGRAPH', required: false },
+      ],
+    },
+    {
+      id: 'event_registration',
+      name: t('ws.forms.tpl2Name'),
+      desc: t('ws.forms.tpl2Desc'),
+      title: t('ws.forms.tpl2Title'),
+      description: t('ws.forms.tpl2Body'),
+      questions: [
+        { id: 'q1', title: t('ws.forms.tpl2Q1'), type: 'TEXT', required: true },
+        { id: 'q2', title: t('ws.forms.tpl2Q2'), type: 'TEXT', required: true },
+        { id: 'q3', title: t('ws.forms.tpl2Q3'), type: 'TEXT', required: true },
+        {
+          id: 'q4',
+          title: t('ws.forms.tpl2Q4'),
+          type: 'RADIO',
+          required: true,
+          options: [t('ws.forms.tpl2Q4O1'), t('ws.forms.tpl2Q4O2'), t('ws.forms.tpl2Q4O3')],
+        },
+        {
+          id: 'q5',
+          title: t('ws.forms.tpl2Q5'),
+          type: 'DROP_DOWN',
+          required: true,
+          options: [
+            t('ws.forms.tpl2Q5O1'),
+            t('ws.forms.tpl2Q5O2'),
+            t('ws.forms.tpl2Q5O3'),
+            t('ws.forms.tpl2Q5O4'),
+            t('ws.forms.tpl2Q5O5'),
+          ],
+        },
+      ],
+    },
+    {
+      id: 'employee_pulse',
+      name: t('ws.forms.tpl3Name'),
+      desc: t('ws.forms.tpl3Desc'),
+      title: t('ws.forms.tpl3Title'),
+      description: t('ws.forms.tpl3Body'),
+      questions: [
+        {
+          id: 'q1',
+          title: t('ws.forms.tpl3Q1'),
+          type: 'DROP_DOWN',
+          required: true,
+          options: [
+            t('ws.forms.tpl3Q1O1'),
+            t('ws.forms.tpl3Q1O2'),
+            t('ws.forms.tpl3Q1O3'),
+            t('ws.forms.tpl3Q1O4'),
+            t('ws.forms.tpl3Q1O5'),
+          ],
+        },
+        {
+          id: 'q2',
+          title: t('ws.forms.tpl3Q2'),
+          type: 'RADIO',
+          required: true,
+          options: [
+            t('ws.forms.tpl3Q2O1'),
+            t('ws.forms.tpl3Q2O2'),
+            t('ws.forms.tpl3Q2O3'),
+            t('ws.forms.tpl3Q2O4'),
+          ],
+        },
+        {
+          id: 'q3',
+          title: t('ws.forms.tpl3Q3'),
+          type: 'SCALE',
+          required: true,
+          scaleLow: 1,
+          scaleHigh: 5,
+          scaleLowLabel: t('ws.forms.tpl3Q3Low'),
+          scaleHighLabel: t('ws.forms.tpl3Q3High'),
+        },
+        { id: 'q4', title: t('ws.forms.tpl3Q4'), type: 'PARAGRAPH', required: false },
+      ],
+    },
+  ];
+}
 
 export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
   themeAccent,
@@ -195,6 +188,9 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
   sessions,
   currentSessionId,
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const dateLocale = uiLanguage === 'hi-Latn' ? 'en-IN' : uiLanguage || 'en-IN';
+  const premadeTemplates = React.useMemo(() => buildPremadeTemplates(t), [t]);
   const [activeTab, setActiveTab] = useState<'list' | 'create' | 'responses'>('list');
   const [formsList, setFormsList] = useState<FormListItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -203,24 +199,24 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Create Form State
-  const [formTitle, setFormTitle] = useState('नई प्रतिक्रिया फॉर्म');
-  const [formDescription, setFormDescription] = useState('कृपया इस फॉर्म के सभी प्रश्नों के उत्तर दें।');
-  const [questions, setQuestions] = useState<FormQuestionDraft[]>([
+  const [formTitle, setFormTitle] = useState(() => t('ws.forms.defaultTitle'));
+  const [formDescription, setFormDescription] = useState(() => t('ws.forms.defaultDesc'));
+  const [questions, setQuestions] = useState<FormQuestionDraft[]>(() => [
     {
       id: 'q-default-1',
-      title: 'आपका नाम दर्ज करें',
+      title: t('ws.forms.defaultQ1'),
       type: 'TEXT',
       required: true,
     },
     {
       id: 'q-default-2',
-      title: 'आपकी रेटिंग (1 से 5)',
+      title: t('ws.forms.defaultQ2'),
       type: 'SCALE',
       required: true,
       scaleLow: 1,
       scaleHigh: 5,
-      scaleLowLabel: 'कम',
-      scaleHighLabel: 'अधिक',
+      scaleLowLabel: t('ws.forms.defaultQ2Low'),
+      scaleHighLabel: t('ws.forms.defaultQ2High'),
     },
   ]);
   const [isCreating, setIsCreating] = useState(false);
@@ -283,6 +279,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       }
     });
     return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSignIn = async () => {
@@ -295,7 +292,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
         loadForms();
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Google साइन-इन विफल रहा');
+      setErrorMsg(err.message || t('ws.common.errSignIn'));
     } finally {
       setIsLoading(false);
     }
@@ -314,7 +311,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       setFormsList(forms);
     } catch (err: any) {
       console.error('Error loading forms:', err);
-      setErrorMsg(err.message || 'फॉर्म्स लोड करने में त्रुटि');
+      setErrorMsg(err.message || t('ws.forms.errLoad'));
     } finally {
       setIsLoading(false);
     }
@@ -324,7 +321,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
   const handleAddQuestion = () => {
     const newQ: FormQuestionDraft = {
       id: `q-${Date.now()}`,
-      title: 'नया प्रश्न',
+      title: t('ws.forms.newQuestionDefault'),
       type: 'TEXT',
       required: false,
     };
@@ -347,7 +344,10 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
             (updated.type === 'RADIO' || updated.type === 'CHECKBOX' || updated.type === 'DROP_DOWN') &&
             (!updated.options || updated.options.length === 0)
           ) {
-            updated.options = ['विकल्प 1', 'विकल्प 2'];
+            updated.options = [
+              t('ws.forms.optionLabel', { index: 1 }),
+              t('ws.forms.optionLabel', { index: 2 }),
+            ];
           }
           return updated;
         }
@@ -357,11 +357,11 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
   };
 
   // Apply Pre-made Template
-  const handleApplyTemplate = (tpl: typeof PREMADE_TEMPLATES[0]) => {
+  const handleApplyTemplate = (tpl: ReturnType<typeof buildPremadeTemplates>[0]) => {
     setFormTitle(tpl.title);
     setFormDescription(tpl.description);
     setQuestions(tpl.questions);
-    setSuccessMsg(`टेम्पलेट "${tpl.name}" लागू कर दिया गया है।`);
+    setSuccessMsg(t('ws.forms.templateApplied', { name: tpl.name }));
     setTimeout(() => setSuccessMsg(null), 3000);
   };
 
@@ -383,57 +383,62 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       }
 
       if (!promptText) {
-        promptText = 'सामान्य ग्राहक फीडबैक एवं प्रतिक्रिया';
+        promptText = t('ws.forms.aiDefaultTopic');
       }
 
       // Generate context-aware smart questions
-      setFormTitle(`सर्वेक्षण: ${promptText.slice(0, 30)}...`);
-      setFormDescription(`यह फ़ॉर्म AI द्वारा उत्पन्न किया गया है। कृपया अपने विचार साझा करें।`);
+      setFormTitle(t('ws.forms.aiTitlePrefix', { topic: promptText.slice(0, 30) }));
+      setFormDescription(t('ws.forms.aiDescription'));
 
       const aiGenerated: FormQuestionDraft[] = [
         {
           id: `ai-${Date.now()}-1`,
-          title: 'आपका नाम या संगठन का नाम क्या है?',
+          title: t('ws.forms.aiQ1'),
           type: 'TEXT',
           required: true,
         },
         {
           id: `ai-${Date.now()}-2`,
-          title: `इस विषय (${promptText.slice(0, 25)}) पर आपका प्राथमिक अनुभव कैसा रहा?`,
+          title: t('ws.forms.aiQ2', { topic: promptText.slice(0, 25) }),
           type: 'SCALE',
           required: true,
           scaleLow: 1,
           scaleHigh: 5,
-          scaleLowLabel: 'असंतोषजनक',
-          scaleHighLabel: 'उत्कृष्ट',
+          scaleLowLabel: t('ws.forms.aiQ2Low'),
+          scaleHighLabel: t('ws.forms.aiQ2High'),
         },
         {
           id: `ai-${Date.now()}-3`,
-          title: 'आपको कौन से बिंदु सबसे महत्वपूर्ण लगे?',
+          title: t('ws.forms.aiQ3'),
           type: 'CHECKBOX',
           required: false,
-          options: ['सटीकता व गुणवत्ता', 'सुगमता व समय की बचत', 'प्रस्तुति व डिज़ाइन', 'समर्थन व विश्वसनीयता'],
+          options: [
+            t('ws.forms.aiQ3O1'),
+            t('ws.forms.aiQ3O2'),
+            t('ws.forms.aiQ3O3'),
+            t('ws.forms.aiQ3O4'),
+          ],
         },
         {
           id: `ai-${Date.now()}-4`,
-          title: 'आपकी प्राथमिकता श्रेणी क्या है?',
+          title: t('ws.forms.aiQ4'),
           type: 'RADIO',
           required: true,
-          options: ['उच्च प्राथमिकता', 'मध्यम प्राथमिकता', 'सामान्य'],
+          options: [t('ws.forms.aiQ4O1'), t('ws.forms.aiQ4O2'), t('ws.forms.aiQ4O3')],
         },
         {
           id: `ai-${Date.now()}-5`,
-          title: 'सुधार या अगले कदम हेतु आपका कोई विशेष सुझाव?',
+          title: t('ws.forms.aiQ5'),
           type: 'PARAGRAPH',
           required: false,
         },
       ];
 
       setQuestions(aiGenerated);
-      setSuccessMsg('AI द्वारा स्मार्ट फ़ॉर्म सफलतापूर्वक तैयार किया गया!');
+      setSuccessMsg(t('ws.forms.aiGeneratedSuccess'));
       setTimeout(() => setSuccessMsg(null), 3500);
-    } catch (err: any) {
-      setErrorMsg('AI फ़ॉर्म उत्पन्न करने में त्रुटि');
+    } catch {
+      setErrorMsg(t('ws.forms.errAiGenerate'));
     } finally {
       setIsGeneratingAi(false);
     }
@@ -442,11 +447,11 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
   // Submit and create Google Form via API
   const handleCreateForm = async () => {
     if (!formTitle.trim()) {
-      setErrorMsg('कृपया फ़ॉर्म का शीर्षक दर्ज करें');
+      setErrorMsg(t('ws.forms.errTitleRequired'));
       return;
     }
     if (questions.length === 0) {
-      setErrorMsg('फ़ॉर्म में कम से कम एक प्रश्न जोड़ें');
+      setErrorMsg(t('ws.forms.errMinQuestion'));
       return;
     }
 
@@ -458,17 +463,17 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       const token = await getAccessToken();
       if (!token) {
         setIsAuthenticated(false);
-        throw new Error('कृपया पहले Google खाते से साइन इन करें');
+        throw new Error(t('ws.common.errAuthRequired'));
       }
 
       const created = await createGoogleForm(formTitle, formDescription, questions, token);
-      setSuccessMsg(`Google Form "${created.info.title}" सफलतापूर्वक निर्मित हुआ!`);
+      setSuccessMsg(t('ws.forms.createdSuccess', { title: created.info.title }));
       // Reload forms
       await loadForms();
       setActiveTab('list');
     } catch (err: any) {
       console.error('Form creation error:', err);
-      setErrorMsg(err.message || 'फ़ॉर्म बनाने में विफलता');
+      setErrorMsg(err.message || t('ws.forms.errCreate'));
     } finally {
       setIsCreating(false);
     }
@@ -485,7 +490,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       const token = await getAccessToken();
       if (!token) {
         setIsAuthenticated(false);
-        setErrorMsg('Google Workspace सत्र समाप्त हो गया है। कृपया पुनः कनेक्ट करें।');
+        setErrorMsg(t('ws.forms.errSessionExpired'));
         return;
       }
 
@@ -498,7 +503,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       setSubmissions(respData.responses);
     } catch (err: any) {
       console.error('Error loading responses:', err);
-      setErrorMsg(err.message || 'प्रतिक्रियाएं लोड करने में विफलता');
+      setErrorMsg(err.message || t('ws.forms.errLoadResponses'));
     } finally {
       setIsLoadingResponses(false);
     }
@@ -514,16 +519,16 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
       const token = await getAccessToken();
       if (!token) {
         setIsAuthenticated(false);
-        setErrorMsg('Google Workspace सत्र समाप्त हो गया है। कृपया पुनः कनेक्ट करें।');
+        setErrorMsg(t('ws.forms.errSessionExpired'));
         return;
       }
 
       await deleteGoogleForm(deleteTarget.id, token);
-      setSuccessMsg(`फ़ॉर्म "${deleteTarget.name}" Google Drive से हटा दिया गया है।`);
+      setSuccessMsg(t('ws.forms.deletedSuccess', { name: deleteTarget.name }));
       setDeleteTarget(null);
       await loadForms();
     } catch (err: any) {
-      setErrorMsg(err.message || 'फ़ॉर्म हटाने में विफल');
+      setErrorMsg(err.message || t('ws.forms.errDelete'));
     } finally {
       setIsDeleting(false);
     }
@@ -543,7 +548,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="वापस जाएं"
+            aria-label={t('ws.common.back')}
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-5 h-5" aria-hidden="true" />
@@ -554,13 +559,13 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
             </div>
             <div>
               <h1 className="font-bold text-sm sm:text-base text-white flex items-center gap-1.5">
-                <span>Google Forms प्रबंधक</span>
+                <span>{t('ws.forms.title')}</span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30 font-mono">
-                  Forms API Live
+                  {t('ws.forms.apiBadge')}
                 </span>
               </h1>
               <p className="text-[11px] text-slate-400">
-                सर्वेक्षण निर्माण, प्रश्नावली ऑटोमेशन एवं रीयल-टाइम प्रतिक्रियाएं
+                {t('ws.forms.subtitle')}
               </p>
             </div>
           </div>
@@ -575,7 +580,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>मेरे फ़ॉर्म्स ({formsList.length})</span>
+            <span>{t('ws.forms.tabMyForms', { count: formsList.length })}</span>
           </button>
           <button
             onClick={() => setActiveTab('create')}
@@ -584,7 +589,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>+ नया फ़ॉर्म</span>
+            <span>{t('ws.forms.tabNewForm')}</span>
           </button>
           {selectedFormForResponses && (
             <button
@@ -594,7 +599,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
               }`}
             >
               <BarChart3 className="w-3.5 h-3.5" />
-              <span>प्रतिक्रियाएं</span>
+              <span>{t('ws.forms.tabResponses')}</span>
             </button>
           )}
         </div>
@@ -640,9 +645,9 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
               <FileSpreadsheet className="w-7 h-7" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="text-base font-bold text-white">Connect Google Workspace</h2>
+              <h2 className="text-base font-bold text-white">{t('ws.common.connectTitle')}</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                एक बार Google Workspace कनेक्ट करें — Google Forms के साथ Gmail, Calendar, Docs, Drive, Slides, Tasks, Contacts और Classroom सभी एक साथ अनलॉक हो जाते हैं।
+                {t('ws.forms.connectDesc')}
               </p>
             </div>
             <button
@@ -656,7 +661,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                 <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
                 <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
               </svg>
-              <span>{isLoading ? 'प्रमाणीकरण जारी है...' : 'Connect Google Workspace'}</span>
+              <span>{isLoading ? t('ws.common.authenticating') : t('ws.common.connectBtn')}</span>
             </button>
           </div>
         )}
@@ -667,7 +672,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
             <div className="flex items-center justify-between bg-[#11131a] p-3.5 rounded-2xl border border-[#202330]">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-purple-400" />
-                <span className="text-xs font-bold text-white">Google Drive में उपलब्ध फ़ॉर्म्स</span>
+                <span className="text-xs font-bold text-white">{t('ws.forms.driveListHeading')}</span>
                 <span className="text-[10px] text-slate-500 font-mono">({formsList.length})</span>
               </div>
               <button
@@ -676,28 +681,28 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                 className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer flex items-center gap-1 text-xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-purple-400' : ''}`} />
-                <span className="hidden sm:inline">रिफ्रेश</span>
+                <span className="hidden sm:inline">{t('ws.common.refresh')}</span>
               </button>
             </div>
 
             {isLoading && formsList.length === 0 ? (
               <div className="p-12 text-center text-slate-400 text-xs italic">
-                Google Forms लोड हो रहे हैं...
+                {t('ws.forms.loadingList')}
               </div>
             ) : formsList.length === 0 ? (
               <div className="p-12 text-center rounded-3xl bg-[#11131a] border border-[#202330] space-y-3">
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-purple-950/60 border border-purple-500/30 flex items-center justify-center text-purple-300">
                   <FileText className="w-6 h-6" />
                 </div>
-                <div className="text-sm font-semibold text-white">कोई फ़ॉर्म नहीं मिला</div>
+                <div className="text-sm font-semibold text-white">{t('ws.forms.emptyTitle')}</div>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                  आप Google Forms API द्वारा अभी अपना पहला सर्वेक्षण या पंजीकरण फ़ॉर्म बना सकते हैं।
+                  {t('ws.forms.emptyDesc')}
                 </p>
                 <button
                   onClick={() => setActiveTab('create')}
                   className={`px-4 py-2 rounded-xl ${accentStyles.btn} text-xs font-bold cursor-pointer transition-all`}
                 >
-                  + नया फ़ॉर्म बनाएं
+                  {t('ws.forms.createNewBtn')}
                 </button>
               </div>
             ) : (
@@ -720,18 +725,19 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                         <button
                           onClick={() => setDeleteTarget(form)}
                           className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors cursor-pointer flex-shrink-0"
-                          title="हटाएं (Delete)"
+                          title={t('ws.common.delete')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
                       <div className="text-[10px] text-slate-400 font-mono">
-                        अंतिम संशोधन:{' '}
-                        {new Date(form.modifiedTime).toLocaleDateString('hi-IN', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
+                        {t('ws.common.lastModified', {
+                          date: new Date(form.modifiedTime).toLocaleDateString(dateLocale, {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          }),
                         })}
                       </div>
                     </div>
@@ -742,14 +748,14 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                         className="px-2.5 py-1.5 rounded-xl bg-[#181a24] hover:bg-[#222533] text-purple-300 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <BarChart3 className="w-3.5 h-3.5" />
-                        <span>प्रतिक्रियाएं</span>
+                        <span>{t('ws.forms.tabResponses')}</span>
                       </button>
 
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => copyToClipboard(form.webViewLink, form.id)}
                           className="p-1.5 rounded-xl bg-[#181a24] hover:bg-slate-800 text-slate-300 text-xs transition-colors cursor-pointer"
-                          title="लिंक कॉपी करें"
+                          title={t('ws.forms.copyLinkTitle')}
                         >
                           {copiedFormId === form.id ? (
                             <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -762,7 +768,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                           target="_blank"
                           rel="noopener noreferrer"
                           className="p-1.5 rounded-xl bg-[#181a24] hover:bg-slate-800 text-slate-300 text-xs transition-colors"
-                          title="Google Forms में खोलें"
+                          title={t('ws.forms.openInForms')}
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
@@ -783,29 +789,29 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
               <div className="p-5 rounded-3xl bg-[#11131a] border border-[#202330] space-y-3.5 shadow-md">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-purple-300 uppercase tracking-wider">
-                    फ़ॉर्म का विवरण (Basic Info)
+                    {t('ws.forms.basicInfoHeading')}
                   </span>
                 </div>
 
                 <div className="space-y-3">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">फ़ॉर्म का शीर्षक (Title)</label>
+                    <label className="block text-[11px] text-slate-400 mb-1">{t('ws.forms.formTitleLabel')}</label>
                     <input
                       type="text"
                       value={formTitle}
                       onChange={(e) => setFormTitle(e.target.value)}
-                      placeholder="उदा. ग्राहक संतुष्टि सर्वेक्षण"
+                      placeholder={t('ws.forms.formTitlePlaceholder')}
                       className="w-full bg-[#08090C] border border-[#262935] focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none font-semibold"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">फ़ॉर्म का विवरण (Description)</label>
+                    <label className="block text-[11px] text-slate-400 mb-1">{t('ws.forms.formDescLabel')}</label>
                     <textarea
                       rows={2}
                       value={formDescription}
                       onChange={(e) => setFormDescription(e.target.value)}
-                      placeholder="प्रतिभागियों के लिए निर्देश..."
+                      placeholder={t('ws.forms.formDescPlaceholder')}
                       className="w-full bg-[#08090C] border border-[#262935] focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none resize-none"
                     />
                   </div>
@@ -817,7 +823,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                 <div className="flex items-center justify-between px-1">
                   <div className="flex items-center gap-2">
                     <ListPlus className="w-4 h-4 text-purple-400" />
-                    <span className="text-xs font-bold text-white">प्रश्नावली (Questions)</span>
+                    <span className="text-xs font-bold text-white">{t('ws.forms.questionsHeading')}</span>
                     <span className="text-[10px] text-slate-500 font-mono">({questions.length})</span>
                   </div>
                   <button
@@ -825,7 +831,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                     className={`px-3 py-1.5 rounded-xl ${accentStyles.btn} text-xs font-bold flex items-center gap-1 cursor-pointer transition-all`}
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>+ प्रश्न जोड़ें</span>
+                    <span>{t('ws.forms.addQuestionBtn')}</span>
                   </button>
                 </div>
 
@@ -844,7 +850,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                             type="text"
                             value={q.title}
                             onChange={(e) => handleUpdateQuestion(q.id, { title: e.target.value })}
-                            placeholder={`प्रश्न ${idx + 1} का शीर्षक...`}
+                            placeholder={t('ws.forms.questionTitlePlaceholder', { index: idx + 1 })}
                             className="flex-1 bg-[#08090C] border border-[#202330] focus:border-purple-500 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none"
                           />
                         </div>
@@ -857,18 +863,18 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                           }
                           className="bg-[#08090C] border border-[#202330] rounded-xl px-2.5 py-1.5 text-[11px] text-purple-300 focus:outline-none cursor-pointer"
                         >
-                          <option value="TEXT">छोटा उत्तर (Short Text)</option>
-                          <option value="PARAGRAPH">विस्तृत अनुच्छेद (Paragraph)</option>
-                          <option value="RADIO">एकल विकल्प (Multiple Choice)</option>
-                          <option value="CHECKBOX">बहु-विकल्प (Checkboxes)</option>
-                          <option value="DROP_DOWN">ड्रॉपडाउन (Dropdown)</option>
-                          <option value="SCALE">रेटिंग पैमाना (Linear Scale 1-5)</option>
+                          <option value="TEXT">{t('ws.forms.typeText')}</option>
+                          <option value="PARAGRAPH">{t('ws.forms.typeParagraph')}</option>
+                          <option value="RADIO">{t('ws.forms.typeRadio')}</option>
+                          <option value="CHECKBOX">{t('ws.forms.typeCheckbox')}</option>
+                          <option value="DROP_DOWN">{t('ws.forms.typeDropdown')}</option>
+                          <option value="SCALE">{t('ws.forms.typeScale')}</option>
                         </select>
 
                         <button
                           onClick={() => handleRemoveQuestion(q.id)}
                           className="p-1 text-slate-500 hover:text-rose-400 rounded-lg hover:bg-rose-950/30 transition-colors cursor-pointer"
-                          title="हटाएं"
+                          title={t('ws.common.delete')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -877,7 +883,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                       {/* Options editing for Choice types */}
                       {(q.type === 'RADIO' || q.type === 'CHECKBOX' || q.type === 'DROP_DOWN') && (
                         <div className="pl-7 space-y-2 pt-1 border-t border-[#1a1d26]">
-                          <span className="text-[10px] text-slate-400">विकल्प (Options):</span>
+                          <span className="text-[10px] text-slate-400">{t('ws.forms.optionsLabel')}</span>
                           {q.options?.map((opt, optIdx) => (
                             <div key={optIdx} className="flex items-center gap-2">
                               <span className="text-[10px] text-slate-500 font-mono">•</span>
@@ -906,13 +912,16 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                           ))}
                           <button
                             onClick={() => {
-                              const nextOpts = [...(q.options || []), `विकल्प ${(q.options?.length || 0) + 1}`];
+                              const nextOpts = [
+                                ...(q.options || []),
+                                t('ws.forms.optionLabel', { index: (q.options?.length || 0) + 1 }),
+                              ];
                               handleUpdateQuestion(q.id, { options: nextOpts });
                             }}
                             className="text-[10px] text-purple-400 hover:underline cursor-pointer flex items-center gap-1 pt-1"
                           >
                             <Plus className="w-3 h-3" />
-                            <span>और विकल्प जोड़ें</span>
+                            <span>{t('ws.forms.addOptionBtn')}</span>
                           </button>
                         </div>
                       )}
@@ -926,7 +935,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                             onChange={(e) => handleUpdateQuestion(q.id, { required: e.target.checked })}
                             className="rounded accent-purple-600 cursor-pointer"
                           />
-                          <span>अनिवार्य प्रश्न (Required)</span>
+                          <span>{t('ws.forms.requiredLabel')}</span>
                         </label>
                       </div>
                     </div>
@@ -942,7 +951,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                   className={`w-full py-3.5 rounded-2xl ${accentStyles.btn} font-bold text-xs flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all active:scale-95 disabled:opacity-50`}
                 >
                   <Send className="w-4 h-4" />
-                  <span>{isCreating ? 'Google Forms API पर निर्मित हो रहा है...' : 'Google Form बनाएं (Create Form)'}</span>
+                  <span>{isCreating ? t('ws.forms.creatingForm') : t('ws.forms.createFormBtn')}</span>
                 </button>
               </div>
             </div>
@@ -953,17 +962,17 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
               <div className="p-4 rounded-3xl bg-[#11131a] border border-[#262935] space-y-3">
                 <div className="flex items-center gap-2 text-purple-300 font-bold text-xs">
                   <Sparkles className="w-4 h-4 text-purple-400" />
-                  <span>AI प्रश्नावली जनरेटर</span>
+                  <span>{t('ws.forms.aiGeneratorTitle')}</span>
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  कोई भी विषय लिखें या सक्रिय चैट के आधार पर AI से स्वतः पूर्ण फ़ॉर्म उत्पन्न कराएं:
+                  {t('ws.forms.aiGeneratorDesc')}
                 </p>
 
                 <input
                   type="text"
                   value={aiPrompt}
                   onChange={(e) => setAiPrompt(e.target.value)}
-                  placeholder="उदा. स्कूल साइंस एग्जिबिशन फीडबैक..."
+                  placeholder={t('ws.forms.aiPromptPlaceholder')}
                   className="w-full bg-[#08090C] border border-[#202330] rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none"
                 />
 
@@ -973,7 +982,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                   className="w-full py-2.5 rounded-xl bg-purple-950/80 hover:bg-purple-900 border border-purple-500/40 text-purple-300 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{isGeneratingAi ? 'AI जनरेट कर रहा है...' : 'AI से फ़ॉर्म तैयार करें'}</span>
+                  <span>{isGeneratingAi ? t('ws.forms.aiGenerating') : t('ws.forms.aiGenerateBtn')}</span>
                 </button>
               </div>
 
@@ -981,10 +990,10 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
               <div className="p-4 rounded-3xl bg-[#11131a] border border-[#262935] space-y-3">
                 <div className="flex items-center gap-2 text-white font-bold text-xs">
                   <Layers className="w-4 h-4 text-purple-400" />
-                  <span>तैयार टेम्पलेट्स (Templates)</span>
+                  <span>{t('ws.forms.templatesHeading')}</span>
                 </div>
                 <div className="space-y-2">
-                  {PREMADE_TEMPLATES.map((tpl) => (
+                  {premadeTemplates.map((tpl) => (
                     <button
                       key={tpl.id}
                       onClick={() => handleApplyTemplate(tpl)}
@@ -1010,13 +1019,13 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
             <div className="p-5 rounded-3xl bg-[#11131a] border border-[#202330] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <span className="text-[10px] text-purple-400 uppercase font-mono font-bold tracking-wider">
-                  प्रतिक्रिया विश्लेषण
+                  {t('ws.forms.responseAnalyticsLabel')}
                 </span>
                 <h2 className="text-base font-bold text-white">
-                  {selectedFormDetails?.info.title || selectedFormForResponses?.name || 'फॉर्म प्रतिक्रियाएं'}
+                  {selectedFormDetails?.info.title || selectedFormForResponses?.name || t('ws.forms.formResponsesFallback')}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  कुल प्रस्तुतियां (Total Responses):{' '}
+                  {t('ws.forms.totalResponsesLabel')}{' '}
                   <span className="font-bold text-emerald-400">{submissions.length}</span>
                 </p>
               </div>
@@ -1029,23 +1038,23 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                   className={`px-4 py-2 rounded-xl ${accentStyles.btn} text-xs font-bold flex items-center gap-2 shadow-md transition-all`}
                 >
                   <Eye className="w-3.5 h-3.5" />
-                  <span>लाइव फॉर्म देखें व भरें</span>
+                  <span>{t('ws.forms.viewLiveFormBtn')}</span>
                 </a>
               )}
             </div>
 
             {isLoadingResponses ? (
               <div className="p-12 text-center text-slate-400 text-xs italic">
-                प्रतिक्रियाएं लोड हो रही हैं...
+                {t('ws.forms.loadingResponses')}
               </div>
             ) : submissions.length === 0 ? (
               <div className="p-12 text-center rounded-3xl bg-[#11131a] border border-[#202330] space-y-2">
                 <div className="w-10 h-10 mx-auto rounded-xl bg-purple-950/60 border border-purple-500/30 flex items-center justify-center text-purple-300">
                   <BarChart3 className="w-5 h-5" />
                 </div>
-                <div className="text-xs font-bold text-white">अभी तक कोई प्रतिक्रिया प्राप्त नहीं हुई</div>
+                <div className="text-xs font-bold text-white">{t('ws.forms.noResponsesTitle')}</div>
                 <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
-                  जब प्रतिभागी आपका Google Form भरेंगे, उनकी प्रस्तुतियां यहाँ रीयल-टाइम दिखाई देंगी।
+                  {t('ws.forms.noResponsesDesc')}
                 </p>
               </div>
             ) : (
@@ -1056,9 +1065,9 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                     className="p-4 rounded-2xl bg-[#11131a] border border-[#202330] space-y-2"
                   >
                     <div className="flex items-center justify-between text-xs border-b border-[#1c1f2b] pb-2">
-                      <span className="font-bold text-purple-300">प्रतिक्रिया #{idx + 1}</span>
+                      <span className="font-bold text-purple-300">{t('ws.forms.responseNumber', { index: idx + 1 })}</span>
                       <span className="text-[10px] text-slate-500 font-mono">
-                        {new Date(sub.lastSubmittedTime).toLocaleString('hi-IN')}
+                        {new Date(sub.lastSubmittedTime).toLocaleString(dateLocale)}
                       </span>
                     </div>
 
@@ -1067,7 +1076,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                         const qId = item.questionItem?.question.questionId;
                         const answerObj = qId && sub.answers ? sub.answers[qId] : null;
                         const answerText =
-                          answerObj?.textAnswers?.answers?.map((a) => a.value).join(', ') || 'उत्तर नहीं दिया गया';
+                          answerObj?.textAnswers?.answers?.map((a) => a.value).join(', ') || t('ws.forms.noAnswerGiven');
 
                         return (
                           <div key={item.itemId} className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 py-1">
@@ -1094,9 +1103,9 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
             </div>
 
             <div className="text-center space-y-1.5">
-              <h3 className="font-bold text-sm text-white">Google Form हटाएं?</h3>
+              <h3 className="font-bold text-sm text-white">{t('ws.forms.deleteTitle')}</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                क्या आप निश्चित रूप से <strong className="text-white">"{deleteTarget.name}"</strong> को Google Drive से हटाना चाहते हैं? यह क्रिया वापस नहीं ली जा सकती।
+                {t('ws.forms.deleteConfirmText', { name: deleteTarget.name })}
               </p>
             </div>
 
@@ -1106,7 +1115,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                 onClick={() => setDeleteTarget(null)}
                 className="flex-1 py-2.5 rounded-xl bg-[#181a24] hover:bg-[#222533] text-xs font-semibold text-slate-300 transition-colors cursor-pointer"
               >
-                रद्द करें (Cancel)
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1114,7 +1123,7 @@ export const GoogleFormsManager: React.FC<GoogleFormsManagerProps> = ({
                 disabled={isDeleting}
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white transition-all cursor-pointer shadow-lg disabled:opacity-50"
               >
-                {isDeleting ? 'हटाया जा रहा है...' : 'हटाएं (Delete)'}
+                {isDeleting ? t('ws.common.deleting') : t('ws.common.delete')}
               </button>
             </div>
           </div>

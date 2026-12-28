@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { WifiOff, RefreshCw } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 interface OfflineIndicatorProps {
   queuedCount?: number;
@@ -10,6 +11,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   queuedCount = 0,
   isFlushing = false,
 }) => {
+  const { t } = useI18n();
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -38,8 +40,9 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       >
         <WifiOff className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate">
-          ऑफलाइन मोड — पिछले चैट उपलब्ध
-          {queuedCount > 0 ? ` · ${queuedCount} संदेश कतार में` : ''}
+          {queuedCount > 0
+            ? t('offline.modeQueued', { count: queuedCount })
+            : t('offline.mode')}
         </span>
       </div>
     );
@@ -54,8 +57,8 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isFlushing ? 'animate-spin' : ''}`} />
       <span className="truncate">
         {isFlushing
-          ? `कनेक्ट हो गया — ${queuedCount} संदेश भेजे जा रहे हैं...`
-          : `${queuedCount} ऑफलाइन संदेश पुनः प्रयास की प्रतीक्षा में`}
+          ? t('offline.flushing', { count: queuedCount })
+          : t('offline.waiting', { count: queuedCount })}
       </span>
     </div>
   );

@@ -26,6 +26,7 @@ import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { authenticatedFetch } from '../lib/firebase';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface MessageItemProps {
   message: ChatMessage;
@@ -41,6 +42,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const [copied, setCopied] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const t = UI_STRINGS[language];
+  const { t: tr } = useI18n();
   const brand = resolveActiveBrandIdentity(appName);
   const isAgent = message.role === 'agent';
   const meta = message.responseMeta;
@@ -157,7 +159,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       if (
         sec.includes('### ⚡ Apex') ||
         sec.includes('### Apex') ||
-        sec.includes('अपेक्स महा-निष्कर्ष')
+        sec.includes('Apex Super-Synthesis')
       ) {
         return (
           <div
@@ -166,7 +168,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           >
             <div className="flex items-center gap-2 mb-2.5 text-amber-300 font-bold text-base">
               <Sparkles className="w-5 h-5 text-amber-400 animate-spin" />
-              <span>⚡ Apex Super-Synthesis (अपेक्स महा-सिंथेसिस)</span>
+              <span>⚡ {tr('message.apexSynthesis')}</span>
             </div>
             <div className="text-slate-200 text-xs md:text-sm leading-relaxed whitespace-pre-wrap font-medium">
               {sec.replace(/###.*?\n/, '')}
@@ -244,7 +246,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-200">
-              {isAgent ? brand.fullName : (language === 'hi' ? 'आप (You)' : 'You')}
+              {isAgent ? brand.fullName : tr('message.you')}
             </span>
             {isAgent && message.mode && (
               <span className="flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
@@ -276,7 +278,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   onClick={handleDownloadMarkdown}
                   aria-label="Download Markdown"
                   className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
-                  title="Markdown (.md) डाउनलोड करें"
+                  title={tr('message.downloadMdTitle')}
                 >
                   <FileDown className="w-3.5 h-3.5" />
                 </button>
@@ -286,7 +288,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   disabled={isExportingPdf}
                   aria-label="Export PDF"
                   className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-50"
-                  title="PDF डॉक्यूमेंट एक्सपोर्ट करें"
+                  title={tr('message.exportPdfTitle')}
                 >
                   {isExportingPdf ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-400" />
@@ -325,7 +327,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   }}
                   aria-label="Quiz me on this response"
                   className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-amber-300 transition-colors cursor-pointer"
-                  title="📝 Quiz Me (स्मार्ट अभ्यास क्विज़ बनाएं)"
+                  title={tr('message.quizMeTitle')}
                 >
                   <GraduationCap className="w-3.5 h-3.5" />
                 </button>
@@ -368,7 +370,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 type="button"
                 onClick={handleDownloadMarkdown}
                 className="px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-cyan-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                title="उत्तर को .md फ़ाइल में डाउनलोड करें"
+                title={tr('message.downloadMdTitle')}
               >
                 <FileDown className="w-3 h-3" />
                 <span>.MD</span>
@@ -378,7 +380,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 onClick={handleExportPdf}
                 disabled={isExportingPdf}
                 className="px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-rose-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
-                title="उत्तर को PDF में सहेजें"
+                title={tr('message.exportPdfTitle')}
               >
                 {isExportingPdf ? (
                   <Loader2 className="w-3 h-3 animate-spin text-rose-400" />

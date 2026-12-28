@@ -18,6 +18,8 @@ import {
 import { googleSignIn, getAccessToken, subscribeToAuth } from '../lib/googleDocs';
 import { ThemeAccent, ChatSession } from '../types';
 import { ProgressBar } from './ProgressBar';
+import { useI18n } from '../i18n';
+import type { TranslationKey } from '../i18n/types';
 import {
   ArrowLeft,
   CheckSquare,
@@ -56,6 +58,7 @@ export interface TaskCategoryConfig {
   id: TaskCategory;
   label: string;
   hindiLabel: string;
+  labelKey: TranslationKey;
   tag: string;
   badgeClass: string;
   pillActiveClass: string;
@@ -66,7 +69,8 @@ export const TASK_CATEGORIES: TaskCategoryConfig[] = [
   {
     id: 'all',
     label: 'All',
-    hindiLabel: 'सभी कार्य',
+    hindiLabel: 'All',
+    labelKey: 'ws.tasks.catAll',
     tag: '#all',
     badgeClass: 'bg-slate-800/80 border-slate-700 text-slate-300',
     pillActiveClass: 'bg-slate-800 text-white border-slate-600 shadow-sm',
@@ -75,7 +79,8 @@ export const TASK_CATEGORIES: TaskCategoryConfig[] = [
   {
     id: 'urgent',
     label: 'Urgent',
-    hindiLabel: 'अति-आवश्यक',
+    hindiLabel: 'Urgent',
+    labelKey: 'ws.tasks.catUrgent',
     tag: '#urgent',
     badgeClass: 'bg-rose-950/70 border-rose-500/40 text-rose-300',
     pillActiveClass: 'bg-rose-950/90 text-rose-200 border-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.3)]',
@@ -84,7 +89,8 @@ export const TASK_CATEGORIES: TaskCategoryConfig[] = [
   {
     id: 'work',
     label: 'Work',
-    hindiLabel: 'कार्य / ऑफिस',
+    hindiLabel: 'Work',
+    labelKey: 'ws.tasks.catWork',
     tag: '#work',
     badgeClass: 'bg-blue-950/70 border-blue-500/40 text-blue-300',
     pillActiveClass: 'bg-blue-950/90 text-blue-200 border-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.3)]',
@@ -93,7 +99,8 @@ export const TASK_CATEGORIES: TaskCategoryConfig[] = [
   {
     id: 'personal',
     label: 'Personal',
-    hindiLabel: 'व्यक्तिगत',
+    hindiLabel: 'Personal',
+    labelKey: 'ws.tasks.catPersonal',
     tag: '#personal',
     badgeClass: 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300',
     pillActiveClass: 'bg-emerald-950/90 text-emerald-200 border-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.3)]',
@@ -102,7 +109,8 @@ export const TASK_CATEGORIES: TaskCategoryConfig[] = [
   {
     id: 'study',
     label: 'Study',
-    hindiLabel: 'अध्ययन / शिक्षा',
+    hindiLabel: 'Study',
+    labelKey: 'ws.tasks.catStudy',
     tag: '#study',
     badgeClass: 'bg-purple-950/70 border-purple-500/40 text-purple-300',
     pillActiveClass: 'bg-purple-950/90 text-purple-200 border-purple-500 shadow-[0_0_10px_rgba(168,85,247,0.3)]',
@@ -111,7 +119,8 @@ export const TASK_CATEGORIES: TaskCategoryConfig[] = [
   {
     id: 'finance',
     label: 'Finance',
-    hindiLabel: 'वित्त / बजट',
+    hindiLabel: 'Finance',
+    labelKey: 'ws.tasks.catFinance',
     tag: '#finance',
     badgeClass: 'bg-amber-950/70 border-amber-500/40 text-amber-300',
     pillActiveClass: 'bg-amber-950/90 text-amber-200 border-amber-500 shadow-[0_0_10px_rgba(245,158,11,0.3)]',
@@ -198,6 +207,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
   sessions = [],
   currentSessionId,
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const dateLocale = uiLanguage === 'hi-Latn' ? 'en-IN' : uiLanguage || 'en-IN';
   const [taskLists, setTaskLists] = useState<GoogleTaskList[]>([]);
   const [activeListId, setActiveListId] = useState<string>('@default');
   const [tasks, setTasks] = useState<GoogleTaskItem[]>([]);
@@ -309,7 +320,10 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         alerts.push({
           task,
           urgency: 'overdue',
-          remainingText: overdueHours > 24 ? `${Math.floor(overdueHours / 24)} दिन पहले समाप्त` : `${overdueHours || 1} घंटे पहले समाप्त`,
+          remainingText:
+            overdueHours > 24
+              ? t('ws.tasks.overdueDays', { count: Math.floor(overdueHours / 24) })
+              : t('ws.tasks.overdueHours', { count: overdueHours || 1 }),
           diffMinutes: diffMins,
         });
       } else if (diffMs <= 3 * 3600000) {
@@ -318,7 +332,10 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         alerts.push({
           task,
           urgency: 'imminent',
-          remainingText: minsLeft < 60 ? `${minsLeft} मिनट शेष` : `${(minsLeft / 60).toFixed(1)} घंटे शेष`,
+          remainingText:
+            minsLeft < 60
+              ? t('ws.tasks.leftMins', { count: minsLeft })
+              : t('ws.tasks.leftHours', { count: (minsLeft / 60).toFixed(1) }),
           diffMinutes: diffMins,
         });
       } else if (diffMs <= 24 * 3600000) {
@@ -327,7 +344,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         alerts.push({
           task,
           urgency: 'today',
-          remainingText: `आज देय (${hoursLeft} घंटे शेष)`,
+          remainingText: t('ws.tasks.dueTodayHours', { count: hoursLeft }),
           diffMinutes: diffMins,
         });
       } else if (diffMs <= 48 * 3600000) {
@@ -335,14 +352,14 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         alerts.push({
           task,
           urgency: 'tomorrow',
-          remainingText: 'कल देय',
+          remainingText: t('ws.tasks.dueTomorrow'),
           diffMinutes: diffMins,
         });
       }
     });
 
     return alerts.sort((a, b) => a.diffMinutes - b.diffMinutes);
-  }, [tasks, currentTime]);
+  }, [tasks, currentTime, t]);
 
   // Trigger audio & browser notification when high urgency deadline approaches
   useEffect(() => {
@@ -355,15 +372,15 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         }
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           try {
-            new Notification('Google Tasks डेडलाइन अलर्ट ⏰', {
-              body: `"${alert.task.title}" की समय सीमा: ${alert.remainingText}`,
+            new Notification(t('ws.tasks.notifTitle'), {
+              body: t('ws.tasks.notifBody', { title: alert.task.title, remaining: alert.remainingText }),
               icon: '/icon.svg',
             });
           } catch {}
         }
       }
     });
-  }, [deadlineAlerts, soundEnabled, playDeadlineChime]);
+  }, [deadlineAlerts, soundEnabled, playDeadlineChime, t]);
 
   const handleToggleSound = () => {
     const next = !soundEnabled;
@@ -377,11 +394,11 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     const currentDue = task.due ? new Date(task.due) : new Date();
     const newDue = new Date(currentDue.getTime() + 24 * 3600000).toISOString();
 
-    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, due: newDue } : t)));
+    setTasks((prev) => prev.map((tk) => (tk.id === task.id ? { ...tk, due: newDue } : tk)));
     try {
       await updateTask(activeListId, task.id, { due: newDue });
     } catch (err: unknown) {
-      setError(`पोस्टपोन विफल: ${err instanceof Error ? err.message : String(err)}`);
+      setError(t('ws.tasks.errPostpone', { error: err instanceof Error ? err.message : String(err) }));
     }
   };
 
@@ -442,7 +459,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         loadTaskLists();
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Google प्रमाणीकरण विफल रहा।');
+      setError(err instanceof Error ? err.message : t('ws.common.errSignIn'));
     }
   };
 
@@ -459,7 +476,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         loadTasksForList(activeListId);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'टास्क लिस्ट लोड करने में समस्या आई।');
+      setError(err instanceof Error ? err.message : t('ws.tasks.errLoadLists'));
     } finally {
       setIsLoadingLists(false);
     }
@@ -473,7 +490,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       const items = await getTasks(listId);
       setTasks(items);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'टास्क लोड करने में समस्या आई।');
+      setError(err instanceof Error ? err.message : t('ws.tasks.errLoadTasks'));
     } finally {
       setIsLoadingTasks(false);
     }
@@ -507,7 +524,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       setNewTaskNotes('');
       setNewTaskDue('');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'टास्क बनाने में समस्या आई।');
+      setError(err instanceof Error ? err.message : t('ws.tasks.errCreateTask'));
     } finally {
       setIsCreatingTask(false);
     }
@@ -517,7 +534,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     const newStatus = task.status === 'completed' ? 'needsAction' : 'completed';
     // Optimistic UI update
     setTasks((prev) =>
-      prev.map((t) => (t.id === task.id ? { ...t, status: newStatus } : t))
+      prev.map((tk) => (tk.id === task.id ? { ...tk, status: newStatus } : tk))
     );
 
     try {
@@ -525,9 +542,9 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     } catch (err: unknown) {
       // Revert on error
       setTasks((prev) =>
-        prev.map((t) => (t.id === task.id ? { ...t, status: task.status } : t))
+        prev.map((tk) => (tk.id === task.id ? { ...tk, status: task.status } : tk))
       );
-      setError(`टास्क अपडेट विफल: ${err instanceof Error ? err.message : String(err)}`);
+      setError(t('ws.tasks.errUpdateTask', { error: err instanceof Error ? err.message : String(err) }));
     }
   };
 
@@ -545,7 +562,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       setNewListTitle('');
       setShowNewListModal(false);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'नई लिस्ट बनाने में समस्या आई।');
+      setError(err instanceof Error ? err.message : t('ws.tasks.errCreateList'));
     } finally {
       setIsCreatingList(false);
     }
@@ -557,7 +574,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     try {
       if (deleteConfirmTarget.type === 'task') {
         await deleteTask(activeListId, deleteConfirmTarget.id);
-        setTasks((prev) => prev.filter((t) => t.id !== deleteConfirmTarget.id));
+        setTasks((prev) => prev.filter((tk) => tk.id !== deleteConfirmTarget.id));
       } else {
         await deleteTaskList(deleteConfirmTarget.id);
         setTaskLists((prev) => prev.filter((l) => l.id !== deleteConfirmTarget.id));
@@ -570,7 +587,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       }
       setDeleteConfirmTarget(null);
     } catch (err: unknown) {
-      setError(`डिलीट विफल रहा: ${err instanceof Error ? err.message : String(err)}`);
+      setError(t('ws.tasks.errDelete', { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setIsDeleting(false);
     }
@@ -580,7 +597,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
   const handleExtractTasksFromChat = () => {
     const currentSession = sessions.find((s) => s.id === currentSessionId) || sessions[0];
     if (!currentSession || !currentSession.messages || currentSession.messages.length === 0) {
-      setError('टास्क निकालने के लिए कोई बातचीत उपलब्ध नहीं है।');
+      setError(t('ws.tasks.errNoChatToExtract'));
       return;
     }
 
@@ -603,7 +620,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         if (match && match[1].length > 5 && match[1].length < 140) {
           extracted.push({
             title: match[1].replace(/[*_`]/g, '').trim(),
-            notes: `चैट सत्र: "${currentSession.title}" से निकाला गया`,
+            notes: t('ws.tasks.extractedFromSession', { title: currentSession.title }),
           });
         }
       }
@@ -611,8 +628,10 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       if (extracted.length === 0) {
         // Fallback: create high-level task from session title
         extracted.push({
-          title: `Follow up: ${currentSession.title}`,
-          notes: `चैट संदर्भ: ${currentSession.messages[currentSession.messages.length - 1]?.content.slice(0, 150)}...`,
+          title: t('ws.tasks.followUpPrefix', { title: currentSession.title }),
+          notes: t('ws.tasks.chatContextPrefix', {
+            snippet: currentSession.messages[currentSession.messages.length - 1]?.content.slice(0, 150) || '',
+          }),
         });
       }
 
@@ -626,14 +645,14 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
     try {
       const created = await createTask(activeListId, task);
       setTasks((prev) => [created, ...prev]);
-      setAiExtractedTasks((prev) => prev.filter((t) => t.title !== task.title));
+      setAiExtractedTasks((prev) => prev.filter((tk) => tk.title !== task.title));
     } catch (err: any) {
-      setError(err.message || 'टास्क जोड़ने में समस्या आई');
+      setError(err.message || t('ws.tasks.errAddTask'));
     }
   };
 
   const activeListName =
-    taskLists.find((l) => l.id === activeListId)?.title || 'मुख्य कार्य (My Tasks)';
+    taskLists.find((l) => l.id === activeListId)?.title || t('ws.tasks.defaultListName');
 
   const isSyncing =
     isLoadingLists ||
@@ -650,7 +669,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
 
   return (
     <div className="min-h-screen bg-[#08090C] text-slate-100 flex flex-col font-sans selection:bg-violet-600/30 selection:text-violet-200">
-      <ProgressBar isLoading={isSyncing} label="Google Tasks API Syncing..." />
+      <ProgressBar isLoading={isSyncing} label={t('ws.tasks.syncingLabel')} />
       <style>{`
         @keyframes tasksSyncSweep {
           0% { transform: translateX(-100%); }
@@ -682,7 +701,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">चैट पर वापस</span>
+            <span className="hidden sm:inline">{t('ws.common.back')}</span>
           </button>
           <div className="flex items-center gap-2">
             <div className="p-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-400">
@@ -690,20 +709,20 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             </div>
             <div>
               <div className="font-display font-bold text-sm sm:text-base text-white tracking-tight flex items-center gap-1.5">
-                <span>Google Tasks</span>
+                <span>{t('ws.tasks.title')}</span>
                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-500/30">
-                  Workspace
+                  {t('ws.tasks.badge')}
                 </span>
               </div>
               {isSyncing ? (
                 <div className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-mono animate-pulse">
                   <RefreshCw className="w-2.5 h-2.5 animate-spin text-emerald-400" />
-                  <span>Google Tasks API सिंक हो रहा है...</span>
+                  <span>{t('ws.tasks.syncingLabel')}</span>
                 </div>
               ) : (
                 <span className="text-[10px] text-slate-400 hidden sm:flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
-                  <span>Google खाते के साथ 100% लाइव सिंक</span>
+                  <span>{t('ws.tasks.liveSyncSubtitle')}</span>
                 </span>
               )}
             </div>
@@ -716,7 +735,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
           <button
             onClick={() => setShowDeadlinesModal(true)}
             className="relative p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-            title="डेडलाइन अलर्ट्स"
+            title={t('ws.tasks.deadlineAlertsTitle')}
           >
             {deadlineAlerts.some((a) => a.urgency === 'imminent' || a.urgency === 'overdue') ? (
               <BellRing className="w-4 h-4 text-rose-400 animate-pulse" />
@@ -734,13 +753,13 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
           <button
             type="button"
             onClick={handleToggleSound}
-            aria-label={soundEnabled ? 'डेडलाइन अलार्म म्यूट करें' : 'डेडलाइन अलार्म ऑन करें'}
+            aria-label={soundEnabled ? t('ws.tasks.muteAlarm') : t('ws.tasks.unmuteAlarm')}
             className={`p-2 rounded-xl border transition-colors cursor-pointer ${
               soundEnabled
                 ? 'bg-[#111318] border-[#262935] text-emerald-400 hover:text-emerald-300'
                 : 'bg-[#111318] border-[#262935] text-slate-500 hover:text-slate-400'
             }`}
-            title={soundEnabled ? 'डेडलाइन अलार्म ऑन है' : 'डेडलाइन अलार्म म्यूट है'}
+            title={soundEnabled ? t('ws.tasks.alarmOnTitle') : t('ws.tasks.alarmMutedTitle')}
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" aria-hidden="true" /> : <VolumeX className="w-4 h-4" aria-hidden="true" />}
           </button>
@@ -750,9 +769,9 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               type="button"
               onClick={loadTaskLists}
               disabled={isLoadingLists || isLoadingTasks}
-              aria-label="टास्क सूची रिफ्रेश करें"
+              aria-label={t('ws.common.refresh')}
               className="p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-              title="रिफ्रेश करें"
+              title={t('ws.common.refresh')}
             >
               <RefreshCw className={`w-4 h-4 ${isLoadingLists || isLoadingTasks ? 'animate-spin text-emerald-400' : ''}`} aria-hidden="true" />
             </button>
@@ -762,7 +781,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md cursor-pointer ${accentStyles.btn}`}
             >
               <CheckSquare className="w-3.5 h-3.5" />
-              <span>Connect Google Workspace</span>
+              <span>{t('ws.common.connectBtn')}</span>
             </button>
           )}
         </div>
@@ -777,13 +796,13 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             </div>
             <div>
               <span className="font-bold text-white flex items-center gap-2">
-                <span>निकट समय सीमा (Approaching Deadline)</span>
+                <span>{t('ws.tasks.approachingDeadline')}</span>
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-rose-600 text-white font-mono">
-                  {deadlineAlerts.length} कार्य
+                  {t('ws.tasks.tasksCount', { count: deadlineAlerts.length })}
                 </span>
               </span>
               <p className="text-[11px] text-slate-300">
-                शीर्ष कार्य: <strong className="text-amber-300">{deadlineAlerts[0].task.title}</strong>{' '}
+                {t('ws.tasks.topTaskLabel')}: <strong className="text-amber-300">{deadlineAlerts[0].task.title}</strong>{' '}
                 — <span className="font-mono text-rose-300 font-semibold">{deadlineAlerts[0].remainingText}</span>
               </p>
             </div>
@@ -794,13 +813,13 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               onClick={requestNotificationPermission}
               className="px-2.5 py-1 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-[10px] text-slate-300 hover:text-white transition-colors cursor-pointer"
             >
-              डेस्कटॉप अलर्ट्स चालू करें
+              {t('ws.tasks.enableDesktopAlerts')}
             </button>
             <button
               onClick={() => setShowDeadlinesModal(true)}
               className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] transition-all shadow-md cursor-pointer flex items-center gap-1"
             >
-              <span>अलर्ट्स देखें ({deadlineAlerts.length})</span>
+              <span>{t('ws.tasks.viewAlertsBtn', { count: deadlineAlerts.length })}</span>
             </button>
           </div>
         </div>
@@ -829,17 +848,17 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <CheckSquare className="w-8 h-8" />
           </div>
           <h2 className="text-xl font-display font-bold text-white mb-2">
-            Connect Google Workspace
+            {t('ws.common.connectTitle')}
           </h2>
           <p className="text-xs text-slate-400 mb-6 leading-relaxed">
-            एक बार Google Workspace कनेक्ट करें और Google Tasks के साथ Gmail, Calendar, Drive, Docs, Slides, Forms, Contacts व Classroom सभी को अनलॉक करें।
+            {t('ws.tasks.connectDesc')}
           </p>
           <button
             onClick={handleGoogleLogin}
             className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-xl cursor-pointer ${accentStyles.btn}`}
           >
             <CheckSquare className="w-4 h-4" />
-            <span>Connect Google Workspace</span>
+            <span>{t('ws.common.connectBtn')}</span>
           </button>
         </div>
       ) : (
@@ -849,15 +868,15 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <div className="flex items-center justify-between px-1">
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
                 <ListTodo className="w-3.5 h-3.5" />
-                <span>टास्क सूचियां</span>
+                <span>{t('ws.tasks.taskListsHeading')}</span>
               </span>
               <button
                 onClick={() => setShowNewListModal(true)}
                 className="p-1 rounded-lg text-emerald-400 hover:bg-emerald-950/60 border border-emerald-500/30 text-[10px] font-semibold flex items-center gap-1 transition-colors"
-                title="नई लिस्ट बनाएं"
+                title={t('ws.tasks.newListTitle')}
               >
                 <Plus className="w-3 h-3" />
-                <span>नई लिस्ट</span>
+                <span>{t('ws.tasks.newListBtn')}</span>
               </button>
             </div>
 
@@ -890,7 +909,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                           });
                         }}
                         className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition-opacity"
-                        title="Delete list"
+                        title={t('ws.tasks.deleteListTitle')}
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>
@@ -904,10 +923,10 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#121520] to-[#0d0f17] border border-[#262935] space-y-2 mt-4">
               <div className="flex items-center gap-1.5 text-xs font-bold text-violet-300">
                 <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-                <span>AI स्मार्ट एक्सट्रेक्टर</span>
+                <span>{t('ws.tasks.aiExtractorTitle')}</span>
               </div>
               <p className="text-[11px] text-slate-400 leading-snug">
-                सक्रिय चैट से आवश्यक काम और टू-डू स्वतः निकालकर Google Tasks में जोड़ें।
+                {t('ws.tasks.aiExtractorDesc')}
               </p>
               <button
                 onClick={handleExtractTasksFromChat}
@@ -915,26 +934,26 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                 className="w-full py-2 px-3 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
               >
                 <Sparkles className={`w-3.5 h-3.5 ${isExtracting ? 'animate-spin' : ''}`} />
-                <span>चैट से टास्क निकालें</span>
+                <span>{t('ws.tasks.extractFromChatBtn')}</span>
               </button>
 
               {aiExtractedTasks.length > 0 && (
                 <div className="pt-2 border-t border-white/5 space-y-1.5">
                   <span className="text-[10px] text-slate-400 block font-semibold">
-                    सुझाए गए टास्क ({aiExtractedTasks.length}):
+                    {t('ws.tasks.suggestedTasksHeading', { count: aiExtractedTasks.length })}
                   </span>
-                  {aiExtractedTasks.map((t, i) => (
+                  {aiExtractedTasks.map((item, i) => (
                     <div
                       key={i}
                       className="p-2 rounded-lg bg-black/40 border border-white/5 flex items-center justify-between text-[11px]"
                     >
-                      <span className="truncate pr-2 text-slate-300">{t.title}</span>
+                      <span className="truncate pr-2 text-slate-300">{item.title}</span>
                       <button
-                        onClick={() => handleAddExtractedTask(t)}
+                        onClick={() => handleAddExtractedTask(item)}
                         className="text-[10px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 flex-shrink-0"
                       >
                         <Plus className="w-2.5 h-2.5" />
-                        <span>जोड़ें</span>
+                        <span>{t('ws.tasks.addBtn')}</span>
                       </button>
                     </div>
                   ))}
@@ -952,12 +971,15 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                   {activeListName}
                 </h3>
                 <span className="text-[10px] text-slate-400 font-mono">
-                  {tasks.filter((t) => t.status === 'completed').length} / {tasks.length} पूर्ण
+                  {t('ws.tasks.completedCount', {
+                    done: tasks.filter((tk) => tk.status === 'completed').length,
+                    total: tasks.length,
+                  })}
                 </span>
               </div>
               <div className="text-[11px] text-slate-400 flex items-center gap-1 font-mono">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>Live Synced</span>
+                <span>{t('ws.tasks.liveSynced')}</span>
               </div>
             </div>
 
@@ -969,7 +991,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  placeholder="नया टास्क जोड़ें (उदा. कल सुबह 10 बजे मीटिंग नोट तैयार करें)..."
+                  placeholder={t('ws.tasks.newTaskPlaceholder')}
                   value={newTaskTitle}
                   onChange={(e) => setNewTaskTitle(e.target.value)}
                   className="flex-1 bg-[#090b10] border border-[#262935] focus:border-emerald-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 outline-none transition-colors"
@@ -980,7 +1002,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer ${accentStyles.btn}`}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>जोड़ें</span>
+                  <span>{t('ws.tasks.addBtn')}</span>
                 </button>
               </div>
 
@@ -997,7 +1019,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                 </div>
                 <input
                   type="text"
-                  placeholder="अतिरिक्त विवरण या नोट्स (Optional)..."
+                  placeholder={t('ws.tasks.notesPlaceholder')}
                   value={newTaskNotes}
                   onChange={(e) => setNewTaskNotes(e.target.value)}
                   className="flex-1 min-w-[160px] bg-[#090b10] border border-[#262935] rounded-lg px-2.5 py-1 text-[11px] text-slate-300 placeholder-slate-600 outline-none"
@@ -1008,7 +1030,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/5">
                 <span className="text-[10px] text-slate-400 flex items-center gap-1 font-semibold mr-1">
                   <Tag className="w-3 h-3 text-slate-500" />
-                  <span>श्रेणी टैग:</span>
+                  <span>{t('ws.tasks.categoryTagLabel')}</span>
                 </span>
                 {TASK_CATEGORIES.filter((c) => c.id !== 'all').map((cat) => {
                   const isSelected = newTaskCategory === cat.id;
@@ -1036,7 +1058,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <div className="p-2 rounded-2xl bg-[#11131a] border border-[#262935] flex items-center gap-2 overflow-x-auto no-scrollbar">
               <div className="flex items-center gap-1 px-1.5 text-[11px] font-bold text-slate-400 uppercase tracking-wider flex-shrink-0">
                 <Filter className="w-3.5 h-3.5 text-slate-500" />
-                <span className="hidden sm:inline">फ़िल्टर:</span>
+                <span className="hidden sm:inline">{t('ws.tasks.filterLabel')}</span>
               </div>
               <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar">
                 {TASK_CATEGORIES.map((cat) => {
@@ -1045,7 +1067,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                   const count =
                     cat.id === 'all'
                       ? tasks.length
-                      : tasks.filter((t) => detectTaskCategory(t) === cat.id).length;
+                      : tasks.filter((tk) => detectTaskCategory(tk) === cat.id).length;
                   return (
                     <button
                       key={cat.id}
@@ -1058,7 +1080,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                       }`}
                     >
                       <CatIcon className="w-3 h-3" />
-                      <span>{cat.hindiLabel}</span>
+                      <span>{t(cat.labelKey)}</span>
                       <span
                         className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
                           isSelected ? 'bg-white/20 text-white' : 'bg-black/40 text-slate-400'
@@ -1077,32 +1099,36 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               {isLoadingTasks ? (
                 <div className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
-                  <span>टास्क लोड हो रहे हैं...</span>
+                  <span>{t('ws.tasks.loadingTasks')}</span>
                 </div>
               ) : tasks.length === 0 ? (
                 <div className="p-8 rounded-2xl bg-[#11131a]/60 border border-dashed border-[#262935] text-center space-y-2">
                   <CheckSquare className="w-8 h-8 text-slate-600 mx-auto" />
-                  <p className="text-xs text-slate-400">इस सूची में अभी कोई कार्य नहीं है।</p>
-                  <p className="text-[11px] text-slate-500">ऊपर फ़ॉर्म का उपयोग करके नया टास्क जोड़ें!</p>
+                  <p className="text-xs text-slate-400">{t('ws.tasks.emptyTitle')}</p>
+                  <p className="text-[11px] text-slate-500">{t('ws.tasks.emptyDesc')}</p>
                 </div>
               ) : filteredTasks.length === 0 ? (
                 <div className="p-8 rounded-2xl bg-[#11131a]/60 border border-dashed border-[#262935] text-center space-y-2.5">
                   <Filter className="w-8 h-8 text-slate-600 mx-auto" />
                   <p className="text-xs text-slate-300">
-                    श्रेणी <strong>"{TASK_CATEGORIES.find((c) => c.id === selectedCategory)?.hindiLabel}"</strong> में कोई टास्क नहीं मिला।
+                    {t('ws.tasks.emptyCategory', {
+                      category: t(
+                        (TASK_CATEGORIES.find((c) => c.id === selectedCategory) || TASK_CATEGORIES[0]).labelKey
+                      ),
+                    })}
                   </p>
                   <div className="flex items-center justify-center gap-2 pt-1">
                     <button
                       onClick={() => setSelectedCategory('all')}
                       className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors cursor-pointer"
                     >
-                      सभी कार्य देखें ({tasks.length})
+                      {t('ws.tasks.viewAllTasksBtn', { count: tasks.length })}
                     </button>
                     <button
                       onClick={() => setNewTaskCategory(selectedCategory)}
                       className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs text-emerald-300 transition-colors cursor-pointer"
                     >
-                      इस श्रेणी में जोड़ें
+                      {t('ws.tasks.addToCategoryBtn')}
                     </button>
                   </div>
                 </div>
@@ -1128,7 +1154,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                         type="button"
                         onClick={() => handleToggleTaskStatus(task)}
                         className="mt-0.5 text-slate-400 hover:text-emerald-400 transition-colors cursor-pointer"
-                        title={isCompleted ? 'अपूर्ण चिह्नित करें' : 'पूर्ण चिह्नित करें'}
+                        title={isCompleted ? t('ws.tasks.markIncomplete') : t('ws.tasks.markComplete')}
                       >
                         {isCompleted ? (
                           <CheckSquare className="w-4 h-4 text-emerald-400" />
@@ -1162,7 +1188,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                               setSelectedCategory(taskCatId);
                             }}
                             className={`text-[9px] px-2 py-0.5 rounded-md font-mono font-bold flex items-center gap-1 border transition-all cursor-pointer ${catConfig.badgeClass} hover:opacity-90`}
-                            title={`फ़िल्टर करें: ${catConfig.hindiLabel}`}
+                            title={t('ws.tasks.filterByTitle', { category: t(catConfig.labelKey) })}
                           >
                             <CatIcon className="w-2.5 h-2.5" />
                             <span>{catConfig.tag}</span>
@@ -1175,11 +1201,12 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                                 <div className="inline-flex items-center gap-1 text-[10px] text-amber-400/90 font-mono">
                                   <Clock className="w-3 h-3 text-amber-400" />
                                   <span>
-                                    अंतिम तिथि:{' '}
-                                    {new Date(task.due).toLocaleDateString([], {
-                                      month: 'short',
-                                      day: 'numeric',
-                                      year: 'numeric',
+                                    {t('ws.common.dueDateLabel', {
+                                      date: new Date(task.due).toLocaleDateString(dateLocale, {
+                                        month: 'short',
+                                        day: 'numeric',
+                                        year: 'numeric',
+                                      }),
                                     })}
                                   </span>
                                 </div>
@@ -1215,7 +1242,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                           })
                         }
                         className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-all cursor-pointer flex-shrink-0"
-                        title="Delete task"
+                        title={t('ws.tasks.deleteTaskTitle')}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1235,7 +1262,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-sm text-white flex items-center gap-2">
                 <FolderPlus className="w-4 h-4 text-emerald-400" />
-                <span>नई टास्क लिस्ट बनाएं</span>
+                <span>{t('ws.tasks.createListModalTitle')}</span>
               </h3>
               <button
                 onClick={() => setShowNewListModal(false)}
@@ -1248,7 +1275,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <form onSubmit={handleCreateNewList} className="space-y-3">
               <input
                 type="text"
-                placeholder="लिस्ट का नाम (उदा. Work Projects, Study)..."
+                placeholder={t('ws.tasks.listNamePlaceholder')}
                 value={newListTitle}
                 onChange={(e) => setNewListTitle(e.target.value)}
                 autoFocus
@@ -1260,14 +1287,14 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                   onClick={() => setShowNewListModal(false)}
                   className="px-3 py-1.5 rounded-xl text-xs text-slate-400 hover:text-white"
                 >
-                  रद्द करें
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={!newListTitle.trim() || isCreatingList}
                   className={`px-4 py-1.5 rounded-xl text-xs font-bold ${accentStyles.btn} disabled:opacity-50`}
                 >
-                  {isCreatingList ? 'बन रहा है...' : 'बनाएं'}
+                  {isCreatingList ? t('ws.tasks.creating') : t('ws.tasks.createBtn')}
                 </button>
               </div>
             </form>
@@ -1282,12 +1309,14 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             <div className="flex items-center gap-2.5 text-rose-400">
               <AlertCircle className="w-5 h-5 flex-shrink-0" />
               <h3 className="font-display font-bold text-sm text-white">
-                {deleteConfirmTarget.type === 'task' ? 'टास्क हटाएं?' : 'लिस्ट हटाएं?'}
+                {deleteConfirmTarget.type === 'task'
+                  ? t('ws.tasks.deleteTaskTitle')
+                  : t('ws.tasks.deleteListTitle')}
               </h3>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              क्या आप वाकई "<strong>{deleteConfirmTarget.title}</strong>" को हमेशा के लिए हटाना चाहते हैं? यह क्रिया पूर्ववत नहीं की जा सकती।
+              {t('ws.tasks.deleteConfirmText', { title: deleteConfirmTarget.title })}
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/5">
@@ -1297,7 +1326,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                 disabled={isDeleting}
                 className="px-3 py-1.5 rounded-xl text-xs text-slate-400 hover:text-white transition-colors"
               >
-                रद्द करें (Cancel)
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1306,7 +1335,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                 className="px-4 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-600/30 transition-all flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{isDeleting ? 'हटाया जा रहा है...' : 'हाँ, हटाएं (Confirm Delete)'}</span>
+                <span>{isDeleting ? t('ws.common.deleting') : t('ws.common.confirmDelete')}</span>
               </button>
             </div>
           </div>
@@ -1322,10 +1351,10 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                 <BellRing className="w-5 h-5 flex-shrink-0 animate-pulse" />
                 <div>
                   <h3 className="font-display font-bold text-sm text-white">
-                    निकट समय सीमा केंद्र (Deadline Center)
+                    {t('ws.tasks.deadlineCenterTitle')}
                   </h3>
                   <span className="text-[10px] text-slate-400">
-                    रीयल-टाइम टास्क अलर्ट्स एवं त्वरित कार्यवाई
+                    {t('ws.tasks.deadlineCenterSubtitle')}
                   </span>
                 </div>
               </div>
@@ -1341,8 +1370,8 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               {deadlineAlerts.length === 0 ? (
                 <div className="text-center py-8 space-y-2">
                   <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-                  <p className="text-xs text-slate-300 font-semibold">कोई भी समय सीमा संकट में नहीं है!</p>
-                  <p className="text-[11px] text-slate-500">आपके सभी कार्यों की समय सीमा नियंत्रण में है।</p>
+                  <p className="text-xs text-slate-300 font-semibold">{t('ws.tasks.noDeadlinesTitle')}</p>
+                  <p className="text-[11px] text-slate-500">{t('ws.tasks.noDeadlinesDesc')}</p>
                 </div>
               ) : (
                 deadlineAlerts.map(({ task, urgency, remainingText }) => (
@@ -1384,7 +1413,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                         className="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold transition-colors cursor-pointer flex items-center gap-1"
                       >
                         <Clock className="w-3 h-3" />
-                        <span>+1 दिन बढ़ाएं</span>
+                        <span>{t('ws.tasks.postponeOneDay')}</span>
                       </button>
                       <button
                         onClick={() => {
@@ -1393,7 +1422,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
                         className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition-all shadow-md cursor-pointer flex items-center gap-1"
                       >
                         <Check className="w-3 h-3" />
-                        <span>पूर्ण करें</span>
+                        <span>{t('ws.tasks.completeBtn')}</span>
                       </button>
                     </div>
                   </div>
@@ -1403,13 +1432,13 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
 
             <div className="pt-2 border-t border-[#202330] flex items-center justify-between text-xs">
               <span className="text-[10px] text-slate-400">
-                हर 20 सेकंड में स्वचालित रूप से सिंक होता है
+                {t('ws.tasks.autoSyncNote')}
               </span>
               <button
                 onClick={() => setShowDeadlinesModal(false)}
                 className="px-4 py-1.5 rounded-xl bg-[#181a24] hover:bg-slate-800 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"
               >
-                बंद करें
+                {t('common.close')}
               </button>
             </div>
           </div>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, ShieldAlert } from 'lucide-react';
+import { getSavedUiLanguage, translate } from '../i18n';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -79,13 +80,13 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <div>
               <h2 className="text-base font-bold text-white">
                 {this.state.isFirestorePermissionError
-                  ? 'डेटाबेस अनुमति त्रुटि (Firestore Security)'
-                  : 'ऐप में अस्थायी त्रुटि आई है'}
+                  ? translate(getSavedUiLanguage(), 'errorBoundary.firestoreTitle')
+                  : translate(getSavedUiLanguage(), 'errorBoundary.title')}
               </h2>
               <p className="text-xs text-slate-400">
                 {this.state.isFirestorePermissionError
-                  ? 'कृपया सुनिश्चित करें कि आप सही खाते से साइन इन हैं।'
-                  : 'नीचे दिए गए बटन से ऐप को सुरक्षित रीलोड करें।'}
+                  ? translate(getSavedUiLanguage(), 'errorBoundary.firestoreSubtitle')
+                  : translate(getSavedUiLanguage(), 'errorBoundary.subtitle')}
               </p>
             </div>
           </div>
@@ -104,14 +105,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               className="flex-1 py-2.5 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>पुनः प्रयास करें</span>
+              <span>{translate(getSavedUiLanguage(), 'app.retry')}</span>
             </button>
             <button
               type="button"
               onClick={() => window.location.reload()}
               className="py-2.5 px-4 rounded-xl bg-[#151821] hover:bg-[#1e222e] border border-[#262935] text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
             >
-              रीलोड
+              {translate(getSavedUiLanguage(), 'errorBoundary.reload')}
             </button>
           </div>
         </div>

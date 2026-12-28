@@ -76,11 +76,25 @@ describe('Master Production Readiness Fixes', () => {
 
   it('does not unconditionally force thought-suppression flags on user-facing chat payloads across all 6 providers', () => {
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
-    const chatRouterSrc = fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8');
-    const chatStreamSrc = fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8');
-    const chatNonStreamSrc = fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8');
+    const optionalChatFiles = [
+      'src/server/chat/chatRouter.ts',
+      'src/server/chat/chatStreamFlow.ts',
+      'src/server/chat/chatNonStreamFlow.ts',
+    ]
+      .map((rel) => path.join(repoRoot, rel))
+      .filter((p) => fs.existsSync(p))
+      .map((p) => fs.readFileSync(p, 'utf8'));
+
+    const chatRouteStart = serverSrc.indexOf("app.post(['/chat', '/api/chat']");
+    assert.ok(chatRouteStart >= 0, 'Expected /api/chat route in server.ts');
+    const chatRouteEndMatch = serverSrc.slice(chatRouteStart + 100).search(/\napp\.(?:post|get|put|delete|patch)\(/);
+    const serverChatRouteSlice =
+      chatRouteEndMatch >= 0
+        ? serverSrc.slice(chatRouteStart, chatRouteStart + 100 + chatRouteEndMatch)
+        : serverSrc.slice(chatRouteStart);
+
     // Cover ALL 6 providers' user-facing streaming, non-streaming, fallback, and continuation paths
-    const chatHandlerSlice = [chatRouterSrc, chatStreamSrc, chatNonStreamSrc].join('\n');
+    const chatHandlerSlice = [serverChatRouteSlice, ...optionalChatFiles].join('\n');
     const combinedServerAndChatSrc = `${serverSrc}\n${chatHandlerSlice}`;
 
     assert.equal(
@@ -125,12 +139,17 @@ describe('Master Production Readiness Fixes', () => {
     );
 
     // User-facing Cloudflare chat & continuation calls must not suppress thinking
-    const streamLines = chatStreamSrc.split('\n');
-    const nonStreamLines = chatNonStreamSrc.split('\n');
-    const cfChatSlice = streamLines.slice(3080, 3510).join('\n');
+    const cfStreamStart = chatHandlerSlice.indexOf('const executeCloudflareStreamTier =');
+    const cfStreamEnd = chatHandlerSlice.indexOf('const executeOpenRouterStreamTier =', cfStreamStart);
+    assert.ok(cfStreamStart >= 0 && cfStreamEnd > cfStreamStart, 'Expected executeCloudflareStreamTier block');
+    const cfChatSlice = chatHandlerSlice.slice(cfStreamStart, cfStreamEnd);
     assert.equal(cfChatSlice.includes('disableThinking: true'), false);
     assert.equal(cfChatSlice.includes('isShortCasualChat || !isDeepThinkingMode'), false);
-    const cfNsSlice = nonStreamLines.slice(1210, 1340).join('\n');
+
+    const cfNsStart = chatHandlerSlice.indexOf('const executeCloudflareNonStreamTier =');
+    const cfNsEnd = chatHandlerSlice.indexOf('const executeOpenRouterNonStreamTier =', cfNsStart);
+    assert.ok(cfNsStart >= 0 && cfNsEnd > cfNsStart, 'Expected executeCloudflareNonStreamTier block');
+    const cfNsSlice = chatHandlerSlice.slice(cfNsStart, cfNsEnd);
     assert.equal(cfNsSlice.includes('disableThinking: true'), false);
     assert.equal(cfNsSlice.includes('isShortCasualChat || !isDeepThinkingMode'), false);
 
@@ -176,11 +195,15 @@ describe('Master Production Readiness Fixes', () => {
     assert.ok(cfgLite.thinkingLevel === 'MINIMAL' || cfgLite.thinkingLevel === 'LOW');
 
     const serverSrc = [
-      fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatRouter.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatStreamFlow.ts'), 'utf8'),
-      fs.readFileSync(path.join(repoRoot, 'src/server/chat/chatNonStreamFlow.ts'), 'utf8'),
-    ].join('\n');
+      'server.ts',
+      'src/server/chat/chatRouter.ts',
+      'src/server/chat/chatStreamFlow.ts',
+      'src/server/chat/chatNonStreamFlow.ts',
+    ]
+      .map((rel) => path.join(repoRoot, rel))
+      .filter((p) => fs.existsSync(p))
+      .map((p) => fs.readFileSync(p, 'utf8'))
+      .join('\n');
     assert.match(serverSrc, /const includeGemThoughts = !isVoiceCall && useThinking;/);
     assert.match(serverSrc, /const includeGemThoughtsNonStream = !isVoiceCall && useThinking;/);
     assert.match(serverSrc, /buildGeminiThinkingConfig\(mName, 'LOW', false, false\)/);

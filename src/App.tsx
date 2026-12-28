@@ -99,7 +99,7 @@ import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from 
 import { detectInChatArtifacts } from './utils/artifactDetector';
 import { executeAndroidBridgeIntent, upsertDeviceAlarm } from './lib/androidBridge';
 import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from './lib/brandIdentity';
-import { I18nProvider, getSavedUiLanguage } from './i18n';
+import { I18nProvider, getSavedUiLanguage, translate, useI18n } from './i18n';
 
 const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '', // Server-side environment securely holds the primary key; client remains clean
@@ -120,16 +120,11 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 const buildWelcomeGreeting = (appName: string = DEFAULT_APP_BRAND_NAME, id: string = 'welcome-0'): MobileChatMessage => {
   const brand = resolveActiveBrandIdentity(appName);
+  const lang = getSavedUiLanguage();
   return {
     id,
     role: 'model',
-    content: `नमस्ते! 🤗 मैं ${brand.shortName} हूँ — आपकी personal AI companion। पढ़ाई, काम, coding, planning, photos और files में साथ हूँ। आज किस चीज़ में मदद चाहिए?
-
-आप मुझसे कुछ भी पूछ सकते हैं:
-• ✍️ **बात करो**: लेखन, योजना, विचार या पढ़ाई के सवाल
-• 📸 **दिखाओ**: कोई भी फोटो या स्क्रीनशॉट भेजकर पूछें
-• 📄 **पढ़वाओ**: PDF या नोट्स का सारांश और मुख्य बिंदु
-• 🎨 **बनाओ**: कोड, चेकलिस्ट या डिजिटल चित्र`,
+    content: translate(lang, 'app.welcomeGreeting', { brand: brand.shortName }),
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     modelName: brand.fullName,
   };
@@ -140,7 +135,7 @@ const INITIAL_GREETING: MobileChatMessage = buildWelcomeGreeting(DEFAULT_APP_BRA
 const INITIAL_SESSION_ID = 'session-default';
 const DEFAULT_INITIAL_SESSION: ChatSession = {
   id: INITIAL_SESSION_ID,
-  title: 'नई बातचीत',
+  title: translate(getSavedUiLanguage(), 'chat.newConversation'),
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
   messages: [INITIAL_GREETING],
@@ -154,6 +149,7 @@ import { apiUrl, getApiBaseUrl, diagnoseApiBaseConfig, isCapacitorOrAndroidWebVi
 
 function AppContent() {
   const { user, getAuthHeaders, persistenceChecked, isAuthenticated } = useAppAuth();
+  const { t } = useI18n();
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showGeoWeather, setShowGeoWeather] = useState(false);
   const [showYouTubeLab, setShowYouTubeLab] = useState(false);
@@ -573,7 +569,7 @@ function AppContent() {
 
         let newTitle = session.title;
         if (
-          (session.title === 'नई बातचीत' || !session.title) &&
+          (session.title === t('chat.newConversation') || session.title === '\u0928\u0908 \u092C\u093E\u0924\u091A\u0940\u0924' || session.title === 'New Chat' || !session.title) &&
           promptTitleCandidate &&
           promptTitleCandidate.trim().length > 0
         ) {
@@ -600,7 +596,7 @@ function AppContent() {
     const newId = `session-${Date.now()}`;
     const newSession: ChatSession = {
       id: newId,
-      title: 'नई बातचीत',
+      title: t('chat.newConversation'),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       messages: [buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)],
@@ -633,7 +629,7 @@ function AppContent() {
         const freshId = `session-${Date.now()}`;
         const fresh: ChatSession = {
           id: freshId,
-          title: 'नई बातचीत',
+          title: t('chat.newConversation'),
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           messages: [buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)],
@@ -733,7 +729,7 @@ function AppContent() {
         role: 'user',
         content: text,
         timestamp: offlineTime,
-        error: 'ऑफलाइन कतार में सुरक्षित — इंटरनेट आने पर स्वतः भेजा जाएगा (Not sent yet)',
+        error: t('app.offlineQueuedNotice'),
       };
       setMessages(
         (prev) => (prev.some((m) => m.id === pendingNoticeMsg.id) ? prev : [...prev, pendingNoticeMsg]),
@@ -854,8 +850,8 @@ function AppContent() {
       for (const att of nonImageAttachments) {
         saveLibraryItem({
           type: 'file',
-          title: att.name || 'अपलोड फ़ाइल',
-          prompt: text || `${att.name} का विश्लेषण करें`,
+          title: att.name || t('library.typeFile'),
+          prompt: text || t('app.analyzeFilePrompt', { file: att.name }),
           fileName: att.name,
           fileMimeType: att.mimeType,
           inputSummary: `MIME: ${att.mimeType}`,
@@ -894,7 +890,13 @@ function AppContent() {
 
     const activeEditSourceUrl = rawAttachmentImageUrl || recentChatImageUrl;
 
-    if (decision.intent === 'IMAGE_GENERATION' && !hasImage && !hasDoc) {
+    if (
+      decision.intent === 'IMAGE_GENERATION' &&
+      decision.requestedOutput === 'image' &&
+      decision.confidence >= 0.85 &&
+      !hasImage &&
+      !hasDoc
+    ) {
       // Undo optimistic chat placeholders and delegate directly to Image Studio generator
       setStreamingReply(null);
       setMessages((prev) => prev.filter((m) => m.id !== userMessage.id), undefined, true, targetSessionId);
@@ -905,12 +907,17 @@ function AppContent() {
       return { ok: true };
     }
 
-    if (decision.intent === 'IMAGE_EDITING' && activeEditSourceUrl) {
+    if (
+      decision.intent === 'IMAGE_EDITING' &&
+      decision.requestedOutput === 'image' &&
+      decision.confidence >= 0.85 &&
+      activeEditSourceUrl
+    ) {
       setStreamingReply({
         sessionId: targetSessionId,
         message: {
           ...initialAiMessage,
-          content: '🎨 Pixel-Preserving Image-to-Image पाइपलाइन (Cloudflare FLUX.2 / Gemini) से आपकी तस्वीर एडिट की जा रही है...',
+          content: t('app.editingImageStatus'),
           modelName: 'Image Edit Pipeline',
         },
       });
@@ -976,7 +983,7 @@ function AppContent() {
         }
         if (res.ok && data.imageUrl) {
           const noteLine = data.diagnosticNote ? `\n\n_${data.diagnosticNote}_` : '';
-          const outputText = `यहाँ आपकी एडिट की गई इमेज तैयार है! 🎨✨\n\n**प्रॉम्प्ट:** *"${text}"*${noteLine}`;
+          const outputText = t('app.editedImageReady', { prompt: text }) + noteLine;
           setStreamingReply(null);
           setMessages((prev) => [
             ...prev,
@@ -992,7 +999,7 @@ function AppContent() {
           ], undefined, true, targetSessionId);
           saveLibraryItem({
             type: 'image',
-            title: text.slice(0, 80) || 'AI फोटो एडिट',
+            title: text.slice(0, 80) || t('library.typeEditedImage'),
             prompt: text,
             sourceImageUri: compressedSource,
             imageUrl: data.imageUrl,
@@ -1006,7 +1013,7 @@ function AppContent() {
             data.rawError ||
               data.error ||
               (rawEditText.trim().startsWith('<')
-                ? `इमेज एडिटिंग सर्वर टाइमआउट / व्यस्त (HTTP ${res.status})। कृपया पुनः प्रयास करें।`
+                ? t('app.imageEditServerBusy', { status: res.status })
                 : `Image editing failed (HTTP ${res.status})`)
           );
         }
@@ -1019,7 +1026,7 @@ function AppContent() {
             ...prev,
             {
               ...initialAiMessage,
-              content: `इमेज एडिट करने में त्रुटि: ${typedErr.message}`,
+              content: t('app.imageEditError', { error: typedErr.message }),
               modelName: 'Image Edit Pipeline',
               isStreaming: false,
             },
@@ -1200,6 +1207,9 @@ function AppContent() {
         thinkingLevel: settings.thinkingLevel,
         searchEnabled: settings.searchGrounding === true,
         cascadeIntent: decision.intent,
+        requestedOutput: decision.requestedOutput,
+        intentConfidence: decision.confidence,
+        semanticRoute: decision.semanticRoute,
         appName: resolveActiveBrandIdentity(settings.appName).fullName,
         preferredLanguage: settings.preferredLanguage || 'auto',
         stream: true,
@@ -1267,7 +1277,7 @@ function AppContent() {
                 sessionId: targetSessionId,
                 message: {
                   ...initialAiMessage,
-                  content: `⏳ सर्वर व्यस्त है (${res!.status})। बैकऑफ पुनः प्रयास चालू है (${attempt}/${MAX_RETRIES})...`,
+                  content: t('app.serverBusyRetry', { status: res!.status, attempt, max: MAX_RETRIES }),
                   isStreaming: true,
                 },
               });
@@ -1293,7 +1303,7 @@ function AppContent() {
                 isHtmlErr = true;
                 const baseDiag = diagnoseApiBaseConfig('/api/chat');
                 const apkHint = baseDiag.issue ? ` ${baseDiag.issue}` : '';
-                errorMsg = `सर्वर ने अमान्य HTML त्रुटि पृष्ठ भेजा (HTTP ${res.status})।${apkHint}${diag}`;
+                errorMsg = t('app.invalidHtmlResponse', { status: res.status }) + `${apkHint}${diag}`;
               } else if (rawTxt) {
                 const parsed = JSON.parse(rawTxt);
                 if (parsed?.error) errorMsg = `${parsed.error}${diag}`;
@@ -1342,7 +1352,7 @@ function AppContent() {
               sessionId: targetSessionId,
               message: {
                 ...initialAiMessage,
-                content: `⏳ नेटवर्क पुनः प्रयास (${attempt}/${MAX_RETRIES})...`,
+                content: t('app.networkRetry', { attempt, max: MAX_RETRIES }),
                 isStreaming: true,
               },
             });
@@ -1355,7 +1365,7 @@ function AppContent() {
       }
 
       if (!res || !res.ok) {
-        throw new Error('सभी पुनः प्रयास (retries) समाप्त हो गए। कृपया पुनः प्रयास करें।');
+        throw new Error(t('app.retriesExhausted'));
       }
 
       const contentType = res.headers.get('content-type') || '';
@@ -1768,7 +1778,7 @@ function AppContent() {
       if (detectedImageUrl) {
         saveLibraryItem({
           type: 'image',
-          title: text.slice(0, 80) || 'AI इमेज',
+          title: text.slice(0, 80) || t('library.typeImage'),
           prompt: text,
           sourceImageUri: rawAttachmentImageUrl,
           imageUrl: detectedImageUrl,
@@ -1801,8 +1811,8 @@ function AppContent() {
         const libAtt = firstNonImageAttachment || primaryAttachment;
         saveLibraryItem({
           type: hasDoc ? 'file' : 'answer',
-          title: hasDoc && libAtt?.name ? `${libAtt.name} — विश्लेषण` : text.slice(0, 75),
-          prompt: text || (libAtt?.name ? `${libAtt.name} विश्लेषण` : 'प्रश्न'),
+          title: hasDoc && libAtt?.name ? t('app.fileAnalysisTitle', { file: libAtt.name }) : text.slice(0, 75),
+          prompt: text || (libAtt?.name ? t('app.fileAnalysisTitle', { file: libAtt.name }) : t('app.questionFallback')),
           fileName: libAtt?.name,
           fileMimeType: libAtt?.mimeType,
           sourceImageUri: rawAttachmentImageUrl,
@@ -1859,15 +1869,15 @@ function AppContent() {
           ? 'Cascade Fallback'
           : 'Chat Error';
       const detailMessage = isCorsOrUnreachable
-        ? `बैकएंड सर्वर (${apiUrl('/api/chat')}) तक पहुँच नहीं हो सकी या CORS ब्लॉक हुआ (${rawErrText})। कृपया इंटरनेट व Server URL जांचें।`
+        ? t('app.errBackendUnreachable', { url: apiUrl('/api/chat'), error: rawErrText })
         : isTurnstileErr
-        ? `Turnstile सुरक्षा सत्यापन विफल हुआ: ${rawErrText}`
+        ? t('app.errTurnstileFailed', { error: rawErrText })
         : httpStatus === 401
-        ? `लॉगिन सत्र समाप्त हो गया (HTTP 401)। कृपया पुनः साइन इन करें। (${rawErrText})`
+        ? t('app.errSessionExpired', { error: rawErrText })
         : isTimeoutErr
-        ? `सर्वर प्रतिक्रिया टाइमआउट हो गई (${rawErrText})।`
+        ? t('app.errServerTimeout', { error: rawErrText })
         : rawErrText;
-      const errorMessage = `क्षमा करें, प्रतिक्रिया उत्पन्न करने में समस्या आई: ${detailMessage} कृपया पुनः प्रयास करें।`;
+      const errorMessage = t('app.errGenerateGeneric', { detail: detailMessage });
       setStreamingReply(null);
       setMessages(
         (prev) => [
@@ -1960,8 +1970,8 @@ function AppContent() {
       id: aiMessageId,
       role: 'model',
       content: isEdit
-        ? `🎨 Pixel-Preserving I2I से आपकी तस्वीर एडिट की जा रही है...\n*"${prompt}"*`
-        : `🎨 आपका AI चित्र तैयार किया जा रहा है...\n*"${prompt}"*`,
+        ? t('app.editingImagePromptStatus', { prompt })
+        : t('app.generatingImagePromptStatus', { prompt }),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       modelName: isEdit ? 'Cloudflare FLUX.2 / Gemini Edit' : 'Neural Creative Studio',
       isStreaming: true,
@@ -2032,7 +2042,7 @@ function AppContent() {
           data = { error: rawText };
         }
       } else if (rawText.trim().startsWith('<')) {
-        data = { error: `सर्वर गेटवे टाइमआउट (HTTP ${res.status})। कृपया पुनः प्रयास करें।` };
+        data = { error: t('app.gatewayTimeout', { status: res.status }) };
       }
 
       const responseBytes = new Blob([rawText]).size;
@@ -2065,8 +2075,8 @@ function AppContent() {
             ? {
                 ...m,
                 content: isEdit
-                  ? `यहाँ आपकी एडिट की गई इमेज तैयार है! 🎨✨\n\n**प्रॉम्प्ट:** *"${prompt}"*${noteLine}`
-                  : `यहाँ आपका AI चित्र तैयार है! 🎨✨\n\nप्रॉम्प्ट: *"${prompt}"*${noteLine}`,
+                  ? t('app.editedImageReady', { prompt }) + noteLine
+                  : t('app.generatedImageReady', { prompt }) + noteLine,
                 generatedImageUrl: data.imageUrl,
                 modelName: data.engine || data.model || 'Creative Studio',
                 provider: data.provider || 'Flux / Gemini Studio',
@@ -2082,7 +2092,7 @@ function AppContent() {
       if (data.imageUrl) {
         saveLibraryItem({
           type: 'image',
-          title: prompt.slice(0, 80) || (isEdit ? 'AI फोटो एडिट' : 'AI इमेज'),
+          title: prompt.slice(0, 80) || (isEdit ? t('library.typeEditedImage') : t('library.typeImage')),
           prompt,
           sourceImageUri: isEdit ? optimizedSource : undefined,
           imageUrl: data.imageUrl,
@@ -2098,7 +2108,7 @@ function AppContent() {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === aiMessageId
-              ? { ...m, content: 'चित्र निर्माण रोक दिया गया।', isStreaming: false }
+              ? { ...m, content: t('app.imageGenStopped'), isStreaming: false }
               : m
           ),
           undefined,
@@ -2127,7 +2137,7 @@ function AppContent() {
           m.id === aiMessageId
             ? {
                 ...m,
-                content: `क्षमा करें, चित्र जनरेट करने में समस्या आई: ${typedErr.message}। कृपया पुनः प्रयास करें।`,
+                content: t('app.imageGenError', { error: typedErr.message }),
                 isStreaming: false,
               }
             : m
@@ -2340,7 +2350,7 @@ function AppContent() {
     const pushedMsg: MobileChatMessage = {
       id: `devlab-${Date.now()}`,
       role: 'model',
-      content: `🚀 **${project.projectTitle}** को डेवलपमेंट लैब्स (Development Labs) से सीधे चैट में भेजा गया है!\n\n${project.summary}${fileList ? `\n\n📁 **प्रोजेक्ट फ़ाइलें:** ${fileList}` : ''}\n\n${block}`,
+      content: t('app.devLabSentToChat', { title: project.projectTitle, summary: project.summary, files: fileList ? `\n\n📁 **${t('app.projectFiles')}** ${fileList}` : '', block }),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       modelName: project.modelUsed || settings.appName,
       provider: project.providerUsed || 'Dev Labs',
@@ -2532,10 +2542,10 @@ function AppContent() {
                 className="min-h-[44px] px-2.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4 shrink-0" />
-                <span>चैट पर वापस जाएं</span>
+                <span>{t('library.backToChat')}</span>
               </button>
               <span className="font-display font-bold text-xs sm:text-sm text-violet-300 truncate min-w-0">
-                नींव मॉडल स्टूडियो (DAG Reasoner)
+                {t('app.studioTitle')}
               </span>
             </header>
             <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y w-full">

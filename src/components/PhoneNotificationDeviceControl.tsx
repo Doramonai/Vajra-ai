@@ -53,6 +53,7 @@ import {
   playGentleAlarmChime,
 } from '../lib/androidBridge';
 import { ThemeAccent } from '../types';
+import { useI18n } from '../i18n';
 
 interface PhoneNotificationDeviceControlProps {
   isOpen: boolean;
@@ -67,6 +68,8 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
   themeAccent = 'cyan',
   variant = 'drawer',
 }) => {
+  const { t, uiLanguage } = useI18n();
+  const dateLocale = uiLanguage === 'hi-Latn' ? 'en-IN' : uiLanguage || 'en-IN';
   // Clock state
   const [currentTime, setCurrentTime] = useState<Date>(new Date());
   
@@ -82,7 +85,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
   // Alarms & Timers
   const [alarms, setAlarms] = useState<DeviceAlarm[]>(getStoredAlarms());
   const [newAlarmTime, setNewAlarmTime] = useState('07:30');
-  const [newAlarmLabel, setNewAlarmLabel] = useState('प्रातः काल अभ्यास');
+  const [newAlarmLabel, setNewAlarmLabel] = useState(() => t('device.defaultAlarmLabel'));
   const [showAddAlarm, setShowAddAlarm] = useState(false);
 
   // Active Timer
@@ -113,10 +116,10 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
             // Push timer notification
             const finishedNotif: DeviceNotification = {
               id: `timer-done-${Date.now()}`,
-              title: '⏱️ टाइमर पूरा हुआ!',
-              body: 'आपका निर्धारित समय समाप्त हो गया है।',
-              appName: 'टाइमर (Timer)',
-              timestamp: 'अभी',
+              title: t('device.timerDoneTitle'),
+              body: t('device.timerDoneBody'),
+              appName: t('device.timerAppName'),
+              timestamp: t('device.justNow'),
               type: 'timer',
               priority: 'high',
             };
@@ -132,7 +135,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [isTimerRunning, timerRemaining]);
+  }, [isTimerRunning, timerRemaining, t]);
 
   // Start Battery & Alarm Background Listeners + Subscribe to Bridge updates
   useEffect(() => {
@@ -200,7 +203,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
     const newA: DeviceAlarm = {
       id: `alarm-${Date.now()}`,
       time: newAlarmTime,
-      label: newAlarmLabel || 'अलार्म',
+      label: newAlarmLabel || t('device.defaultAlarmFallback'),
       enabled: true,
     };
     const updated = [...alarms, newA];
@@ -260,14 +263,14 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-white uppercase tracking-wider">
-                  डिवाइस कंट्रोल व नोटिफिकेशन शेड
+                  {t('device.headerTitle')}
                 </span>
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-indigo-950 text-indigo-300 border border-indigo-500/30">
                   Android Native Bridge
                 </span>
               </div>
               <p className="text-[10px] text-slate-400">
-                Gemini Under-Device Controller & Mobile Clock Automation
+                {t('device.headerSubtitle')}
               </p>
             </div>
           </div>
@@ -276,9 +279,9 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
             <button
               type="button"
               onClick={onClose}
-              aria-label="डिवाइस नियंत्रण बंद करें"
+              aria-label={t('device.closeAriaLabel')}
               className="p-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
-              title="बंद करें"
+              title={t('common.close')}
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -295,11 +298,11 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
             <div>
               <div className="text-xl sm:text-2xl font-black font-mono tracking-tight text-white flex items-baseline gap-1.5">
                 <span>
-                  {currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  {currentTime.toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                 </span>
               </div>
               <div className="text-[10px] text-slate-400 font-medium">
-                {currentTime.toLocaleDateString('hi-IN', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' })}
+                {currentTime.toLocaleDateString(dateLocale, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' })}
               </div>
             </div>
           </div>
@@ -319,7 +322,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 {battery.charging && <span className="text-[10px] text-emerald-400">⚡</span>}
               </div>
               <div className={`text-[9px] font-semibold ${battery.level <= 15 ? 'text-rose-400 font-bold' : 'text-slate-400'}`}>
-                {battery.isLowBattery ? '⚠️ LOW BATTERY' : battery.charging ? 'Charging' : 'Normal'}
+                {battery.isLowBattery ? t('device.lowBatteryBadge') : battery.charging ? t('device.chargingBadge') : t('device.normalBadge')}
               </div>
             </div>
           </div>
@@ -336,7 +339,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          सूचनाएं ({notifications.length})
+          {t('device.tabNotifications', { count: String(notifications.length) })}
         </button>
         <button
           onClick={() => setActiveTab('controls')}
@@ -346,7 +349,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          त्वरित डिवाइस कंट्रोलर
+          {t('device.tabControls')}
         </button>
         <button
           onClick={() => setActiveTab('clock')}
@@ -356,7 +359,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          अलार्म व टाइमर ({alarms.filter((a) => a.enabled).length})
+          {t('device.tabClock', { count: String(alarms.filter((a) => a.enabled).length) })}
         </button>
       </div>
 
@@ -368,9 +371,9 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
             <div className="flex items-center justify-between text-xs font-bold text-slate-300">
               <span className="flex items-center gap-1.5 uppercase tracking-wider">
                 <Sliders className="w-3.5 h-3.5 text-cyan-400" />
-                <span>त्वरित हार्डवेयर टाइल्स (Quick Settings Tiles)</span>
+                <span>{t('device.quickTilesHeading')}</span>
               </span>
-              <span className="text-[10px] text-cyan-400 font-mono">Gemini Voice Linked</span>
+              <span className="text-[10px] text-cyan-400 font-mono">{t('device.voiceLinkedBadge')}</span>
             </div>
 
             {/* Hardware Quick Action Grid */}
@@ -387,11 +390,11 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 <div className="flex items-center justify-between mb-2">
                   <Flashlight className={`w-5 h-5 ${hardware.flashlight ? 'text-amber-300 animate-pulse' : 'text-slate-500'}`} />
                   <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${hardware.flashlight ? 'bg-amber-400 text-black' : 'bg-slate-800 text-slate-400'}`}>
-                    {hardware.flashlight ? 'ON' : 'OFF'}
+                    {hardware.flashlight ? t('device.stateOn') : t('device.stateOff')}
                   </span>
                 </div>
-                <div className="text-xs font-bold text-white">टॉर्च (Flashlight)</div>
-                <div className="text-[10px] text-slate-400">LED फ्लैशलाइट</div>
+                <div className="text-xs font-bold text-white">{t('device.tileTorchTitle')}</div>
+                <div className="text-[10px] text-slate-400">{t('device.tileTorchSub')}</div>
               </button>
 
               {/* Wi-Fi */}
@@ -406,10 +409,10 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 <div className="flex items-center justify-between mb-2">
                   <Wifi className={`w-5 h-5 ${hardware.wifi ? 'text-cyan-300' : 'text-slate-500'}`} />
                   <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${hardware.wifi ? 'bg-cyan-400 text-black' : 'bg-slate-800 text-slate-400'}`}>
-                    {hardware.wifi ? 'ON' : 'OFF'}
+                    {hardware.wifi ? t('device.stateOn') : t('device.stateOff')}
                   </span>
                 </div>
-                <div className="text-xs font-bold text-white">वाई-फाई (Wi-Fi)</div>
+                <div className="text-xs font-bold text-white">{t('device.tileWifiTitle')}</div>
                 <div className="text-[10px] text-slate-400">5GHz / 2.4GHz</div>
               </button>
 
@@ -425,11 +428,11 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 <div className="flex items-center justify-between mb-2">
                   <Bluetooth className={`w-5 h-5 ${hardware.bluetooth ? 'text-indigo-300' : 'text-slate-500'}`} />
                   <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${hardware.bluetooth ? 'bg-indigo-400 text-black' : 'bg-slate-800 text-slate-400'}`}>
-                    {hardware.bluetooth ? 'ON' : 'OFF'}
+                    {hardware.bluetooth ? t('device.stateOn') : t('device.stateOff')}
                   </span>
                 </div>
-                <div className="text-xs font-bold text-white">ब्लूटूथ (Bluetooth)</div>
-                <div className="text-[10px] text-slate-400">वायरलेस ऑडियो</div>
+                <div className="text-xs font-bold text-white">{t('device.tileBluetoothTitle')}</div>
+                <div className="text-[10px] text-slate-400">{t('device.tileBluetoothSub')}</div>
               </button>
 
               {/* Low Battery Power Saver Mode */}
@@ -444,11 +447,11 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 <div className="flex items-center justify-between mb-2">
                   <Zap className={`w-5 h-5 ${hardware.powerSaverMode ? 'text-emerald-300 animate-pulse' : 'text-slate-500'}`} />
                   <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${hardware.powerSaverMode ? 'bg-emerald-400 text-black' : 'bg-slate-800 text-slate-400'}`}>
-                    {hardware.powerSaverMode ? 'SAVING' : 'OFF'}
+                    {hardware.powerSaverMode ? t('device.stateSaving') : t('device.stateOff')}
                   </span>
                 </div>
-                <div className="text-xs font-bold text-white">पावर सेवर (Power Saver)</div>
-                <div className="text-[10px] text-slate-400">&lt;15% ऑटो प्रोटेक्शन</div>
+                <div className="text-xs font-bold text-white">{t('device.tilePowerSaverTitle')}</div>
+                <div className="text-[10px] text-slate-400">{t('device.tilePowerSaverSub')}</div>
               </button>
             </div>
 
@@ -458,7 +461,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 <div className="flex items-center justify-between text-xs">
                   <span className="flex items-center gap-1.5 text-slate-300">
                     <Sun className="w-3.5 h-3.5 text-amber-400" />
-                    <span>स्क्रीन ब्राइटनेस (Brightness):</span>
+                    <span>{t('device.brightnessLabel')}</span>
                   </span>
                   <span className="font-mono font-bold text-amber-300">{hardware.brightness}%</span>
                 </div>
@@ -476,7 +479,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 <div className="flex items-center justify-between text-xs">
                   <span className="flex items-center gap-1.5 text-slate-300">
                     <Volume2 className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>सिस्टम वॉल्यूम (Media Volume):</span>
+                    <span>{t('device.volumeLabel')}</span>
                   </span>
                   <span className="font-mono font-bold text-indigo-300">{hardware.volume}%</span>
                 </div>
@@ -497,17 +500,17 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                 <div className="flex items-center gap-2">
                   <Zap className="w-4 h-4 text-emerald-400" />
                   <span className="text-xs font-bold text-white uppercase tracking-wider">
-                    बैटरी बैकग्राउंड लिसनर सर्विस (&lt;15% Alert)
+                    {t('device.batteryServiceTitle')}
                   </span>
                 </div>
                 <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>ACTIVE LISTENER</span>
+                  <span>{t('device.activeListener')}</span>
                 </span>
               </div>
 
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                यह सेवा वास्तविक समय में बैटरी स्तर पर नज़र रखती है। जैसे ही चार्ज 15% से कम होता है, सिस्टम स्वचालित रूप से सूचना भेजकर 'पावर सेवर मोड' का सुझाव देता है।
+                {t('device.batteryServiceDesc')}
               </p>
 
               {/* Battery level visual bar */}
@@ -526,22 +529,25 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
 
               <div className="flex items-center justify-between text-[11px] pt-1">
                 <span className="text-slate-400">
-                  वर्तमान: <strong className="text-white">{battery.level}%</strong> ({battery.charging ? 'चार्जिंग' : 'बैटरी'})
+                  {t('device.batteryCurrent', {
+                    level: String(battery.level),
+                    state: battery.charging ? t('device.chargingBadge') : t('device.onBatteryLabel'),
+                  })}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={handleSimulateLowBattery}
                     className="px-2 py-1 rounded-lg bg-rose-950/80 hover:bg-rose-900 border border-rose-500/40 text-rose-300 text-[10px] font-bold transition-all cursor-pointer"
-                    title="12% बैटरी का परीक्षण करें और स्वचालित अलर्ट देखें"
+                    title={t('device.simulateLowTitle')}
                   >
-                    12% लो-बैटरी टेस्ट
+                    {t('device.simulateLowBtn')}
                   </button>
                   <button
                     onClick={handleRestoreBattery}
                     className="px-2 py-1 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold transition-all cursor-pointer"
-                    title="बैटरी 85% रीसेट करें"
+                    title={t('device.restoreBatteryTitle')}
                   >
-                    रीसेट
+                    {t('device.resetBtn')}
                   </button>
                 </div>
               </div>
@@ -555,24 +561,24 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
             <div className="flex items-center justify-between text-xs font-bold text-slate-300">
               <span className="flex items-center gap-1.5 uppercase tracking-wider">
                 <AlarmClock className="w-3.5 h-3.5 text-indigo-400" />
-                <span>मोबाइल क्लॉक व अलार्म कंट्रोलर</span>
+                <span>{t('device.clockHeading')}</span>
               </span>
               <button
                 onClick={() => setShowAddAlarm(!showAddAlarm)}
                 className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>नया अलार्म</span>
+                <span>{t('device.newAlarmBtn')}</span>
               </button>
             </div>
 
             {/* Create Alarm Form */}
             {showAddAlarm && (
               <form onSubmit={handleCreateAlarm} className="p-3.5 rounded-2xl bg-[#08090E] border border-cyan-500/40 space-y-2.5 animate-fadeIn">
-                <div className="text-xs font-bold text-white">नया अलार्म निर्धारित करें:</div>
+                <div className="text-xs font-bold text-white">{t('device.setAlarmHeading')}</div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="text-[10px] text-slate-400 block mb-1">समय (Time)</label>
+                    <label className="text-[10px] text-slate-400 block mb-1">{t('device.alarmTimeLabel')}</label>
                     <input
                       type="time"
                       value={newAlarmTime}
@@ -582,10 +588,10 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] text-slate-400 block mb-1">लेबल (Label)</label>
+                    <label className="text-[10px] text-slate-400 block mb-1">{t('device.alarmLabelInput')}</label>
                     <input
                       type="text"
-                      placeholder="उदा. मॉर्निंग योग"
+                      placeholder={t('device.alarmLabelPlaceholder')}
                       value={newAlarmLabel}
                       onChange={(e) => setNewAlarmLabel(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs"
@@ -598,13 +604,13 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                     onClick={() => setShowAddAlarm(false)}
                     className="px-3 py-1 rounded-xl bg-slate-800 text-slate-300 text-xs cursor-pointer"
                   >
-                    रद्द करें
+                    {t('common.cancel')}
                   </button>
                   <button
                     type="submit"
                     className="px-3 py-1 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs cursor-pointer"
                   >
-                    अलार्म जोड़ें
+                    {t('device.addAlarmBtn')}
                   </button>
                 </div>
               </form>
@@ -641,7 +647,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                   <button
                     onClick={() => handleDeleteAlarm(a.id)}
                     className="p-1 rounded-lg text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
-                    title="हटाएं"
+                    title={t('device.deleteTitle')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -654,7 +660,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 font-bold text-white">
                   <TimerIcon className="w-4 h-4 text-emerald-400" />
-                  <span>काउंटडाउन टाइमर (Timer)</span>
+                  <span>{t('device.timerHeading')}</span>
                 </span>
                 <span className="font-mono text-lg font-black text-emerald-300">
                   {formatTimerDigits(timerRemaining)}
@@ -664,10 +670,10 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
               {/* Presets */}
               <div className="flex items-center gap-1.5 text-xs">
                 {[
-                  { label: '1 मिनट', sec: 60 },
-                  { label: '5 मिनट', sec: 300 },
-                  { label: '15 मिनट', sec: 900 },
-                  { label: '30 मिनट', sec: 1800 },
+                  { label: t('device.preset1m'), sec: 60 },
+                  { label: t('device.preset5m'), sec: 300 },
+                  { label: t('device.preset15m'), sec: 900 },
+                  { label: t('device.preset30m'), sec: 1800 },
                 ].map((p) => (
                   <button
                     key={p.sec}
@@ -690,7 +696,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
               {/* Timer Controls */}
               <div className="flex items-center justify-between pt-1">
                 <div className="text-[10px] text-slate-400">
-                  {isTimerRunning ? 'घड़ी चल रही है...' : 'टाइमर तैयार'}
+                  {isTimerRunning ? t('device.timerRunning') : t('device.timerReady')}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -702,7 +708,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                     }`}
                   >
                     {isTimerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    <span>{isTimerRunning ? 'रोकें (Pause)' : 'शुरू (Start)'}</span>
+                    <span>{isTimerRunning ? t('device.pauseBtn') : t('device.startBtn')}</span>
                   </button>
                   <button
                     onClick={() => {
@@ -710,7 +716,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                       setTimerRemaining(timerSeconds);
                     }}
                     className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                    title="रीसेट"
+                    title={t('device.resetBtn')}
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                   </button>
@@ -720,13 +726,13 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
           </div>
         )}
 
-        {/* TAB 3: SYSTEM NOTIFICATIONS FEED (फोन के नोटिफिकेशन) */}
+        {/* TAB 3: SYSTEM NOTIFICATIONS FEED */}
         {activeTab === 'all' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs font-bold text-slate-300">
               <span className="flex items-center gap-1.5 uppercase tracking-wider">
                 <Bell className="w-3.5 h-3.5 text-amber-400" />
-                <span>फोन के नोटिफिकेशन (Notification Center)</span>
+                <span>{t('device.notifCenterHeading')}</span>
               </span>
               {notifications.length > 0 && (
                 <button
@@ -734,14 +740,14 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                   className="text-[10px] text-slate-400 hover:text-rose-400 flex items-center gap-0.5 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
-                  <span>सभी साफ़ करें</span>
+                  <span>{t('device.clearAllBtn')}</span>
                 </button>
               )}
             </div>
 
             {notifications.length === 0 ? (
               <div className="p-6 rounded-2xl bg-[#08090E] border border-slate-800 text-center text-xs text-slate-500">
-                <span>कोई नई सूचना नहीं है (All Caught Up)</span>
+                <span>{t('device.noNotifsEmpty')}</span>
               </div>
             ) : (
               <div className="space-y-2">
@@ -768,7 +774,7 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                         <button
                           onClick={() => handleDismissNotif(n.id)}
                           className="text-slate-500 hover:text-white p-0.5 cursor-pointer"
-                          title="खारिज करें"
+                          title={t('device.dismissBtn')}
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -786,13 +792,13 @@ export const PhoneNotificationDeviceControl: React.FC<PhoneNotificationDeviceCon
                           className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer active:scale-95"
                         >
                           <Zap className="w-3 h-3" />
-                          <span>पावर सेवर ऑन करें</span>
+                          <span>{t('device.enablePowerSaverBtn')}</span>
                         </button>
                         <button
                           onClick={() => handleDismissNotif(n.id)}
                           className="px-2.5 py-1 rounded-xl bg-slate-800 text-slate-300 text-[10px] cursor-pointer"
                         >
-                          खारिज करें
+                          {t('device.dismissBtn')}
                         </button>
                       </div>
                     )}

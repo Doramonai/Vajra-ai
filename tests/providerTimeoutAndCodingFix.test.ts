@@ -67,8 +67,8 @@ test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window
   });
   assert.equal(nvTuning.timeoutMs, 360_000);
   assert.equal(nvTuning.idleChunkTimeoutMs, 180_000);
-  assert.equal(nvTuning.connectTimeoutMs, 90_000);
-  assert.equal(nvTuning.firstChunkTimeoutMs, 90_000);
+  assert.equal(nvTuning.connectTimeoutMs, 200_000);
+  assert.equal(nvTuning.firstChunkTimeoutMs, 200_000);
 
   const gemTuning = resolveProviderCodingTuning({
     provider: 'gemini',
@@ -78,8 +78,8 @@ test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window
   });
   assert.equal(gemTuning.timeoutMs, 360_000);
   assert.equal(gemTuning.idleChunkTimeoutMs, 180_000);
-  assert.equal(gemTuning.connectTimeoutMs, 120_000);
-  assert.equal(gemTuning.firstChunkTimeoutMs, 180_000);
+  assert.equal(gemTuning.connectTimeoutMs, 200_000);
+  assert.equal(gemTuning.firstChunkTimeoutMs, 200_000);
 
   // LiteLLM coding task detection captures Hindi & app/website requests
   assert.equal(liteLLMRouter.detectTask('Ek modern portfolio website banao'), 'coding');
