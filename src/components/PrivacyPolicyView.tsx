@@ -268,7 +268,13 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         `3. ${t('privacy.p3Title')}: ${t('privacy.p3Body')}`,
         `4. ${t('privacy.p4Title')}: ${t('privacy.p4Body')}`,
         `5. ${t('privacy.p5Title')}: ${t('privacy.p5Body')}`,
-        `6. ${t('privacy.p8Title', { liveName: brand.liveName })}: ${t('privacy.p8Body')}`,
+        `6. ${t('privacy.p6Title')}: ${t('privacy.p6Body')}`,
+        `7. ${t('privacy.p7Title')}: ${t('privacy.p7Body')}`,
+        `8. ${t('privacy.p8Title', { liveName: brand.liveName })}: ${t('privacy.p8Body')}`,
+        `9. ${t('privacy.p9Title')}: ${t('privacy.p9Body')}`,
+        `10. ${t('privacy.p10Title')}: ${t('privacy.p10Body')}`,
+        `11. ${t('privacy.p11Title')}: ${t('privacy.p11Body')}`,
+        `12. ${t('privacy.p12Title')}: ${t('privacy.p12Body', { email: SUPPORT_EMAIL })}`,
         '',
         `${t('privacy.retentionNoticeLabel')}: ${t('privacy.faq6A', { email: SUPPORT_EMAIL })}`,
         verbatimRetentionNotice,
@@ -799,6 +805,45 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   </div>
                   <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p9Body')}</p>
                   <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p9Meta')}</div>
+                </article>
+              )}
+
+              {showCategory('security') && (
+                <article className="p-5 rounded-xl bg-[#111318] border border-[#262935] space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldCheck className={`w-4 h-4 shrink-0 ${accent.text}`} />
+                    <h3 className="font-display text-base font-semibold text-white">
+                      {t('privacy.p10Title')}
+                    </h3>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p10Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p10Meta')}</div>
+                </article>
+              )}
+
+              {showCategory('ai_clarity') && (
+                <article className="p-5 rounded-xl bg-[#111318] border border-[#262935] space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <Cpu className={`w-4 h-4 shrink-0 ${accent.text}`} />
+                    <h3 className="font-display text-base font-semibold text-white">
+                      {t('privacy.p11Title')}
+                    </h3>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p11Body')}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p11Meta')}</div>
+                </article>
+              )}
+
+              {showCategory('user_control') && (
+                <article className="p-5 rounded-xl bg-[#111318] border border-[#262935] space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <UserCheck className={`w-4 h-4 shrink-0 ${accent.text}`} />
+                    <h3 className="font-display text-base font-semibold text-white">
+                      {t('privacy.p12Title')}
+                    </h3>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p12Body', { email: SUPPORT_EMAIL })}</p>
+                  <div className="pt-2 border-t border-[#262935] text-xs text-slate-400">{t('privacy.p12Meta')}</div>
                 </article>
               )}
             </div>

@@ -114,45 +114,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             </button>
           )}
 
-          {/* Interactive Theme Accent Swatches */}
-          <div className="hidden xs:flex items-center gap-1 p-1 rounded-full bg-slate-100 dark:bg-[#111318] border border-slate-200 dark:border-[#262935]">
-            <button
-              type="button"
-              onClick={() => onSetTheme?.('violet')}
-              aria-label={t('landing.themeIndigo')}
-              className={`w-4 h-4 rounded-full bg-indigo-600 transition-transform cursor-pointer ${
-                themeAccent === 'violet' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
-              }`}
-              title={t('landing.themeIndigo')}
-            />
-            <button
-              type="button"
-              onClick={() => onSetTheme?.('amber')}
-              aria-label={t('landing.themeAmber')}
-              className={`w-4 h-4 rounded-full bg-orange-500 transition-transform cursor-pointer ${
-                themeAccent === 'amber' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
-              }`}
-              title={t('landing.themeAmber')}
-            />
-            <button
-              type="button"
-              onClick={() => onSetTheme?.('cyan')}
-              aria-label={t('landing.themeCyan')}
-              className={`w-4 h-4 rounded-full bg-teal-500 transition-transform cursor-pointer ${
-                themeAccent === 'cyan' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
-              }`}
-              title={t('landing.themeCyan')}
-            />
-            <button
-              type="button"
-              onClick={() => onSetTheme?.('emerald')}
-              aria-label={t('landing.themeEmerald')}
-              className={`w-4 h-4 rounded-full bg-emerald-500 transition-transform cursor-pointer ${
-                themeAccent === 'emerald' ? 'ring-2 ring-slate-900 dark:ring-white scale-110' : 'opacity-70 hover:opacity-100'
-              }`}
-              title={t('landing.themeEmerald')}
-            />
-          </div>
+
 
           <PWAInstallButton />
 
