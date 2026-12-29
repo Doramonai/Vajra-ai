@@ -2,8 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { Sparkles, Moon, Bell, Volume2, VolumeX, X, ShieldAlert } from 'lucide-react';
 import { ProactiveAlert } from '../types';
 import { getPreferredVoice, speakTextSequence, stopSpeech } from '../utils/voiceEngine';
+import { useI18n } from '../i18n';
 
 export const ProactiveNotificationBanner: React.FC = () => {
+  const { t } = useI18n();
   const [activeAlert, setActiveAlert] = useState<ProactiveAlert | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
 
@@ -94,12 +96,12 @@ export const ProactiveNotificationBanner: React.FC = () => {
                 {isSpeaking ? (
                   <>
                     <VolumeX className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>रोकें</span>
+                    <span>{t('proactiveBanner.stop')}</span>
                   </>
                 ) : (
                   <>
                     <Volume2 className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>सुनें</span>
+                    <span>{t('proactiveBanner.listen')}</span>
                   </>
                 )}
               </button>

@@ -29,9 +29,20 @@ const ORDERED_STAGES: UrlPreviewStage[] = [
   'extracting',
 ];
 
-function getSafeExternalUrl(rawUrl: string): string | null {
+export function stripUntrustedWrapperMarkers(raw: string): string {
+  return String(raw || '')
+    .replace(/&lt;\s*\/?\s*UNTRUSTED_EXTERNAL_DATA\b[^&]*&gt;/gi, ' ')
+    .replace(/<\s*\/?\s*UNTRUSTED_EXTERNAL_DATA\b[^>]*>/gi, ' ')
+    .replace(/<\/?\s*UNTRUSTED_EXTERNAL_DATA\b.*$/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getSafeExternalUrl(rawUrl: string): string | null {
+  const cleaned = stripUntrustedWrapperMarkers(rawUrl);
+  if (!cleaned) return null;
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(cleaned);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return parsed.toString();
     }
@@ -39,6 +50,23 @@ function getSafeExternalUrl(rawUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function getCleanHostname(rawUrl: string): string {
+  const safeUrl = getSafeExternalUrl(rawUrl);
+  if (!safeUrl) return '';
+  try {
+    return new URL(safeUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+export function sanitizeSourceDisplayTitle(rawTitle: string, rawUrl: string): string {
+  const cleanedTitle = stripUntrustedWrapperMarkers(rawTitle);
+  if (cleanedTitle) return cleanedTitle;
+  const host = getCleanHostname(rawUrl);
+  return host || 'Source';
 }
 
 interface UrlProgressCardProps {
@@ -189,16 +217,16 @@ const UrlProgressCard: React.FC<UrlProgressCardProps> = ({ preview }) => {
               rel="noopener noreferrer"
               className="text-xs font-medium text-slate-900 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-300 inline-flex items-center gap-1 min-w-0 max-w-full"
             >
-              <span className="truncate">{(preview.title || preview.domain || preview.url).trim()}</span>
+              <span className="truncate">{sanitizeSourceDisplayTitle(preview.title || preview.domain || '', safeHref)}</span>
               <ExternalLink className="w-3 h-3 flex-shrink-0 opacity-60" aria-hidden="true" />
             </a>
           ) : (
             <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-              {(preview.title || preview.domain || preview.url).trim()}
+              {sanitizeSourceDisplayTitle(preview.title || preview.domain || '', preview.url)}
             </span>
           )}
           <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-            <span className="truncate">{preview.domain}</span>
+            <span className="truncate">{stripUntrustedWrapperMarkers(preview.domain || '') || getCleanHostname(safeHref || preview.url)}</span>
             {formattedDuration && <span className="flex-shrink-0">• {formattedDuration}</span>}
           </div>
         </div>
@@ -279,25 +307,29 @@ export const SearchSources: React.FC<SearchSourcesProps> = ({ sources, urlPrevie
   const { t } = useI18n();
   const hasPreviews = Array.isArray(urlPreviews) && urlPreviews.length > 0;
   const previewUrls = new Set(
-    (urlPreviews || []).flatMap((p) => [p.url, p.finalUrl].filter((u): u is string => Boolean(u)))
+    (urlPreviews || []).flatMap((p) =>
+      [getSafeExternalUrl(p.url), p.finalUrl ? getSafeExternalUrl(p.finalUrl) : null].filter(
+        (u): u is string => Boolean(u)
+      )
+    )
   );
-  const filteredSources = (sources || []).filter((s) => !previewUrls.has(s.url));
+  const filteredSources = (sources || [])
+    .map((s) => {
+      const safeUrl = getSafeExternalUrl(s?.url || '');
+      if (!safeUrl) return null;
+      return {
+        url: safeUrl,
+        title: sanitizeSourceDisplayTitle(s?.title || '', safeUrl),
+        domain: getCleanHostname(safeUrl) || safeUrl,
+      };
+    })
+    .filter((s): s is { url: string; title: string; domain: string } => Boolean(s))
+    .filter((s) => !previewUrls.has(s.url));
 
   if (!hasPreviews && filteredSources.length === 0) return null;
 
-  const getDomain = (url: string) => {
-    try {
-      const domain = new URL(url).hostname;
-      return domain.replace(/^www\./, '');
-    } catch {
-      return url;
-    }
-  };
-
-  const getFaviconUrl = (url: string) => {
-    const domain = getDomain(url);
-    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=32`;
-  };
+  const getFaviconUrl = (domain: string) =>
+    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=32`;
 
   return (
     <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#262935]/60 animate-fadeIn max-w-full overflow-hidden">
@@ -320,20 +352,18 @@ export const SearchSources: React.FC<SearchSourcesProps> = ({ sources, urlPrevie
 
           <div className="flex items-center gap-3 overflow-x-auto pb-2 -mx-1 px-1 no-scrollbar sm:flex-wrap sm:overflow-visible">
             {filteredSources.map((source, idx) => {
-              const domain = getDomain(source.url);
-              const safeHref = getSafeExternalUrl(source.url) || '#';
               return (
                 <a
                   key={`${source.url}-${idx}`}
-                  href={safeHref}
+                  href={source.url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex-shrink-0 flex items-center gap-3 p-2.5 rounded-xl bg-slate-100/90 dark:bg-[#0d0f14]/80 border border-slate-300 dark:border-[#262935] hover:border-emerald-500/50 hover:bg-slate-200/60 dark:hover:bg-[#11141d] transition-all group min-h-[44px] min-w-[160px] max-w-[240px] shadow-sm active:scale-[0.98]"
                 >
                   <div className="w-7 h-7 rounded-lg bg-slate-200/80 dark:bg-slate-800/50 flex items-center justify-center flex-shrink-0 overflow-hidden border border-slate-300/50 dark:border-white/5 group-hover:border-emerald-500/30 transition-colors">
                     <img
-                      src={getFaviconUrl(source.url)}
-                      alt={domain}
+                      src={getFaviconUrl(source.domain)}
+                      alt={source.domain}
                       className="w-4 h-4 object-contain"
                       onError={(e) => {
                         (e.target as HTMLImageElement).src =
@@ -348,7 +378,7 @@ export const SearchSources: React.FC<SearchSourcesProps> = ({ sources, urlPrevie
                     </span>
                     <div className="flex items-center gap-1">
                       <span className="text-[9px] font-mono text-slate-500 truncate uppercase tracking-tighter">
-                        {domain}
+                        {source.domain}
                       </span>
                       <ExternalLink className="w-2 h-2 text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity" />
                     </div>

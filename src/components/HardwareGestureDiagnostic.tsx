@@ -7,6 +7,7 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, Activity, Terminal, RefreshCw, Zap, Cpu, CheckCircle2 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 
 interface GestureEventLog {
   id: string;
@@ -24,6 +25,7 @@ export const HardwareGestureDiagnostic: React.FC<{
   themeAccent?: ThemeAccent;
   onBack?: () => void;
 }> = ({ appName, themeAccent = 'cyan', onBack }) => {
+  const { t } = useI18n();
   const brand = resolveActiveBrandIdentity(appName);
   const [logs, setLogs] = useState<GestureEventLog[]>([]);
   const [isCapturing, setIsCapturing] = useState(true);
@@ -113,7 +115,7 @@ export const HardwareGestureDiagnostic: React.FC<{
               </span>
             </h1>
             <p className="text-xs text-slate-400">
-              रियल-टाइम हार्डवेयर की-डाउन और लॉन्ग-प्रेस जेस्चर इवेंट्स का विश्लेषण (Gemini vs {brand.fullName} Interceptor)
+              {t('hwDiag.subtitle', { brand: brand.fullName })}
             </p>
           </div>
         </div>
@@ -130,7 +132,7 @@ export const HardwareGestureDiagnostic: React.FC<{
               onClick={onBack}
               className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 text-white font-bold text-xs transition-all cursor-pointer shadow-md"
             >
-              वापस जाएं
+              {t('hwDiag.back')}
             </button>
           )}
         </div>
@@ -167,7 +169,7 @@ export const HardwareGestureDiagnostic: React.FC<{
       <div className="p-3 rounded-2xl bg-cyan-950/40 border border-cyan-500/30 text-xs text-cyan-200 flex items-start gap-2.5 flex-shrink-0 mb-3">
         <CheckCircle2 className="w-4 h-4 text-cyan-400 mt-0.5 flex-shrink-0" />
         <div className="space-y-1">
-          <span className="font-bold">डिबगिंग गाइड:</span> यदि आप पावर बटन या `Ctrl + Space` दबाते हैं और यहाँ `keydown` लॉग दिखाई देता है, तो इसका अर्थ है कि {brand.fullName} इवेंट को सफलतापूर्वक कैप्चर कर रहा है। यदि इवेंट गायब रहता है, तो इसका मतलब है कि ऑपरेटिंग सिस्टम (OS/Browser) स्तर पर वह जेस्चर सीधे Gemini या सिस्टम असिस्टेंट द्वारा इंटरसेप्ट किया जा रहा है।
+          <span className="font-bold">{t('hwDiag.debugGuideLabel')}</span> {t('hwDiag.debugGuideBody', { brand: brand.fullName })}
         </div>
       </div>
 
@@ -182,8 +184,8 @@ export const HardwareGestureDiagnostic: React.FC<{
           {logs.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-500 space-y-1">
               <Activity className="w-8 h-8 opacity-40 animate-pulse" />
-              <p>कोई कीबोर्ड या हार्डवेयर जेस्चर इवेंट दर्ज नहीं हुआ।</p>
-              <p className="text-[10px]">कृपया अपने कीबोर्ड की कोई भी कुंजी या Ctrl + Space दबाएं।</p>
+              <p>{t('hwDiag.emptyTitle')}</p>
+              <p className="text-[10px]">{t('hwDiag.emptyHint')}</p>
             </div>
           ) : (
             logs.map((log) => (

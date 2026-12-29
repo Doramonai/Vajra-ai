@@ -5,6 +5,12 @@
 
 import { safeFetchPublicUrl } from '../securityShield.ts';
 import { executeWikipediaTool } from './geoWeatherTools.ts';
+import {
+  deriveQueryLanguagesFromScript,
+  type SemanticSearchTimeRange,
+  type SemanticSearchType,
+} from '../intentDetection.ts';
+import { fetchPublicUrl } from '../../server/urlReader.ts';
 
 export interface NewsArticleRecord {
   title: string;
@@ -43,15 +49,69 @@ function extractSourceDomain(rawUrl: string): string {
   }
 }
 
-export function isWithinLast24Hours(rawDateStr?: string | null, nowMs: number = Date.now()): boolean {
+export function isWithinTimeRange(
+  rawDateStr?: string | null,
+  timeRange: SemanticSearchTimeRange = 'any',
+  nowMs: number = Date.now()
+): boolean {
+  if (timeRange === 'any') return true;
   if (!rawDateStr || typeof rawDateStr !== 'string') return false;
   const trimmed = rawDateStr.trim();
   if (!trimmed) return false;
   const parsedMs = Date.parse(trimmed);
   if (Number.isNaN(parsedMs)) return false;
-  const maxAgeMs = 24 * 60 * 60 * 1000;
+  const maxAgeMs =
+    timeRange === '24h'
+      ? 24 * 60 * 60 * 1000
+      : timeRange === '7d'
+      ? 7 * 24 * 60 * 60 * 1000
+      : 30 * 24 * 60 * 60 * 1000;
   const maxFutureSkewMs = 6 * 60 * 60 * 1000;
   return nowMs - parsedMs <= maxAgeMs && parsedMs - nowMs <= maxFutureSkewMs;
+}
+
+export function isWithinLast24Hours(rawDateStr?: string | null, nowMs: number = Date.now()): boolean {
+  return isWithinTimeRange(rawDateStr, '24h', nowMs);
+}
+
+export function canonicalizeSearchUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return trimmed;
+    parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    parsed.hash = '';
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (/^(?:utm_|fbclid|gclid|mc_cid|mc_eid|ocid|cmpid|ref|ref_src)/i.test(key)) {
+        parsed.searchParams.delete(key);
+      }
+    }
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    parsed.pathname = normalizedPath;
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+function scoreArticleRelevanceAndRecency(
+  article: NewsArticleRecord,
+  queryTokens: string[],
+  nowMs: number
+): number {
+  const titleLower = String(article.title || '').toLowerCase();
+  const snippetLower = String(article.snippet || '').toLowerCase();
+  let matchScore = 0;
+  for (const tok of queryTokens) {
+    if (titleLower.includes(tok)) matchScore += 3;
+    else if (snippetLower.includes(tok)) matchScore += 1;
+  }
+  const parsedMs = article.pubDate ? Date.parse(article.pubDate) : NaN;
+  const recencyBonus = Number.isNaN(parsedMs)
+    ? 0
+    : Math.max(0, 1 - Math.max(0, nowMs - parsedMs) / (30 * 24 * 60 * 60 * 1000)) * 2;
+  return matchScore + recencyBonus;
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -185,9 +245,10 @@ function parseDuckDuckGoLiteResults(html: string): NewsArticleRecord[] {
 
 export function parseGoogleNewsRss(
   xml: string,
-  options: { strict24h?: boolean; nowMs?: number } = {}
+  options: { strict24h?: boolean; timeRange?: SemanticSearchTimeRange; nowMs?: number } = {}
 ): NewsArticleRecord[] {
-  const strict24h = options.strict24h !== false;
+  const effectiveTimeRange: SemanticSearchTimeRange =
+    options.timeRange ?? (options.strict24h === true ? '24h' : 'any');
   const nowMs = options.nowMs ?? Date.now();
   const results: NewsArticleRecord[] = [];
   if (!xml || !xml.includes('<item>')) return results;
@@ -209,7 +270,7 @@ export function parseGoogleNewsRss(
     const descStr = decodeHtmlEntities(rawDesc.replace(/<!\[CDATA\[|\]\]>/g, ''));
 
     if (!title || !url.startsWith('http')) continue;
-    if (strict24h && !isWithinLast24Hours(dateStr, nowMs)) {
+    if (effectiveTimeRange !== 'any' && !isWithinTimeRange(dateStr, effectiveTimeRange, nowMs)) {
       continue;
     }
 
@@ -230,16 +291,17 @@ export function parseGoogleNewsRss(
 export function parseBingRssResults(
   xml: string,
   query: string,
-  options: { strict24h?: boolean; nowMs?: number } = {}
+  options: { strict24h?: boolean; timeRange?: SemanticSearchTimeRange; nowMs?: number } = {}
 ): NewsArticleRecord[] {
-  const strict24h = options.strict24h === true;
+  const effectiveTimeRange: SemanticSearchTimeRange =
+    options.timeRange ?? (options.strict24h === true ? '24h' : 'any');
   const nowMs = options.nowMs ?? Date.now();
   const results: NewsArticleRecord[] = [];
   if (!xml || !xml.includes('<item>')) return results;
   const queryTerms = query
     .toLowerCase()
     .split(/\s+/)
-    .filter((w) => w.length >= 4 && !/^(?:what|who|when|where|today|current|latest|news|headlines|india|world|2025|2026|2027)$/i.test(w));
+    .filter((w) => w.length >= 2 && /[\p{L}\p{N}]/u.test(w));
 
   const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
   let m: RegExpExecArray | null;
@@ -254,7 +316,7 @@ export function parseBingRssResults(
       extractSourceDomain(url);
 
     if (!title || !url.startsWith('http')) continue;
-    if (strict24h && !isWithinLast24Hours(dateStr, nowMs)) {
+    if (effectiveTimeRange !== 'any' && !isWithinTimeRange(dateStr, effectiveTimeRange, nowMs)) {
       continue;
     }
 
@@ -417,34 +479,30 @@ export function normalizeLiveSearchQuery(rawQuery: string): {
     );
 
   if (!/[\u0900-\u097F]/.test(original)) {
-    const hinglishFixed = original
-      .replace(/\b(?:kitne\s+ka\s+hai|kitna\s+ka\s+hai|kitne\s+ki\s+hai|kya\s+kimat\s+hai|kya\s+daam\s+hai|kimat|daam|bhav)\b/gi, 'price')
-      .replace(/\b(?:batao|bataiye|hai|hain|ka|ki|ke)\b/gi, ' ')
+    const cleanedLatin = original
+      .replace(/[?।!]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    const needsIndia = isPriceOrProductQuery && !/\b(?:india|inr|rs|flipkart|amazon|bigbasket|usd)\b/i.test(hinglishFixed);
+    const needsIndia =
+      isPriceOrProductQuery &&
+      !/\b(?:india|inr|rs|flipkart|amazon|bigbasket|usd)\b/i.test(cleanedLatin);
     return {
-      searchQuery: needsIndia ? `${hinglishFixed} India` : hinglishFixed || original,
-      wasTranslated: hinglishFixed !== original,
+      searchQuery: needsIndia ? `${cleanedLatin} India` : cleanedLatin || original,
+      wasTranslated: false,
       isPriceOrProductQuery,
     };
   }
 
-  let normalized = original;
-  for (const [pattern, replacement] of HINDI_SEARCH_GLOSSARY) {
-    normalized = normalized.replace(pattern, ` ${replacement} `);
-  }
-  normalized = transliterateDevanagariToLatin(normalized)
-    .replace(/[?।!,]+/g, ' ')
+  // Preserve intact Devanagari script and ALL vowel matras (\u093E-\u094F, \u0901-\u0903).
+  // Only normalize outer punctuation and extra whitespace.
+  const preservedDevanagari = original
+    .replace(/[?।!]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (isPriceOrProductQuery && !/\bindia\b/i.test(normalized)) {
-    normalized = `${normalized} India`;
-  }
   return {
-    searchQuery: normalized || original,
-    wasTranslated: true,
+    searchQuery: preservedDevanagari || original,
+    wasTranslated: false,
     isPriceOrProductQuery,
   };
 }
@@ -864,8 +922,12 @@ interface DuckDuckGoInstantAnswerResponse {
  */
 export async function executeDuckDuckGoSearchTool(params: {
   query: string;
+  cleanQuery?: string;
   allowTavily?: boolean;
   strictNews24h?: boolean;
+  timeRange?: SemanticSearchTimeRange;
+  searchType?: SemanticSearchType;
+  queryLanguages?: string[];
 }): Promise<
   WebSearchResult & {
     freeNewsFeedsActive?: boolean;
@@ -874,6 +936,8 @@ export async function executeDuckDuckGoSearchTool(params: {
     tavilyEnabled?: boolean;
     tavilyExecuted?: boolean;
     isNewsQuery?: boolean;
+    timeRangeUsed?: SemanticSearchTimeRange;
+    usedRelaxedFallback?: boolean;
   }
 > {
   const query = (params.query || '').trim();
@@ -893,14 +957,17 @@ export async function executeDuckDuckGoSearchTool(params: {
       ddgCaptchaBlocked: false,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted: false,
+      timeRangeUsed: params.timeRange ?? 'any',
+      usedRelaxedFallback: false,
     };
   }
 
-  const isNewsQuery =
-    params.strictNews24h === true ||
-    /\b(?:news|headline|headlines|breaking|current\s*affairs|latest|today|recent|live|score|match|cricket|ipl|world\s*cup|election|tech\s*news|sports|updates?|aaj\s*ki|taaza|khabar|samachar)\b|समाचार|खबरें|खबर|ताज़ा|आज\s*की|क्रिकेट|मैच|अपडेट/i.test(
-      query
-    );
+  const effectiveTimeRange: SemanticSearchTimeRange =
+    params.timeRange ?? (params.strictNews24h === true ? '24h' : 'any');
+  const semanticSearchType: SemanticSearchType =
+    params.searchType ?? (effectiveTimeRange === '24h' ? 'breaking_news' : 'general_web');
+  const isSemanticNewsSearch =
+    semanticSearchType === 'breaking_news' || semanticSearchType === 'event_or_past_news';
 
   const browserHeaders = {
     'User-Agent':
@@ -910,20 +977,31 @@ export async function executeDuckDuckGoSearchTool(params: {
   };
 
   try {
+    const nowMs = Date.now();
     const verifiedArticles: NewsArticleRecord[] = [];
-    const seenUrls = new Set<string>();
+    const seenCanonicalUrls = new Set<string>();
     const pushUnique = (item: NewsArticleRecord) => {
-      if (!item.url || seenUrls.has(item.url)) return;
-      seenUrls.add(item.url);
+      if (!item.url) return;
+      const canonical = canonicalizeSearchUrl(item.url);
+      if (!canonical || seenCanonicalUrls.has(canonical)) return;
+      seenCanonicalUrls.add(canonical);
       verifiedArticles.push(item);
     };
 
-    let ddgCaptchaBlocked = Date.now() < ddgCaptchaCooldownUntil;
+    let ddgCaptchaBlocked = nowMs < ddgCaptchaCooldownUntil;
     let tavilyExecuted = false;
+    let usedRelaxedFallback = false;
 
-    const normalized = normalizeLiveSearchQuery(query);
-    const effectiveSearchQuery = normalized.searchQuery;
+    const normalized = normalizeLiveSearchQuery(params.cleanQuery || query);
+    const effectiveSearchQuery = (params.cleanQuery || normalized.searchQuery || query).trim();
     const isPriceOrProductQuery = normalized.isPriceOrProductQuery;
+    const effectiveLanguages = deriveQueryLanguagesFromScript(
+      `${query} ${effectiveSearchQuery}`,
+      params.queryLanguages
+    );
+    const hasHindiLang = effectiveLanguages.includes('hi');
+    const bingLocaleParams = hasHindiLang ? '&setlang=hi&cc=IN' : '';
+    const relaxedTavilyResults: NewsArticleRecord[] = [];
 
     const isConsumerOil = isConsumerEdibleOilQuery(query) || isConsumerEdibleOilQuery(effectiveSearchQuery);
     const isMarketQuery =
@@ -957,6 +1035,14 @@ export async function executeDuckDuckGoSearchTool(params: {
       const tavilyKey = typeof process !== 'undefined' ? (process.env?.TAVILY_API_KEY || '').trim() : '';
       if (tavilyKey.length > 5) {
         try {
+          const tavilyDays =
+            effectiveTimeRange === '24h'
+              ? 1
+              : effectiveTimeRange === '7d'
+              ? 7
+              : effectiveTimeRange === '30d'
+              ? 30
+              : undefined;
           const tvRes = await safeFetchPublicUrl(
             'https://api.tavily.com/search',
             {
@@ -964,10 +1050,10 @@ export async function executeDuckDuckGoSearchTool(params: {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 api_key: tavilyKey,
-                query: query.slice(0, 350),
+                query: effectiveSearchQuery.slice(0, 350),
                 search_depth: 'basic',
-                topic: isNewsQuery ? 'news' : 'general',
-                ...(isNewsQuery ? { days: 1 } : {}),
+                topic: isSemanticNewsSearch ? 'news' : 'general',
+                ...(typeof tavilyDays === 'number' ? { days: tavilyDays } : {}),
                 include_answer: true,
                 max_results: 6,
               }),
@@ -980,11 +1066,8 @@ export async function executeDuckDuckGoSearchTool(params: {
             if (Array.isArray(tvData?.results)) {
               for (const r of tvData.results) {
                 const pubDateStr = typeof r?.published_date === 'string' ? r.published_date : '';
-                if (isNewsQuery && pubDateStr && !isWithinLast24Hours(pubDateStr)) {
-                  continue;
-                }
                 if (r?.url && r?.title) {
-                  pushUnique({
+                  const tavilyRecord: NewsArticleRecord = {
                     title: r.title,
                     snippet: (r.content || tvData.answer || r.title).slice(0, 350),
                     url: r.url,
@@ -993,7 +1076,16 @@ export async function executeDuckDuckGoSearchTool(params: {
                     date: pubDateStr || currentDate,
                     pubDate: pubDateStr || currentDate,
                     engine: 'tavily',
-                  });
+                  };
+                  if (
+                    effectiveTimeRange !== 'any' &&
+                    pubDateStr &&
+                    !isWithinTimeRange(pubDateStr, effectiveTimeRange, nowMs)
+                  ) {
+                    relaxedTavilyResults.push(tavilyRecord);
+                    continue;
+                  }
+                  pushUnique(tavilyRecord);
                 }
               }
             }
@@ -1006,7 +1098,14 @@ export async function executeDuckDuckGoSearchTool(params: {
 
     const ddgParams = new URLSearchParams({
       q: effectiveSearchQuery,
-      ...(isNewsQuery ? { df: 'd', ia: 'news', iar: 'news' } : {}),
+      ...(effectiveTimeRange === '24h'
+        ? { df: 'd' }
+        : effectiveTimeRange === '7d'
+        ? { df: 'w' }
+        : effectiveTimeRange === '30d'
+        ? { df: 'm' }
+        : {}),
+      ...(isSemanticNewsSearch ? { ia: 'news', iar: 'news' } : {}),
     });
 
     const htmlPromise = !ddgCaptchaBlocked
@@ -1024,37 +1123,37 @@ export async function executeDuckDuckGoSearchTool(params: {
     ).catch(() => null);
 
     const flipkartPromise =
-      isPriceOrProductQuery && !isNewsQuery && !isMarketQuery
+      isPriceOrProductQuery && !isSemanticNewsSearch && !isMarketQuery
         ? fetchFlipkartLiveProductListings(effectiveSearchQuery, browserHeaders)
         : Promise.resolve([] as NewsArticleRecord[]);
 
-    const newsRssPromise = isNewsQuery
-      ? Promise.allSettled([
-          safeFetchPublicUrl(
-            `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
-            { headers: browserHeaders },
-            { timeoutMs: 6000 }
-          ),
-          safeFetchPublicUrl(
-            `https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en`,
-            { headers: browserHeaders },
-            { timeoutMs: 5500 }
-          ),
-          safeFetchPublicUrl(
-            `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
-            { headers: browserHeaders },
-            { timeoutMs: 5500 }
-          ),
-        ])
-      : Promise.resolve([]);
+    // Always-on multi-edition RSS in free / fallback mode (zero keyword gating)
+    const newsRssPromise = Promise.allSettled([
+      safeFetchPublicUrl(
+        `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
+        { headers: browserHeaders },
+        { timeoutMs: 6000 }
+      ),
+      safeFetchPublicUrl(
+        `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=hi&gl=IN&ceid=IN:hi`,
+        { headers: browserHeaders },
+        { timeoutMs: 6000 }
+      ),
+      safeFetchPublicUrl(
+        `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss${bingLocaleParams}`,
+        { headers: browserHeaders },
+        { timeoutMs: 5500 }
+      ),
+    ]);
 
-    const iaPromise = !isNewsQuery
-      ? safeFetchPublicUrl(
-          `https://api.duckduckgo.com/?q=${encodeURIComponent(effectiveSearchQuery)}&format=json&no_html=1&skip_disambig=1`,
-          {},
-          { timeoutMs: 4000 }
-        )
-      : Promise.resolve(null);
+    const iaPromise =
+      semanticSearchType === 'general_web' || semanticSearchType === 'factual_reference'
+        ? safeFetchPublicUrl(
+            `https://api.duckduckgo.com/?q=${encodeURIComponent(effectiveSearchQuery)}&format=json&no_html=1&skip_disambig=1`,
+            {},
+            { timeoutMs: 4000 }
+          )
+        : Promise.resolve(null);
 
     const [htmlOutcome, liteOutcome, flipkartOutcome, newsRssOutcomes, iaOutcome] = await Promise.allSettled([
       htmlPromise,
@@ -1070,30 +1169,37 @@ export async function executeDuckDuckGoSearchTool(params: {
       }
     }
 
+    let gnEnQueryXml = '';
+    let gnHiQueryXml = '';
+    let bingNewsXml = '';
     if (newsRssOutcomes.status === 'fulfilled' && Array.isArray(newsRssOutcomes.value)) {
-      const [gnQueryRes, gnTopRes, bingNewsRes] = newsRssOutcomes.value;
-      const gnQueryXml = gnQueryRes?.status === 'fulfilled' && gnQueryRes.value.ok ? await gnQueryRes.value.text().catch(() => '') : '';
-      const gnTopXml = gnTopRes?.status === 'fulfilled' && gnTopRes.value.ok ? await gnTopRes.value.text().catch(() => '') : '';
-      const bingNewsXml = bingNewsRes?.status === 'fulfilled' && bingNewsRes.value.ok ? await bingNewsRes.value.text().catch(() => '') : '';
+      const [gnEnRes, gnHiRes, bingNewsRes] = newsRssOutcomes.value;
+      gnEnQueryXml =
+        gnEnRes?.status === 'fulfilled' && gnEnRes.value?.ok
+          ? await gnEnRes.value.text().catch(() => '')
+          : '';
+      gnHiQueryXml =
+        gnHiRes?.status === 'fulfilled' && gnHiRes.value?.ok
+          ? await gnHiRes.value.text().catch(() => '')
+          : '';
+      bingNewsXml =
+        bingNewsRes?.status === 'fulfilled' && bingNewsRes.value?.ok
+          ? await bingNewsRes.value.text().catch(() => '')
+          : '';
 
-      if (gnQueryXml) {
-        for (const item of parseGoogleNewsRss(gnQueryXml, { strict24h: true })) pushUnique(item);
+      const rssTimeRange: SemanticSearchTimeRange = isPriceOrProductQuery ? 'any' : effectiveTimeRange;
+      if (hasHindiLang && gnHiQueryXml) {
+        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
       }
-      if (gnTopXml && verifiedArticles.length < 8) {
-        for (const item of parseGoogleNewsRss(gnTopXml, { strict24h: true })) pushUnique(item);
+      if (gnEnQueryXml) {
+        for (const item of parseGoogleNewsRss(gnEnQueryXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
+      }
+      if (!hasHindiLang && gnHiQueryXml) {
+        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
       }
       if (bingNewsXml) {
-        for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { strict24h: true })) pushUnique(item);
-      }
-      if (verifiedArticles.length === 0) {
-        if (gnQueryXml) {
-          for (const item of parseGoogleNewsRss(gnQueryXml, { strict24h: false })) pushUnique(item);
-        }
-        if (gnTopXml && verifiedArticles.length < 6) {
-          for (const item of parseGoogleNewsRss(gnTopXml, { strict24h: false })) pushUnique(item);
-        }
-        if (bingNewsXml && verifiedArticles.length < 6) {
-          for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { strict24h: false })) pushUnique(item);
+        for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { timeRange: rssTimeRange, nowMs })) {
+          pushUnique(item);
         }
       }
     }
@@ -1118,7 +1224,7 @@ export async function executeDuckDuckGoSearchTool(params: {
       }
     }
 
-    if (!isNewsQuery && iaOutcome.status === 'fulfilled' && iaOutcome.value && iaOutcome.value.ok) {
+    if (iaOutcome.status === 'fulfilled' && iaOutcome.value && iaOutcome.value.ok) {
       try {
         const data = (await iaOutcome.value.json()) as DuckDuckGoInstantAnswerResponse;
         if (data?.AbstractText) {
@@ -1138,44 +1244,39 @@ export async function executeDuckDuckGoSearchTool(params: {
       }
     }
 
-    if (!isNewsQuery && verifiedArticles.length < 3) {
-      const [bnOutcome, gnOutcome, bingOutcome] = await Promise.allSettled([
-        safeFetchPublicUrl(
-          `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
-          { headers: browserHeaders },
-          { timeoutMs: 5500 }
-        ),
-        safeFetchPublicUrl(
-          `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
-          { headers: browserHeaders },
-          { timeoutMs: 6000 }
-        ),
-        safeFetchPublicUrl(
-          `https://www.bing.com/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss`,
-          { headers: browserHeaders },
-          { timeoutMs: 5500 }
-        ),
-      ]);
+    // Zero-Result Safety Net: relax recency window if strict timeRange yielded 0 items, keeping real pubDate
+    if (effectiveTimeRange !== 'any' && verifiedArticles.length === 0) {
+      usedRelaxedFallback = true;
+      for (const item of relaxedTavilyResults) pushUnique(item);
+      if (hasHindiLang && gnHiQueryXml) {
+        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: 'any', nowMs })) pushUnique(item);
+      }
+      if (gnEnQueryXml) {
+        for (const item of parseGoogleNewsRss(gnEnQueryXml, { timeRange: 'any', nowMs })) pushUnique(item);
+      }
+      if (!hasHindiLang && gnHiQueryXml) {
+        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: 'any', nowMs })) pushUnique(item);
+      }
+      if (bingNewsXml) {
+        for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { timeRange: 'any', nowMs })) {
+          pushUnique(item);
+        }
+      }
+    }
 
-      if (bnOutcome.status === 'fulfilled' && bnOutcome.value.ok) {
-        const xml = await bnOutcome.value.text().catch(() => '');
+    // Secondary Bing web RSS fallback if still sparse for general/factual searches
+    if (verifiedArticles.length < 3) {
+      const bingWebRes = await safeFetchPublicUrl(
+        `https://www.bing.com/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss${bingLocaleParams}`,
+        { headers: browserHeaders },
+        { timeoutMs: 5500 }
+      ).catch(() => null);
+      if (bingWebRes?.ok) {
+        const xml = await bingWebRes.text().catch(() => '');
         if (xml) {
-          for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: true })) pushUnique(item);
-        }
-      }
-      if (verifiedArticles.length < 5 && gnOutcome.status === 'fulfilled' && gnOutcome.value.ok) {
-        const xml = await gnOutcome.value.text().catch(() => '');
-        if (xml) {
-          for (const item of parseGoogleNewsRss(xml, { strict24h: isPriceOrProductQuery ? false : true })) pushUnique(item);
-          if (verifiedArticles.length === 0) {
-            for (const item of parseGoogleNewsRss(xml, { strict24h: false })) pushUnique(item);
+          for (const item of parseBingRssResults(xml, effectiveSearchQuery, { timeRange: 'any', nowMs })) {
+            pushUnique(item);
           }
-        }
-      }
-      if (verifiedArticles.length < 5 && bingOutcome.status === 'fulfilled' && bingOutcome.value.ok) {
-        const xml = await bingOutcome.value.text().catch(() => '');
-        if (xml) {
-          for (const item of parseBingRssResults(xml, effectiveSearchQuery, { strict24h: false })) pushUnique(item);
         }
       }
     }
@@ -1192,11 +1293,7 @@ export async function executeDuckDuckGoSearchTool(params: {
       }
     }
 
-    const isFreshNewsOrPriceQuery =
-      isNewsQuery ||
-      isPriceOrProductQuery ||
-      /\b(?:price|rate|election|weather|aaj|taaza|khabar)\b/i.test(effectiveSearchQuery);
-    if (!isFreshNewsOrPriceQuery && verifiedArticles.length === 0) {
+    if (!isSemanticNewsSearch && !isPriceOrProductQuery && verifiedArticles.length === 0) {
       const wikiFallback = await executeWikipediaTool({ query: effectiveSearchQuery }).catch(() => null);
       if (wikiFallback && wikiFallback.status === 'success' && wikiFallback.extract) {
         const wikiUrl = wikiFallback.url || `https://en.wikipedia.org/wiki/${encodeURIComponent(wikiFallback.title)}`;
@@ -1213,12 +1310,58 @@ export async function executeDuckDuckGoSearchTool(params: {
       }
     }
 
+    const queryTokens = effectiveSearchQuery
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && /[\p{L}\p{N}]/u.test(t));
+
+    verifiedArticles.sort((a, b) => {
+      if (usedRelaxedFallback) {
+        const ta = a.pubDate ? Date.parse(a.pubDate) : 0;
+        const tb = b.pubDate ? Date.parse(b.pubDate) : 0;
+        const validA = Number.isNaN(ta) ? 0 : ta;
+        const validB = Number.isNaN(tb) ? 0 : tb;
+        if (validB !== validA) return validB - validA;
+      }
+      return (
+        scoreArticleRelevanceAndRecency(b, queryTokens, nowMs) -
+        scoreArticleRelevanceAndRecency(a, queryTokens, nowMs)
+      );
+    });
+
     const finalArticles = verifiedArticles.slice(0, 10);
+
+    // Optional Top-2 RSS snippet enrichment via SSRF-protected urlReader (short timeout, fail-open)
+    const enrichTargets = finalArticles
+      .filter(
+        (a) =>
+          (a.engine === 'google_news_rss' || a.engine === 'bing_news_rss') &&
+          String(a.snippet || '').trim().length < 110 &&
+          /^https?:\/\//i.test(a.url || '')
+      )
+      .slice(0, 2);
+    if (enrichTargets.length > 0) {
+      await Promise.allSettled(
+        enrichTargets.map(async (article) => {
+          try {
+            const page = await fetchPublicUrl(article.url, { timeoutMs: 3200 });
+            if (page.status === 'read' && page.text) {
+              const cleanExtract = page.text.replace(/\s+/g, ' ').trim().slice(0, 420);
+              if (cleanExtract.length > (article.snippet || '').trim().length) {
+                article.snippet = cleanExtract;
+              }
+            }
+          } catch {
+            // fail-open silently
+          }
+        })
+      );
+    }
     const sourceLabel = tavilyExecuted
-      ? 'Tavily News/Web (User Enabled) + DuckDuckGo (df=d) + 24h Google News RSS'
+      ? 'Tavily + DuckDuckGo + Google/Bing News RSS'
       : ddgCaptchaBlocked
-      ? 'Google News RSS (24h Verified) + Bing News RSS (Free Keyless — 0 Tavily Credits)'
-      : 'DuckDuckGo (24h df=d) + Google News RSS (24h Verified) (Free Keyless — 0 Tavily Credits)';
+      ? `Google News RSS (${hasHindiLang ? 'HI+' : ''}EN-IN) + Bing News RSS (Free Keyless)`
+      : `DuckDuckGo + Google News RSS (${hasHindiLang ? 'HI+' : ''}EN-IN) + Bing News RSS (Free Keyless)`;
 
     return {
       status: 'success',
@@ -1239,7 +1382,9 @@ export async function executeDuckDuckGoSearchTool(params: {
       ddgCaptchaBlocked,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted,
-      isNewsQuery,
+      isNewsQuery: isSemanticNewsSearch,
+      timeRangeUsed: usedRelaxedFallback ? 'any' : effectiveTimeRange,
+      usedRelaxedFallback,
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Web search failed';
@@ -1255,7 +1400,7 @@ export async function executeDuckDuckGoSearchTool(params: {
       ddgCaptchaBlocked: false,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted: false,
-      isNewsQuery,
+      isNewsQuery: isSemanticNewsSearch,
     };
   }
 }

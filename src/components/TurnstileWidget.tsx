@@ -9,6 +9,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 declare global {
   interface Window {
@@ -80,6 +81,7 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
   resetNonce,
   onTokenChange,
 }) => {
+  const { t } = useI18n();
   const siteKey = getConfiguredTurnstileSiteKey();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
@@ -152,8 +154,8 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
         <ShieldCheck className="w-4 h-4 text-cyan-700 dark:text-cyan-400 shrink-0" />
         <span>
           {loadFailed
-            ? 'अतिथि सत्यापन इस ऐप डोमेन पर उपलब्ध नहीं है — कृपया Email/Password से साइन इन करें।'
-            : 'अतिथि सुरक्षा सत्यापन (Guest Verification)'}
+            ? t('turnstile.domainUnavailable')
+            : t('turnstile.guestVerification')}
         </span>
       </div>
       <div ref={containerRef} className="min-h-[36px]" />

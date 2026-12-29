@@ -18,10 +18,14 @@ import { Copy, Check, Terminal, Code2 } from 'lucide-react';
 import { markdownProfiler } from '../utils/markdownProfiler';
 import { sanitizeCodeHighlightHtml } from '../utils/htmlSanitize';
 import { sanitizeAiOutboundLinks } from '../lib/securityShield';
+import { useI18n } from '../i18n';
+import type { InChatArtifact } from '../types';
 
 interface FormattedMessageProps {
   content: string;
   isStreaming?: boolean;
+  artifacts?: InChatArtifact[];
+  renderArtifact?: (artifact: InChatArtifact) => React.ReactNode;
 }
 
 interface CodeBlockChunk {
@@ -38,7 +42,121 @@ interface TextChunk {
   id: string;
 }
 
+interface ArtifactChunk {
+  type: 'artifact';
+  artifact: InChatArtifact;
+  id: string;
+}
+
 type Chunk = CodeBlockChunk | TextChunk;
+type RenderChunk = CodeBlockChunk | TextChunk | ArtifactChunk;
+
+function parseArtifactMarkerLine(
+  trimmedLine: string
+): { type: InChatArtifact['type']; title?: string } | null {
+  let m: RegExpMatchArray | null;
+  if ((m = trimmedLine.match(/^>\s*▶️\s*\*\*\[YouTube वीडियो प्लेयर:\s*(.+)\]\*\*\s*नीचे एम्बेड किया गया है।$/))) {
+    return { type: 'youtube', title: m[1].trim() };
+  }
+  if ((m = trimmedLine.match(/^>\s*⚡\s*\*\*\[(?:इंटरएक्टिव विजेट \/ कार्यक्षेत्र|इंटरएक्टिव विजेट|इंटरएक्टिव React विजेट):\s*(.+)\]\*\*\s*नीचे /))) {
+    return { type: 'widget', title: m[1].trim() };
+  }
+  if (/^>\s*📊\s*\*\*\[Google Slides (?:विजेट तैयार है — नीचे खोलें|प्रस्तुति तैयार है — नीचे खोलें या फुलस्क्रीन देखें)\]\*\*$/.test(trimmedLine)) {
+    return { type: 'slides' };
+  }
+  if (/^>\s*✉️\s*\*\*\[Gmail कंपोज़र विजेट तैयार है\]\*\*$/.test(trimmedLine)) {
+    return { type: 'gmail' };
+  }
+  if ((m = trimmedLine.match(/^>\s*🎯\s*\*\*\[इंटरएक्टिव स्टडी क्विज़:\s*(.+)\]\*\*\s*नीचे तैयार है/))) {
+    return { type: 'quiz', title: m[1].trim() };
+  }
+  if ((m = trimmedLine.match(/^>\s*📊\s*\*\*\[डेटा तालिका:\s*(.+)\]\*\*\s*नीचे लोड हो चुकी है/))) {
+    return { type: 'csv', title: m[1].trim() };
+  }
+  if (/^>\s*📄\s*\*\*\[PDF दस्तावेज़ विजेट तैयार है\]\*\*$/.test(trimmedLine)) {
+    return { type: 'pdf' };
+  }
+  return null;
+}
+
+function expandChunksWithArtifacts(
+  chunks: Chunk[],
+  artifacts: InChatArtifact[] | undefined
+): { renderChunks: RenderChunk[]; trailingArtifacts: InChatArtifact[] } {
+  if (!Array.isArray(artifacts) || artifacts.length === 0) {
+    return { renderChunks: chunks, trailingArtifacts: [] };
+  }
+
+  const usedIds = new Set<string>();
+  const takeMatchingArtifact = (hint: { type: InChatArtifact['type']; title?: string }): InChatArtifact | null => {
+    const matchesType = (a: InChatArtifact) =>
+      a.type === hint.type || (hint.type === 'widget' && a.type === 'code');
+
+    if (hint.title) {
+      const exact = artifacts.find(
+        (a) => !usedIds.has(a.id) && matchesType(a) && a.title.trim() === hint.title
+      );
+      if (exact) {
+        usedIds.add(exact.id);
+        return exact;
+      }
+    }
+
+    const byType = artifacts.find((a) => !usedIds.has(a.id) && matchesType(a));
+    if (byType) {
+      usedIds.add(byType.id);
+      return byType;
+    }
+    return null;
+  };
+
+  const renderChunks: RenderChunk[] = [];
+  for (const chunk of chunks) {
+    if (chunk.type === 'code') {
+      renderChunks.push(chunk);
+      continue;
+    }
+
+    const lines = chunk.text.split('\n');
+    let buffer: string[] = [];
+    let subIdx = 0;
+
+    const flushBuffer = () => {
+      while (buffer.length > 0 && buffer[0].trim() === '') buffer.shift();
+      while (buffer.length > 0 && buffer[buffer.length - 1].trim() === '') buffer.pop();
+      if (buffer.some((l) => l.trim().length > 0)) {
+        renderChunks.push({
+          type: 'text',
+          text: buffer.join('\n'),
+          id: `${chunk.id}-sub-${subIdx++}`,
+        });
+      }
+      buffer = [];
+    };
+
+    for (const line of lines) {
+      const hint = parseArtifactMarkerLine(line.trim());
+      if (hint) {
+        const matched = takeMatchingArtifact(hint);
+        if (matched) {
+          flushBuffer();
+          renderChunks.push({
+            type: 'artifact',
+            artifact: matched,
+            id: `art-${matched.id}`,
+          });
+          continue;
+        }
+      }
+      buffer.push(line);
+    }
+
+    flushBuffer();
+  }
+
+  const trailingArtifacts = artifacts.filter((a) => !usedIds.has(a.id));
+  return { renderChunks, trailingArtifacts };
+}
 
 // Map common markdown language identifiers to Prism grammar keys
 const LANGUAGE_ALIASES: Record<string, string> = {
@@ -158,6 +276,7 @@ function parseMessageChunks(raw: string): Chunk[] {
 
 const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean }>(
   ({ chunk, isStreaming }) => {
+    const { t } = useI18n();
     const [copied, setCopied] = useState(false);
 
     const handleCopy = () => {
@@ -186,14 +305,14 @@ const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean 
       const lineCount = chunk.code.split('\n').length;
       const widgetName = chunk.language.includes(':')
         ? chunk.language.slice(chunk.language.indexOf(':') + 1).trim()
-        : 'इंटरएक्टिव विजेट';
+        : t('formattedMsg.interactiveWidget');
       return (
         <div className="my-3 rounded-2xl border border-cyan-500/40 bg-gradient-to-r from-cyan-950/50 via-[#10141f] to-indigo-950/40 px-4 py-3 text-slate-200 shadow-lg flex items-center justify-between gap-3 not-prose animate-fadeIn">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse shrink-0" />
             <div className="min-w-0">
               <div className="text-xs font-bold text-cyan-300 truncate">
-                ⚡ {widgetName} तैयार किया जा रहा है...
+                {t('formattedMsg.preparingWidget', { name: widgetName })}
               </div>
               <div className="text-[10px] text-slate-400 font-mono">
                 Interactive Generative UI • {lineCount} lines rendered
@@ -239,7 +358,7 @@ const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean 
             {copied ? (
               <>
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="text-emerald-400 font-semibold">कॉपी हुआ!</span>
+                <span className="text-emerald-400 font-semibold">{t('formattedMsg.copied')}</span>
               </>
             ) : (
               <>
@@ -487,12 +606,22 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
 
 FormattedTextBlock.displayName = 'FormattedTextBlock';
 
-export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({ content, isStreaming }) => {
+export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
+  content,
+  isStreaming,
+  artifacts,
+  renderArtifact,
+}) => {
   const renderStartTimeRef = useRef(performance.now());
   renderStartTimeRef.current = performance.now();
 
   const sanitizedContent = useMemo(() => sanitizeAiOutboundLinks(content), [content]);
   const chunks = useMemo(() => parseMessageChunks(sanitizedContent), [sanitizedContent]);
+  const hasRenderArtifact = Boolean(renderArtifact);
+  const { renderChunks, trailingArtifacts } = useMemo(
+    () => (hasRenderArtifact ? expandChunksWithArtifacts(chunks, artifacts) : { renderChunks: chunks, trailingArtifacts: [] }),
+    [chunks, artifacts, hasRenderArtifact]
+  );
 
   useEffect(() => {
     const renderDuration = performance.now() - renderStartTimeRef.current;
@@ -505,15 +634,24 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({ c
   });
 
   return (
-    <div className="text-[15px] text-slate-900 dark:text-slate-100 leading-[1.6] space-y-2 prose-wrap min-w-0 max-w-full w-full overflow-hidden">
-      {chunks.map((chunk, index) => {
+    <div className="text-[15px] text-slate-900 dark:text-slate-100 leading-[1.6] space-y-2 prose-wrap min-w-0 max-w-full w-full overflow-x-clip">
+      {renderChunks.map((chunk, index) => {
         if (chunk.type === 'code') {
           return (
             <CodeBlockItem
               key={chunk.id}
               chunk={chunk}
-              isStreaming={isStreaming && index === chunks.length - 1}
+              isStreaming={isStreaming && index === renderChunks.length - 1}
             />
+          );
+        }
+
+        if (chunk.type === 'artifact') {
+          if (!renderArtifact) return null;
+          return (
+            <div key={chunk.id} className="my-3 relative z-20 min-w-0 w-full not-prose">
+              {renderArtifact(chunk.artifact)}
+            </div>
           );
         }
 
@@ -521,6 +659,13 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({ c
       })}
       {isStreaming && (
         <span className="inline-block w-2 h-4 ml-0.5 bg-cyan-400 animate-pulse align-middle" />
+      )}
+      {renderArtifact && trailingArtifacts.length > 0 && (
+        <div className="space-y-3 mt-3 relative z-20 min-w-0 w-full not-prose">
+          {trailingArtifacts.map((art) => (
+            <React.Fragment key={art.id}>{renderArtifact(art)}</React.Fragment>
+          ))}
+        </div>
       )}
     </div>
   );

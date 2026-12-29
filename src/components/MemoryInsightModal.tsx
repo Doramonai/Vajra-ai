@@ -26,6 +26,7 @@ import { getFirebaseAuthHeaders } from '../lib/firebase';
 import { apiUrl } from '../lib/apiBase';
 import { downloadFromApi } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 
 interface MemoryItem {
   id: string;
@@ -52,6 +53,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
   onInsertIntoPrompt,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const { t } = useI18n();
   const [searchTopic, setSearchTopic] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [summary, setSummary] = useState('');
@@ -186,7 +188,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        setSearchError(data.error || 'स्मृति पिन अपडेट नहीं हो सकी।');
+        setSearchError(data.error || t('memoryModal.pinError'));
         return;
       }
       setResults((prev) =>
@@ -215,7 +217,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        setSearchError(data.error || 'स्मृति अपडेट नहीं हो सकी।');
+        setSearchError(data.error || t('memoryModal.updateError'));
         return;
       }
       setResults((prev) => prev.map((m) => (m.id === itemId ? { ...m, text: trimmed } : m)));
@@ -239,7 +241,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        setSearchError(data.error || 'स्मृति डिलीट नहीं हो सकी।');
+        setSearchError(data.error || t('memoryModal.deleteError'));
         return;
       }
       setResults((prev) => prev.filter((m) => m.id !== itemId));
@@ -268,7 +270,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
     const fbHeaders = await getFirebaseAuthHeaders();
     const out = await downloadFromApi(endpoint, fallbackName, fbHeaders);
     setIsDownloading(false);
-    setDownloadMsg(out.ok ? `✅ ${out.filename} डाउनलोड पूर्ण` : `⚠️ ${out.error || 'डाउनलोड विफल'}`);
+    setDownloadMsg(out.ok ? t('memoryModal.downloadComplete', { filename: out.filename }) : `⚠️ ${out.error || t('memoryModal.downloadFailed')}`);
     if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
     downloadTimerRef.current = setTimeout(() => setDownloadMsg(null), 4500);
   };
@@ -287,7 +289,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-display font-bold text-sm text-white">
-                  स्मृति की अंतर्दृष्टि (Memory Insight)
+                  {t('memoryModal.title')}
                 </h3>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-500/40 flex items-center gap-1">
                   <Database className="w-2.5 h-2.5 text-cyan-400" />
@@ -295,7 +297,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                किसी भी विषय पर पूछें: &quot;What did we talk about regarding [topic]?&quot;
+                {t('memoryModal.subtitle')}
               </p>
             </div>
           </div>
@@ -349,7 +351,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
               type="text"
               value={searchTopic}
               onChange={(e) => setSearchTopic(e.target.value)}
-              placeholder="किस विषय पर खोजें? (e.g. Chroma Vector, Workspace, Code...)"
+              placeholder={t('memoryModal.searchPlaceholder')}
               className={`w-full pl-10 pr-24 py-2.5 rounded-2xl bg-[#111318] border border-[#262935] text-xs text-white placeholder-slate-500 focus:outline-none ${accentStyles.inputFocus} transition-colors`}
             />
             <button
@@ -357,14 +359,14 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
               disabled={isSearching}
               className={`absolute right-1.5 px-3 py-1.5 rounded-xl ${accentStyles.btn} font-semibold text-xs transition-all active:scale-95 disabled:opacity-50`}
             >
-              {isSearching ? 'खोज रहे हैं...' : 'खोजें (Search)'}
+              {isSearching ? t('memoryModal.searching') : t('memoryModal.searchBtn')}
             </button>
           </form>
 
           {/* Quick Topic Chips */}
           <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-1">
             <span className="text-[10px] text-slate-500 font-mono whitespace-nowrap mr-1">
-              क्विक टॉपिक:
+              {t('memoryModal.quickTopics')}
             </span>
             {quickTopics.map((top) => (
               <button
@@ -389,7 +391,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
             <div className="p-3.5 rounded-2xl bg-[#0f1117] border border-violet-500/30 space-y-1.5">
               <div className="flex items-center gap-1.5 text-xs font-bold text-violet-300">
                 <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-                <span>स्मृति सारांश (Chroma Vector Memory Summary):</span>
+                <span>{t('memoryModal.summaryHeading')}</span>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">{summary}</p>
             </div>
@@ -398,20 +400,20 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
           {/* Search Results List */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-              <span>Chroma Vector DB से प्राप्त परिणाम ({results.length}):</span>
+              <span>{t('memoryModal.resultsHeading', { count: results.length })}</span>
               <span className="text-cyan-400">Semantic RAG Storage Active</span>
             </div>
 
             {isSearching && (
               <div className="py-12 flex flex-col items-center justify-center text-center space-y-2 text-slate-400">
                 <Zap className="w-6 h-6 text-violet-400 animate-spin" />
-                <span className="text-xs">Chroma Vector DB से यादें खोजी जा रही हैं...</span>
+                <span className="text-xs">{t('memoryModal.loadingMemories')}</span>
               </div>
             )}
 
             {!isSearching && results.length === 0 && (
               <div className="py-12 text-center text-slate-500 text-xs">
-                इस विषय पर Chroma Vector DB में कोई पुराना संदेश नहीं मिला। नया टॉपिक खोजें!
+                {t('memoryModal.emptyMemories')}
               </div>
             )}
 
@@ -429,7 +431,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
                         }`}
                       />
                       <span className="font-bold uppercase tracking-wider text-slate-300">
-                        {item.role === 'user' ? 'आप (You)' : `${brand.fullName} (Assistant)`}
+                        {item.role === 'user' ? t('memoryModal.roleYou') : t('memoryModal.roleAssistant', { brand: brand.fullName })}
                       </span>
                     </span>
 
@@ -518,7 +520,7 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
                     {onInsertIntoPrompt && (
                       <button
                         onClick={() => {
-                          onInsertIntoPrompt(`मेरी पुरानी बात याद है: "${item.text.slice(0, 150)}..."`);
+                          onInsertIntoPrompt(t('memoryModal.recallPrompt', { text: item.text.slice(0, 150) }));
                           setCopiedId(item.id);
                           setTimeout(() => setCopiedId(null), 2000);
                         }}
@@ -527,12 +529,12 @@ export const MemoryInsightModal: React.FC<MemoryInsightModalProps> = ({
                         {copiedId === item.id ? (
                           <>
                             <Check className="w-3 h-3 text-emerald-400" />
-                            <span>प्रॉम्प्ट में जोड़ा गया</span>
+                            <span>{t('memoryModal.addedToPrompt')}</span>
                           </>
                         ) : (
                           <>
                             <MessageSquare className="w-3 h-3" />
-                            <span>प्रॉम्प्ट में इस्तेमाल करें</span>
+                            <span>{t('memoryModal.useInPrompt')}</span>
                           </>
                         )}
                       </button>

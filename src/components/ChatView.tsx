@@ -442,12 +442,23 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             </div>
           )}
 
-          {/* Interactive In-Chat Dynamic Artifacts & Workstation Widgets */}
-          {artifacts.length > 0 && (
-            <div className="space-y-3 mb-3 relative z-20 min-w-0 w-full">
-              {artifacts.map((art) => (
+          {/* Real-time Backend Execution & Deep Search / Thinking Steps */}
+          <ProcessStepsIndicator
+            steps={msg.processSteps}
+            isStreaming={msg.isStreaming}
+            hasFinalText={Boolean(cleanedText || renderedImg || artifacts.length > 0)}
+            thinkingLevel={msg.thinkingLevel}
+            thought={msg.thought}
+          />
+
+          {/* Message Content with PrismJS Syntax Highlighting & Position-Preserved Inline Widgets/YouTube/Artifacts */}
+          {(cleanedText || renderedImg || artifacts.length > 0 || !msg.isStreaming) && (
+            <FormattedMessage
+              content={cleanedText || (renderedImg ? t('chat.imageReadyShort') : artifacts.length > 0 ? '' : msg.content)}
+              isStreaming={msg.isStreaming}
+              artifacts={artifacts}
+              renderArtifact={(art) => (
                 <InChatArtifactWidget
-                  key={art.id}
                   artifact={art}
                   themeAccent={themeAccent}
                   appName={appName}
@@ -457,24 +468,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   }}
                   onOpenInDevLab={onOpenInDevLab}
                 />
-              ))}
-            </div>
-          )}
-
-          {/* Real-time Backend Execution & Deep Search / Thinking Steps */}
-          <ProcessStepsIndicator
-            steps={msg.processSteps}
-            isStreaming={msg.isStreaming}
-            hasFinalText={Boolean(cleanedText || renderedImg)}
-            thinkingLevel={msg.thinkingLevel}
-            thought={msg.thought}
-          />
-
-          {/* Message Content with PrismJS Syntax Highlighting */}
-          {(cleanedText || renderedImg || !msg.isStreaming) && (
-            <FormattedMessage
-              content={cleanedText || (renderedImg ? t('chat.imageReadyShort') : msg.content)}
-              isStreaming={msg.isStreaming}
+              )}
             />
           )}
 
@@ -2198,7 +2192,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const readyFiles = attachedFiles.filter(
       (f) => f.status !== 'uploading' && f.status !== 'error' && (Boolean(f.fileUri) || Boolean(f.data))
     );
-    const trimmed = inputText.replace(/\s*\(सुन रहा हूँ...\)$/, '').trim();
+    const listeningLabel = t('chat.listening').trim();
+    const listeningSuffix = listeningLabel ? `(${listeningLabel})` : '';
+    const legacyHiListeningSuffix = '(\u0938\u0941\u0928 \u0930\u0939\u093e \u0939\u0942\u0901...)';
+    let cleanedInput = inputText.trimEnd();
+    if (listeningSuffix && cleanedInput.endsWith(listeningSuffix)) {
+      cleanedInput = cleanedInput.slice(0, -listeningSuffix.length);
+    } else if (cleanedInput.endsWith(legacyHiListeningSuffix)) {
+      cleanedInput = cleanedInput.slice(0, -legacyHiListeningSuffix.length);
+    }
+    const trimmed = cleanedInput.trim();
     if (!trimmed && readyFiles.length === 0) return;
 
     // Direct Image Generation & Pixel-Preserving Image Edit Mode

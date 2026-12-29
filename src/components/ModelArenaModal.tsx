@@ -12,6 +12,7 @@ import { X, Swords, Play, CheckCircle2, Clock, Sparkles, AlertCircle, Loader2, S
 import { AVAILABLE_MODELS } from '../lib/models';
 import { authenticatedFetch } from '../lib/firebase';
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface ArenaSideResult {
   status: 'idle' | 'loading' | 'done' | 'error';
@@ -52,6 +53,7 @@ export const ModelArenaModal: React.FC<ModelArenaModalProps> = ({
   sessionId,
   onUseAnswer,
 }) => {
+  const { t } = useI18n();
   const selectableModels = useMemo(
     () =>
       AVAILABLE_MODELS.filter(
@@ -237,7 +239,7 @@ export const ModelArenaModal: React.FC<ModelArenaModalProps> = ({
         <div className="flex-1 p-3 overflow-y-auto max-h-[340px] custom-scrollbar text-xs leading-relaxed whitespace-pre-wrap text-slate-200">
           {result.status === 'idle' && (
             <p className="text-slate-500 text-[11px]">
-              प्रॉम्प्ट लिखें और &ldquo;Compare Both&rdquo; दबाएं — दोनों मॉडल समानांतर (parallel) उत्तर देंगे।
+              {t('modelArena.compareHint')}
             </p>
           )}
           {result.status === 'loading' && (
@@ -314,7 +316,7 @@ export const ModelArenaModal: React.FC<ModelArenaModalProps> = ({
                 </span>
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                दो मॉडलों के उत्तर, लेटेंसी (ms) और टोकन लंबाई की सीधी तुलना करें
+                {t('modelArena.compareSub')}
               </p>
             </div>
           </div>

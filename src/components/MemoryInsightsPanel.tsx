@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent, MobileChatMessage } from '../types';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
+import { useI18n } from '../i18n';
 import { downloadFromApi } from '../utils/fileDownload';
 import { motion, AnimatePresence } from 'motion/react';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
@@ -52,6 +53,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
   appName,
   messages,
 }) => {
+  const { t } = useI18n();
   const brand = resolveActiveBrandIdentity(appName);
   const [fragments, setFragments] = useState<KnowledgeFragment[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -74,7 +76,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
     const fbHeaders = await getFirebaseAuthHeaders();
     const result = await downloadFromApi('/api/chroma/backup', `mitra-chroma-backup-${Date.now()}.json`, fbHeaders);
     setIsDownloadingDb(false);
-    setDbDownloadMsg(result.ok ? `✅ ${result.filename} डाउनलोड हो गया` : `⚠️ ${result.error || 'डाउनलोड विफल'}`);
+    setDbDownloadMsg(result.ok ? t('memoryPanel.downloaded', { filename: result.filename }) : `⚠️ ${result.error || t('memoryPanel.downloadFailed')}`);
     setTimeout(() => setDbDownloadMsg(null), 4500);
   };
 
@@ -188,7 +190,7 @@ export const MemoryInsightsPanel: React.FC<MemoryInsightsPanelProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="मेमोरी इनसाइट्स बंद करें"
+                aria-label={t('memoryPanel.closeAria')}
                 className="p-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" aria-hidden="true" />

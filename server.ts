@@ -189,6 +189,7 @@ import {
   type ValidatedLiveWsMessage,
 } from './src/lib/liveWsProtocol.ts';
 import { runFullDiagnosticsScan } from './src/lib/diagnosticsEngine.ts';
+import { rankMemoryPool, selectRelevantSessionTurns } from './src/lib/memoryRelevance.ts';
 import {
   LIVE_FUNCTION_DECLARATIONS,
   CHAT_FUNCTION_DECLARATIONS,
@@ -207,6 +208,7 @@ import {
   extractYouTubeVideoId,
   getRuntimeCurrentDateString,
   isWithinLast24Hours,
+  isWithinTimeRange,
   parseCurrencyPrompt,
   searchGlobalGeoLocations,
   reverseGeocodeCoordinates,
@@ -236,7 +238,13 @@ import {
   verifyToolConfirmationToken,
   verifyToolConfirmationTokenDistributed,
 } from './src/lib/toolSecurity.ts';
-import { isImageGenerationIntent as detectSharedTextToImageIntent } from './src/lib/intentDetection.ts';
+import {
+  isImageGenerationIntent as detectSharedTextToImageIntent,
+  deriveQueryLanguagesFromScript,
+  type SemanticSearchPlan,
+  type SemanticSearchTimeRange,
+  type SemanticSearchType,
+} from './src/lib/intentDetection.ts';
 import { isImageEditingIntent, routeAutoHybridCascade } from './src/lib/cascadeManager.ts';
 import {
   NVIDIA_CHAT_MODELS,
@@ -375,8 +383,10 @@ import { buildAndPersistProviderHealthSnapshot } from './src/server/state/provid
 function isMatchingAdminSecret(candidate: string): boolean {
   const cleanCandidate = typeof candidate === 'string' ? candidate.trim() : '';
   if (!cleanCandidate) return false;
-  const primary = (process.env.ADMIN_API_SECRET || '').trim();
+  const primary = (process.env.ADMIN_API_SECRET || process.env.ADMIN_SECRET || '').trim();
   if (primary && timingSafeCompare(cleanCandidate, primary)) return true;
+  const secondary = (process.env.ADMIN_SECRET || '').trim();
+  if (secondary && secondary !== primary && timingSafeCompare(cleanCandidate, secondary)) return true;
   const previousRaw = (process.env.ADMIN_API_SECRET_PREVIOUS || '').trim();
   if (!previousRaw) return false;
   for (const prev of previousRaw.split(',')) {
@@ -1566,39 +1576,77 @@ const requireAuthMiddleware = (
   return;
 };
 
-const isAuthorizedAdminUser = (req: express.Request): boolean => {
+const isVerifiedGoogleOrEmailUser = (authUser: AuthenticatedRequestUser): boolean => {
+  if (authUser.emailVerified === true) return true;
+  const firebaseClaim =
+    authUser.claims && typeof authUser.claims.firebase === 'object' && authUser.claims.firebase !== null
+      ? (authUser.claims.firebase as { sign_in_provider?: unknown })
+      : null;
+  return Boolean(firebaseClaim?.sign_in_provider === 'google.com' && authUser.email);
+};
+
+const evaluateAdminAccess = (
+  req: express.Request
+): {
+  allowed: boolean;
+  reason?: 'ADMIN_EMAILS_AND_UIDS_UNSET' | 'EMAIL_NOT_VERIFIED' | 'EMAIL_NOT_IN_ADMIN_EMAILS';
+  hint?: string;
+} => {
   const reqExt = req as AuthenticatedExpressRequest;
   const headerSecret = typeof req.headers['x-admin-secret'] === 'string' ? req.headers['x-admin-secret'].trim() : '';
   if (headerSecret && isMatchingAdminSecret(headerSecret)) {
-    return true;
+    return { allowed: true };
   }
 
   const authUser = reqExt.authenticatedUser;
   if (!authUser || authUser.isAuthenticated !== true) {
-    return false;
+    return { allowed: false };
   }
 
-  if (authUser.isSystemAdmin === true) return true;
-  if (authUser.claims?.admin === true || authUser.claims?.role === 'admin') return true;
+  if (authUser.isSystemAdmin === true) return { allowed: true };
+  if (authUser.claims?.admin === true || authUser.claims?.role === 'admin') return { allowed: true };
 
   const adminEmails = (process.env.ADMIN_EMAILS || '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  if (authUser.emailVerified === true && authUser.email && adminEmails.includes(authUser.email.toLowerCase())) {
-    return true;
-  }
-
   const adminUids = (process.env.ADMIN_UIDS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  if (adminUids.includes(authUser.uid)) {
-    return true;
+
+  if (adminEmails.length === 0 && adminUids.length === 0) {
+    return {
+      allowed: false,
+      reason: 'ADMIN_EMAILS_AND_UIDS_UNSET',
+      hint: 'Set ADMIN_EMAILS or ADMIN_UIDS in environment Secrets to authorize admin access.',
+    };
   }
 
-  return false;
+  if (authUser.uid && adminUids.includes(authUser.uid.trim())) {
+    return { allowed: true };
+  }
+
+  const normalizedEmail = typeof authUser.email === 'string' ? authUser.email.trim().toLowerCase() : '';
+  if (normalizedEmail && adminEmails.includes(normalizedEmail)) {
+    if (isVerifiedGoogleOrEmailUser(authUser)) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      reason: 'EMAIL_NOT_VERIFIED',
+      hint: 'Your email matches ADMIN_EMAILS, but it is not verified. Verify your email or sign in via Google Auth.',
+    };
+  }
+
+  return {
+    allowed: false,
+    reason: 'EMAIL_NOT_IN_ADMIN_EMAILS',
+    hint: 'Your signed-in email/UID is not included in ADMIN_EMAILS or ADMIN_UIDS.',
+  };
 };
+
+const isAuthorizedAdminUser = (req: express.Request): boolean => evaluateAdminAccess(req).allowed;
 
 const requireAdminMiddleware = (
   req: express.Request,
@@ -1619,10 +1667,13 @@ const requireAdminMiddleware = (
     });
   }
 
-  if (!isAuthorizedAdminUser(req)) {
+  const decision = evaluateAdminAccess(req);
+  if (!decision.allowed) {
     return res.status(403).json({
       ok: false,
-      error: 'Forbidden: Admin privileges required',
+      error: 'Admin access denied',
+      reason: decision.reason || 'EMAIL_NOT_IN_ADMIN_EMAILS',
+      hint: decision.hint || 'Configure ADMIN_EMAILS or ADMIN_UIDS in environment Secrets.',
     });
   }
 
@@ -2082,6 +2133,74 @@ export function formatProviderFailureReason(err: unknown, explicitStatus?: numbe
     return `HTTP ${code}${msg ? `: ${sanitizeErrorMessage(msg).slice(0, 70)}` : ''}`;
   }
   return msg ? sanitizeErrorMessage(msg).slice(0, 90) : 'अप्रत्याशित प्रदाता त्रुटि';
+}
+
+export function formatCleanErrorDetail(err: unknown, explicitStatus?: number | string, elapsedMs?: number): string {
+  const raw =
+    err && typeof err === 'object' && 'message' in err
+      ? String((err as { message?: unknown }).message || '')
+      : typeof err === 'string'
+      ? err
+      : '';
+  let text = raw.trim();
+  // Unwrap nested/escaped JSON error payloads (e.g. {"error":{"message":"{\n \"error\": {\n \"code\": 429..."}})
+  for (let depth = 0; depth < 3 && text; depth++) {
+    if (text.startsWith('{') || text.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        const inner =
+          (parsed?.error && typeof parsed.error === 'object'
+            ? (parsed.error as Record<string, unknown>).message
+            : parsed?.error) ??
+          parsed?.message ??
+          parsed?.detail;
+        if (typeof inner === 'string' && inner.trim()) {
+          text = inner.trim();
+          continue;
+        }
+      } catch {
+        // stop unwrapping if invalid JSON
+      }
+    }
+    break;
+  }
+
+  const parsedCode = explicitStatus !== undefined ? Number(explicitStatus) || 0 : extractProviderErrorCode(err);
+  const embeddedCodeMatch = text.match(/"code"\s*:\s*(\d{3})|HTTP\s*(\d{3})/i);
+  const code = Number(parsedCode) || Number(embeddedCodeMatch?.[1] || embeddedCodeMatch?.[2] || 0);
+  const lower = text.toLowerCase();
+
+  if (code === 429 || lower.includes('resource_exhausted') || lower.includes('rate limit') || lower.includes('quota')) {
+    return 'HTTP 429 • Quota/Rate Limit Exceeded';
+  }
+  if (code === 503 || code === 502 || code === 504 || lower.includes('unavailable') || lower.includes('overloaded')) {
+    return `HTTP ${code || 503} • Model Temporarily Unavailable`;
+  }
+  if (/timeout|timed\s*out|aborted|etimedout/i.test(text)) {
+    const secMatch = text.match(/after\s+(\d+)\s*ms/i);
+    const sec = secMatch
+      ? Math.max(1, Math.round(Number(secMatch[1]) / 1000))
+      : typeof elapsedMs === 'number' && elapsedMs > 0
+      ? Math.max(1, Math.round(elapsedMs / 1000))
+      : 0;
+    return sec > 0 ? `Timeout after ${sec}s • Switched to backup model` : 'Timeout • Switched to backup model';
+  }
+  if (code === 401 || code === 403 || lower.includes('invalid api key') || lower.includes('unauthorized')) {
+    return `HTTP ${code || 401} • API Key Unauthorized`;
+  }
+  if (code === 404 || lower.includes('not_found') || lower.includes('does not exist')) {
+    return 'HTTP 404 • Model Not Found';
+  }
+  if (code === 413 || lower.includes('too large') || lower.includes('tpm')) {
+    return 'HTTP 413 • Payload/Token Limit Exceeded';
+  }
+  const cleanText = sanitizeErrorMessage(text).replace(/[{}[\]"\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (code >= 400) {
+    return cleanText && !/^error\s*:/i.test(cleanText)
+      ? `HTTP ${code} • ${cleanText.slice(0, 72)}`
+      : `HTTP ${code} • Request Failed`;
+  }
+  return cleanText ? cleanText.slice(0, 90) : 'Upstream provider error';
 }
 
 function summarizePayload(
@@ -2815,15 +2934,6 @@ const MODEL_DIRECTORY: ModelInfo[] = [
     name: 'Gemini 3.8 Live Extended Thinking (Background Live WS)',
     tier: 'gemini',
     role: 'Extended Thinking Live WebSocket Fallback with NON_BLOCKING Tools (Non-Chat)',
-    roleCategory: 'background-voice',
-    modalities: ['audio', 'video', 'live-ws'],
-    status: 'active',
-  },
-  {
-    id: 'gemini-live-1',
-    name: 'Gemini Live 1 (Backup Live WS)',
-    tier: 'gemini',
-    role: 'Live WebSocket Backup Tier (Non-Chat)',
     roleCategory: 'background-voice',
     modalities: ['audio', 'video', 'live-ws'],
     status: 'active',
@@ -4166,14 +4276,31 @@ ${JSON.stringify(safeJsonPayload, null, 2)}`;
 async function fetchTavilyResearch(
   query: string,
   searchDepth: 'basic' | 'advanced' = 'basic',
-  options: { isNews?: boolean } = {}
+  options: {
+    isNews?: boolean;
+    timeRange?: SemanticSearchTimeRange;
+    searchType?: SemanticSearchType;
+  } = {}
 ): Promise<ResearchResult | null> {
   const apiKey = process.env.TAVILY_API_KEY;
   if (!apiKey || apiKey.trim().length < 5) {
     return null;
   }
 
-  const isNews = options.isNews === true;
+  const effectiveTimeRange: SemanticSearchTimeRange =
+    options.timeRange ?? (options.isNews === true ? '24h' : 'any');
+  const isNewsTopic =
+    options.searchType === 'breaking_news' ||
+    options.searchType === 'event_or_past_news' ||
+    options.isNews === true;
+  const tavilyDays =
+    effectiveTimeRange === '24h'
+      ? 1
+      : effectiveTimeRange === '7d'
+      ? 7
+      : effectiveTimeRange === '30d'
+      ? 30
+      : undefined;
   const currentDate = getRuntimeCurrentDateString();
 
   try {
@@ -4186,8 +4313,8 @@ async function fetchTavilyResearch(
         api_key: apiKey.trim(),
         query: query.slice(0, 400),
         search_depth: searchDepth,
-        topic: isNews ? 'news' : 'general',
-        ...(isNews ? { days: 1 } : {}),
+        topic: isNewsTopic ? 'news' : 'general',
+        ...(typeof tavilyDays === 'number' ? { days: tavilyDays } : {}),
         include_answer: true,
         max_results: searchDepth === 'advanced' ? 6 : 5,
       }),
@@ -4203,15 +4330,27 @@ async function fetchTavilyResearch(
     const results = Array.isArray(data.results) ? data.results : [];
     const sources: Array<{ title: string; url: string }> = [];
     const verifiedArticles: NewsArticleRecord[] = [];
+    const nowMs = Date.now();
 
-    const formattedSnippets = results
-      .filter((r: any) => {
-        if (!isNews) return true;
-        if (typeof r?.published_date === 'string' && r.published_date.trim()) {
-          return isWithinLast24Hours(r.published_date);
-        }
-        return true;
-      })
+    let filteredResults = results.filter((r: any) => {
+      if (effectiveTimeRange === 'any') return true;
+      if (typeof r?.published_date === 'string' && r.published_date.trim()) {
+        return isWithinTimeRange(r.published_date, effectiveTimeRange, nowMs);
+      }
+      return true;
+    });
+    // Zero-Result Safety Net: keep real published_date sorted newest-first rather than dropping valid results
+    let usedRelaxedTavilyFallback = false;
+    if (effectiveTimeRange !== 'any' && filteredResults.length === 0 && results.length > 0) {
+      usedRelaxedTavilyFallback = true;
+      filteredResults = [...results].sort((a: { published_date?: unknown }, b: { published_date?: unknown }) => {
+        const ta = a?.published_date ? Date.parse(String(a.published_date)) : 0;
+        const tb = b?.published_date ? Date.parse(String(b.published_date)) : 0;
+        return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+      });
+    }
+
+    const formattedSnippets = filteredResults
       .map((r: any, idx: number) => {
         const title = r.title || `Source ${idx + 1}`;
         const url = r.url || '';
@@ -4241,12 +4380,18 @@ async function fetchTavilyResearch(
       .join('\n\n');
 
     const answer = data.answer ? `Executive Summary: ${data.answer}\n\n` : '';
+    const dateSafetyNote = usedRelaxedTavilyFallback
+      ? `\nNOTE: No articles matched the strict ${effectiveTimeRange} window; showing the closest verified articles with their REAL publication dates. Always state the real date accurately and NEVER present an older article as today's news.`
+      : '';
     const contextString = `[DEEP LIVE RESEARCH CONTEXT (Tavily Real-Time Web Intelligence — Date: ${currentDate})]:
 ${answer}Verified Web Data Sources:
-${formattedSnippets}
+${formattedSnippets}${dateSafetyNote}
 
 ⚠️ STRICT ANTI-HALLUCINATION GROUNDING DIRECTIVE:
-You are provided with real-time verified search snippets from live web research. Ground your answer strictly in these verified facts and include exact source URLs ([Source Name](exact_url)). Never invent numbers, captains, officeholders, or older events.`;
+1. One event = one verified source/date/location. NEVER blend details (victim, vehicle type, location, role, or date) from two unrelated articles into a single fabricated story.
+2. NEVER invent, translate, or merge publication names. Cite ONLY the exact source name and exact URL returned verbatim above as ([Source Name](exact_url)).
+3. If no article matches the exact asked event, explicitly state in the user's language that no verified source confirms that exact event, then list related verified incidents separately with their exact dates, locations, and real source links.
+4. When the user questions or asks to double-check a prior answer, do NOT rewrite from memory or guess unverified specifics — keep every victim, vehicle type, location, and date locked strictly to the returned snippets.`;
 
     return {
       contextString,
@@ -4367,17 +4512,35 @@ export async function summarizeChromaVectorContext(
     maxMemories?: number;
     maxArtifactChunks?: number;
     maxTotalChars?: number;
+    needsMemoryRecall?: boolean;
+    recallConcepts?: string[];
   } = {}
 ): Promise<ChromaSummarizedContext | null> {
   try {
-    const maxTurns = budget.maxTurns ?? 6;
-    const maxMemories = budget.maxMemories ?? 6;
-    const maxArtifactChunks = budget.maxArtifactChunks ?? 6;
+    if (budget.needsMemoryRecall === false) {
+      return null;
+    }
+
+    const maxTurns = Math.min(5, Math.max(1, budget.maxTurns ?? 5));
+    const maxMemories = Math.min(5, Math.max(1, budget.maxMemories ?? 5));
+    const maxArtifactChunks = Math.min(5, Math.max(1, budget.maxArtifactChunks ?? 5));
     const maxTotalChars = budget.maxTotalChars ?? 3200;
 
+    const cleanConcepts = Array.isArray(budget.recallConcepts)
+      ? Array.from(
+          new Set(
+            budget.recallConcepts
+              .map((c) => String(c || '').replace(/\s+/g, ' ').trim().slice(0, 60))
+              .filter((c) => c.length >= 2)
+          )
+        ).slice(0, 4)
+      : [];
+    const semanticQuery =
+      cleanConcepts.length > 0 ? `${cleanConcepts.join(' ')} ${textPrompt}`.trim() : textPrompt;
+
     const [{ dbMessages, memoryRecords }, artifactChunks] = await Promise.all([
-      getSummarizedContextRecords(userId, textPrompt, sessionId),
-      querySessionArtifactChunks(userId, sessionId || '', textPrompt, maxArtifactChunks),
+      getSummarizedContextRecords(userId, semanticQuery, sessionId),
+      querySessionArtifactChunks(userId, sessionId || '', semanticQuery, maxArtifactChunks),
     ]);
     const inventory = await getSessionUploadedInventory(userId, sessionId);
 
@@ -4391,120 +4554,35 @@ export async function summarizeChromaVectorContext(
     }
 
     const chronological = [...(dbMessages || [])].reverse();
-    const lowerPrompt = textPrompt.toLowerCase();
 
-    // Extract key search terms from user prompt (Hindi + English)
-    const keywords = textPrompt
-      .toLowerCase()
-      .replace(/[^a-z0-9\u0900-\u097F\s]/gi, ' ')
-      .split(/\s+/)
-      .filter(
-        (w) =>
-          w.length >= 2 &&
-          ![
-            'what',
-            'how',
-            'the',
-            'this',
-            'that',
-            'with',
-            'from',
-            'about',
-            'banao',
-            'chahiye',
-            'batao',
-            'karo',
-            'kahan',
-            'kaise',
-            'mein',
-            'mere',
-            'uske',
-            'hisab',
-            'लिखो',
-            'बताओ',
-            'करो',
-          ].includes(w)
-      )
-      .slice(0, 8);
-
-    const memoryTriggers = [
-      'याद',
-      'पहले',
-      'पिछली',
-      'कहा',
-      'किया',
-      'बोला',
-      'हिस्ट्री',
-      'बताया',
-      'कोड',
-      'डिस्कस',
-      'बुक',
-      'किताब',
-      'फाइल',
-      'फ़ाइल',
-      'दस्तावेज',
-      'इमेज',
-      'फोटो',
-      'तस्वीर',
-      'remember',
-      'earlier',
-      'previous',
-      'said',
-      'history',
-      'chroma',
-      'vector',
-      'rag',
-      'database',
-      'before',
-      'what did i',
-      'discussed',
-      'book',
-      'chapter',
-      'pdf',
-      'file',
-      'document',
-      'image',
-      'photo',
-      'uploaded',
-    ];
-    const isExplicitRecall = memoryTriggers.some((t) => lowerPrompt.includes(t));
-
-    // Prioritize top semantic matches from Chroma Vector DB
-    let candidateTurns = chronological;
-    if (!isExplicitRecall && keywords.length > 0) {
-      const keywordMatches = chronological.filter((m) =>
-        keywords.some((kw) => m.text.toLowerCase().includes(kw))
-      );
-      if (keywordMatches.length > 0) {
-        candidateTurns = keywordMatches;
-      }
-    }
-
-    const selected = candidateTurns.slice(-maxTurns);
-    const selectedIds = new Set(selected.map((m) => m));
-    const olderTurns = chronological.filter((m) => !selectedIds.has(m));
-    const olderTurnsSummary =
-      olderTurns.length > 0
-        ? olderTurns
-            .slice(-6)
-            .map((m) => `${m.role === 'user' ? 'U' : 'A'}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 75)}`)
-            .join(' | ')
-            .slice(0, 420)
-        : '';
+    // Pure semantic & language-agnostic statistical relevance retrieval (zero keyword lists, zero unranked fallbacks)
+    const { selected, olderTurnsSummary } = selectRelevantSessionTurns(semanticQuery, chronological, {
+      isExplicitRecall: false,
+      maxTurns,
+    });
     const activeIdentity = resolveAssistantIdentity(activeAppName);
 
+    const chunkSnippetLimit = maxTotalChars <= 1500 ? 320 : 750;
+    const rankedArtifactEntries = rankMemoryPool(
+      semanticQuery,
+      artifactChunks,
+      (art) => `${art.fileName} ${art.content}`,
+      {
+        getVectorSimilarity: (art) => (typeof art.similarity === 'number' ? art.similarity : null),
+        maxResults: maxArtifactChunks,
+      }
+    );
+    const rankedArtifacts = rankedArtifactEntries.map((entry) => entry.item);
+
     const artifactLines: string[] = [];
-    if (inventory.length > 0) {
+    if (inventory.length > 0 && (rankedArtifacts.length > 0 || budget.needsMemoryRecall === true)) {
       const fileSummaryList = inventory
         .slice(0, 4)
         .map((item) => `• ${item.fileName} (${item.artifactType}, ${item.totalChunks} chunk(s))`)
         .join('\n');
       artifactLines.push(`[Session Uploaded Files / Books / Analyzed Images Inventory]:\n${fileSummaryList}`);
     }
-
-    const chunkSnippetLimit = maxTotalChars <= 1500 ? 320 : 750;
-    const rankedArtifacts = [...artifactChunks].sort((a, b) => (Number(b.similarity) || 0) - (Number(a.similarity) || 0));
-    for (const art of rankedArtifacts.slice(0, maxArtifactChunks)) {
+    for (const art of rankedArtifacts) {
       const cleanChunk = art.content.replace(/\s+/g, ' ').trim();
       artifactLines.push(
         `• [${art.artifactType.toUpperCase()} | ${art.fileName} | Section ${art.chunkIndex + 1}/${art.totalChunks} | sim=${art.similarity}]:\n${cleanChunk.slice(0, chunkSnippetLimit)}`
@@ -4520,21 +4598,30 @@ export async function summarizeChromaVectorContext(
       return `• [${speaker}]: ${snippet}`;
     });
 
-    const matchedMemories = memoryRecords.filter((r: any) =>
-      keywords.some((kw) => (r.userQuery + ' ' + r.aiResponse + ' ' + (r.keywords || '')).toLowerCase().includes(kw))
+    const rankedMemoryEntries = rankMemoryPool(
+      semanticQuery,
+      memoryRecords,
+      (r) => `${r.userQuery || ''} ${r.aiResponse || ''} ${r.keywords || ''}`,
+      {
+        getVectorSimilarity: (r) =>
+          typeof r?.similarity === 'number' && Number.isFinite(r.similarity) ? r.similarity : null,
+        maxResults: maxMemories,
+      }
     );
-    const topMemories = (matchedMemories.length > 0 ? matchedMemories : memoryRecords).slice(0, maxMemories);
+    const topMemories = rankedMemoryEntries.map((entry) => entry.item);
     const longTermLines: string[] = [];
-    if (memoryRecords.length > 0 && maxMemories > 0) {
+    if (topMemories.length > 0 && maxMemories > 0) {
       for (const mem of topMemories) {
-        const tierLabel = mem.retrievalKind === 'neural_dense' ? 'Neural RAG' : 'Lexical-Hash RAG';
+        const tierLabel = mem.retrievalKind === 'neural_dense' ? 'Neural RAG' : 'Semantic RAG';
         longTermLines.push(
           `• [${tierLabel} (${mem.sourceType || 'chat'} | sim=${mem.similarity ?? 1})]: User: "${String(mem.userQuery || '').slice(0, 160)}" -> Assistant: "${String(mem.aiResponse || '').slice(0, 220)}"`
         );
       }
     }
 
-    if (shortTermLines.length === 0 && longTermLines.length === 0 && artifactLines.length === 0) return null;
+    if (shortTermLines.length === 0 && longTermLines.length === 0 && rankedArtifacts.length === 0) {
+      return null;
+    }
 
     const sections: string[] = [];
     if (artifactLines.length > 0) {
@@ -4586,11 +4673,24 @@ Use this Supabase Vector Vault context vault to recall uploaded books, documents
       ? `${rawGroqCompact.slice(0, 997)}...`
       : rawGroqCompact;
 
+    const termMatches = Array.from(
+      new Set([
+        ...rankedArtifactEntries.flatMap((entry) => entry.matchedTerms),
+        ...rankedMemoryEntries.flatMap((entry) => entry.matchedTerms),
+      ])
+    ).slice(0, 4);
+    const extractedKeywords =
+      cleanConcepts.length > 0
+        ? cleanConcepts.slice(0, 4)
+        : termMatches.length > 0
+        ? termMatches
+        : ['Semantic vector match'];
+
     return {
       memoryAnchorString,
       groqCompactAnchorString,
-      itemCount: selected.length + Math.min(memoryRecords.length, maxMemories) + Math.min(artifactChunks.length, maxArtifactChunks),
-      extractedKeywords: keywords,
+      itemCount: selected.length + topMemories.length + rankedArtifacts.length,
+      extractedKeywords,
     };
   } catch (err: any) {
     console.info('[Chroma Vector Context Summarizer Note]:', err?.message || err);
@@ -5563,11 +5663,15 @@ export interface SemanticLiveRouteDecision {
   searchQuery: string;
   wikiSubject: string;
   needsFresh24h: boolean;
+  searchPlan: SemanticSearchPlan;
+  needsMemoryRecall: boolean;
+  recallConcepts: string[];
+  isCasualChat: boolean;
 }
 
 /**
- * Zero-keyword multilingual semantic router deciding whether a prompt requires
- * live web search, encyclopedic Wikipedia context, or pure offline LLM reasoning.
+ * Zero-keyword multilingual semantic router deciding live search, Wikipedia,
+ * memory/file recall gating, recall concept extraction, and casual-chat fast path.
  * Enforces a strict 1200ms total timeout budget across fast router models and
  * returns null cleanly on timeout, error, or missing keys.
  */
@@ -5605,14 +5709,61 @@ async function classifyLiveDataRouteWithLlm(
         .join('\n')
     : '';
 
-  const systemPrompt = `You are an ultra-fast semantic live-data router for a multilingual AI assistant (Hindi, Hinglish, regional Indian languages, English).
-Classify the user's message into STRICT JSON only (no markdown, no explanation):
-{"route":"OFFLINE_LLM"|"WIKIPEDIA"|"WEB_SEARCH","searchQuery":"focused web search query","wikiSubject":"clean encyclopedia entity title","needsFresh24h":true|false}
+  const normalizeSearchType = (
+    raw: unknown,
+    route: 'OFFLINE_LLM' | 'WIKIPEDIA' | 'WEB_SEARCH',
+    needsFresh24h: boolean
+  ): SemanticSearchType => {
+    if (
+      raw === 'breaking_news' ||
+      raw === 'event_or_past_news' ||
+      raw === 'general_web' ||
+      raw === 'factual_reference'
+    ) {
+      return raw;
+    }
+    if (route === 'WIKIPEDIA') return 'factual_reference';
+    return needsFresh24h ? 'breaking_news' : 'general_web';
+  };
 
-Routing rules:
-- WEB_SEARCH: current news, breaking events, recent sports/scores/winners, live prices/rates/costs/products, schedules, elections/appointments, releases, rankings, or post-cutoff real-world facts in ANY language or script. Set needsFresh24h=true for news, today's updates, scores, or live events.
+  const normalizeTimeRange = (raw: unknown, searchType: SemanticSearchType, needsFresh24h: boolean): SemanticSearchTimeRange => {
+    if (raw === '24h' || raw === '7d' || raw === '30d' || raw === 'any') return raw;
+    if (searchType === 'breaking_news' || needsFresh24h) return '24h';
+    return 'any';
+  };
+
+  const normalizeRecallConcepts = (raw: unknown): string[] => {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.replace(/\s+/g, ' ').trim().slice(0, 60);
+      const lower = trimmed.toLowerCase();
+      if (trimmed.length >= 2 && !seen.has(lower)) {
+        seen.add(lower);
+        out.push(trimmed);
+        if (out.length >= 4) break;
+      }
+    }
+    return out;
+  };
+
+  const systemPrompt = `You are an ultra-fast semantic router, memory gate, and search planner for a multilingual AI assistant (Hindi, Hinglish, regional Indian languages, English).
+Classify the user's message into STRICT JSON only (no markdown, no explanation):
+{"route":"OFFLINE_LLM"|"WIKIPEDIA"|"WEB_SEARCH","needLiveSearch":true|false,"searchType":"breaking_news"|"event_or_past_news"|"general_web"|"factual_reference","timeRange":"24h"|"7d"|"30d"|"any","queryLanguages":["hi","en"],"cleanQuery":"concise spelling-normalized search query","searchQuery":"same concise query","wikiSubject":"clean encyclopedia entity title","needsFresh24h":true|false,"needsMemoryRecall":true|false,"recallConcepts":["concept1","concept2"],"isCasualChat":true|false}
+
+Routing, memory & planning rules:
+- WEB_SEARCH: current news, breaking events, past news/incidents, recent sports/scores/winners, live prices/rates/costs/products, schedules, elections/appointments, releases, rankings, or post-cutoff real-world facts in ANY language or script.
+- searchType: "breaking_news" ONLY for live/today/breaking updates; "event_or_past_news" for specific past or ongoing events/incidents/news stories; "factual_reference" for encyclopedic facts; "general_web" otherwise.
+- timeRange: "24h" ONLY when the user genuinely asks for today/breaking/last-24h updates; "7d" or "30d" for recent days/weeks; "any" for specific past events, evergreen facts, or general queries.
+- queryLanguages: ISO codes inferred from the user's script, locale, and entity context (e.g., ["hi","en"] for Indian/Hindi queries, ["en"] for English global queries).
+- cleanQuery: concise, spelling-normalized web & RSS search query preserving core entities and removing conversational filler.
 - WIKIPEDIA: encyclopedic biography, history, definition, or background of a notable person, place, organization, concept, or historical event. Put the clean subject in wikiSubject.
-- OFFLINE_LLM: coding, debugging, creative writing, math/logic/puzzles, translation, casual chat, or stable foundational concepts.`;
+- OFFLINE_LLM: coding, debugging, creative writing, math/logic/puzzles, translation, casual chat, memory recall from user history, or stable foundational concepts.
+- needsMemoryRecall: true ONLY when the user refers to prior conversations, saved personal preferences/history, or previously uploaded documents/PDFs/images. false for standalone greetings, casual chat, standalone live news/web lookups, coding, math, or general questions.
+- recallConcepts: 0 to 4 clean core semantic entities/topics (never conversational filler) to retrieve from memory/files; MUST be [] when needsMemoryRecall is false.
+- isCasualChat: true ONLY for simple greetings, thanks, farewells, or light social banter needing no search, no memory recall, no file access, and no complex generation.`;
 
   const userPayload = historySnippet
     ? `Recent context:\n${historySnippet}\n\nCurrent message:\n${cleanPrompt}`
@@ -5625,8 +5776,10 @@ Routing rules:
     if (route !== 'OFFLINE_LLM' && route !== 'WIKIPEDIA' && route !== 'WEB_SEARCH') {
       return null;
     }
-    const searchQuery =
-      typeof obj.searchQuery === 'string' && obj.searchQuery.trim()
+    const rawClean =
+      typeof obj.cleanQuery === 'string' && obj.cleanQuery.trim()
+        ? obj.cleanQuery.trim().slice(0, 240)
+        : typeof obj.searchQuery === 'string' && obj.searchQuery.trim()
         ? obj.searchQuery.trim().slice(0, 240)
         : route === 'WEB_SEARCH'
         ? cleanPrompt.slice(0, 240)
@@ -5635,12 +5788,34 @@ Routing rules:
       route === 'WIKIPEDIA' && typeof obj.wikiSubject === 'string' && obj.wikiSubject.trim()
         ? obj.wikiSubject.trim().slice(0, 160)
         : '';
-    const needsFresh24h = Boolean(obj.needsFresh24h);
+    const rawFresh = Boolean(obj.needsFresh24h);
+    const searchType = normalizeSearchType(obj.searchType, route, rawFresh);
+    const timeRange = normalizeTimeRange(obj.timeRange, searchType, rawFresh);
+    const needsFresh24h = timeRange === '24h';
+    const hintLangs = Array.isArray(obj.queryLanguages)
+      ? obj.queryLanguages.filter((l: unknown): l is string => typeof l === 'string')
+      : undefined;
+    const queryLanguages = deriveQueryLanguagesFromScript(`${cleanPrompt} ${rawClean}`, hintLangs);
+    const needLiveSearch =
+      typeof obj.needLiveSearch === 'boolean' ? obj.needLiveSearch : route === 'WEB_SEARCH';
+    const needsMemoryRecall = Boolean(obj.needsMemoryRecall);
+    const recallConcepts = needsMemoryRecall ? normalizeRecallConcepts(obj.recallConcepts) : [];
+    const isCasualChat = Boolean(obj.isCasualChat && route === 'OFFLINE_LLM' && !needsMemoryRecall);
     return {
       route,
-      searchQuery,
+      searchQuery: rawClean,
       wikiSubject,
       needsFresh24h,
+      searchPlan: {
+        needLiveSearch,
+        searchType,
+        timeRange,
+        queryLanguages,
+        cleanQuery: rawClean,
+      },
+      needsMemoryRecall,
+      recallConcepts,
+      isCasualChat,
     };
   };
 
@@ -5653,11 +5828,31 @@ Routing rules:
         'Classify which data source is needed to answer the user message accurately in any language (Hindi, Hinglish, regional Indian languages, English).',
       criteria: {
         OFFLINE_LLM:
-          'Coding, debugging, creative writing, math/logic/puzzles, translation, casual chat, or stable foundational concepts.',
+          'Coding, debugging, creative writing, math/logic/puzzles, translation, casual chat, memory recall, or stable foundational concepts.',
         WIKIPEDIA:
           'Encyclopedic biography, history, definition, or background of a notable person, place, organization, concept, or historical event.',
         WEB_SEARCH:
-          'Current news, breaking events, recent sports/scores/winners, live prices/rates/costs/products, schedules, elections/appointments, releases, rankings, or post-cutoff real-world facts.',
+          'Current news, breaking events, past news/incidents, recent sports/scores/winners, live prices/rates/costs/products, schedules, elections/appointments, releases, rankings, or post-cutoff real-world facts.',
+      },
+    },
+    searchType: {
+      type: 'choice',
+      instructions: 'Select the semantic type of web search required.',
+      criteria: {
+        breaking_news: 'Live updates, breaking news, or events from today/last 24 hours.',
+        event_or_past_news: 'Specific past or ongoing news event, incident, or dated story.',
+        general_web: 'General live web lookup, prices, schedules, or current facts.',
+        factual_reference: 'Stable encyclopedic or reference information.',
+      },
+    },
+    timeRange: {
+      type: 'choice',
+      instructions: 'Select the best recency window without discarding valid past events.',
+      criteria: {
+        '24h': 'Strictly today, live, or last 24 hours breaking updates.',
+        '7d': 'Recent events from the past week.',
+        '30d': 'Recent events from the past month.',
+        any: 'Specific past events, undated incidents, evergreen facts, or general lookups.',
       },
     },
     needsFresh24h: {
@@ -5666,7 +5861,25 @@ Routing rules:
         'Does this request ask for breaking news, today updates, live scores, live rates/prices, or events from the last 24 hours?',
       criteria: {
         true_description: 'Requires fresh live data from today or the last 24 hours.',
-        false_description: 'Evergreen knowledge, history, coding, chat, or non-time-sensitive lookup.',
+        false_description: 'Past event, evergreen knowledge, history, coding, chat, or non-24h lookup.',
+      },
+    },
+    needsMemoryRecall: {
+      type: 'noul',
+      instructions:
+        'Does answering this message depend on recalling earlier conversation turns, user preferences/history, or previously uploaded documents/images?',
+      criteria: {
+        true_description: 'Refers to prior conversation turns, personal user history, or uploaded files/images.',
+        false_description: 'Greetings, casual chatter, standalone news/web lookups, coding, math, or general questions.',
+      },
+    },
+    isCasualChat: {
+      type: 'noul',
+      instructions:
+        'Is this purely a simple greeting, thanks, farewell, or light social banter requiring no tools, search, memory recall, or complex output?',
+      criteria: {
+        true_description: 'Simple greeting, thank-you, or casual small talk only.',
+        false_description: 'Any factual, news, search, memory, coding, math, file, or substantive task.',
       },
     },
   };
@@ -5690,14 +5903,31 @@ Routing rules:
         ? bgDecision.route.choice
         : null;
     if (rawRoute === 'OFFLINE_LLM' || rawRoute === 'WIKIPEDIA' || rawRoute === 'WEB_SEARCH') {
-      const needsFresh24h =
+      const rawFresh =
         typeof bgDecision.needsFresh24h === 'boolean'
           ? bgDecision.needsFresh24h
           : typeof bgDecision.needsFresh24h?.noul === 'number'
           ? bgDecision.needsFresh24h.noul >= 0.55
           : false;
-      const searchQuery =
-        typeof bgDecision.searchQuery === 'string' && bgDecision.searchQuery.trim()
+      const rawSearchType =
+        typeof bgDecision.searchType === 'string'
+          ? bgDecision.searchType
+          : typeof bgDecision.searchType?.choice === 'string'
+          ? bgDecision.searchType.choice
+          : undefined;
+      const rawTimeRange =
+        typeof bgDecision.timeRange === 'string'
+          ? bgDecision.timeRange
+          : typeof bgDecision.timeRange?.choice === 'string'
+          ? bgDecision.timeRange.choice
+          : undefined;
+      const searchType = normalizeSearchType(rawSearchType, rawRoute, rawFresh);
+      const timeRange = normalizeTimeRange(rawTimeRange, searchType, rawFresh);
+      const needsFresh24h = timeRange === '24h';
+      const cleanQuery =
+        typeof bgDecision.cleanQuery === 'string' && bgDecision.cleanQuery.trim()
+          ? bgDecision.cleanQuery.trim().slice(0, 240)
+          : typeof bgDecision.searchQuery === 'string' && bgDecision.searchQuery.trim()
           ? bgDecision.searchQuery.trim().slice(0, 240)
           : rawRoute === 'WEB_SEARCH'
           ? cleanPrompt.slice(0, 240)
@@ -5706,11 +5936,39 @@ Routing rules:
         rawRoute === 'WIKIPEDIA' && typeof bgDecision.wikiSubject === 'string' && bgDecision.wikiSubject.trim()
           ? bgDecision.wikiSubject.trim().slice(0, 160)
           : '';
+      const hintLangs = Array.isArray(bgDecision.queryLanguages)
+        ? bgDecision.queryLanguages.filter((l: unknown): l is string => typeof l === 'string')
+        : undefined;
+      const queryLanguages = deriveQueryLanguagesFromScript(`${cleanPrompt} ${cleanQuery}`, hintLangs);
+      const needsMemoryRecall =
+        typeof bgDecision.needsMemoryRecall === 'boolean'
+          ? bgDecision.needsMemoryRecall
+          : typeof bgDecision.needsMemoryRecall?.noul === 'number'
+          ? bgDecision.needsMemoryRecall.noul >= 0.55
+          : false;
+      const recallConcepts = needsMemoryRecall ? normalizeRecallConcepts(bgDecision.recallConcepts) : [];
+      const rawCasual =
+        typeof bgDecision.isCasualChat === 'boolean'
+          ? bgDecision.isCasualChat
+          : typeof bgDecision.isCasualChat?.noul === 'number'
+          ? bgDecision.isCasualChat.noul >= 0.55
+          : false;
+      const isCasualChat = Boolean(rawCasual && rawRoute === 'OFFLINE_LLM' && !needsMemoryRecall);
       return {
         route: rawRoute,
-        searchQuery,
+        searchQuery: cleanQuery,
         wikiSubject,
         needsFresh24h,
+        searchPlan: {
+          needLiveSearch: rawRoute === 'WEB_SEARCH',
+          searchType,
+          timeRange,
+          queryLanguages,
+          cleanQuery,
+        },
+        needsMemoryRecall,
+        recallConcepts,
+        isCasualChat,
       };
     }
   }
@@ -5747,7 +6005,7 @@ Routing rules:
             { role: 'user', content: userPayload },
           ],
           temperature: 0,
-          max_tokens: 140,
+          max_tokens: 200,
         }),
         signal,
       });
@@ -5773,7 +6031,7 @@ Routing rules:
             contents: [{ role: 'user', parts: [{ text: userPayload }] }],
             generationConfig: {
               temperature: 0,
-              maxOutputTokens: 140,
+              maxOutputTokens: 200,
               responseMimeType: 'application/json',
             },
           }),
@@ -5803,7 +6061,7 @@ Routing rules:
             { role: 'user', content: userPayload },
           ],
           temperature: 0,
-          max_tokens: 140,
+          max_tokens: 200,
         }),
         signal,
       });
@@ -5962,9 +6220,53 @@ export interface CompactPlaygroundSystemInstructionInput {
   wikipediaContext?: string | null;
   ddgContext?: string | null;
   tavilyContext?: string | null;
+  urlReaderContext?: string | null;
   newsVerificationContext?: string | null;
   compactVisualSearchContext?: string | null;
   maxLength?: number;
+}
+
+function clipAtLineOrSentenceBoundary(raw: string, maxChars: number): string {
+  const text = String(raw || '').trim();
+  const limit = Math.max(0, Math.floor(maxChars));
+  if (!text || limit === 0) return '';
+  if (text.length <= limit) return text;
+
+  const lines = text.split(/\r?\n/);
+  const keptLines: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const addition = keptLines.length === 0 ? line.length : line.length + 1;
+    if (used + addition <= limit) {
+      keptLines.push(line);
+      used += addition;
+    } else {
+      break;
+    }
+  }
+  const byLines = keptLines.join('\n').trim();
+  if (byLines.length >= Math.min(80, Math.floor(limit * 0.45))) {
+    return byLines;
+  }
+
+  const head = text.slice(0, limit);
+  const sentenceBreakMatches = Array.from(head.matchAll(/[.!?।](?=\s|$)/g));
+  const lastSentenceBreak =
+    sentenceBreakMatches.length > 0 ? sentenceBreakMatches[sentenceBreakMatches.length - 1] : null;
+  if (lastSentenceBreak && typeof lastSentenceBreak.index === 'number' && lastSentenceBreak.index + 1 >= Math.floor(limit * 0.35)) {
+    return head.slice(0, lastSentenceBreak.index + 1).trim();
+  }
+
+  const lastNewline = head.lastIndexOf('\n');
+  if (lastNewline >= Math.floor(limit * 0.35)) {
+    return head.slice(0, lastNewline).trim();
+  }
+
+  const lastSpace = head.lastIndexOf(' ');
+  if (lastSpace > 0) {
+    return head.slice(0, lastSpace).trim();
+  }
+  return head.trim();
 }
 
 function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemInstructionInput): string {
@@ -5979,6 +6281,7 @@ function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemI
   const rawLiveBlocks = [
     input.ddgContext,
     input.tavilyContext,
+    input.urlReaderContext,
     input.wikipediaContext,
     input.newsVerificationContext,
     input.weatherContext,
@@ -6018,7 +6321,7 @@ function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemI
     );
     fittedIntent =
       rawIntent.length > preferredIntentBudget
-        ? `${rawIntent.slice(0, Math.max(1, preferredIntentBudget - 3))}...`
+        ? clipAtLineOrSentenceBoundary(rawIntent, preferredIntentBudget)
         : rawIntent;
   }
 
@@ -6041,26 +6344,28 @@ function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemI
         const allowance = Math.min(rawLiveBlocks[i].length, Math.max(fairShare, remainingLiveBudget - (remainingCount - 1) * 180), remainingLiveBudget);
         if (allowance <= 20) break;
         const blk = rawLiveBlocks[i];
-        const clipped = blk.length > allowance ? `${blk.slice(0, Math.max(1, allowance - 3))}...` : blk;
-        fittedLiveBlocks.push(clipped);
-        remainingLiveBudget -= clipped.length + 2;
+        const clipped = blk.length > allowance ? clipAtLineOrSentenceBoundary(blk, allowance) : blk;
+        if (clipped) {
+          fittedLiveBlocks.push(clipped);
+          remainingLiveBudget -= clipped.length + 2;
+        }
       }
     }
   }
 
   const headAndLive = [...coreHeaderParts, fittedIntent, ...fittedLiveBlocks].filter(Boolean).join('\n\n');
   if (!rawLang) {
-    return headAndLive.length > maxLength ? headAndLive.slice(0, maxLength) : headAndLive;
+    return headAndLive.length > maxLength ? clipAtLineOrSentenceBoundary(headAndLive, maxLength) : headAndLive;
   }
 
   const remainingForLang = maxLength - headAndLive.length - (headAndLive ? 2 : 0);
   if (remainingForLang <= 20) {
-    return headAndLive.length > maxLength ? headAndLive.slice(0, maxLength) : headAndLive;
+    return headAndLive.length > maxLength ? clipAtLineOrSentenceBoundary(headAndLive, maxLength) : headAndLive;
   }
 
   const fittedLang =
     rawLang.length > remainingForLang
-      ? `${rawLang.slice(0, Math.max(1, remainingForLang - 3))}...`
+      ? clipAtLineOrSentenceBoundary(rawLang, remainingForLang)
       : rawLang;
 
   const finalBlocks = [
@@ -6073,7 +6378,7 @@ function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemI
   ].filter(Boolean);
 
   const combined = finalBlocks.join('\n\n');
-  return combined.length > maxLength ? combined.slice(0, maxLength) : combined;
+  return combined.length > maxLength ? clipAtLineOrSentenceBoundary(combined, maxLength) : combined;
 }
 
 export async function translateEditPromptToEnglish(
@@ -7523,7 +7828,18 @@ app.post('/api/users/sync', burstRateLimitMiddleware, requireAuthMiddleware, asy
 
     return res.json({ ok: true, uid: verifiedUid, engine: 'Supabase Vector Vault' });
   } catch (err: any) {
-    console.warn('[User Sync] Note:', sanitizeErrorMessage(err));
+    const safeMsg = sanitizeErrorMessage(err);
+    if (/exceed_egress_quota|egress.*quota|service for this project is restricted|remove spend caps?/i.test(safeMsg)) {
+      console.warn('[User Sync] Supabase egress quota restricted; keeping user profile in local L1 cache.');
+      return res.json({
+        ok: true,
+        uid: getAuthenticatedUserId(req),
+        engine: 'Local L1 Cache',
+        degraded: true,
+        reason: 'supabase_quota_restricted',
+      });
+    }
+    console.warn('[User Sync] Note:', safeMsg);
     return res.status(500).json({ ok: false, error: 'Failed to sync user profile' });
   }
 });
@@ -9148,6 +9464,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       lastFallbackReason: '',
     };
 
+    const attemptedModelKeys = new Set<string>();
     const emitProcessStep = (step: {
       id: string;
       phase: 'security' | 'memory' | 'weather' | 'search' | 'media' | 'model' | 'thinking' | 'coding';
@@ -9158,7 +9475,12 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     }) => {
       const idx = processSteps.findIndex((s) => s.id === step.id);
       if (idx >= 0) {
-        processSteps[idx] = step;
+        // Never overwrite or erase a failed/fallback model attempt row if a later retry emits another status
+        if (processSteps[idx].status === 'fallback' && step.status !== 'fallback') {
+          processSteps.push({ ...step, id: `${step.id}-retry-${processSteps.length}` });
+        } else {
+          processSteps[idx] = step;
+        }
       } else {
         processSteps.push(step);
       }
@@ -9184,30 +9506,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           (modelHandoffState.requestedModelId !== 'auto' &&
             Boolean(modelHandoffState.requestedModelId) &&
             stepModelId !== modelHandoffState.requestedModelId);
-        const handoffDoneStep = {
-          id: 'model-handoff',
-          phase: 'model' as const,
-          label: isFallback
-            ? `${stepModelId} (फ़ॉलबैक सक्रिय • ${firstTokenWaitMs}ms)`
-            : `${modelHandoffState.selectedLabel} • Think: ${modelHandoffState.thinkingLevel}`,
-          detail: isFallback
-            ? modelHandoffState.lastFallbackReason
-              ? `${stepModelId} • ${modelHandoffState.lastFallbackReason.slice(0, 70)}`
-              : `Fallback to ${stepModelId}`
-            : `${modelHandoffState.selectedProvider} / ${stepModelId}`,
-          status: (isFallback ? 'fallback' : 'done') as 'fallback' | 'done',
-          latencyMs: firstTokenWaitMs,
-        };
-        const hIdx = processSteps.findIndex((s) => s.id === 'model-handoff');
-        if (hIdx >= 0) processSteps[hIdx] = handoffDoneStep;
-        else processSteps.push(handoffDoneStep);
-        if (isStreamingRequested && !isClientDisconnected) {
-          try {
-            res.write(`data: ${JSON.stringify({ type: 'process_step', step: handoffDoneStep })}\n\n`);
-          } catch {
-            // ignore write error if closed
-          }
-        }
+        // Keep modelHandoffState & timing telemetry without adding a duplicate model-handoff row beside model-${modelName}
         emitChatTiming('first_token', {
           modelHandoffMs: firstTokenWaitMs,
           respondingModel: stepModelId,
@@ -9672,51 +9971,17 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         (attachmentNonImageList.length > 0 && !isDecodedPlainTextFile)
     );
 
-    // Hoisted above semanticRoute to prevent TDZ ReferenceError on isShortCasualChat
+    // Structural attachment check (no prompt keyword arrays)
     const preHasMediaOrFile = Boolean(
       (image && (image.data || image.url)) ||
       file ||
       documentText ||
       rawDocumentText
     );
-    const explicitFileOrRecallIntent = Boolean(
-      preHasMediaOrFile ||
-      /\b(?:file|pdf|doc|docx|document|image|photo|picture|screenshot|recall|remember|earlier|previous|last\s+turn|before|uploaded|attached)\b|फ़ाइल|पीडीएफ|दस्तावेज़|फोटो|तस्वीर|पिछला|पिछले|याद|पहले\s+भेज/i.test(textPrompt)
-    );
-    const asksInteractiveArtifactOrCode = Boolean(
-      isCodeOrWidgetPrompt ||
-      /\b(?:widget|3d|three\.?js|animation|animate|chart|graph|diagram|html|css|javascript|typescript|react|python|code|script|game|calculator|converter|app|website|slides|pdf|gmail|draft|program)\b|कोड|विजेट|एनीमेशन|सिमुलेशन|गेम|चार्ट|ग्राफ|कैलकुलेटर|वेबसाइट|ऐप|एप/i.test(textPrompt)
-    );
-    const isShortCasualChat = Boolean(
-      textPrompt.trim().length > 0 &&
-      textPrompt.trim().length < 30 &&
-      !preHasMediaOrFile &&
-      !explicitFileOrRecallIntent &&
-      !asksInteractiveArtifactOrCode &&
-      !hasUrlOrYoutubeIntent &&
-      !wantsFreshLiveLookup &&
-      !wantsFreeWebLookup &&
-      !detectedLocation &&
-      !shouldLookupCurrency &&
-      !isWikiIntent &&
-      !isMarketPriceTopic
-    );
 
-    const hasExplicitLiveDataSignal = Boolean(
-      isNewsTopicQuery ||
-      hasUrlOrYoutubeIntent ||
-      isWikiIntent ||
-      isMarketPriceTopic ||
-      detectedLocation ||
-      shouldLookupCurrency ||
-      wantsFreshLiveLookup ||
-      wantsFreeWebLookup ||
-      searchEnabled === true ||
-      /\b(?:search|latest|today|live|current|news|weather|price|rate|score|wikipedia|url|youtube)\b|आज|ताज़ा|ताजा|समाचार|खबर|खोजो|सर्च|मौसम|भाव|कीमत/i.test(textPrompt)
-    );
     const semanticRouteStart = Date.now();
     const semanticRoute: SemanticLiveRouteDecision | null =
-      hasExplicitLiveDataSignal && !isShortCasualChat && !preHasBinaryMedia
+      !preHasBinaryMedia && textPrompt.trim().length > 2
         ? await classifyLiveDataRouteWithLlm(
             textPrompt,
             Array.isArray(history) ? history.slice(-4) : [],
@@ -9728,6 +9993,22 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           )
         : null;
     const semanticRouteMs = Date.now() - semanticRouteStart;
+
+    const effectiveNeedsMemoryRecall = Boolean(
+      preHasMediaOrFile ||
+      semanticRoute?.needsMemoryRecall === true
+    );
+    const isShortCasualChat = Boolean(
+      !preHasMediaOrFile &&
+      !effectiveNeedsMemoryRecall &&
+      !detectedLocation &&
+      !shouldLookupCurrency &&
+      !hasUrlOrYoutubeIntent &&
+      searchEnabled !== true &&
+      (semanticRoute
+        ? semanticRoute.isCasualChat === true && semanticRoute.route === 'OFFLINE_LLM'
+        : textPrompt.trim().length > 0 && textPrompt.trim().length < 24 && !/\d/.test(textPrompt))
+    );
 
     const sanitizeSearchQueryForNewsAndWeb = (rawQuery: string): string => {
       const cleaned = String(rawQuery || '')
@@ -9753,9 +10034,17 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       return (compact || candidate).slice(0, 90).trim();
     };
 
-    const rawEffectiveSearchQuery = (semanticRoute?.searchQuery || textPrompt).trim() || textPrompt;
+    const rawEffectiveSearchQuery = (semanticRoute?.searchPlan?.cleanQuery || semanticRoute?.searchQuery || textPrompt).trim() || textPrompt;
     const effectiveSearchQuery = sanitizeSearchQueryForNewsAndWeb(rawEffectiveSearchQuery) || rawEffectiveSearchQuery.slice(0, 90).trim();
-    const fresh24h = semanticRoute?.needsFresh24h ?? isNewsTopicQuery;
+    const effectiveSearchType: SemanticSearchType =
+      semanticRoute?.searchPlan?.searchType ?? (isNewsTopicQuery ? 'breaking_news' : 'general_web');
+    const effectiveTimeRange: SemanticSearchTimeRange =
+      semanticRoute?.searchPlan?.timeRange ?? (semanticRoute?.needsFresh24h ? '24h' : isNewsTopicQuery ? '24h' : 'any');
+    const effectiveQueryLanguages = deriveQueryLanguagesFromScript(
+      `${textPrompt} ${effectiveSearchQuery}`,
+      semanticRoute?.searchPlan?.queryLanguages
+    );
+    const fresh24h = effectiveTimeRange === '24h';
     const effectiveWikiIntent = semanticRoute?.route === 'WIKIPEDIA' || isWikiIntent;
     const effectiveWikiSubject =
       semanticRoute?.route === 'WIKIPEDIA' && semanticRoute.wikiSubject.trim().length >= 2
@@ -9971,10 +10260,17 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       ddgData.results
         .map(
           (r, i) =>
-            `${i + 1}. [${r.source || 'Web'} | ${r.pubDate || r.date || runtimeCurrentDate}] ${r.title}: ${r.snippet} — URL: ${r.url}`
+            `${i + 1}. [${r.source || 'Web'} | pubDate: ${r.pubDate || r.date || runtimeCurrentDate}] ${r.title}: ${r.snippet} — URL: ${r.url}`
         )
         .join('\n') +
-      `\n⚠️ Use the verified live facts, prices, numbers, and snippets above directly to give a concrete, helpful answer in the user's language, and cite exact source URLs in Markdown as ([Source Name](exact_url)). NEVER claim lack of live web data when results above are present!`;
+      (ddgData.usedRelaxedFallback
+        ? `\nNOTE: No items matched the strict ${effectiveTimeRange} window; showing closest verified results with their real pubDate. Always report the actual date and NEVER present an older article as today's news.`
+        : '') +
+      `\n⚠️ STRICT ANTI-HALLUCINATION GROUNDING RULES:\n` +
+      `1. One event = one verified source/date/location. NEVER blend details (victim, vehicle type, location, role, or date) from two unrelated articles into a single fabricated story.\n` +
+      `2. NEVER invent, translate, or merge publication names. Cite ONLY the exact source name and exact URL returned verbatim above as ([Source Name](exact_url)).\n` +
+      `3. If no article matches the exact asked event, explicitly state in the user's language that no verified source confirms that exact event, then list related verified incidents separately with their exact dates, locations, and real source links.\n` +
+      `4. When the user questions or asks to double-check a prior answer, do NOT rewrite from memory or guess unverified specifics — keep every victim, vehicle type, location, and date locked strictly to the returned snippets. NEVER claim lack of live web data when results above are present!`;
 
     const webSearchTask = async () => {
       if (searchEnabled === true) {
@@ -9983,32 +10279,40 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           id: 'web-search',
           phase: 'search',
           label: isDeepThinkingMode
-            ? 'Tavily Deep Search (24h Verified) से गहन वेब खोज की जा रही है...'
+            ? 'Tavily Deep Search से गहन वेब खोज की जा रही है...'
             : 'Tavily Live Search से ताज़ा जानकारी खोजी जा रही है...',
-          detail: `Tavily ${searchDepth === 'advanced' ? 'Advanced Deep Research' : 'Live Web Search'}: "${effectiveSearchQuery.slice(0, 65)}"`,
+          detail: `Tavily ${searchDepth === 'advanced' ? 'Advanced Deep Research' : 'Live Web Search'} (${effectiveTimeRange}): "${effectiveSearchQuery.slice(0, 65)}"`,
           status: 'running',
         });
         const searchStart = Date.now();
-        const [research, ddgSupplement] = await Promise.all([
-          fetchTavilyResearch(effectiveSearchQuery, searchDepth, { isNews: fresh24h }).catch((tavErr) => {
-            console.warn('[Tavily Research Error]:', sanitizeErrorMessage(tavErr));
-            return null;
-          }),
-          executeDuckDuckGoSearchTool({
-            query: effectiveSearchQuery,
-            allowTavily: false,
-            strictNews24h: fresh24h,
-          }).catch((ddgErr) => {
-            console.warn('[DDG Supplement Error]:', sanitizeErrorMessage(ddgErr));
-            return null;
-          }),
-        ]);
+        const research = await fetchTavilyResearch(effectiveSearchQuery, searchDepth, {
+          isNews: effectiveSearchType === 'breaking_news' || effectiveSearchType === 'event_or_past_news',
+          timeRange: effectiveTimeRange,
+          searchType: effectiveSearchType,
+        }).catch((tavErr) => {
+          console.warn('[Tavily Research Error]:', sanitizeErrorMessage(tavErr));
+          return null;
+        });
 
+        let ddgSupplement: Awaited<ReturnType<typeof executeDuckDuckGoSearchTool>> | null = null;
         if (research && research.sources.length > 0) {
           tavilyContext = research.contextString;
           researchSources = [...researchSources, ...research.sources];
           verifiedNewsArticles.push(...(research.verifiedArticles || []));
+        } else {
+          ddgSupplement = await executeDuckDuckGoSearchTool({
+            query: effectiveSearchQuery,
+            cleanQuery: effectiveSearchQuery,
+            allowTavily: false,
+            timeRange: effectiveTimeRange,
+            searchType: effectiveSearchType,
+            queryLanguages: effectiveQueryLanguages,
+          }).catch((ddgErr) => {
+            console.warn('[DDG Supplement Error]:', sanitizeErrorMessage(ddgErr));
+            return null;
+          });
         }
+
         if (ddgSupplement?.status === 'success' && ddgSupplement.results.length > 0) {
           ddgContext = formatDdgContextBlock(ddgSupplement);
           for (const r of ddgSupplement.results.slice(0, 6)) {
@@ -10035,10 +10339,12 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           );
         }
 
-        const captchaNote =
-          ddgSupplement?.ddgCaptchaBlocked || ddgSupplement?.freeRssFallbackActive
-            ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used'
-            : '';
+        const usedRssFallback = Boolean(
+          ddgSupplement &&
+            (!research || research.sources.length === 0) &&
+            (ddgSupplement.ddgCaptchaBlocked || ddgSupplement.freeRssFallbackActive)
+        );
+        const captchaNote = usedRssFallback ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used' : '';
 
         if (verifiedNewsArticles.length > 0 || (research && research.sources.length > 0) || Boolean(ddgContext)) {
           if (fresh24h && verifiedNewsArticles.length > 0) {
@@ -10093,8 +10399,11 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         try {
           const ddgData = await executeDuckDuckGoSearchTool({
             query: effectiveSearchQuery,
+            cleanQuery: effectiveSearchQuery,
             allowTavily: false,
-            strictNews24h: fresh24h,
+            timeRange: effectiveTimeRange,
+            searchType: effectiveSearchType,
+            queryLanguages: effectiveQueryLanguages,
           });
           const captchaBlocked = Boolean(ddgData.ddgCaptchaBlocked || ddgData.freeRssFallbackActive);
           if (captchaBlocked) {
@@ -10222,26 +10531,20 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       );
       getSessionFilesMs = filesRes.elapsedMs;
       activeSessionFiles = filesRes.value;
-      if (activeSessionFiles.length === 0 && !explicitFileOrRecallIntent) {
-        memoryAndRagWallMs = Date.now() - memTaskStart;
-        emitProcessStep({
-          id: 'chroma-memory',
-          phase: 'memory',
-          label: 'तेज़ मोड — बिना अतिरिक्त मेमोरी खोज के सीधा मॉडल कॉल',
-          detail: 'No attached files or recall intent',
-          status: 'done',
-          latencyMs: memoryAndRagWallMs,
-        });
-        return;
-      }
+      const shouldRunMemoryRecall = Boolean(
+        effectiveNeedsMemoryRecall ||
+        (semanticRoute === null && activeSessionFiles.length > 0)
+      );
 
-      if (isShortCasualChat) {
+      if (!shouldRunMemoryRecall) {
         memoryAndRagWallMs = Date.now() - memTaskStart;
         emitProcessStep({
           id: 'chroma-memory',
           phase: 'memory',
-          label: 'संक्षिप्त संवाद — हल्का तेज़ संदर्भ सक्रिय',
-          detail: `${activeSessionFiles.length} session file(s)`,
+          label: isShortCasualChat
+            ? 'संक्षिप्त संवाद — हल्का तेज़ संदर्भ सक्रिय'
+            : 'तेज़ मोड — बिना अतिरिक्त मेमोरी खोज के सीधा मॉडल कॉल',
+          detail: 'Semantic gate: memory recall not required',
           status: 'done',
           latencyMs: memoryAndRagWallMs,
         });
@@ -10266,10 +10569,18 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       });
       const memStart = Date.now();
 
-      const chromaBudget = explicitFileOrRecallIntent
-        ? { maxTurns: 6, maxMemories: 6, maxArtifactChunks: 6, maxTotalChars: 4200 }
-        : { maxTurns: 6, maxMemories: 6, maxArtifactChunks: 6, maxTotalChars: 3200 };
-      const maxRagChunks = 6;
+      const recallConcepts = semanticRoute?.recallConcepts || [];
+      const semanticRagQuery =
+        recallConcepts.length > 0 ? `${recallConcepts.join(' ')} ${textPrompt}`.trim() : textPrompt;
+      const chromaBudget = {
+        maxTurns: 5,
+        maxMemories: 5,
+        maxArtifactChunks: 5,
+        maxTotalChars: effectiveNeedsMemoryRecall ? 4200 : 3200,
+        needsMemoryRecall: true,
+        recallConcepts,
+      };
+      const maxRagChunks = 5;
 
       const [memOutcome, chunkOutcome] = await Promise.allSettled([
         raceFailOpenWithTimeout(
@@ -10280,7 +10591,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         ),
         activeSessionFiles.length > 0
           ? raceFailOpenWithTimeout(
-              querySessionArtifactChunks(effectiveUserId, effectiveSessionId, textPrompt, maxRagChunks, {
+              querySessionArtifactChunks(effectiveUserId, effectiveSessionId, semanticRagQuery, maxRagChunks, {
                 geminiKey: activeGeminiForRag,
                 nvidiaKey: activeNvidiaForRag,
                 cfCreds: clientCfCreds,
@@ -10294,7 +10605,16 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
 
       const summarizedMemory = memOutcome.status === 'fulfilled' ? memOutcome.value.value : null;
       summarizeChromaMs = memOutcome.status === 'fulfilled' ? memOutcome.value.elapsedMs : 0;
-      autoFileChunks = chunkOutcome.status === 'fulfilled' ? chunkOutcome.value.value : [];
+      const rawFileChunks = chunkOutcome.status === 'fulfilled' ? chunkOutcome.value.value : [];
+      autoFileChunks = rankMemoryPool(
+        semanticRagQuery,
+        rawFileChunks,
+        (c) => `${c.fileName} ${c.content}`,
+        {
+          getVectorSimilarity: (c) => (typeof c.similarity === 'number' ? c.similarity : null),
+          maxResults: 5,
+        }
+      ).map((entry) => entry.item);
       queryArtifactChunksMs = chunkOutcome.status === 'fulfilled' ? chunkOutcome.value.elapsedMs : 0;
       memoryAndRagWallMs = Date.now() - memTaskStart;
 
@@ -10307,12 +10627,16 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           id: 'chroma-memory',
           phase: 'memory',
           label: `${summarizedMemory.itemCount} प्रासंगिक मेमोरी/फ़ाइल संदर्भ जोड़े गए`,
-          detail: summarizedMemory.extractedKeywords.slice(0, 4).join(', ') || 'Vector RAG match',
+          detail: summarizedMemory.extractedKeywords.slice(0, 4).join(', ') || 'Semantic vector match',
           status: 'done',
           latencyMs: Date.now() - memStart,
         });
-      } else if (typeof clientMemoryContext === 'string' && clientMemoryContext.trim().length > 0) {
-        chromaMemoryContext = clientMemoryContext.trim().slice(0, explicitFileOrRecallIntent ? 4200 : 3200);
+      } else if (
+        effectiveNeedsMemoryRecall &&
+        typeof clientMemoryContext === 'string' &&
+        clientMemoryContext.trim().length > 0
+      ) {
+        chromaMemoryContext = clientMemoryContext.trim().slice(0, 4200);
         groqChromaMemoryContext = clientMemoryContext.trim().slice(0, 1000);
         emitProcessStep({
           id: 'chroma-memory',
@@ -10479,9 +10803,14 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         )
         .join('\n');
 
-      const coreFileExcerpts = activeSessionFiles
-        .filter((f) => f.fullText && f.fullText.trim())
-        .map((f) => `[Stored Core Excerpt — "${f.fileName}" (${f.fileType.toUpperCase()})]:\n${f.fullText.slice(0, 1200)}`);
+      const shouldIncludeSessionFileExcerpts = Boolean(
+        effectiveNeedsMemoryRecall || autoFileChunks.length > 0
+      );
+      const coreFileExcerpts = shouldIncludeSessionFileExcerpts
+        ? activeSessionFiles
+            .filter((f) => f.fullText && f.fullText.trim())
+            .map((f) => `[Stored Core Excerpt — "${f.fileName}" (${f.fileType.toUpperCase()})]:\n${f.fullText.slice(0, 1200)}`)
+        : [];
 
       const ragChunkText =
         autoFileChunks.length > 0
@@ -10798,6 +11127,15 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
 - Initialize ALL JavaScript cleanly inside \`document.addEventListener('DOMContentLoaded', () => { ... });\` with null-safe DOM queries, clean visual hierarchy, crisp modern dark-slate UI (#0c0e14, #111318), mobile-responsive layout (width: 100%), real working buttons/inputs/forms/tabs/game loops/localStorage state, and error-free inline JS (avoid external CDN scripts when self-contained Canvas/DOM/SVG suffices, avoid nested template bugs, and avoid window.alert).`;
     }
 
+    const asksInteractiveArtifactOrCode = Boolean(
+      isCodeOrWidgetPrompt ||
+      asksSimulationIntent ||
+      asksExplicitAppProject ||
+      asksExplicit3DIntent ||
+      asksPortfolioIntent ||
+      asksGraphOrChartIntent ||
+      asksInteractiveCalculatorToolIntent
+    );
     const needsLargeOutputBudget = asksYouTubeIntent
       ? false
       : Boolean(asksSimulationIntent || asksExplicitAppProject || asksExplicit3DIntent || asksPortfolioIntent);
@@ -10942,10 +11280,10 @@ row1_val1,row1_val2,row1_val3
     const safeCompactVisualSearchContext = compactVisualSearchContext
       ? wrapUntrustedExternalData(compactVisualSearchContext, 'visual-web-search')
       : '';
-    const safeChromaMemoryContext = chromaMemoryContext
+    const safeChromaMemoryContext = !isShortCasualChat && chromaMemoryContext
       ? wrapUntrustedExternalData(chromaMemoryContext, 'memory-store')
       : null;
-    const safeGroqChromaMemoryContext = groqChromaMemoryContext
+    const safeGroqChromaMemoryContext = !isShortCasualChat && groqChromaMemoryContext
       ? wrapUntrustedExternalData(String(groqChromaMemoryContext).slice(0, 1000), 'memory-store')
       : '';
     const safePersistentSessionFilesContext = persistentSessionFilesContext
@@ -10959,56 +11297,63 @@ row1_val1,row1_val2,row1_val3
 - Include helpful section labels or timestamps (e.g., [00:00]) when transcribing longer recordings or songs, and NEVER summarize or invent missing words when verbatim transcription or lyrics are requested.`
       : '';
 
-    const fullSystemInstruction = [
-      personaTuningBlock,
-      runtimeDateAnchor,
-      silentAdaptiveContext,
-      reasoningSystemDirective,
-      councilModeDirective,
-      photoToCsvDirective,
-      audioTranscriptionDirective,
-      isShortCasualChat && activeSessionFiles.length === 0 ? '' : safePersistentSessionFilesContext,
-      safeNewsVerificationContext
-        ? safeNewsVerificationContext
-        : asksYouTubeIntent
-        ? youtubeModeDirective
-        : isShortCasualChat
-        ? ''
-        : inChatArtifactsInstruction,
-      safeNewsVerificationContext || isShortCasualChat || asksYouTubeIntent || asksPhotoToCsvIntent ? '' : dynamicIntentDirective,
-      baseInstruction,
-      safeChromaMemoryContext,
-      dateTimeContext,
-      safeWeatherContext,
-      safeCurrencyContext,
-      safeMarketContext,
-      safeWikipediaContext,
-      safeDdgContext,
-      safeTavilyContext,
-      urlReaderContext,
-      safeLiveVisualSearchContext,
+    const casualSystemInstruction = [
+      `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
+      languagePolicyBlock,
+      'Reply warmly, naturally, and concisely in a conversational tone. Do not invent facts, tool results, or memories that are not present in this conversation.',
     ]
       .filter(Boolean)
       .join('\n\n');
 
-    // Equal, untruncated live tool context injected consistently in the user-turn block across all OpenAI-compatible providers (Groq, NVIDIA, Cloudflare, OpenRouter, Sarvam) to match Gemini's currentParts parity.
-    const untruncatedLiveContextBlock = [
-      safeWeatherContext,
-      safeCurrencyContext,
-      safeMarketContext,
-      safeWikipediaContext,
-      safeDdgContext,
-      safeTavilyContext,
-      urlReaderContext,
-      safeLiveVisualSearchContext,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const hasAnyLiveContext = Boolean(
+      safeWeatherContext ||
+      safeCurrencyContext ||
+      safeMarketContext ||
+      safeWikipediaContext ||
+      safeDdgContext ||
+      safeTavilyContext ||
+      urlReaderContext ||
+      safeNewsVerificationContext ||
+      safeLiveVisualSearchContext ||
+      safeCompactVisualSearchContext
+    );
 
+    const fullSystemInstruction = isShortCasualChat
+      ? casualSystemInstruction
+      : [
+          personaTuningBlock,
+          runtimeDateAnchor,
+          silentAdaptiveContext,
+          reasoningSystemDirective,
+          councilModeDirective,
+          photoToCsvDirective,
+          audioTranscriptionDirective,
+          safePersistentSessionFilesContext,
+          safeNewsVerificationContext
+            ? safeNewsVerificationContext
+            : asksYouTubeIntent
+            ? youtubeModeDirective
+            : inChatArtifactsInstruction,
+          safeNewsVerificationContext || asksYouTubeIntent || asksPhotoToCsvIntent ? '' : dynamicIntentDirective,
+          baseInstruction,
+          safeChromaMemoryContext,
+          dateTimeContext,
+          safeWeatherContext,
+          safeCurrencyContext,
+          safeMarketContext,
+          safeWikipediaContext,
+          safeDdgContext,
+          safeTavilyContext,
+          urlReaderContext,
+          safeLiveVisualSearchContext,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+    // Keep verified live context strictly in system messages across all providers; keep only document/OCR/media with the user turn.
     const enrichedOpenAiUserText = [
       safeDocumentText ? `${safeDocumentText}\n\n` : '',
       safeOcrContextText ? `${safeOcrContextText}\n\n` : '',
-      untruncatedLiveContextBlock ? `${untruncatedLiveContextBlock}\n\n` : '',
       textPrompt,
     ]
       .filter(Boolean)
@@ -11038,23 +11383,26 @@ row1_val1,row1_val2,row1_val3
       safeNewsVerificationContext || isShortCasualChat || asksYouTubeIntent || asksPhotoToCsvIntent
         ? ''
         : dynamicIntentDirective;
-    const compactPlaygroundSystemInstruction = buildCompactPlaygroundSystemInstruction({
-      identityHeader: `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
-      languagePolicyBlock,
-      dynamicIntentDirective: compactDynamicIntentDirective,
-      isLargeCodeTask,
-      runtimeDateAnchor,
-      dateTimeContext,
-      weatherContext: safeWeatherContext,
-      currencyContext: safeCurrencyContext,
-      marketContext: safeMarketContext,
-      wikipediaContext: safeWikipediaContext,
-      ddgContext: safeDdgContext,
-      tavilyContext: safeTavilyContext,
-      newsVerificationContext: safeNewsVerificationContext,
-      compactVisualSearchContext: safeCompactVisualSearchContext,
-      maxLength: isLargeCodeTask ? 16000 : 4000,
-    });
+    const compactPlaygroundSystemInstruction = isShortCasualChat
+      ? casualSystemInstruction
+      : buildCompactPlaygroundSystemInstruction({
+          identityHeader: `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
+          languagePolicyBlock,
+          dynamicIntentDirective: compactDynamicIntentDirective,
+          isLargeCodeTask,
+          runtimeDateAnchor,
+          dateTimeContext,
+          weatherContext: safeWeatherContext,
+          currencyContext: safeCurrencyContext,
+          marketContext: safeMarketContext,
+          wikipediaContext: safeWikipediaContext,
+          ddgContext: safeDdgContext,
+          tavilyContext: safeTavilyContext,
+          urlReaderContext,
+          newsVerificationContext: safeNewsVerificationContext,
+          compactVisualSearchContext: safeCompactVisualSearchContext,
+          maxLength: isLargeCodeTask ? 16000 : hasAnyLiveContext ? 8000 : 4000,
+        });
 
     const buildCompactPlaygroundMessages = (
       baseMsgs: Array<{ role: string; content: any }>,
@@ -11383,27 +11731,11 @@ row1_val1,row1_val2,row1_val3
       });
     }
 
-    // Attached document text context
+    // Attached document text context (verified live context stays strictly in systemInstruction to avoid duplication)
     if (safeDocumentText) {
       currentParts.push({
         text: `${safeDocumentText}\n\n`,
       });
-    }
-
-    if (safeWeatherContext) {
-      currentParts.push({ text: `${safeWeatherContext}\n\n` });
-    }
-    if (safeCurrencyContext) {
-      currentParts.push({ text: `${safeCurrencyContext}\n\n` });
-    }
-    if (safeWikipediaContext) {
-      currentParts.push({ text: `${safeWikipediaContext}\n\n` });
-    }
-    if (safeDdgContext) {
-      currentParts.push({ text: `${safeDdgContext}\n\n` });
-    }
-    if (safeTavilyContext) {
-      currentParts.push({ text: `${safeTavilyContext}\n\n` });
     }
 
     currentParts.push({ text: textPrompt });
@@ -11433,7 +11765,7 @@ row1_val1,row1_val2,row1_val3
         semanticRoute?.route === 'WIKIPEDIA' ||
         cascadeIntent === 'LIVE_DATA_SEARCH' ||
         hasUrlOrYoutubeIntent ||
-        explicitFileOrRecallIntent ||
+        effectiveNeedsMemoryRecall ||
         asksCalculatorIntent ||
         searchEnabled === true ||
         /\b(?:weather|news|price|gold|silver|bitcoin|stock|currency|exchange|wikipedia|calculate|recall|search|lookup|youtube|summarize|webpage|article|alarm|flashlight|torch|brightness|volume|battery|vibrate|whatsapp|sms|call|maps|directions|device\s*files?|browse\s*files?)\b|(?:मौसम|ताज़ा|समाचार|खबर|भाव|दाम|अलार्म|टॉर्च|फ्लैशलाइट|बैटरी|वॉल्यूम|ब्राइटनेस|कॉल|व्हाट्सऐप|नक्शा|मैप)/i.test(textPrompt))
@@ -11663,31 +11995,33 @@ row1_val1,row1_val2,row1_val3
         : ['groq', 'nvidia', 'gemini', 'cloudflare', 'openrouter', 'sarvam'];
     }
 
-    const groqScopedSystemInstruction = [
-      personaTuningBlock,
-      runtimeDateAnchor,
-      silentAdaptiveContext.slice(0, 750),
-      activeSessionFiles.length > 0 ? wrapUntrustedExternalData(persistentSessionFilesContext.slice(0, 1200), 'session-files') : '',
-      asksYouTubeIntent
-        ? youtubeModeDirective
-        : !hasImage && asksInteractiveArtifactOrCode && !safeNewsVerificationContext
-        ? inChatArtifactsInstruction
-        : safeNewsVerificationContext || '',
-      !safeNewsVerificationContext && !asksYouTubeIntent ? dynamicIntentDirective : '',
-      baseInstruction,
-      safeGroqChromaMemoryContext,
-      dateTimeContext,
-      safeWeatherContext,
-      safeCurrencyContext,
-      safeMarketContext,
-      safeWikipediaContext,
-      safeDdgContext,
-      safeTavilyContext,
-      urlReaderContext,
-      safeCompactVisualSearchContext,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const groqScopedSystemInstruction = isShortCasualChat
+      ? casualSystemInstruction
+      : [
+          personaTuningBlock,
+          runtimeDateAnchor,
+          silentAdaptiveContext.slice(0, 750),
+          activeSessionFiles.length > 0 ? wrapUntrustedExternalData(persistentSessionFilesContext.slice(0, 1200), 'session-files') : '',
+          asksYouTubeIntent
+            ? youtubeModeDirective
+            : !hasImage && asksInteractiveArtifactOrCode && !safeNewsVerificationContext
+            ? inChatArtifactsInstruction
+            : safeNewsVerificationContext || '',
+          !safeNewsVerificationContext && !asksYouTubeIntent ? dynamicIntentDirective : '',
+          baseInstruction,
+          safeGroqChromaMemoryContext,
+          dateTimeContext,
+          safeWeatherContext,
+          safeCurrencyContext,
+          safeMarketContext,
+          safeWikipediaContext,
+          safeDdgContext,
+          safeTavilyContext,
+          urlReaderContext,
+          safeCompactVisualSearchContext,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
 
     const capGroqVisionImages = (
       msgs: Array<{ role: string; content: any }>,
@@ -11762,23 +12096,26 @@ row1_val1,row1_val2,row1_val3
         {
           role: 'system',
           content: sysLimit
-            ? buildCompactPlaygroundSystemInstruction({
-                identityHeader: `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
-                languagePolicyBlock,
-                dynamicIntentDirective: compactDynamicIntentDirective,
-                isLargeCodeTask,
-                runtimeDateAnchor,
-                dateTimeContext,
-                weatherContext: safeWeatherContext,
-                currencyContext: safeCurrencyContext,
-                marketContext: safeMarketContext,
-                wikipediaContext: safeWikipediaContext,
-                ddgContext: safeDdgContext,
-                tavilyContext: safeTavilyContext,
-                newsVerificationContext: safeNewsVerificationContext,
-                compactVisualSearchContext,
-                maxLength: sysLimit,
-              })
+            ? (isShortCasualChat
+                ? casualSystemInstruction
+                : buildCompactPlaygroundSystemInstruction({
+                    identityHeader: `You are "${activeIdentity.fullName}" ("${activeIdentity.shortName}" / ${activeIdentity.englishName}), a warm, intelligent, direct AI assistant.`,
+                    languagePolicyBlock,
+                    dynamicIntentDirective: compactDynamicIntentDirective,
+                    isLargeCodeTask,
+                    runtimeDateAnchor,
+                    dateTimeContext,
+                    weatherContext: safeWeatherContext,
+                    currencyContext: safeCurrencyContext,
+                    marketContext: safeMarketContext,
+                    wikipediaContext: safeWikipediaContext,
+                    ddgContext: safeDdgContext,
+                    tavilyContext: safeTavilyContext,
+                    urlReaderContext,
+                    newsVerificationContext: safeNewsVerificationContext,
+                    compactVisualSearchContext: safeCompactVisualSearchContext,
+                    maxLength: sysLimit,
+                  }))
             : groqScopedSystemInstruction,
         },
         ...(historyDepth > 0
@@ -11907,17 +12244,37 @@ row1_val1,row1_val2,row1_val3
         if (out?.phoneQuickAction) pendingPhoneQuickActions.push(out.phoneQuickAction);
         if (out?.deviceBridgeCommand) pendingDeviceCommands.push(out.deviceBridgeCommand);
       }
+      const cleanSourceText = (rawVal: unknown): string =>
+        String(rawVal || '')
+          .replace(/&lt;\s*\/?\s*UNTRUSTED_EXTERNAL_DATA\b[^&]*&gt;/gi, ' ')
+          .replace(/<\s*\/?\s*UNTRUSTED_EXTERNAL_DATA\b[^>]*>/gi, ' ')
+          .replace(/<\/?\s*UNTRUSTED_EXTERNAL_DATA\b.*$/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const toCleanResearchSource = (rawTitle: unknown, rawUrl: unknown): { title: string; url: string } | null => {
+        const cleanUrl = cleanSourceText(rawUrl);
+        if (!/^https?:\/\//i.test(cleanUrl)) return null;
+        let host = cleanUrl;
+        try {
+          host = new URL(cleanUrl).hostname.replace(/^www\./i, '');
+        } catch {
+          return null;
+        }
+        const cleanTitle = cleanSourceText(rawTitle);
+        return { title: cleanTitle || host, url: cleanUrl };
+      };
       if (Array.isArray(out?.results)) {
         for (const r of out.results.slice(0, 3)) {
-          if (r?.url && !researchSources.some((s) => s.url === r.url)) {
-            researchSources.push({ title: r.title || cleanName, url: r.url });
+          const cleanSource = toCleanResearchSource(r?.title, r?.url);
+          if (cleanSource && !researchSources.some((s) => s.url === cleanSource.url)) {
+            researchSources.push(cleanSource);
           }
         }
-      } else if (typeof out?.url === 'string' && out.url && !researchSources.some((s) => s.url === out.url)) {
-        researchSources.push({
-          title: typeof out.title === 'string' && out.title ? out.title : cleanName,
-          url: out.url,
-        });
+      } else if (typeof out?.url === 'string' && out.url) {
+        const cleanSource = toCleanResearchSource(out.title, out.url);
+        if (cleanSource && !researchSources.some((s) => s.url === cleanSource.url)) {
+          researchSources.push(cleanSource);
+        }
       }
       const redactedJson = redactSecretPatterns(JSON.stringify(out));
       return {
@@ -12434,10 +12791,13 @@ row1_val1,row1_val2,row1_val3
 
       const executeGroqStreamTier = async (): Promise<boolean> => {
         if (!canUseGroqForRequest || streamedAnyChunk || isClientDisconnected) return false;
-        const groqModelsToTry = hasImage ? effectiveGroqVisionModels : effectiveGroqModels;
+        const groqModelsToTry = Array.from(new Set(hasImage ? effectiveGroqVisionModels : effectiveGroqModels));
         const baseGroqMessages = hasImage ? nvidiaVisionMessages : groqMessages;
         for (const groqModel of groqModelsToTry) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          const attemptKey = `groq:${groqModel}`;
+          if (attemptedModelKeys.has(attemptKey)) continue;
+          attemptedModelKeys.add(attemptKey);
           if (isModelTemporarilyExhausted(groqModel, 'env')) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(groqModel, 'env') / 1000));
             const reason = getModelExhaustionReason(groqModel, 'env');
@@ -12654,7 +13014,7 @@ row1_val1,row1_val2,row1_val3
                     label: groqRes.status === 413
                       ? `${groqFriendly} अनुरोध बहुत बड़ा / TPM सीमा (HTTP 413) — अगले मॉडल पर शिफ्ट`
                       : `${groqFriendly} (${groqHttpFail}) — अगले मॉडल पर शिफ्ट`,
-                    detail: errBody.slice(0, 100) || undefined,
+                    detail: formatCleanErrorDetail(errBody, groqRes.status, Date.now() - modelStartTime),
                     status: 'fallback',
                     latencyMs: Date.now() - modelStartTime,
                   });
@@ -13185,8 +13545,11 @@ row1_val1,row1_val2,row1_val3
         const shouldAttachNvidiaTools = promptNeedsTools;
         let attemptedNvidiaCount = 0;
 
-        for (const nvModel of orderCandidatesByHealth('nvidia', nvidiaModelsToTry, deriveAccountKey(resolvedNvidiaKey), requestedModel)) {
+        for (const nvModel of Array.from(new Set(orderCandidatesByHealth('nvidia', nvidiaModelsToTry, deriveAccountKey(resolvedNvidiaKey), requestedModel)))) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          const attemptKey = `nvidia:${nvModel}`;
+          if (attemptedModelKeys.has(attemptKey)) continue;
+          attemptedModelKeys.add(attemptKey);
           if (isModelTemporarilyExhausted(nvModel, nvidiaScopeKey)) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(nvModel, nvidiaScopeKey) / 1000));
             const reason = getModelExhaustionReason(nvModel, nvidiaScopeKey);
@@ -13453,7 +13816,7 @@ row1_val1,row1_val2,row1_val3
                     id: `model-${nvModel}`,
                     phase: 'model',
                     label: `${nvFriendly} उपलब्ध नहीं (${nvHttpFail}) — अगले मॉडल पर शिफ्ट`,
-                    detail: sanitizeErrorMessage(errBody).slice(0, 100) || undefined,
+                    detail: formatCleanErrorDetail(errBody, nvRes.status, Date.now() - modelStartTime),
                     status: 'fallback',
                     latencyMs: Date.now() - modelStartTime,
                   });
@@ -14110,8 +14473,11 @@ row1_val1,row1_val2,row1_val3
       const executeGeminiStreamTier = async (): Promise<boolean> => {
         if (!resolvedGeminiKey || streamedAnyChunk || isClientDisconnected) return false;
         let attemptedGeminiCount = 0;
-        for (const modelName of orderCandidatesByHealth('gemini', effectiveGeminiModels, 'default', requestedModel)) {
+        for (const modelName of Array.from(new Set(orderCandidatesByHealth('gemini', effectiveGeminiModels, 'default', requestedModel)))) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          const attemptKey = `gemini:${modelName}`;
+          if (attemptedModelKeys.has(attemptKey)) continue;
+          attemptedModelKeys.add(attemptKey);
 
           if (isModelTemporarilyExhausted(modelName, geminiScopeKey)) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(modelName, geminiScopeKey) / 1000));
@@ -14820,8 +15186,8 @@ row1_val1,row1_val2,row1_val3
               errorCategory: classifyModelError(cascadeErr, numericCode).code,
             });
             lastFallbackFrom = modelName;
-            lastFallbackReason = `${geminiFailReason}${errMsg ? `: ${sanitizeErrorMessage(errMsg).slice(0, 100)}` : ''}`;
-            emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} (${geminiFailReason}) — अगले बैकअप मॉडल पर शिफ्ट`, detail: errMsg.slice(0, 90), status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
+            lastFallbackReason = `${geminiFailReason}`;
+            emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} (${geminiFailReason}) — अगले बैकअप मॉडल पर शिफ्ट`, detail: formatCleanErrorDetail(cascadeErr, numericCode, Date.now() - geminiModelStartTime), status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
             addProxyLog({
               requestId,
               provider: 'gemini',
@@ -14912,8 +15278,11 @@ row1_val1,row1_val2,row1_val3
         }
         const cfModelPool = hasImage ? effectiveCloudflareVisionModels : effectiveCloudflareChatModels;
         const baseCloudflareMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-        for (const cfModel of orderCandidatesByHealth('cloudflare', cfModelPool, deriveAccountKey(clientCfCreds.apiToken), requestedModel)) {
+        for (const cfModel of Array.from(new Set(orderCandidatesByHealth('cloudflare', cfModelPool, deriveAccountKey(clientCfCreds.apiToken), requestedModel)))) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          const attemptKey = `cloudflare:${cfModel}`;
+          if (attemptedModelKeys.has(attemptKey)) continue;
+          attemptedModelKeys.add(attemptKey);
           if (isModelTemporarilyExhausted(cfModel, 'env')) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(cfModel, 'env') / 1000));
             const reason = getModelExhaustionReason(cfModel, 'env');
@@ -15489,8 +15858,11 @@ row1_val1,row1_val2,row1_val3
         const shouldAttachOpenRouterTools = promptNeedsTools;
         let attemptedOpenRouterCount = 0;
 
-        for (const orModel of orderCandidatesByHealth('openrouter', openrouterModelsToTry, deriveAccountKey(clientOpenRouterKey), requestedModel)) {
+        for (const orModel of Array.from(new Set(orderCandidatesByHealth('openrouter', openrouterModelsToTry, deriveAccountKey(clientOpenRouterKey), requestedModel)))) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          const attemptKey = `openrouter:${orModel}`;
+          if (attemptedModelKeys.has(attemptKey)) continue;
+          attemptedModelKeys.add(attemptKey);
           if (isModelTemporarilyExhausted(orModel, openrouterScopeKey)) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(orModel, openrouterScopeKey) / 1000));
             const reason = getModelExhaustionReason(orModel, openrouterScopeKey);
@@ -15764,7 +16136,7 @@ row1_val1,row1_val2,row1_val3
                     id: `model-${orModel}`,
                     phase: 'model',
                     label: `${orFriendly} उपलब्ध नहीं (${formatProviderFailureReason(errBody || lastFallbackReason, orRes.status)}) — अगले :free मॉडल पर शिफ्ट`,
-                    detail: errBody.slice(0, 90) || undefined,
+                    detail: formatCleanErrorDetail(errBody, orRes.status, Date.now() - modelStartTime),
                     status: 'fallback',
                     latencyMs: Date.now() - modelStartTime,
                   });
@@ -16381,17 +16753,20 @@ row1_val1,row1_val2,row1_val3
             role: 'user',
             content: imageDataUrl
               ? [
-                  { type: 'text', text: textPrompt },
+                  { type: 'text', text: enrichedOpenAiUserText },
                   { type: 'image_url', image_url: { url: imageDataUrl } },
                 ]
-              : textPrompt,
+              : enrichedOpenAiUserText,
           },
         ];
 
-        const sarvamModelsToTry = hasImage ? effectiveSarvamVisionModels : effectiveSarvamChatModels;
+        const sarvamModelsToTry = Array.from(new Set(hasImage ? effectiveSarvamVisionModels : effectiveSarvamChatModels));
         let attemptedSarvamCount = 0;
         for (const sarvamModel of sarvamModelsToTry) {
           if (streamedAnyChunk || isClientDisconnected) break;
+          const attemptKey = `sarvam:${sarvamModel}`;
+          if (attemptedModelKeys.has(attemptKey)) continue;
+          attemptedModelKeys.add(attemptKey);
           const sarvamFriendly = MODEL_DIRECTORY.find((m) => m.id === sarvamModel)?.name || `Sarvam (${sarvamModel})`;
           if (isModelTemporarilyExhausted(sarvamModel, sarvamScopeKey)) {
             const remSec = Math.max(1, Math.ceil(getModelCooldownRemainingMs(sarvamModel, sarvamScopeKey) / 1000));
@@ -16445,7 +16820,7 @@ row1_val1,row1_val2,row1_val3
                 : sarvamMessages;
               const desiredReasoningEffort = dropReasoningEffort
                 ? undefined
-                : (isDeepThinkingMode ? 'medium' : 'low');
+                : (isDeepThinkingMode && !isShortCasualChat ? 'medium' : 'low');
 
               let sarvamRes = await callSarvamChatCompletion({
                 sarvamKey: clientSarvamKey,
@@ -16520,7 +16895,7 @@ row1_val1,row1_val2,row1_val3
                   id: `model-${sarvamModel}`,
                   phase: 'model',
                   label: `${sarvamFriendly} उपलब्ध नहीं (${sarvamHttpFail}) — अगले मॉडल पर शिफ्ट`,
-                  detail: sanitizeErrorMessage(errBody).slice(0, 100) || undefined,
+                  detail: formatCleanErrorDetail(errBody, sarvamRes.status, Date.now() - modelStartTime),
                   status: 'fallback',
                   latencyMs: Date.now() - modelStartTime,
                 });
@@ -16907,13 +17282,6 @@ row1_val1,row1_val2,row1_val3
       modelHandoffState.selectedProvider = selectedProvider || providerOrder[0] || 'auto';
       modelHandoffState.requestedModelId = requestedModel;
       modelHandoffState.thinkingLevel = upperThinkingLevel;
-      emitProcessStep({
-        id: 'model-handoff',
-        phase: 'model',
-        label: `${selectedHandoffLabel} • Think: ${upperThinkingLevel}`,
-        detail: `${modelHandoffState.selectedProvider} / ${requestedModel}`,
-        status: 'running',
-      });
       emitChatTiming('model_handoff_sent', {
         selectedProvider: modelHandoffState.selectedProvider,
         requestedModel,
@@ -16967,14 +17335,19 @@ row1_val1,row1_val2,row1_val3
       // No fake safety net: Return clear real notice + structured failure diagnostics if all models failed
       if (modelHandoffState.active && !modelHandoffState.resolved) {
         modelHandoffState.resolved = true;
-        emitProcessStep({
-          id: 'model-handoff',
-          phase: 'model',
-          label: `${selectedHandoffLabel} अनुपलब्ध — कोई लाइव उत्तर प्राप्त नहीं हुआ`,
-          detail: lastFallbackReason ? sanitizeErrorMessage(lastFallbackReason).slice(0, 90) : 'All providers failed or returned empty stream',
-          status: 'fallback',
-          latencyMs: Math.max(0, Date.now() - modelHandoffState.startMs),
-        });
+        const hasAnyModelStep = processSteps.some(
+          (s) => s.id.startsWith('model-') && s.id !== 'model-handoff'
+        );
+        if (!hasAnyModelStep) {
+          emitProcessStep({
+            id: 'model-handoff',
+            phase: 'model',
+            label: `${selectedHandoffLabel} अनुपलब्ध — कोई लाइव उत्तर प्राप्त नहीं हुआ`,
+            detail: lastFallbackReason ? formatCleanErrorDetail(lastFallbackReason) : 'All providers failed or returned empty stream',
+            status: 'fallback',
+            latencyMs: Math.max(0, Date.now() - modelHandoffState.startMs),
+          });
+        }
       }
       if (!traceEmitted) {
         traceEmitted = true;
@@ -17065,11 +17438,14 @@ row1_val1,row1_val2,row1_val3
 
     const executeGroqNonStreamTier = async () => {
       if (!canUseGroqForRequest || nonStreamResponseText) return;
-      const groqModelsToTry = hasImage ? effectiveGroqVisionModels : effectiveGroqModels;
+      const groqModelsToTry = Array.from(new Set(hasImage ? effectiveGroqVisionModels : effectiveGroqModels));
       const baseGroqMessages = hasImage ? nvidiaVisionMessages : groqMessages;
       const shouldAttachTools = promptNeedsTools;
       for (const groqModel of groqModelsToTry) {
         if (nonStreamResponseText) break;
+        const attemptKey = `groq:${groqModel}`;
+        if (attemptedModelKeys.has(attemptKey)) continue;
+        attemptedModelKeys.add(attemptKey);
         if (isModelTemporarilyExhausted(groqModel, 'env')) {
           if (!nonStreamFallbackFrom) {
             nonStreamFallbackFrom = groqModel;
@@ -17392,8 +17768,11 @@ row1_val1,row1_val2,row1_val3
       const shouldAttachTools = promptNeedsTools;
       let attemptedNvidiaCount = 0;
 
-      for (const nvModel of orderCandidatesByHealth('nvidia', nvidiaModelsToTry, deriveAccountKey(resolvedNvidiaKey), requestedModel)) {
+      for (const nvModel of Array.from(new Set(orderCandidatesByHealth('nvidia', nvidiaModelsToTry, deriveAccountKey(resolvedNvidiaKey), requestedModel)))) {
         if (nonStreamResponseText) break;
+        const attemptKey = `nvidia:${nvModel}`;
+        if (attemptedModelKeys.has(attemptKey)) continue;
+        attemptedModelKeys.add(attemptKey);
         if (isModelTemporarilyExhausted(nvModel, nvidiaScopeKey)) {
           if (!nonStreamFallbackFrom) {
             nonStreamFallbackFrom = nvModel;
@@ -17735,8 +18114,11 @@ row1_val1,row1_val2,row1_val3
     const executeGeminiNonStreamTier = async () => {
       if (!resolvedGeminiKey || nonStreamResponseText) return;
       let attemptedGeminiCount = 0;
-      for (const modelName of orderCandidatesByHealth('gemini', effectiveGeminiModels, 'default', requestedModel)) {
+      for (const modelName of Array.from(new Set(orderCandidatesByHealth('gemini', effectiveGeminiModels, 'default', requestedModel)))) {
         if (nonStreamResponseText) break;
+        const attemptKey = `gemini:${modelName}`;
+        if (attemptedModelKeys.has(attemptKey)) continue;
+        attemptedModelKeys.add(attemptKey);
         if (isModelTemporarilyExhausted(modelName, geminiScopeKey)) {
           if (!nonStreamFallbackFrom) {
             nonStreamFallbackFrom = modelName;
@@ -17996,8 +18378,11 @@ row1_val1,row1_val2,row1_val3
       }
       const cfModelPool = hasImage ? effectiveCloudflareVisionModels : effectiveCloudflareChatModels;
       const baseCloudflareMessages = hasImage ? nvidiaVisionMessages : groqMessages;
-      for (const cfModel of orderCandidatesByHealth('cloudflare', cfModelPool, deriveAccountKey(clientCfCreds.apiToken), requestedModel)) {
+      for (const cfModel of Array.from(new Set(orderCandidatesByHealth('cloudflare', cfModelPool, deriveAccountKey(clientCfCreds.apiToken), requestedModel)))) {
         if (nonStreamResponseText) break;
+        const attemptKey = `cloudflare:${cfModel}`;
+        if (attemptedModelKeys.has(attemptKey)) continue;
+        attemptedModelKeys.add(attemptKey);
         if (isModelTemporarilyExhausted(cfModel, 'env')) {
           if (!nonStreamFallbackFrom) {
             nonStreamFallbackFrom = cfModel;
@@ -18249,8 +18634,11 @@ row1_val1,row1_val2,row1_val3
 
       let attemptedOpenRouterCount = 0;
 
-      for (const orModel of orderCandidatesByHealth('openrouter', openrouterModelsToTry, deriveAccountKey(clientOpenRouterKey), requestedModel)) {
+      for (const orModel of Array.from(new Set(orderCandidatesByHealth('openrouter', openrouterModelsToTry, deriveAccountKey(clientOpenRouterKey), requestedModel)))) {
         if (nonStreamResponseText) break;
+        const attemptKey = `openrouter:${orModel}`;
+        if (attemptedModelKeys.has(attemptKey)) continue;
+        attemptedModelKeys.add(attemptKey);
         if (isModelTemporarilyExhausted(orModel, openrouterScopeKey)) {
           if (!nonStreamFallbackFrom) {
             nonStreamFallbackFrom = orModel;
@@ -18650,17 +19038,20 @@ row1_val1,row1_val2,row1_val3
           role: 'user',
           content: hasImage && imageDataUrl
             ? [
-                { type: 'text', text: textPrompt },
+                { type: 'text', text: enrichedOpenAiUserText },
                 { type: 'image_url', image_url: { url: imageDataUrl } },
               ]
-            : textPrompt,
+            : enrichedOpenAiUserText,
         },
       ];
 
-      const sarvamModelsToTry = hasImage ? effectiveSarvamVisionModels : effectiveSarvamChatModels;
+      const sarvamModelsToTry = Array.from(new Set(hasImage ? effectiveSarvamVisionModels : effectiveSarvamChatModels));
       let attemptedSarvamCount = 0;
       for (const sarvamModel of sarvamModelsToTry) {
         if (nonStreamResponseText) break;
+        const attemptKey = `sarvam:${sarvamModel}`;
+        if (attemptedModelKeys.has(attemptKey)) continue;
+        attemptedModelKeys.add(attemptKey);
         if (isModelTemporarilyExhausted(sarvamModel, sarvamScopeKey)) {
           if (!nonStreamFallbackFrom) {
             nonStreamFallbackFrom = sarvamModel;
@@ -18694,7 +19085,7 @@ row1_val1,row1_val2,row1_val3
               : sarvamMessages;
             const desiredReasoningEffort = dropReasoningEffort
               ? undefined
-              : (isDeepThinkingMode ? 'medium' : 'low');
+              : (isDeepThinkingMode && !isShortCasualChat ? 'medium' : 'low');
 
             let sarvamRes = await callSarvamChatCompletion({
               sarvamKey: clientSarvamKey,
@@ -21035,10 +21426,12 @@ app.get('/api/self-healing/status', requireAdminMiddleware, async (req, res) => 
       syntaxErrorsCount: scanResult.syntaxErrorsCount,
       missingEnvCount: scanResult.missingEnvCount,
       envStatus: scanResult.envStatus,
+      scannerMode: scanResult.scannerMode,
+      scannerNote: scanResult.scannerNote,
       issues: scanResult.issues,
       diagnosticEngine: {
         model: 'openai/gpt-oss-20b',
-        name: 'Python os/ast + TS AST + OpenAI GPT OSS 20B',
+        name: scanResult.scannerEngine,
         role: 'Real File, AST & Live API Telemetry Monitor',
         latencyMs: Date.now() - t0,
         state: scanResult.alertsTriggered > 0 ? 'ALERT' : 'MONITORING',

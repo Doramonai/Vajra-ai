@@ -163,6 +163,41 @@ export function isLiveDataSearchIntent(prompt: string): boolean {
   return liveMarkers.test(lower) || hindiLiveMarkers.test(clean);
 }
 
+export type SemanticSearchType =
+  | 'breaking_news'
+  | 'event_or_past_news'
+  | 'general_web'
+  | 'factual_reference';
+
+export type SemanticSearchTimeRange = '24h' | '7d' | '30d' | 'any';
+
+export interface SemanticSearchPlan {
+  needLiveSearch: boolean;
+  searchType: SemanticSearchType;
+  timeRange: SemanticSearchTimeRange;
+  queryLanguages: string[];
+  cleanQuery: string;
+}
+
+/**
+ * Pure Unicode-script language inference (zero keyword lists).
+ */
+export function deriveQueryLanguagesFromScript(text: string, hintLanguages?: string[]): string[] {
+  const out: string[] = [];
+  const push = (code: string) => {
+    const clean = String(code || '').trim().toLowerCase().slice(0, 5);
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  if (Array.isArray(hintLanguages)) {
+    for (const h of hintLanguages) push(h);
+  }
+  const s = String(text || '');
+  if (/[\u0900-\u097F]/.test(s)) push('hi');
+  if (/[a-zA-Z]/.test(s)) push('en');
+  if (out.length === 0) push('en');
+  return out;
+}
+
 export type SemanticImageRoute = 'IMAGE_GENERATION' | 'IMAGE_EDIT' | 'TEXT_CHAT';
 
 export interface SemanticImageRouteDecision {

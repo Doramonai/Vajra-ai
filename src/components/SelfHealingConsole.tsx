@@ -121,7 +121,22 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         authenticatedFetch(apiUrl('/api/admin/providers/diagnostics'), { headers: customHeaders, signal: AbortSignal.timeout(15_000) }).catch(() => null),
       ]);
       if (statusRes.status === 401 || statusRes.status === 403) {
-        setAuthRequiredNotice(t('heal.adminOnlyStatus'));
+        const errPayload = await statusRes.json().catch(() => null) as {
+          error?: string;
+          reason?: string;
+          hint?: string;
+        } | null;
+        const reason = errPayload?.reason;
+        const hint =
+          errPayload?.hint ||
+          (reason === 'ADMIN_EMAILS_AND_UIDS_UNSET'
+            ? 'Set ADMIN_EMAILS or ADMIN_UIDS in environment Secrets to enable the Self-Healing Console.'
+            : reason === 'EMAIL_NOT_VERIFIED'
+            ? 'Verify your email address (or sign in via Google Auth) to access admin diagnostics.'
+            : reason === 'EMAIL_NOT_IN_ADMIN_EMAILS'
+            ? 'Your signed-in account is not listed in ADMIN_EMAILS or ADMIN_UIDS.'
+            : t('heal.adminOnlyStatus'));
+        setAuthRequiredNotice(reason ? `${hint} (${reason})` : hint);
         setStatus(null);
         setProviderDiagnostics(null);
         return;
@@ -187,7 +202,15 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
       // Run a live file & env scan first so we never trigger simulated alerts
       const scanRes = await authenticatedFetch(apiUrl('/api/diagnostics/scan'), { headers: customHeaders, signal: AbortSignal.timeout(25_000) });
       if (scanRes.status === 401 || scanRes.status === 403) {
-        setAuthRequiredNotice(t('heal.adminOnlyAutoFix'));
+        const errPayload = await scanRes.json().catch(() => null) as {
+          reason?: string;
+          hint?: string;
+        } | null;
+        setAuthRequiredNotice(
+          errPayload?.hint
+            ? `${errPayload.hint}${errPayload.reason ? ` (${errPayload.reason})` : ''}`
+            : t('heal.adminOnlyAutoFix')
+        );
         return;
       }
       const scanData = scanRes.ok ? await scanRes.json() : null;
@@ -283,9 +306,11 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
         }>;
       };
       if (!res.ok) {
+        const reason = (data as { reason?: string; hint?: string })?.reason;
+        const hint = (data as { reason?: string; hint?: string })?.hint;
         setRecoveryMessage(
           res.status === 401 || res.status === 403
-            ? t('heal.adminOnlyRecovery')
+            ? (hint ? `${hint}${reason ? ` (${reason})` : ''}` : t('heal.adminOnlyRecovery'))
             : t('heal.errorPrefix', { error: data?.error || `HTTP ${res.status}` })
         );
         setTimeout(() => setRecoveryMessage(null), 6000);
@@ -331,7 +356,9 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
   const realIssues: Array<{ id?: string; file?: string; line?: number; severity?: string; category?: string; message?: string; detail?: string }> =
     diagnosticsScan?.issues || status?.issues || [];
   const scannedFilesCount: number = diagnosticsScan?.scannedFilesCount ?? status?.scannedFilesCount ?? 0;
-  const envStatus = diagnosticsScan?.envStatus || status?.envStatus;
+  const scannerMode: string = diagnosticsScan?.scannerMode ?? status?.scannerMode ?? 'python3';
+  const scannerNote: string | null = diagnosticsScan?.scannerNote ?? status?.scannerNote ?? null;
+  const envStatus = status?.envStatus || diagnosticsScan?.envStatus;
 
   return (
     <div className="min-h-screen bg-[#08090C] text-slate-100 p-4 sm:p-6 flex flex-col font-sans overflow-x-hidden">
@@ -392,10 +419,17 @@ export const SelfHealingConsole: React.FC<SelfHealingConsoleProps> = ({
               <span className={`w-2.5 h-2.5 rounded-full ${status?.status === 'degraded' ? 'bg-amber-400' : 'bg-emerald-400'} animate-pulse`} />
             </div>
             <div className="space-y-1.5 text-xs text-slate-300">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-slate-500">{t('heal.scannedFilesLabel')}</span>
-                <span className="font-mono text-cyan-400 font-bold">{scannedFilesCount} files (Python AST + TS)</span>
+                <span className="font-mono text-cyan-400 font-bold text-right">
+                  {scannedFilesCount} files ({scannerMode === 'node_fallback' ? 'Node.js + TS AST' : 'Python AST + TS'})
+                </span>
               </div>
+              {scannerNote && (
+                <div className="text-[11px] text-sky-300/90 bg-sky-950/40 border border-sky-500/30 rounded-lg px-2 py-1">
+                  INFO: {scannerNote}
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-500">{t('heal.openCircuitsLabel')}</span>
                 <span className="font-mono text-slate-200">{openCircuits} open • {totalFallbacks} fallbacks</span>

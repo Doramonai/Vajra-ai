@@ -4,6 +4,7 @@
  */
 
 import React, { useRef, useEffect, useState } from 'react';
+import { useI18n } from '../i18n';
 import { PerformanceStats } from '../hooks/usePerformanceMonitor';
 import {
   Activity,
@@ -45,6 +46,7 @@ export const PerformanceMonitor: React.FC<PerformanceMonitorProps> = ({
   variant = 'floating',
   defaultMinimized = false,
 }) => {
+  const { t } = useI18n();
   const [isMinimized, setIsMinimized] = useState(defaultMinimized);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isInline = variant === 'inline';
@@ -175,7 +177,7 @@ export const PerformanceMonitor: React.FC<PerformanceMonitorProps> = ({
           <div>
             <div className="flex items-center gap-1.5">
               <span className="font-display font-bold text-xs text-white tracking-tight">
-                प्रदर्शन टेलीमेट्री
+                {t('perfMonitor.heading')}
               </span>
               <span className="text-[9px] px-1.5 py-0.2 rounded font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-500/30">
                 RAF 60Hz
@@ -193,27 +195,27 @@ export const PerformanceMonitor: React.FC<PerformanceMonitorProps> = ({
           <button
             type="button"
             onClick={onReset}
-            aria-label="रीसेट आंकड़े"
+            aria-label={t('perfMonitor.resetAria')}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-            title="रीसेट आंकड़े (Reset Metrics)"
+            title={t('perfMonitor.resetTitle')}
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={() => setIsMinimized((prev) => !prev)}
-            aria-label={isMinimized ? 'परफॉर्मेंस पैनल विस्तार करें' : 'परफॉर्मेंस पैनल छोटा करें'}
+            aria-label={isMinimized ? t('perfMonitor.expandAria') : t('perfMonitor.collapseAria')}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-            title={isMinimized ? 'विस्तार करें' : 'छोटा करें'}
+            title={isMinimized ? t('perfMonitor.expand') : t('perfMonitor.collapse')}
           >
             {isMinimized ? <ChevronUp className="w-4 h-4" aria-hidden="true" /> : <ChevronDown className="w-4 h-4" aria-hidden="true" />}
           </button>
           <button
             type="button"
             onClick={onClose}
-            aria-label="परफॉर्मेंस मॉनिटर बंद करें"
+            aria-label={t('perfMonitor.closeAria')}
             className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors cursor-pointer"
-            title="बंद करें"
+            title={t('perfMonitor.close')}
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -414,12 +416,12 @@ export const PerformanceMonitor: React.FC<PerformanceMonitorProps> = ({
               {stats.benchmarkRunning ? (
                 <>
                   <Activity className="w-3.5 h-3.5 animate-spin" />
-                  <span>स्ट्रेस टेस्ट जारी है (Benchmarking 50 Turns)...</span>
+                  <span>{t('perfMonitor.stressRunning')}</span>
                 </>
               ) : (
                 <>
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>लॉन्ग कन्वर्सेशन स्ट्रेस टेस्ट चलाएं (Benchmark Long Thread)</span>
+                  <span>{t('perfMonitor.stressStart')}</span>
                 </>
               )}
             </button>

@@ -62,7 +62,13 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   thought,
 }) => {
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const safeSteps = steps ?? [];
+  const rawSteps = steps ?? [];
+  const hasConcreteModelStep = rawSteps.some(
+    (s) => s.id.startsWith('model-') && s.id !== 'model-handoff' && s.status === 'done'
+  );
+  const safeSteps = hasConcreteModelStep
+    ? rawSteps.filter((s) => s.id !== 'model-handoff')
+    : rawSteps;
   const trimmedThought = typeof thought === 'string' ? thought.trim() : '';
   const hasThought = trimmedThought.length > 0;
   const shouldRender = Boolean(isStreaming || safeSteps.length > 0 || hasThought);
@@ -77,33 +83,42 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   }, [hasThought, safeSteps.length]);
 
   const startTimeRef = useRef<number>(Date.now());
+  const sawStreamingRef = useRef<boolean>(Boolean(isStreaming && !hasFinalText));
   const durationSecRef = useRef<number | null>(null);
 
-  const totalLatencyMs = safeSteps.reduce(
-    (sum, s) => (typeof s.latencyMs === 'number' && s.status !== 'running' ? sum + s.latencyMs : sum),
+  // Use max completed step latency (excluding any duplicate model-handoff entry) as fallback
+  // for static/reloaded messages so parallel or overlapping steps are never double-counted.
+  const maxStepLatencyMs = safeSteps.reduce(
+    (maxMs, s) =>
+      s.id !== 'model-handoff' && typeof s.latencyMs === 'number' && s.status !== 'running'
+        ? Math.max(maxMs, s.latencyMs)
+        : maxMs,
     0
   );
 
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(() => {
-    if (totalLatencyMs > 0) return Math.max(1, Math.round(totalLatencyMs / 1000));
+    if (maxStepLatencyMs > 0) return Math.max(1, Math.round(maxStepLatencyMs / 1000));
     return 1;
   });
 
   useEffect(() => {
     if (isStreaming && !hasFinalText) {
+      sawStreamingRef.current = true;
       const timer = setInterval(() => {
         const sec = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
         setElapsedSeconds(sec);
       }, 500);
       return () => clearInterval(timer);
     } else if (durationSecRef.current === null) {
-      const liveElapsed = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
-      const fromSteps = totalLatencyMs > 0 ? Math.round(totalLatencyMs / 1000) : 0;
-      durationSecRef.current = Math.max(liveElapsed, fromSteps, 1);
+      if (sawStreamingRef.current) {
+        durationSecRef.current = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
+      } else {
+        durationSecRef.current = maxStepLatencyMs > 0 ? Math.max(1, Math.round(maxStepLatencyMs / 1000)) : 1;
+      }
       setElapsedSeconds(durationSecRef.current);
     }
     return undefined;
-  }, [isStreaming, hasFinalText, totalLatencyMs]);
+  }, [isStreaming, hasFinalText, maxStepLatencyMs]);
 
   if (!shouldRender) return null;
 
@@ -111,7 +126,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   const runningStep = [...safeSteps].reverse().find((s) => s.status === 'running');
   const durationSec =
     durationSecRef.current ??
-    (totalLatencyMs > 0 ? Math.max(1, Math.round(totalLatencyMs / 1000)) : elapsedSeconds);
+    (maxStepLatencyMs > 0 ? Math.max(1, Math.round(maxStepLatencyMs / 1000)) : elapsedSeconds);
 
   return (
     <div className="mb-3 select-none" data-testid="thinking-summary-container">

@@ -8,6 +8,7 @@ import { Sparkles, Radio, Smartphone, Zap, CheckCircle2, X, ArrowRight, ShieldCh
 import { ThemeAccent } from '../types';
 import { RobotAvatar } from './RobotAvatar';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 
 interface GestureOnboardingModalProps {
   isOpen: boolean;
@@ -22,8 +23,9 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
   themeAccent = 'cyan',
   appName,
 }) => {
-  if (!isOpen) return null;
   const brand = resolveActiveBrandIdentity(appName);
+  const { t } = useI18n();
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fadeIn font-sans">
@@ -35,15 +37,15 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
               <Sparkles className="w-4 h-4 animate-pulse" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">{brand.fullName} जेस्चर गाइड (Gesture Guide)</h2>
-              <p className="text-[10px] text-slate-400">पावर बटन और लॉन्ग-प्रेस जेस्चर सेटिंग्स</p>
+              <h2 className="text-sm font-bold text-white">{t('gestureGuide.title', { brand: brand.fullName })}</h2>
+              <p className="text-[10px] text-slate-400">{t('gestureGuide.subtitle')}</p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            aria-label="जेस्चर गाइड बंद करें"
+            aria-label={t('gestureGuide.closeAria')}
             className="p-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -64,9 +66,9 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
               1
             </span>
             <div className="space-y-0.5 text-xs">
-              <h3 className="font-bold text-slate-200">पावर बटन / लॉन्ग-प्रेस जेस्चर (Power Button Long-Press)</h3>
+              <h3 className="font-bold text-slate-200">{t('gestureGuide.step1Title')}</h3>
               <p className="text-slate-400 leading-relaxed">
-                अपने फोन या डिवाइस पर पावर बटन या <code className="text-cyan-300 bg-cyan-950 px-1 py-0.5 rounded font-mono">Ctrl + Space</code> को 350-400ms तक दबाकर रखें (Long-Press)।
+                {t('gestureGuide.step1Desc')}
               </p>
             </div>
           </div>
@@ -76,9 +78,9 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
               2
             </span>
             <div className="space-y-0.5 text-xs">
-              <h3 className="font-bold text-slate-200">Gemini इंटरसेप्शन को बायपास करना</h3>
+              <h3 className="font-bold text-slate-200">{t('gestureGuide.step2Title')}</h3>
               <p className="text-slate-400 leading-relaxed">
-                {brand.fullName} का उच्च-प्राथमिकता वाला कैप्चर लिसनर (High-Priority Capturing) डिफ़ॉल्ट OS असिस्टेंट को ओवरराइड करके सीधे <span className="text-indigo-300 font-bold">{brand.liveName}</span> ओवर्ले को ट्रिगर करता है।
+                {t('gestureGuide.step2Desc', { brand: brand.fullName, liveName: brand.liveName })}
               </p>
             </div>
           </div>
@@ -88,9 +90,9 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
               3
             </span>
             <div className="space-y-0.5 text-xs">
-              <h3 className="font-bold text-slate-200">फ्लोटिंग विजेट (Floating Assistant Orb)</h3>
+              <h3 className="font-bold text-slate-200">{t('gestureGuide.step3Title')}</h3>
               <p className="text-slate-400 leading-relaxed">
-                स्क्रीन के कोने में मौजूद फ्लोटिंग ऑर्ब पर टैप करके भी आप कभी भी तुरंत चैट समरी, टॉर्च कंट्रोल या वॉइस कॉल शुरू कर सकते हैं।
+                {t('gestureGuide.step3Desc')}
               </p>
             </div>
           </div>
@@ -103,7 +105,7 @@ export const GestureOnboardingModal: React.FC<GestureOnboardingModalProps> = ({
             className="w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-500 via-indigo-600 to-violet-600 hover:from-cyan-400 hover:to-violet-500 text-white font-bold text-xs shadow-lg shadow-cyan-500/30 transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>समझ गया, जेस्चर चालू है</span>
+            <span>{t('gestureGuide.gotItBtn')}</span>
           </button>
         </div>
       </div>

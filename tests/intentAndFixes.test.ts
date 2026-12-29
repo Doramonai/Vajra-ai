@@ -1404,7 +1404,7 @@ import {
 import { setFirebaseTokenVerifierForTests } from '../src/lib/firebase-admin.ts';
 import { resetDuckDuckGoCaptchaCooldownForTests } from '../src/lib/liveTools.ts';
 
-test('classifyLiveDataRouteWithLlm routes zero-keyword Hindi prompts semantically and returns null cleanly on missing keys or timeout', async () => {
+test('classifyLiveDataRouteWithLlm routes zero-keyword Hindi prompts semantically (search, memory recall, casual chat) and returns null cleanly on missing keys or timeout', async () => {
   // 1. Missing keys returns null without throwing
   const noKeyRes = await classifyLiveDataRouteWithLlm('देश में अभी क्या बड़ा बदलाव हुआ है?', [], {});
   assert.equal(noKeyRes, null);
@@ -1415,7 +1415,7 @@ test('classifyLiveDataRouteWithLlm routes zero-keyword Hindi prompts semanticall
 
   const originalFetch = globalThis.fetch;
   try {
-    // 3. Groq fast router classifies pure Hindi live-fact query with zero English keywords
+    // 3a. Groq fast router classifies pure Hindi live-fact query with zero English keywords and sets needsMemoryRecall=false
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('api.groq.com')) {
@@ -1426,9 +1426,17 @@ test('classifyLiveDataRouteWithLlm routes zero-keyword Hindi prompts semanticall
                 message: {
                   content: JSON.stringify({
                     route: 'WEB_SEARCH',
+                    needLiveSearch: true,
+                    searchType: 'breaking_news',
+                    timeRange: '24h',
+                    queryLanguages: ['hi', 'en'],
+                    cleanQuery: 'India Supreme Court major judgment today',
                     searchQuery: 'India Supreme Court major judgment today',
                     wikiSubject: '',
                     needsFresh24h: true,
+                    needsMemoryRecall: false,
+                    recallConcepts: ['should be stripped when false'],
+                    isCasualChat: false,
                   }),
                 },
               },
@@ -1450,7 +1458,97 @@ test('classifyLiveDataRouteWithLlm routes zero-keyword Hindi prompts semanticall
       searchQuery: 'India Supreme Court major judgment today',
       wikiSubject: '',
       needsFresh24h: true,
+      searchPlan: {
+        needLiveSearch: true,
+        searchType: 'breaking_news',
+        timeRange: '24h',
+        queryLanguages: ['hi', 'en'],
+        cleanQuery: 'India Supreme Court major judgment today',
+      },
+      needsMemoryRecall: false,
+      recallConcepts: [],
+      isCasualChat: false,
     });
+
+    // 3b. Semantic memory recall query returns needsMemoryRecall=true and capped deduped semantic recallConcepts
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('api.groq.com')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    route: 'OFFLINE_LLM',
+                    needLiveSearch: false,
+                    searchType: 'general_web',
+                    timeRange: 'any',
+                    cleanQuery: '',
+                    wikiSubject: '',
+                    needsFresh24h: false,
+                    needsMemoryRecall: true,
+                    recallConcepts: ['Garuda migration', 'Garuda Migration', 'database architecture', '  '],
+                    isCasualChat: false,
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    const memoryRoute = await classifyLiveDataRouteWithLlm(
+      'हमने पहले जो आर्किटेक्चर तय किया था उसमें क्या बदलाव था?',
+      [],
+      { groqKey: 'gsk_test_123456' }
+    );
+    assert.equal(memoryRoute?.route, 'OFFLINE_LLM');
+    assert.equal(memoryRoute?.needsMemoryRecall, true);
+    assert.deepEqual(memoryRoute?.recallConcepts, ['Garuda migration', 'database architecture']);
+    assert.equal(memoryRoute?.isCasualChat, false);
+
+    // 3c. Semantic casual greeting returns isCasualChat=true and skips memory recall
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('api.groq.com')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    route: 'OFFLINE_LLM',
+                    needLiveSearch: false,
+                    cleanQuery: '',
+                    wikiSubject: '',
+                    needsFresh24h: false,
+                    needsMemoryRecall: false,
+                    recallConcepts: [],
+                    isCasualChat: true,
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    const casualRoute = await classifyLiveDataRouteWithLlm(
+      'नमस्ते दोस्त, क्या हाल-चाल हैं आज?',
+      [],
+      { groqKey: 'gsk_test_123456' }
+    );
+    assert.equal(casualRoute?.route, 'OFFLINE_LLM');
+    assert.equal(casualRoute?.needsMemoryRecall, false);
+    assert.deepEqual(casualRoute?.recallConcepts, []);
+    assert.equal(casualRoute?.isCasualChat, true);
 
     // 4. Timeout / AbortSignal test (>1200ms) returns null cleanly without throwing
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {

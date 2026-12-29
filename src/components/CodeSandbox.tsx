@@ -6,6 +6,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Language, CodeSimulationResult } from '../types';
 import { UI_STRINGS } from '../data/translations';
+import { useI18n } from '../i18n';
 import { prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
 import {
   buildSandpackConfigFromSnippet,
@@ -140,6 +141,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
     return () => window.removeEventListener('message', handleIframeErrorMsg);
   }, []);
 
+  const { t: ti } = useI18n();
   const t = UI_STRINGS[language];
   const preparedPreviewHtml = useMemo(
     () =>
@@ -264,11 +266,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
           setEditableCode(fixedCode);
           setRuntimeError(null);
           setIframeKey((k) => k + 1);
-          setFixBannerMsg(
-            language === 'hi'
-              ? 'कोड त्रुटि स्वतः ठीक कर दी गई है!'
-              : 'Runtime error fixed automatically!'
-          );
+          setFixBannerMsg(ti('codeSandbox.autoFixed'));
         }
       } catch (err: any) {
         if (err?.name !== 'AbortError') {
@@ -278,7 +276,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
         setIsAutoFixing(false);
       }
     },
-    [editableCode, isHtml, codeLanguage, isAutoFixing, language, sandpackConfig.template]
+    [editableCode, isHtml, codeLanguage, isAutoFixing, sandpackConfig.template, ti]
   );
 
   return (
@@ -435,7 +433,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
                   <span className="font-bold text-rose-300">
-                    {language === 'hi' ? 'रनटाइम त्रुटि (Runtime Error): ' : 'Runtime Error: '}
+                    {ti('codeSandbox.runtimeErrorLabel')}
                   </span>
                   <span className="font-mono text-[11px] break-all">{runtimeError}</span>
                 </div>
@@ -516,7 +514,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
 
             <div className="col-span-2 sm:col-span-1 p-2 rounded bg-slate-950 border border-slate-800">
               <span className="text-[10px] text-slate-400 block mb-0.5">
-                {language === 'hi' ? 'विश्लेषण' : 'Insight'}
+                {ti('codeSandbox.insight')}
               </span>
               <span className="text-[11px] text-slate-300 line-clamp-2">
                 {simulationResult.analysis}

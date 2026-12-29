@@ -69,6 +69,7 @@ import { buildSandpackConfigFromSnippet, ExecutionRuntimeMode } from '../utils/s
 import { SandpackRunner } from './SandpackRunner';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 
 import { apiUrl } from '../lib/apiBase';
 
@@ -130,6 +131,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   onOpenInDevLab,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const { t, uiLanguage } = useI18n();
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
@@ -308,19 +310,19 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       .map(
         (s, idx) => `
       <section class="slide ${idx === 0 ? 'active' : ''}" id="slide-${idx}">
-        <div class="slide-badge">स्लाइड ${idx + 1} / ${slides.length}</div>
+        <div class="slide-badge">${escapeHtml(t('artifactWidget.slideCount', { current: idx + 1, total: slides.length }))}</div>
         <h2 class="slide-title">${escapeHtml(s.title)}</h2>
         <ul class="slide-bullets">
           ${s.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}
         </ul>
-        ${s.notes ? `<div class="slide-notes"><strong>नोट्स:</strong> ${escapeHtml(s.notes)}</div>` : ''}
+        ${s.notes ? `<div class="slide-notes"><strong>${escapeHtml(t('artifactWidget.notesLabel'))}</strong> ${escapeHtml(s.notes)}</div>` : ''}
       </section>
     `
       )
       .join('\n');
 
     const fullHtml = `<!DOCTYPE html>
-<html lang="hi">
+<html lang="${escapeHtml(uiLanguage)}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -425,9 +427,9 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     ${slideItemsHtml}
   </div>
   <div class="controls">
-    <button onclick="prev()">❮ पिछला (Prev)</button>
+    <button onclick="prev()">❮ ${escapeHtml(t('artifactWidget.prev'))}</button>
     <span class="indicator" id="indicator">1 / ${slides.length}</span>
-    <button onclick="next()">अगला (Next) ❯</button>
+    <button onclick="next()">${escapeHtml(t('artifactWidget.next'))} ❯</button>
   </div>
 
   <script>
@@ -465,7 +467,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: artifact.title || 'तत्त्व AI दस्तावेज़',
+          title: artifact.title || t('artifactWidget.pdfDefaultTitle', { brand: brand.fullName }),
           content: artifact.rawContent,
         }),
       });
@@ -497,9 +499,9 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   </style>
 </head>
 <body>
-  <div style="text-align:right;font-size:12px;color:#888;margin-bottom:20px;">दस्तावेज़ दिनांक: ${new Date().toLocaleDateString('hi-IN')}</div>
+  <div style="text-align:right;font-size:12px;color:#888;margin-bottom:20px;">${escapeHtml(t('artifactWidget.pdfDateLabel', { date: new Date().toLocaleDateString(uiLanguage) }))}</div>
   <div>${formattedContent}</div>
-  <div class="footer"><span>${escapeHtml(brand.fullName)} (${escapeHtml(brand.englishName)}) — अधिकृत दस्तावेज़</span><span>पृष्ठ 1</span></div>
+  <div class="footer"><span>${escapeHtml(t('artifactWidget.pdfFooter', { brand: brand.fullName, english: brand.englishName }))}</span><span>${escapeHtml(t('artifactWidget.pageNumber', { page: 1 }))}</span></div>
 </body>
 </html>`;
     triggerBlobDownload(htmlDoc, `${safeFilenameBase}.html`, 'text/html;charset=utf-8');
@@ -524,7 +526,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
         );
         setEmailSendStatus({
           success: true,
-          message: `ईमेल सफलतापूर्वक प्रेषित! (Message ID: ${res.id.slice(0, 8)}...)`,
+          message: t('artifactWidget.gmailSent', { id: res.id.slice(0, 8) }),
         });
       } else {
         // Direct mailto fallback via anchor element (iframe-safe)
@@ -539,13 +541,13 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
         a.remove();
         setEmailSendStatus({
           success: true,
-          message: 'मेल क्लाइंट में ड्राफ्ट खोला गया! (Mail Client Opened)',
+          message: t('artifactWidget.gmailClientOpened'),
         });
       }
     } catch (err: any) {
       setEmailSendStatus({
         success: false,
-        message: err.message || 'ईमेल भेजने में त्रुटि हुई।',
+        message: err.message || t('artifactWidget.gmailSendError'),
       });
     } finally {
       setIsSendingEmail(false);
@@ -630,13 +632,13 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       }
       if (onRefinePrompt) {
         onRefinePrompt(
-          `इस विजेट ("${artifact.title}") में रनटाइम एरर आया है:\n\`\`\`\n${errText}\n\`\`\`\nकृपया मौजूदा कोड की जाँच करके त्रुटि को 100% ठीक करें और पूरा सिंगल-फाइल \`\`\`widget ब्लॉक दें।`
+          t('artifactWidget.runtimeFixPrompt', { title: artifact.title, error: errText })
         );
       }
     } catch {
       if (onRefinePrompt) {
         onRefinePrompt(
-          `इस विजेट ("${artifact.title}") में रनटाइम एरर आया है:\n\`\`\`\n${errText}\n\`\`\`\nकृपया मौजूदा कोड की जाँच करके त्रुटि को 100% ठीक करें और पूरा सिंगल-फाइल \`\`\`widget ब्लॉक दें।`
+          t('artifactWidget.runtimeFixPrompt', { title: artifact.title, error: errText })
         );
       }
     } finally {
@@ -689,7 +691,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               }}
             >
               <Presentation className="w-3.5 h-3.5" />
-              <span>स्लाइड {currentSlideIndex + 1} / {slides.length}</span>
+              <span>{t('artifactWidget.slideCount', { current: currentSlideIndex + 1, total: slides.length })}</span>
             </span>
             <span className="text-xs font-semibold text-slate-300 truncate max-w-[180px] sm:max-w-xs">
               {artifact.title}
@@ -700,7 +702,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             <button
               type="button"
               onClick={() => handleCopyText(JSON.stringify(slides, null, 2))}
-              aria-label="स्लाइड JSON कॉपी करें"
+              aria-label={t('artifactWidget.copySlidesAria')}
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               title="Copy Slides JSON/Text"
             >
@@ -709,7 +711,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             <button
               type="button"
               onClick={handleExportSlidesHtml}
-              aria-label="HTML स्लाइड डेक डाउनलोड करें"
+              aria-label={t('artifactWidget.downloadSlidesAria')}
               className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition-colors cursor-pointer"
               title="Download HTML Slide Deck"
             >
@@ -727,12 +729,12 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               {isModal ? (
                 <>
                   <X className="w-4 h-4" />
-                  <span>बंद करें</span>
+                  <span>{t('artifactWidget.close')}</span>
                 </>
               ) : (
                 <>
                   <Maximize2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">खोलें (Present)</span>
+                  <span className="hidden sm:inline">{t('artifactWidget.present')}</span>
                 </>
               )}
             </button>
@@ -769,7 +771,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 onClick={() => setShowNotes(!showNotes)}
                 className="text-[11px] font-semibold text-slate-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
               >
-                <span>📝 प्रस्तोता नोट्स (Presenter Notes)</span>
+                <span>📝 {t('artifactWidget.presenterNotes')}</span>
                 <span>{showNotes ? '▲' : '▼'}</span>
               </button>
               {showNotes && (
@@ -789,7 +791,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             className="px-3.5 py-1.5 rounded-xl bg-[#151821] hover:bg-[#1d222e] disabled:opacity-30 disabled:pointer-events-none text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-[#262935] transition-all cursor-pointer active:scale-95"
           >
             <ChevronLeft className="w-4 h-4" />
-            <span>पिछला</span>
+            <span>{t('artifactWidget.prev')}</span>
           </button>
 
           {/* Thumbnail Dot Navigation */}
@@ -806,7 +808,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 style={{
                   backgroundColor: currentSlideIndex === dotIdx ? primaryColor : undefined,
                 }}
-                title={`स्लाइड ${dotIdx + 1}`}
+                title={t('artifactWidget.slideNumber', { num: dotIdx + 1 })}
               />
             ))}
           </div>
@@ -816,7 +818,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             disabled={currentSlideIndex === slides.length - 1}
             className="px-3.5 py-1.5 rounded-xl bg-[#151821] hover:bg-[#1d222e] disabled:opacity-30 disabled:pointer-events-none text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-[#262935] transition-all cursor-pointer active:scale-95"
           >
-            <span>अगला</span>
+            <span>{t('artifactWidget.next')}</span>
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
@@ -843,7 +845,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
         {/* Quick Context Refinement & Dev Labs Action */}
         {(onRefinePrompt || onOpenInDevLab) && (
           <div className="mt-3 pt-2.5 border-t border-[#262935]/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="text-slate-400">💡 स्लाइड डेक बदलें या डेवलपमेंट लैब्स में एडिट करें</span>
+            <span className="text-slate-400">💡 {t('artifactWidget.slideEditHint')}</span>
             <div className="flex items-center gap-1.5">
               {onOpenInDevLab && (
                 <button
@@ -852,7 +854,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   className="px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-500/40 text-indigo-300 font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   <Rocket className="w-3 h-3 text-indigo-400" />
-                  <span>डेवलपमेंट लैब्स में खोलें</span>
+                  <span>{t('artifactWidget.openInDevLabs')}</span>
                 </button>
               )}
               {onRefinePrompt && (
@@ -860,13 +862,13 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   type="button"
                   onClick={() =>
                     onRefinePrompt(
-                      `स्लाइड #${currentSlideIndex + 1} ("${currentSlide.title}") में कुछ और व्यावहारिक उदाहरण और बुलेट बिंदु जोड़ें।`
+                      t('artifactWidget.slideRefinePrompt', { num: currentSlideIndex + 1, title: currentSlide.title })
                     )
                   }
                   className="px-2.5 py-1 rounded-lg bg-violet-950/80 hover:bg-violet-900 border border-violet-500/40 text-violet-300 font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   <Sparkles className="w-3 h-3 text-violet-400" />
-                  <span>स्लाइड #{currentSlideIndex + 1} को रिफाइन करें</span>
+                  <span>{t('artifactWidget.refineSlide', { num: currentSlideIndex + 1 })}</span>
                 </button>
               )}
             </div>
@@ -890,22 +892,22 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             </div>
             <div>
               <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
-                <span>{brand.shortName} Gmail कंपोज़र</span>
+                <span>{t('artifactWidget.gmailComposer', { brand: brand.shortName })}</span>
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-red-950 text-red-300 font-mono">
                   Draft Ready
                 </span>
               </h3>
-              <p className="text-[10px] text-slate-400">सीधा भेजें या ड्राफ्ट कॉपी करें</p>
+              <p className="text-[10px] text-slate-400">{t('artifactWidget.gmailSub')}</p>
             </div>
           </div>
 
           <button
             onClick={() => handleCopyText(`To: ${emailTo}\nSubject: ${emailSubject}\n\n${emailBody}`)}
             className="p-1.5 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-slate-300 hover:text-white border border-[#262935] text-xs flex items-center gap-1.5 transition-colors"
-            title="ड्राफ्ट कॉपी करें"
+            title={t('artifactWidget.copyDraftTitle')}
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            <span className="text-[11px] font-medium hidden xs:inline">कॉपी</span>
+            <span className="text-[11px] font-medium hidden xs:inline">{t('artifactWidget.copy')}</span>
           </button>
         </div>
 
@@ -917,18 +919,18 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               type="email"
               value={emailTo}
               onChange={(e) => setEmailTo(e.target.value)}
-              placeholder="ईमेल पता (e.g. colleague@company.com)"
+              placeholder={t('artifactWidget.emailToPlaceholder')}
               className="w-full bg-transparent text-slate-100 placeholder-slate-600 focus:outline-none"
             />
           </div>
 
           <div className="flex items-center gap-2 bg-[#08090C] px-3 py-1.5 rounded-xl border border-[#262935]">
-            <span className="text-slate-400 font-semibold w-12">विषय:</span>
+            <span className="text-slate-400 font-semibold w-12">{t('artifactWidget.emailSubjectLabel')}</span>
             <input
               type="text"
               value={emailSubject}
               onChange={(e) => setEmailSubject(e.target.value)}
-              placeholder="ईमेल विषय (Subject)"
+              placeholder={t('artifactWidget.emailSubjectPlaceholder')}
               className="w-full bg-transparent text-slate-100 font-semibold placeholder-slate-600 focus:outline-none"
             />
           </div>
@@ -939,7 +941,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               onChange={(e) => setEmailBody(e.target.value)}
               rows={6}
               className="w-full bg-transparent text-slate-200 placeholder-slate-600 resize-y focus:outline-none leading-relaxed text-xs sm:text-sm font-sans"
-              placeholder="ईमेल संदेश यहाँ लिखें..."
+              placeholder={t('artifactWidget.emailBodyPlaceholder')}
             />
           </div>
         </div>
@@ -969,20 +971,20 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               <button
                 onClick={() =>
                   onRefinePrompt(
-                    `इस ईमेल ड्राफ्ट ("${emailSubject}") को थोड़ा और विनम्र एवं औपचारिक (polite and formal) बनाकर पुनः लिखें।`
+                    t('artifactWidget.emailFormalPrompt', { subject: emailSubject })
                   )
                 }
                 className="px-2 py-1 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-[10px] text-slate-300 border border-[#262935] transition-colors"
               >
-                👔 अधिक औपचारिक
+                👔 {t('artifactWidget.emailMoreFormal')}
               </button>
               <button
                 onClick={() =>
-                  onRefinePrompt(`इस ईमेल ड्राफ्ट ("${emailSubject}") को छोटा और 3 बुलेट पॉइंट्स में संक्षिप्त करें।`)
+                  onRefinePrompt(t('artifactWidget.emailConcisePrompt', { subject: emailSubject }))
                 }
                 className="px-2 py-1 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-[10px] text-slate-300 border border-[#262935] transition-colors"
               >
-                ⚡ संक्षिप्त
+                ⚡ {t('artifactWidget.emailConcise')}
               </button>
             </div>
           ) : (
@@ -999,7 +1001,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             ) : (
               <Send className="w-3.5 h-3.5" />
             )}
-            <span>Gmail API द्वारा भेजें</span>
+            <span>{t('artifactWidget.sendViaGmail')}</span>
           </button>
         </div>
       </div>
@@ -1020,9 +1022,9 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             </div>
             <div>
               <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
-                <span>{brand.shortName} PDF इंजन</span>
+                <span>{t('artifactWidget.pdfEngine', { brand: brand.shortName })}</span>
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-300 font-mono">
-                  ~{artifact.pageCount || 1} पृष्ठ
+                  ~{t('artifactWidget.pdfPages', { count: artifact.pageCount || 1 })}
                 </span>
               </h3>
               <p className="text-[10px] text-slate-400 truncate max-w-xs">{artifact.title}</p>
@@ -1033,17 +1035,17 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             <button
               onClick={() => handleCopyText(artifact.rawContent)}
               className="p-1.5 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-slate-300 hover:text-white border border-[#262935] text-xs flex items-center gap-1 transition-colors"
-              title="मार्कडाउन टेक्स्ट कॉपी करें"
+              title={t('artifactWidget.copyMarkdownTitle')}
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span className="text-[11px] font-medium hidden xs:inline">कॉपी</span>
+              <span className="text-[11px] font-medium hidden xs:inline">{t('artifactWidget.copy')}</span>
             </button>
             <button
               onClick={handlePrintPdf}
               className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs shadow-md shadow-cyan-600/30 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>1-क्लिक PDF डाउनलोड</span>
+              <span>{t('artifactWidget.downloadPdf')}</span>
             </button>
           </div>
         </div>
@@ -1051,28 +1053,28 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
         {/* Formatted Document Paper Simulation Card */}
         <div className="bg-[#08090C] rounded-xl border border-[#262935] p-4 max-h-64 overflow-y-auto text-xs text-slate-300 leading-relaxed font-sans space-y-2">
           <div className="text-[10px] uppercase font-bold text-cyan-400 tracking-wider">
-            दस्तावेज़ पूर्वावलोकन (Document Preview)
+            {t('artifactWidget.docPreview')}
           </div>
           <div className="whitespace-pre-wrap font-serif text-[13px] text-slate-200">
             {artifact.rawContent.slice(0, 800)}
-            {artifact.rawContent.length > 800 && '... [पूर्ण दस्तावेज़ प्रिंट/डाउनलोड में उपलब्ध है]'}
+            {artifact.rawContent.length > 800 && `... [${t('artifactWidget.docFullInDownload')}]`}
           </div>
         </div>
 
         {/* Refine prompt action */}
         {onRefinePrompt && (
           <div className="mt-3 pt-2.5 border-t border-[#262935]/60 flex items-center justify-between text-[11px]">
-            <span className="text-slate-400">दस्तावेज़ में संशोधन करना है?</span>
+            <span className="text-slate-400">{t('artifactWidget.docRefineHint')}</span>
             <button
               onClick={() =>
                 onRefinePrompt(
-                  `इस दस्तावेज़ ("${artifact.title}") में एक 'कार्यकारी सारांश' (Executive Summary) और 'कार्रवाई योग्य निष्कर्ष' (Actionable Conclusion) जोड़ें।`
+                  t('artifactWidget.docExecSummaryPrompt', { title: artifact.title })
                 )
               }
               className="px-2.5 py-1 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 font-medium transition-colors flex items-center gap-1.5"
             >
               <Sparkles className="w-3 h-3 text-cyan-400" />
-              <span>कार्यकारी सारांश जोड़ें</span>
+              <span>{t('artifactWidget.addExecSummary')}</span>
             </button>
           </div>
         )}
@@ -1128,7 +1130,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           });
           const data = await res.json();
           if (!res.ok || data.status !== 'success') {
-            throw new Error(data.error || 'इस वीडियो का ट्रांसक्रिप्ट लोड नहीं हो सका।');
+            throw new Error(data.error || t('artifactWidget.ytTranscriptErr'));
           }
           setYtTranscript({
             transcript: String(data.transcript || '').trim(),
@@ -1148,7 +1150,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           });
           const data = await res.json();
           if (!res.ok || data.status !== 'success' || !data.summary) {
-            throw new Error(data.error || 'AI सारांश तैयार नहीं हो सका।');
+            throw new Error(data.error || t('artifactWidget.ytSummaryErr'));
           }
           if (!ytTranscript) {
             setYtTranscript({
@@ -1176,7 +1178,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           });
           const data = await res.json();
           if (!res.ok || data.status !== 'success' || !Array.isArray(data.questions) || data.questions.length === 0) {
-            throw new Error(data.error || 'स्टडी क्विज़ तैयार नहीं हो सका।');
+            throw new Error(data.error || t('artifactWidget.ytQuizErr'));
           }
           setYtQuiz({
             quizTitle: data.quizTitle || `${data.title || artifact.title || 'YouTube'} — Study Quiz`,
@@ -1187,7 +1189,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           setYtActivePanel('quiz');
         }
       } catch (err: any) {
-        setYtError(err?.message || 'डेटा लोड करने में समस्या हुई।');
+        setYtError(err?.message || t('artifactWidget.ytLoadErr'));
       } finally {
         setYtLoading(null);
       }
@@ -1208,7 +1210,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               </div>
               <div className="min-w-0">
                 <h3 className="text-xs sm:text-sm font-bold text-white truncate">
-                  {ytTranscript?.title || artifact.title || 'YouTube वीडियो प्लेयर'}
+                  {ytTranscript?.title || artifact.title || t('artifactWidget.ytPlayerTitle')}
                 </h3>
                 <p className="text-[10px] text-slate-400 font-mono truncate">{watchUrl}</p>
               </div>
@@ -1219,7 +1221,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 type="button"
                 onClick={() => handleCopyText(watchUrl)}
                 className="p-1.5 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-slate-300 hover:text-white border border-[#262935] text-xs flex items-center gap-1 transition-colors cursor-pointer"
-                title="YouTube लिंक कॉपी करें"
+                title={t('artifactWidget.ytCopyLinkTitle')}
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               </button>
@@ -1296,7 +1298,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 <span>Study Quiz</span>
               </button>
             </div>
-            <span className="text-[10px] text-slate-500">ऐप के अंदर ही समरी, ट्रांसक्रिप्ट और क्विज़</span>
+            <span className="text-[10px] text-slate-500">{t('artifactWidget.ytInlineHint')}</span>
           </div>
 
           {ytError && (
@@ -1314,8 +1316,8 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   <FileText className="w-3.5 h-3.5" />
                   <span>
                     {ytTranscript.hasTranscript
-                      ? `असली ट्रांसक्रिप्ट (${ytTranscript.transcriptLanguage || 'Captions'})`
-                      : 'कैप्शन उपलब्ध नहीं — वीडियो विवरण'}
+                      ? t('artifactWidget.ytRealTranscript', { lang: ytTranscript.transcriptLanguage || 'Captions' })
+                      : t('artifactWidget.ytNoCaptionsDesc')}
                   </span>
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -1343,14 +1345,14 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                       onClick={() => handleCopyText(ytTranscript.transcript || ytTranscript.description || '')}
                       className="px-2 py-0.5 rounded-md bg-[#151822] hover:bg-[#1e2331] border border-[#282e3f] text-[10px] text-slate-300 cursor-pointer"
                     >
-                      कॉपी करें
+                      {t('artifactWidget.copyBtn')}
                     </button>
                   )}
                 </div>
               </div>
               {!ytTranscript.hasTranscript && (
                 <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
-                  इस वीडियो पर YouTube कैप्शन उपलब्ध नहीं हैं (कोई नकली ट्रांसक्रिप्ट नहीं दिखाया गया)।
+                  {t('artifactWidget.ytNoCaptionsNotice')}
                 </p>
               )}
               <div className="max-h-56 overflow-y-auto pr-1 space-y-1 text-xs text-slate-200 leading-relaxed">
@@ -1365,7 +1367,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   ))
                 ) : (
                   <p className="whitespace-pre-wrap">
-                    {ytTranscript.transcript || ytTranscript.description || 'इस वीडियो का विवरण उपलब्ध नहीं है।'}
+                    {ytTranscript.transcript || ytTranscript.description || t('artifactWidget.ytNoDescription')}
                   </p>
                 )}
               </div>
@@ -1378,7 +1380,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               <div className="flex items-center justify-between pb-1.5 border-b border-[#1d2230]">
                 <span className="font-bold text-emerald-300 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>AI वीडियो सारांश (In-App Summary)</span>
+                  <span>{t('artifactWidget.ytSummaryHeader')}</span>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -1403,19 +1405,19 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     type="button"
                     onClick={() =>
                       handleCopyText(
-                        `${ytSummary.overview}\n\nमुख्य बिंदु:\n${ytSummary.keyTakeaways.map((k) => `- ${k}`).join('\n')}\n\nस्टडी नोट्स:\n${ytSummary.studyNotes}`
+                        `${ytSummary.overview}\n\n${t('artifactWidget.ytKeyTakeaways')}\n${ytSummary.keyTakeaways.map((k) => `- ${k}`).join('\n')}\n\n${t('artifactWidget.ytStudyNotesLabel')}\n${ytSummary.studyNotes}`
                       )
                     }
                     className="px-2 py-0.5 rounded-md bg-[#151822] hover:bg-[#1e2331] border border-[#282e3f] text-[10px] text-slate-300 cursor-pointer"
                   >
-                    कॉपी करें
+                    {t('artifactWidget.copyBtn')}
                   </button>
                 </div>
               </div>
               <p className="text-slate-200 leading-relaxed">{ytSummary.overview}</p>
               {ytSummary.keyTakeaways.length > 0 && (
                 <div>
-                  <h5 className="text-[11px] font-bold text-emerald-300 mb-1">मुख्य बिंदु:</h5>
+                  <h5 className="text-[11px] font-bold text-emerald-300 mb-1">{t('artifactWidget.ytKeyTakeaways')}</h5>
                   <ul className="space-y-1 text-slate-300 list-disc pl-4">
                     {ytSummary.keyTakeaways.map((point, i) => (
                       <li key={i}>{point}</li>
@@ -1453,7 +1455,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     <span>{ytQuiz.quizTitle}</span>
                   </h4>
                   <p className="text-[10px] text-slate-400">
-                    स्कोर: <span className="text-emerald-300 font-bold">{ytQuizScore}/{ytQuizTotal}</span> • हल:{' '}
+                    {t('artifactWidget.scoreLabel')} <span className="text-emerald-300 font-bold">{ytQuizScore}/{ytQuizTotal}</span> • {t('artifactWidget.solvedLabel')}{' '}
                     {Object.keys(ytQuizAnswers).length}/{ytQuizTotal}
                   </p>
                 </div>
@@ -1479,7 +1481,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     className="px-2 py-1 rounded-lg bg-[#151924] hover:bg-[#1e2434] border border-[#282e42] text-[10px] text-slate-300 flex items-center gap-1 cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    <span>रीसेट</span>
+                    <span>{t('artifactWidget.reset')}</span>
                   </button>
                   <button
                     type="button"
@@ -1487,7 +1489,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     onClick={() => handleYtInsight('quiz', true)}
                     className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[10px] text-amber-300 font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    नया क्विज़
+                    {t('artifactWidget.ytNewQuiz')}
                   </button>
                 </div>
               </div>
@@ -1539,7 +1541,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                                       explanation:
                                         q.explanation ||
                                         (!isRight && correctOptText
-                                          ? `सही विकल्प "${correctOptText}" है।`
+                                          ? t('artifactWidget.correctOptionMsg', { opt: correctOptText })
                                           : ''),
                                       answeredCount: nextAnswered,
                                       correctCount: nextCorrect,
@@ -1599,8 +1601,8 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             <div className="min-w-0">
               <h3 className="text-xs sm:text-sm font-bold text-white truncate">{quiz.title}</h3>
               <p className="text-[11px] text-slate-400">
-                स्कोर: <span className="text-emerald-300 font-bold">{correctCount}/{total}</span> • हल किए गए: {answeredCount}/{total}
-                {quiz.difficulty ? ` • स्तर: ${quiz.difficulty}` : ''}
+                {t('artifactWidget.scoreLabel')} <span className="text-emerald-300 font-bold">{correctCount}/{total}</span> • {t('artifactWidget.answeredLabel')}: {answeredCount}/{total}
+                {quiz.difficulty ? ` • ${t('artifactWidget.difficultyLabel')}: ${quiz.difficulty}` : ''}
               </p>
             </div>
           </div>
@@ -1680,20 +1682,20 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               className="px-2.5 py-1.5 rounded-xl bg-[#151822] hover:bg-[#1e2332] border border-[#282d3f] text-xs font-semibold text-slate-300 flex items-center gap-1 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>रीसेट</span>
+              <span>{t('artifactWidget.reset')}</span>
             </button>
             {onRefinePrompt && (
               <button
                 type="button"
                 onClick={() =>
                   onRefinePrompt(
-                    `विषय "${quiz.topic || quiz.title}" पर 5 नए और थोड़े कठिन अभ्यास प्रश्न (Study Quiz) एक \`\`\`quiz JSON ब्लॉक में बनाएं।`
+                    t('artifactWidget.quizNewQuestionsPrompt', { topic: quiz.topic || quiz.title })
                   )
                 }
                 className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-300 flex items-center gap-1 transition-colors cursor-pointer"
               >
                 <BookOpen className="w-3.5 h-3.5" />
-                <span>नए प्रश्न</span>
+                <span>{t('artifactWidget.quizNewQuestions')}</span>
               </button>
             )}
           </div>
@@ -1721,7 +1723,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   Card {flashcardIdx + 1} of {quiz.cards.length}
                 </span>
                 <span className="text-[11px] text-amber-400 bg-amber-950/40 px-2 py-0.5 rounded border border-amber-500/30">
-                  {isCardFlipped ? 'उत्तर / व्याख्या (Back)' : 'प्रश्न / फ्रंट (Front) — टैप करें'}
+                  {isCardFlipped ? t('artifactWidget.cardBack') : t('artifactWidget.cardFront')}
                 </span>
               </div>
 
@@ -1734,7 +1736,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               </div>
 
               <div className="text-center text-[11px] text-slate-500">
-                पलटने के लिए कार्ड पर क्लिक करें (Click card to flip)
+                {t('artifactWidget.cardFlipHint')}
               </div>
             </div>
 
@@ -1841,7 +1843,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                                   explanation:
                                     q.explanation ||
                                     (!isRightOption && correctOptText
-                                      ? `सही विकल्प "${correctOptText}" है।`
+                                      ? t('artifactWidget.correctOptionMsg', { opt: correctOptText })
                                       : ''),
                                   answeredCount: nextAnswered,
                                   correctCount: nextCorrect,
@@ -1906,9 +1908,9 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 {artifact.title || 'Extracted Table / CSV'}
               </h3>
               <p className="text-[11px] text-slate-400 flex items-center gap-1.5 font-mono tabular-nums">
-                <span>{rows.length} पंक्तियाँ (Rows)</span>
+                <span>{t('artifactWidget.csvRows', { count: rows.length })}</span>
                 <span aria-hidden="true">·</span>
-                <span>{headers.length} कॉलम (Cols)</span>
+                <span>{t('artifactWidget.csvCols', { count: headers.length })}</span>
               </p>
             </div>
           </div>
@@ -1974,7 +1976,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               {filteredRows.length === 0 && (
                 <tr>
                   <td colSpan={Math.max(1, headers.length + 1)} className="py-6 text-center text-slate-500">
-                    कोई परिणाम नहीं मिला (No matching rows)
+                    {t('artifactWidget.csvNoRows')}
                   </td>
                 </tr>
               )}
@@ -1992,86 +1994,86 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     switch (artifact.widgetCategory) {
       case 'calculator':
         return {
-          label: 'स्मार्ट कैलकुलेटर / कनवर्टर (Smart Calculator)',
+          label: t('artifactWidget.catCalculator'),
           badgeColor: 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40',
           icon: <Calculator className="w-4 h-4 text-emerald-400" />,
           accent: 'emerald',
           refineHints: [
-            'डार्क और लाइट थीम टॉगल बटन जोड़ें',
-            'गणना परिणाम के लिए PDF/CSV एक्सपोर्ट जोड़ें',
-            'संख्यात्मक स्लाइडर और तत्काल गणना लागू करें',
+            t('artifactWidget.hintCalc1'),
+            t('artifactWidget.hintCalc2'),
+            t('artifactWidget.hintCalc3'),
           ],
         };
       case 'chart':
         return {
-          label: 'डायनामिक डेटा विज़ुअलाइज़ेशन (Dynamic Chart)',
+          label: t('artifactWidget.catChart'),
           badgeColor: 'bg-cyan-950/80 text-cyan-300 border-cyan-500/40',
           icon: <BarChart3 className="w-4 h-4 text-cyan-400" />,
           accent: 'cyan',
           refineHints: [
-            'चार्ट में Bar, Line और Pie के बीच टॉगल बटन जोड़ें',
-            'डेटा फ़िल्टर और लाइव सॉर्टिंग स्लाइडर जोड़ें',
-            'चार्ट को PNG इमेज के रूप में डाउनलोड करने का बटन दें',
+            t('artifactWidget.hintChart1'),
+            t('artifactWidget.hintChart2'),
+            t('artifactWidget.hintChart3'),
           ],
         };
       case 'simulation':
         return {
-          label: '3D / भौतिकी सिमुलेशन (3D & Physics Simulation)',
+          label: t('artifactWidget.catSimulation'),
           badgeColor: 'bg-violet-950/80 text-violet-300 border-violet-500/40',
           icon: <Activity className="w-4 h-4 text-violet-400" />,
           accent: 'violet',
           refineHints: [
-            'स्पीड, ग्रेविटी और कणों की संख्या के लिए लाइव कंट्रोल जोड़ें',
-            'कैमरा रीसेट और ऑटो-रोटेट टॉगल बटन जोड़ें',
-            'स्मूथ पार्टिकल ट्रेल इफ़ेक्ट्स सक्रिय करें',
+            t('artifactWidget.hintSim1'),
+            t('artifactWidget.hintSim2'),
+            t('artifactWidget.hintSim3'),
           ],
         };
       case 'game':
         return {
-          label: 'इंटरएक्टिव मिनी-गेम / क्विज़ (Interactive Game)',
+          label: t('artifactWidget.catGame'),
           badgeColor: 'bg-pink-950/80 text-pink-300 border-pink-500/40',
           icon: <Gamepad2 className="w-4 h-4 text-pink-400" />,
           accent: 'pink',
           refineHints: [
-            'हाई स्कोर सेविंग (Local Storage) और साउंड इफ़ेक्ट्स जोड़ें',
-            'कठिनाई स्तर (Easy/Medium/Hard) चुनने का विकल्प दें',
-            'एक रीस्टार्ट और पॉज़ बटन जोड़ें',
+            t('artifactWidget.hintGame1'),
+            t('artifactWidget.hintGame2'),
+            t('artifactWidget.hintGame3'),
           ],
         };
       case 'map':
         return {
-          label: 'जियो मैप एक्सप्लोरर (Live Map Explorer)',
+          label: t('artifactWidget.catMap'),
           badgeColor: 'bg-amber-950/80 text-amber-300 border-amber-500/40',
           icon: <MapPin className="w-4 h-4 text-amber-400" />,
           accent: 'amber',
           refineHints: [
-            'प्रमुख दर्शनीय स्थलों के लिए कस्टम पिन और पॉपअप जोड़ें',
-            'सैटेलाइट और स्ट्रीट व्यू मैप लेयर टॉगल जोड़ें',
-            'दूरी मापने का लाइव कैलकुलेटर टूल जोड़ें',
+            t('artifactWidget.hintMap1'),
+            t('artifactWidget.hintMap2'),
+            t('artifactWidget.hintMap3'),
           ],
         };
       case 'productivity':
         return {
-          label: 'प्रोडक्टिविटी यूटिलिटी ऐप (Productivity Tool)',
+          label: t('artifactWidget.catProductivity'),
           badgeColor: 'bg-blue-950/80 text-blue-300 border-blue-500/40',
           icon: <Clock className="w-4 h-4 text-blue-400" />,
           accent: 'blue',
           refineHints: [
-            'लोकल स्टोरेज में ऑटो-सेव की सुविधा जोड़ें',
-            'ऑडियो अलर्ट और टाइमर नोटिफिकेशन जोड़ें',
-            'डेटा को JSON या टेक्स्ट फ़ाइल में एक्सपोर्ट करें',
+            t('artifactWidget.hintProd1'),
+            t('artifactWidget.hintProd2'),
+            t('artifactWidget.hintProd3'),
           ],
         };
       default:
         return {
-          label: 'इंटरएक्टिव वेब विजेट (Interactive Web Widget)',
+          label: t('artifactWidget.catDefault'),
           badgeColor: 'bg-indigo-950/80 text-indigo-300 border-indigo-500/40',
           icon: <Sparkles className="w-4 h-4 text-indigo-400" />,
           accent: 'indigo',
           refineHints: [
-            'यूज़र इंटरफेस में आधुनिक ग्रेडिएंट्स व एनिमेशन जोड़ें',
-            'स्मूथ रीसेट और क्लियर बटन जोड़ें',
-            'मोबाइल रेस्पॉन्सिव लेआउट को और बेहतर बनाएं',
+            t('artifactWidget.hintDef1'),
+            t('artifactWidget.hintDef2'),
+            t('artifactWidget.hintDef3'),
           ],
         };
     }
@@ -2094,7 +2096,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               </span>
               <span className={`text-[10px] font-mono flex items-center gap-1 ${isWaitingForStreamCompletion ? 'text-cyan-300' : 'text-emerald-400'}`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${isWaitingForStreamCompletion ? 'bg-cyan-400 animate-pulse' : 'bg-emerald-400'}`} />
-                <span>{isWaitingForStreamCompletion ? 'निर्माण जारी (Streaming...)' : 'लाइव चालू (Active)'}</span>
+                <span>{isWaitingForStreamCompletion ? t('artifactWidget.statusStreaming') : t('artifactWidget.statusActive')}</span>
               </span>
             </div>
             <h3 className="text-sm font-bold text-white truncate mt-0.5" title={artifact.title}>
@@ -2113,7 +2115,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               className={`p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                 deviceView === 'desktop' ? 'bg-[#1c2130] text-white shadow-sm' : 'text-slate-400 hover:text-white'
               }`}
-              title="डेस्कटॉप फुल-चौड़ाई दृश्य (Desktop View)"
+              title={t('artifactWidget.desktopViewTitle')}
             >
               <Monitor className="w-3.5 h-3.5" />
             </button>
@@ -2123,7 +2125,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               className={`p-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                 deviceView === 'mobile' ? 'bg-[#1c2130] text-white shadow-sm' : 'text-slate-400 hover:text-white'
               }`}
-              title="मोबाइल दृश्य (Mobile View 380px)"
+              title={t('artifactWidget.mobileViewTitle')}
             >
               <Smartphone className="w-3.5 h-3.5" />
             </button>
@@ -2143,18 +2145,18 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               <Eye className="w-3.5 h-3.5" />
               <span>
                 {artifact.widgetCategory === 'calculator'
-                  ? 'कैलकुलेटर'
+                  ? t('artifactWidget.tabCalculator')
                   : artifact.widgetCategory === 'chart'
-                  ? 'लाइव चार्ट'
+                  ? t('artifactWidget.tabChart')
                   : artifact.widgetCategory === 'simulation'
-                  ? 'सिमुलेशन'
+                  ? t('artifactWidget.tabSimulation')
                   : artifact.widgetCategory === 'game'
-                  ? 'गेम खेलें'
+                  ? t('artifactWidget.tabGame')
                   : artifact.widgetCategory === 'map'
-                  ? 'लाइव मैप'
+                  ? t('artifactWidget.tabMap')
                   : artifact.widgetCategory === 'productivity'
-                  ? 'टूल चलाएं'
-                  : 'लाइव विजेट'}
+                  ? t('artifactWidget.tabTool')
+                  : t('artifactWidget.tabLiveWidget')}
               </span>
             </button>
             <button
@@ -2167,7 +2169,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               }`}
             >
               <Code className="w-3.5 h-3.5" />
-              <span>कोड</span>
+              <span>{t('artifactWidget.tabCode')}</span>
             </button>
           </div>
 
@@ -2215,7 +2217,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   handleDirectAutoFixError(widgetRuntimeError);
                 } else if (onRefinePrompt) {
                   onRefinePrompt(
-                    `इस इंटरैक्टिव विजेट ("${artifact.title}") में यदि कोई रेंडरिंग, लेआउट, WebGL/3D या बटन की समस्या हो तो उसे तुरंत ठीक करें और पूरा वर्किंग कोड सिंगल-फाइल \`\`\`widget ब्लॉक में दें।`
+                    t('artifactWidget.generalFixPrompt', { title: artifact.title })
                   );
                 }
               }}
@@ -2224,10 +2226,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   ? 'bg-rose-950/90 hover:bg-rose-900 border-rose-500/60 text-rose-200 animate-pulse shadow-md shadow-rose-950/50'
                   : 'bg-amber-950/70 hover:bg-amber-900/80 border-amber-500/40 text-amber-200 hover:text-white'
               }`}
-              title={widgetRuntimeError ? `त्रुटि ठीक करें: ${widgetRuntimeError}` : 'AI से इस विजेट को तुरंत Auto-Fix करवाएं'}
+              title={widgetRuntimeError ? t('artifactWidget.fixErrorTitle', { error: widgetRuntimeError }) : t('artifactWidget.autoFixTitle')}
             >
               <Wrench className={`w-3.5 h-3.5 ${isAutoFixing ? 'animate-spin' : ''} ${widgetRuntimeError ? 'text-rose-400' : 'text-amber-400'}`} />
-              <span>{isAutoFixing ? 'ठीक हो रहा है...' : widgetRuntimeError ? '🔧 Auto-Fix Error' : 'AI ठीक करें'}</span>
+              <span>{isAutoFixing ? t('artifactWidget.fixing') : widgetRuntimeError ? t('artifactWidget.autoFixError') : t('artifactWidget.aiFix')}</span>
             </button>
           )}
 
@@ -2239,7 +2241,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               setIframeKey((k) => k + 1);
             }}
             className="p-1.5 rounded-xl bg-[#131722] hover:bg-[#1c2234] border border-[#262935] text-slate-300 hover:text-white transition-colors cursor-pointer"
-            title="विजेट को रीसेट / रीलोड करें (Reset State)"
+            title={t('artifactWidget.resetWidgetTitle')}
           >
             <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
           </button>
@@ -2249,7 +2251,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             type="button"
             onClick={() => setIsFullscreen(!isFullscreen)}
             className="p-1.5 rounded-xl bg-[#131722] hover:bg-[#1c2234] border border-[#262935] text-slate-300 hover:text-white transition-colors cursor-pointer"
-            title={isFullscreen ? 'फ़ुलस्क्रीन बंद करें' : 'फ़ुलस्क्रीन में चलाएं'}
+            title={isFullscreen ? t('artifactWidget.exitFullscreen') : t('artifactWidget.enterFullscreen')}
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-amber-400" /> : <Maximize2 className="w-3.5 h-3.5 text-amber-400" />}
           </button>
@@ -2262,7 +2264,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
             <div className="min-w-0">
-              <span className="font-bold text-rose-300">विजेट रनटाइम एरर:</span>{' '}
+              <span className="font-bold text-rose-300">{t('artifactWidget.runtimeErrorLabel')}</span>{' '}
               <span className="font-mono text-[11px] text-rose-200/90 break-all">{widgetRuntimeError}</span>
             </div>
           </div>
@@ -2274,10 +2276,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 setIframeKey((k) => k + 1);
               }}
               className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-              title="दोबारा लोड करें"
+              title={t('artifactWidget.reloadTitle')}
             >
               <RotateCcw className="w-3 h-3" />
-              <span>पुनः प्रयास</span>
+              <span>{t('artifactWidget.retry')}</span>
             </button>
             <button
               type="button"
@@ -2286,7 +2288,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-md shadow-rose-600/40 transition-all cursor-pointer active:scale-95"
             >
               <Wrench className={`w-3 h-3 ${isAutoFixing ? 'animate-spin' : ''}`} />
-              <span>{isAutoFixing ? 'ठीक हो रहा है...' : '🔧 Auto-Fix Error'}</span>
+              <span>{isAutoFixing ? t('artifactWidget.fixing') : t('artifactWidget.autoFixError')}</span>
             </button>
           </div>
         </div>
@@ -2320,7 +2322,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                       Building Interactive Visualization...
                     </p>
                     <p className="text-[11px] text-slate-400 font-mono">
-                      कोड पूर्ण होते ही लाइव प्रीव्यू स्वतः लोड होगा
+                      {t('artifactWidget.previewLoadsWhenReady')}
                     </p>
                   </div>
                   <div className="w-48 h-1.5 rounded-full bg-slate-800/80 overflow-hidden">
@@ -2334,10 +2336,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   </div>
                   <div className="space-y-1.5 max-w-md">
                     <p className="text-sm font-bold text-amber-300">
-                      HTML आउटपुट अधूरा प्राप्त हुआ (Incomplete HTML Output)
+                      {t('artifactWidget.incompleteHtmlTitle')}
                     </p>
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      मॉडल का आउटपुट बीच में समाप्त हो गया (closing <code className="text-amber-200 font-mono">&lt;/script&gt;</code>, <code className="text-amber-200 font-mono">&lt;/body&gt;</code> या <code className="text-amber-200 font-mono">&lt;/html&gt;</code> टैग मौजूद नहीं है)। खाली स्क्रीन दिखाने के बजाय प्रीव्यू रोका गया है।
+                      {t('artifactWidget.incompleteHtmlDesc')}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2">
@@ -2352,7 +2354,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                         className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        <span>पूर्ण कोड दोबारा बनाएं (Complete Code)</span>
+                        <span>{t('artifactWidget.completeCodeBtn')}</span>
                       </button>
                     )}
                     <button
@@ -2361,7 +2363,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                       className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Code className="w-3.5 h-3.5" />
-                      <span>अधूरा कोड देखें</span>
+                      <span>{t('artifactWidget.viewIncompleteCode')}</span>
                     </button>
                   </div>
                 </div>
@@ -2406,14 +2408,14 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             className="px-3 py-1.5 rounded-xl bg-[#141824] hover:bg-[#1d2334] text-slate-300 hover:text-white border border-[#262935] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
-            <span>{copied ? 'कोड कॉपी हो गया!' : 'सिंगल-फाइल कोड कॉपी करें'}</span>
+            <span>{copied ? t('artifactWidget.codeCopied') : t('artifactWidget.copySingleFile')}</span>
           </button>
 
           <button
             type="button"
             onClick={handleDownloadCode}
             className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-cyan-600/30 transition-all cursor-pointer active:scale-95"
-            title="ऑफ़लाइन चलाने के लिए .html फ़ाइल डाउनलोड करें"
+            title={t('artifactWidget.downloadHtmlTitle')}
           >
             <Download className="w-3.5 h-3.5" />
             <span>⬇️ Download HTML App</span>
@@ -2424,10 +2426,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               type="button"
               onClick={() => onOpenInDevLab(artifact)}
               className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-violet-600/30 transition-all cursor-pointer active:scale-95"
-              title="इस प्रोजेक्ट को Development Labs (APK / Code IDE) में खोलें"
+              title={t('artifactWidget.openDevLabTitle')}
             >
               <Rocket className="w-3.5 h-3.5" />
-              <span>डेवलपमेंट लैब्स / APK</span>
+              <span>{t('artifactWidget.devLabsApk')}</span>
             </button>
           )}
         </div>
@@ -2435,14 +2437,14 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
         {/* Dynamic Context Refinement Chips */}
         {onRefinePrompt && catDetails.refineHints && catDetails.refineHints.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
-            <span className="text-[10px] text-slate-500 hidden md:inline">सुधारें:</span>
+            <span className="text-[10px] text-slate-500 hidden md:inline">{t('artifactWidget.refineLabel')}</span>
             {catDetails.refineHints.map((hint, idx) => (
               <button
                 key={idx}
                 type="button"
                 onClick={() =>
                   onRefinePrompt(
-                    `इस विजेट ("${artifact.title}") में यह सुधार करें: ${hint}। कोड को सिंगल-फाइल \`\`\`widget ब्लॉक में पुनः प्रस्तुत करें।`
+                    t('artifactWidget.applyRefinePrompt', { title: artifact.title, hint })
                   )
                 }
                 className="px-2.5 py-1 rounded-lg bg-[#141824] hover:bg-[#1f2638] text-[10px] font-medium text-slate-300 hover:text-white border border-[#252b3d] transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1"
@@ -2475,7 +2477,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                   className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
-                  <span>बंद करें (Esc)</span>
+                  <span>{t('artifactWidget.closeEsc')}</span>
                 </button>
               </div>
               {renderWidgetStage(true)}

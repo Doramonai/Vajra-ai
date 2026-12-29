@@ -68,6 +68,8 @@ export function recordSupabaseSuccess(
     target.lastOperation = op;
   };
   apply(supabaseTelemetryState);
+  supabaseQuotaRestrictedUntilMs = 0;
+  supabaseQuotaWarningLoggedForWindow = false;
 
   const exactKey = buildTelemetryScopeKey(uid, collectionName);
   if (exactKey) {
@@ -78,6 +80,38 @@ export function recordSupabaseSuccess(
 }
 
 const TRANSIENT_ERROR_TTL_MS = 45_000;
+const SUPABASE_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+let supabaseQuotaRestrictedUntilMs = 0;
+let supabaseQuotaWarningLoggedForWindow = false;
+
+export function isSupabaseQuotaRestrictedError(msg: string): boolean {
+  return /exceed_egress_quota|egress.*quota|service for this project is restricted|remove spend caps?|quota\s*exceeded/i.test(
+    String(msg || '')
+  );
+}
+
+export function isSupabaseInQuotaCooldown(): boolean {
+  if (supabaseQuotaRestrictedUntilMs <= 0) return false;
+  if (Date.now() >= supabaseQuotaRestrictedUntilMs) {
+    supabaseQuotaRestrictedUntilMs = 0;
+    supabaseQuotaWarningLoggedForWindow = false;
+    return false;
+  }
+  return true;
+}
+
+export function activateSupabaseQuotaCooldown(errorMessage: string): void {
+  const alreadyCooling = isSupabaseInQuotaCooldown();
+  supabaseQuotaRestrictedUntilMs = Date.now() + SUPABASE_QUOTA_COOLDOWN_MS;
+  if (!alreadyCooling || !supabaseQuotaWarningLoggedForWindow) {
+    supabaseQuotaWarningLoggedForWindow = true;
+    console.warn(
+      `[ChromaDB Supabase] Quota/egress restriction detected; pausing remote Supabase calls for 10m and using local L1 cache: ${String(
+        errorMessage || ''
+      ).slice(0, 220)}`
+    );
+  }
+}
 
 function isTransientSupabaseError(msg: string): boolean {
   return /timeout|timed\s*out|aborted|fetch failed|econnreset|socket hang up|network|502|503|504/i.test(msg);
@@ -169,6 +203,8 @@ export function getSupabasePersistenceHealth(scope?: {
 export function resetSupabaseTelemetryForTests(): void {
   Object.assign(supabaseTelemetryState, createEmptyTelemetryState());
   supabaseScopedTelemetry.clear();
+  supabaseQuotaRestrictedUntilMs = 0;
+  supabaseQuotaWarningLoggedForWindow = false;
 }
 
 export function toSupabaseRowId(collectionName: string, docId: string): string {
@@ -211,6 +247,16 @@ export async function persistDocToSupabase<M = Record<string, unknown>>(
     throw new Error('[ChromaDB Supabase] Invalid or disallowed user ID for vector persistence.');
   }
 
+  const requireDurable = options.requireDurable === true || process.env.STRICT_SUPABASE_DURABILITY === 'true';
+  if (!requireDurable && isSupabaseInQuotaCooldown()) {
+    return {
+      ok: false,
+      durable: false,
+      mode: 'local_fallback',
+      reason: 'supabase_quota_restricted',
+    };
+  }
+
   const supabaseRowId = toSupabaseRowId(collectionName, doc.id);
   const metaPayload =
     supabaseRowId !== doc.id
@@ -231,6 +277,18 @@ export async function persistDocToSupabase<M = Record<string, unknown>>(
   const { error } = await client.from('vector_memories').upsert(row, { onConflict: 'id' });
   if (error) {
     recordSupabaseFailure('write', error.message, safeUid, collectionName);
+    if (isSupabaseQuotaRestrictedError(error.message)) {
+      activateSupabaseQuotaCooldown(error.message);
+      if (!requireDurable) {
+        return {
+          ok: false,
+          durable: false,
+          mode: 'local_fallback',
+          reason: 'supabase_quota_restricted',
+        };
+      }
+      throw new Error(`[ChromaDB Supabase] Upsert failed: ${error.message}`);
+    }
     console.error(`[ChromaDB Supabase] Failed to upsert vector memory "${doc.id}":`, error.message);
     throw new Error(`[ChromaDB Supabase] Upsert failed: ${error.message}`);
   }
@@ -268,6 +326,16 @@ export async function deleteDocFromSupabase(
     throw new Error('[ChromaDB Supabase] Invalid or disallowed user ID for vector deletion.');
   }
 
+  const requireDurable = options.requireDurable === true || process.env.STRICT_SUPABASE_DURABILITY === 'true';
+  if (!requireDurable && isSupabaseInQuotaCooldown()) {
+    return {
+      ok: false,
+      durable: false,
+      mode: 'local_fallback',
+      reason: 'supabase_quota_restricted',
+    };
+  }
+
   const supabaseRowId = toSupabaseRowId(collectionName, id);
   const { error } = await client
     .from('vector_memories')
@@ -277,6 +345,18 @@ export async function deleteDocFromSupabase(
 
   if (error) {
     recordSupabaseFailure('delete', error.message, safeUid, collectionName);
+    if (isSupabaseQuotaRestrictedError(error.message)) {
+      activateSupabaseQuotaCooldown(error.message);
+      if (!requireDurable) {
+        return {
+          ok: false,
+          durable: false,
+          mode: 'local_fallback',
+          reason: 'supabase_quota_restricted',
+        };
+      }
+      throw new Error(`[ChromaDB Supabase] Delete failed: ${error.message}`);
+    }
     console.error(`[ChromaDB Supabase] Failed to delete vector memory "${id}":`, error.message);
     throw new Error(`[ChromaDB Supabase] Delete failed: ${error.message}`);
   }
@@ -313,6 +393,16 @@ export async function deleteUserDocsFromSupabase(
     throw new Error('[ChromaDB Supabase] Invalid or disallowed user ID for user vector deletion.');
   }
 
+  const requireDurable = options.requireDurable === true || process.env.STRICT_SUPABASE_DURABILITY === 'true';
+  if (!requireDurable && isSupabaseInQuotaCooldown()) {
+    return {
+      ok: false,
+      durable: false,
+      mode: 'local_fallback',
+      reason: 'supabase_quota_restricted',
+    };
+  }
+
   let query = client.from('vector_memories').delete().eq('uid', safeUid);
   if (collectionName) {
     query = query.eq('collection_name', collectionName);
@@ -320,6 +410,18 @@ export async function deleteUserDocsFromSupabase(
   const { error } = await query;
   if (error) {
     recordSupabaseFailure('delete', error.message, safeUid, collectionName);
+    if (isSupabaseQuotaRestrictedError(error.message)) {
+      activateSupabaseQuotaCooldown(error.message);
+      if (!requireDurable) {
+        return {
+          ok: false,
+          durable: false,
+          mode: 'local_fallback',
+          reason: 'supabase_quota_restricted',
+        };
+      }
+      throw new Error(`[ChromaDB Supabase] User delete failed: ${error.message}`);
+    }
     console.error(`[ChromaDB Supabase] Failed to delete vector memories for user "${safeUid}":`, error.message);
     throw new Error(`[ChromaDB Supabase] User delete failed: ${error.message}`);
   }

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Search, X, Clock } from 'lucide-react';
 import { EMOJI_CATEGORIES, searchEmojiEntries } from '../data/emojis';
+import { useI18n } from '../i18n';
 
 const RECENT_EMOJIS_KEY = 'tattva_recent_emojis_v1';
 
@@ -21,6 +22,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
   activeEmoji = '',
   align = 'left',
 }) => {
+  const { t } = useI18n();
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [recentEmojis, setRecentEmojis] = useState<string[]>(() => {
@@ -71,8 +73,8 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
         {
           id: 'search_results',
           icon: '🔍',
-          labelHi: `खोज परिणाम (${matches.length})`,
-          labelEn: `Results (${matches.length})`,
+          labelHi: t('emojiPicker.searchResults', { count: matches.length }),
+          labelEn: t('emojiPicker.searchResults', { count: matches.length }),
           emojis: matches,
         },
       ];
@@ -81,7 +83,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
       return EMOJI_CATEGORIES;
     }
     return EMOJI_CATEGORIES.filter((c) => c.id === activeCategory);
-  }, [activeCategory, searchQuery]);
+  }, [activeCategory, searchQuery, t]);
 
   if (!isOpen) return null;
 
@@ -110,7 +112,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="इमोजी खोजें (happy, heart, fire, धन्यवाद)..."
+            placeholder={t('emojiPicker.searchPlaceholder')}
             className="w-full min-w-0 bg-transparent text-[16px] sm:text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
           />
           {searchQuery && (
@@ -128,7 +130,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
           type="button"
           onClick={onClose}
           className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800/80 cursor-pointer transition-colors shrink-0"
-          title="बंद करें"
+          title={t('emojiPicker.close')}
           aria-label="Close emoji picker"
         >
           <X className="w-4 h-4" />
@@ -147,7 +149,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 border border-transparent'
             }`}
           >
-            सभी
+            {t('emojiPicker.allTab')}
           </button>
           {EMOJI_CATEGORIES.map((cat) => (
             <button
@@ -174,7 +176,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
           <div>
             <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5 px-0.5">
               <Clock className="w-3 h-3 text-cyan-400" />
-              <span>हालिया (Recent)</span>
+              <span>{t('emojiPicker.recent')}</span>
             </div>
             <div className="grid grid-cols-8 gap-1">
               {recentEmojis.map((em) => (
@@ -203,7 +205,7 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
               <span className="text-[9px] font-mono text-slate-500 tabular-nums">{cat.emojis.length}</span>
             </div>
             {cat.emojis.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4 text-center">कोई इमोजी नहीं मिली।</p>
+              <p className="text-xs text-slate-500 py-4 text-center">{t('emojiPicker.empty')}</p>
             ) : (
               <div className="grid grid-cols-8 gap-1">
                 {cat.emojis.map((item) => (
@@ -232,8 +234,8 @@ export const EmojiPickerPopover: React.FC<EmojiPickerPopoverProps> = ({
       <div className="px-3 py-1.5 border-t border-[#202534] bg-[#0d1017] text-[10px] text-slate-400 flex items-center justify-between">
         <span>
           {mode === 'reaction'
-            ? 'AI आपकी प्रतिक्रिया से चुपचाप आपकी पसंद सीखता है'
-            : 'संदेश में जोड़ने के लिए इमोजी चुनें'}
+            ? t('emojiPicker.reactionHint')
+            : t('emojiPicker.composerHint')}
         </span>
         <span className="font-mono text-slate-500 tabular-nums">
           {EMOJI_CATEGORIES.reduce((sum, c) => sum + c.emojis.length, 0)}+ emojis

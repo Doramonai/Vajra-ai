@@ -270,7 +270,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const styles = THEME_CONFIG[themeAccent] || THEME_CONFIG.violet;
 
   const [callPhase, setCallPhase] = useState<CallPhase>('idle');
-  const [statusMessage, setStatusMessage] = useState<string>('Gemini Live WebSocket कनेक्ट हो रहा है...');
+  const [statusMessage, setStatusMessage] = useState<string>(() => t('mitraLive.wsConnecting'));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isAuthRequiredError, setIsAuthRequiredError] = useState<boolean>(false);
   const [activeModel, setActiveModel] = useState<string>(PRIMARY_LIVE_MODEL);
@@ -590,11 +590,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           text: promptText,
         })
       );
-      appendOrMergeTranscript('user', 'पहचानो कि बैकग्राउंड में क्या बज रहा है या कोई बोल रहा है', false);
+      appendOrMergeTranscript('user', t('mitraLive.acousticUserLabel'), false);
       return;
     }
     if (transportModeRef.current === 'hybrid_voice_live') {
-      void sendHybridLiveTurn('पहचानो कि अभी बैकग्राउंड में या मेरे आसपास क्या आवाज़/संगीत चल रहा है और हिंदी में संक्षिप्त उत्तर दो।');
+      void sendHybridLiveTurn(t('mitraLive.acousticHybridPrompt'));
     }
   };
 
@@ -822,7 +822,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             });
 
       if (!spec.ok) {
-        const errMsg = spec.error || 'अमान्य फ़ोन कमांड।';
+        const errMsg = spec.error || t('mitraLive.invalidPhoneCmd');
         appendOrMergeTranscript('system', `⚠️ ${errMsg}`, false);
         return;
       }
@@ -842,13 +842,13 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             link.remove();
           }
           const actionLabels: Record<string, string> = {
-            call: '📞 कॉल डायलर खोला गया',
-            whatsapp: '💬 WhatsApp चैट खोला गया',
-            sms: '✉️ SMS कंपोज़र खोला गया',
-            email: '📧 ईमेल कंपोज़र खोला गया',
-            maps: '🗺️ Google Maps खोला गया',
+            call: t('mitraLive.actionCall'),
+            whatsapp: t('mitraLive.actionWhatsapp'),
+            sms: t('mitraLive.actionSms'),
+            email: t('mitraLive.actionEmail'),
+            maps: t('mitraLive.actionMaps'),
           };
-          const note = `${actionLabels[spec.action] || spec.action}${spec.sanitizedTarget ? ` (${spec.sanitizedTarget})` : ''} — बिना APK के सुरक्षित ब्राउज़र एक्शन।`;
+          const note = t('mitraLive.actionBrowserNote', { label: actionLabels[spec.action] || spec.action, target: spec.sanitizedTarget ? ` (${spec.sanitizedTarget})` : '' });
           appendOrMergeTranscript('system', note, false);
           setStatusMessage(note);
           return;
@@ -861,8 +861,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             payload: { state: desiredState },
           });
           const note = res?.success
-            ? `🔦 टॉर्च ${desiredState ? 'ON' : 'OFF'} किया गया (${res.message})`
-            : `🔦 इस ब्राउज़र/WebView में फ्लैशलाइट हार्डवेयर उपलब्ध नहीं है: ${res?.message || 'समर्थित नहीं (नेटिव Android प्लगइन आवश्यक)'}`;
+            ? t('mitraLive.torchToggledDetail', { state: desiredState ? 'ON' : 'OFF', message: res.message })
+            : t('mitraLive.torchUnavailable', { message: res?.message || t('mitraLive.nativeAndroidRequired') });
           appendOrMergeTranscript('system', note, false);
           setStatusMessage(note);
           return;
@@ -872,12 +872,12 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           if (typeof navigator !== 'undefined' && 'getBattery' in navigator && typeof (navigator as any).getBattery === 'function') {
             const battery = await (navigator as any).getBattery();
             const pct = Math.round(Number(battery.level || 0) * 100);
-            const chargingText = battery.charging ? 'चार्जिंग चालू है' : 'चार्जिंग पर नहीं है';
-            const note = `🔋 डिवाइस बैटरी: ${pct}% (${chargingText})`;
+            const chargingText = battery.charging ? t('mitraLive.chargingOn') : t('mitraLive.chargingOff');
+            const note = t('mitraLive.batteryStatus', { pct, status: chargingText });
             appendOrMergeTranscript('system', note, false);
             setStatusMessage(note);
           } else {
-            const note = '🔋 इस ब्राउज़र/iOS डिवाइस पर Web Battery API गोपनीयता कारणों से उपलब्ध नहीं है।';
+            const note = t('mitraLive.batteryUnavailable');
             appendOrMergeTranscript('system', note, false);
             setStatusMessage(note);
           }
@@ -889,20 +889,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             const triggered = navigator.vibrate(ms);
             const note = triggered
-              ? `📳 डिवाइस वाइब्रेट किया गया (${ms}ms)`
-              : `📳 इस ब्राउज़र/डेस्कटॉप पर हार्डवेयर वाइब्रेशन समर्थित नहीं है।`;
+              ? t('mitraLive.vibratedMs', { ms })
+              : t('mitraLive.vibrateUnsupported');
             appendOrMergeTranscript('system', note, false);
             setStatusMessage(note);
           } else {
-            const note = '📳 इस ब्राउज़र पर navigator.vibrate API समर्थित नहीं है।';
+            const note = t('mitraLive.vibrateApiMissing');
             appendOrMergeTranscript('system', note, false);
           }
         }
       } catch (actErr: any) {
-        appendOrMergeTranscript('system', `⚠️ फ़ोन एक्शन त्रुटि: ${actErr?.message || 'Unknown error'}`, false);
+        appendOrMergeTranscript('system', t('mitraLive.phoneActionError', { error: actErr?.message || 'Unknown error' }), false);
       }
     },
-    [appendOrMergeTranscript, brand.englishName]
+    [appendOrMergeTranscript, t]
   );
 
   const executeLiveDeviceBridgeCommand = useCallback(
@@ -918,7 +918,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             label: args.label || cmd.alarm?.label || `${brand.englishName} Alarm`,
             enabled: true,
           });
-          const msg = `⏰ इन-ऐप रिमाइंडर सेट हुआ: ${alarm.time} (${alarm.label}) — सिस्टम Clock अलार्म के लिए नेटिव Android प्लगइन आवश्यक है।`;
+          const msg = t('mitraLive.alarmReminderSet', { time: alarm.time, label: alarm.label });
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
@@ -943,8 +943,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           }
           const finalLabel = res?.data === false ? 'OFF' : 'ON';
           const msg = res?.success
-            ? `🔦 टॉर्च ${finalLabel} किया गया`
-            : `🔦 फ्लैशलाइट समर्थित नहीं: ${res?.message || 'नेटिव Android प्लगइन आवश्यक है'}`;
+            ? t('mitraLive.torchToggled', { state: finalLabel })
+            : t('mitraLive.torchUnsupportedShort', { message: res?.message || t('mitraLive.nativeAndroidRequired') });
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
@@ -958,9 +958,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             const res = await androidBridge.executeCommand({ action: 'SET_BRIGHTNESS', payload: { level: b } });
             if (res?.success) {
               saveHardwareState({ brightness: b });
-              applied.push(`ब्राइटनेस ${b}%`);
+              applied.push(t('mitraLive.brightnessPct', { val: b }));
             } else {
-              unsupported.push('ब्राइटनेस');
+              unsupported.push(t('mitraLive.brightnessLabel'));
             }
           }
           if (typeof args.volume === 'number' && Number.isFinite(args.volume)) {
@@ -968,9 +968,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             const res = await androidBridge.executeCommand({ action: 'SET_VOLUME', payload: { volume: v } });
             if (res?.success) {
               saveHardwareState({ volume: v });
-              applied.push(`वॉल्यूम ${v}%`);
+              applied.push(t('mitraLive.volumePct', { val: v }));
             } else {
-              unsupported.push('वॉल्यूम');
+              unsupported.push(t('mitraLive.volumeLabel'));
             }
           }
           if (applied.length === 0 && unsupported.length === 0 && args.setting !== undefined) {
@@ -986,27 +986,27 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               saveHardwareState(isBright ? { brightness: clamped } : { volume: clamped });
               applied.push(`${setting} = ${clamped}%`);
             } else {
-              unsupported.push(setting || 'डिवाइस सेटिंग');
+              unsupported.push(setting || t('mitraLive.deviceSettingLabel'));
             }
           }
           const msg =
             applied.length > 0 && unsupported.length === 0
-              ? `⚙️ सेटिंग्स बदली गईं: ${applied.join(', ')}`
-              : `⚠️ सिस्टम सेटिंग (${unsupported.join(', ') || 'brightness/volume'}) ब्राउज़र/WebView में समर्थित नहीं है — नेटिव Android प्लगइन आवश्यक है।`;
+              ? t('mitraLive.settingsUpdated', { items: applied.join(', ') })
+              : t('mitraLive.settingsUnsupported', { items: unsupported.join(', ') || 'brightness/volume' });
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
         }
 
         if (tool === 'get_device_status') {
-          let batteryInfo = 'जांच की गई';
+          let batteryInfo = t('mitraLive.checked');
           if (typeof navigator !== 'undefined' && 'getBattery' in navigator && typeof (navigator as any).getBattery === 'function') {
             try {
               const b = await (navigator as any).getBattery();
-              batteryInfo = `${Math.round(b.level * 100)}% (${b.charging ? 'चार्जिंग चालू' : 'बैटरी पर'})`;
+              batteryInfo = `${Math.round(b.level * 100)}% (${b.charging ? t('mitraLive.chargingShort') : t('mitraLive.onBattery')})`;
             } catch {}
           }
-          const msg = `📱 डिवाइस स्थिति: बैटरी ${batteryInfo} • स्क्रीन चालू`;
+          const msg = t('mitraLive.deviceStatusMsg', { battery: batteryInfo });
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
@@ -1014,16 +1014,16 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
         if (tool === 'browse_device_files') {
           const query = String(args.query || args.folder || 'recent').trim();
-          const msg = `📁 फ़ाइल जांच ("${query}"): ब्राउज़र सुरक्षा नीति के कारण डिवाइस के स्थानीय फ़ोल्डर सीधे नहीं पढ़े जा सकते; सक्रिय सत्र की अपलोड की गई फ़ाइलें जांची गईं।`;
+          const msg = t('mitraLive.fileCheckNote', { query });
           appendOrMergeTranscript('system', msg, false);
           setStatusMessage(msg);
           return;
         }
       } catch (cmdErr: any) {
-        appendOrMergeTranscript('system', `⚠️ डिवाइस ब्रिज त्रुटि: ${cmdErr?.message || 'Error'}`, false);
+        appendOrMergeTranscript('system', t('mitraLive.bridgeError', { error: cmdErr?.message || 'Error' }), false);
       }
     },
-    [appendOrMergeTranscript]
+    [appendOrMergeTranscript, brand.englishName, t]
   );
 
   const parseWsMessageData = async (rawData: unknown): Promise<any | null> => {
@@ -1093,7 +1093,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             setIsAiSpeaking(playing);
           },
           onError: (err) => {
-            const msg = err?.message || 'माइक्रोफ़ोन एक्सेस में समस्या आई। कृपया ब्राउज़र अनुमति जांचें।';
+            const msg = err?.message || t('mitraLive.micAccessError');
             setStatusMessage(msg);
             setErrorMessage(msg);
           },
@@ -1158,10 +1158,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
       if (useResumeHandle) {
         setCallPhase('reconnecting');
-        setStatusMessage('कनेक्शन बिना रुकावट के रिफ्रेश हो रहा है...');
+        setStatusMessage(t('mitraLive.seamlessRefresh'));
       } else {
         setCallPhase('connecting');
-        setStatusMessage(`Gemini Live (${voiceToUse}) से जुड़ रहा है...`);
+        setStatusMessage(t('mitraLive.connectingVoice', { voice: voiceToUse }));
       }
 
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1235,7 +1235,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           primaryModelRef.current = coercedModel;
           activeModelRef.current = coercedModel;
           setActiveModel(coercedModel);
-          setStatusMessage(`${coercedModel} सक्रिय (Duplex मोड उपलब्ध नहीं है)`);
+          setStatusMessage(t('mitraLive.duplexCoerced', { model: coercedModel }));
           return;
         }
 
@@ -1243,7 +1243,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           fallbackTriedRef.current = true;
           activeModelRef.current = msg.switchingModel;
           setActiveModel(msg.switchingModel);
-          setStatusMessage(`${msg.switchingModel} बैकअप पर स्विच हो रहा है...`);
+          setStatusMessage(t('mitraLive.switchingBackup', { model: msg.switchingModel }));
           return;
         }
 
@@ -1256,7 +1256,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           }
           if (!setupCompleteRef.current && modelToUse === primaryModelRef.current && !fallbackTriedRef.current) {
             fallbackTriedRef.current = true;
-            setStatusMessage(`${fallbackModelRef.current} बैकअप पर स्विच हो रहा है...`);
+            setStatusMessage(t('mitraLive.switchingBackup', { model: fallbackModelRef.current }));
             connectLiveWebSocket(fallbackModelRef.current, selectedVoiceRef.current, false);
             return;
           }
@@ -1277,13 +1277,13 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           setIsAuthRequiredError(false);
           setErrorMessage(null);
           setCallPhase('connected');
-          setStatusMessage(`Gemini Live सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
+          setStatusMessage(t('mitraLive.liveActiveVoice', { voice: selectedVoiceRef.current }));
           setServerAckedVideoFrames(0);
           setSessionEpoch((e) => e + 1);
           try {
             await ensureAudioPipeline();
           } catch (micErr: any) {
-            const micMsg = micErr?.message || 'माइक्रोफ़ोन शुरू नहीं हो सका। आप टाइप करके भी बात कर सकते हैं।';
+            const micMsg = micErr?.message || t('mitraLive.micStartError');
             setStatusMessage(micMsg);
             setErrorMessage(micMsg);
           }
@@ -1322,32 +1322,32 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           if (msg.toolActivity.status === 'running') {
             setActiveToolActivity({ name: toolName, status: 'running', query: toolQuery || undefined });
             if (toolName === 'detect_objects_and_vision') {
-              setStatusMessage('🔍 रियल-टाइम ऑब्जेक्ट व चेहरा/किताब पहचान चल रही है...');
+              setStatusMessage(t('mitraLive.toolVision'));
             } else if (toolName === 'set_device_alarm') {
-              setStatusMessage('⏰ फ़ोन अलार्म सेट किया जा रहा है...');
+              setStatusMessage(t('mitraLive.toolAlarm'));
             } else if (toolName === 'control_device_flashlight') {
-              setStatusMessage('🔦 फ़ोन टॉर्च नियंत्रित हो रही है...');
+              setStatusMessage(t('mitraLive.toolTorch'));
             } else if (toolName === 'adjust_device_settings') {
-              setStatusMessage('⚙️ डिवाइस ब्राइटनेस व वॉल्यूम सेटिंग्स बदली जा रही हैं...');
+              setStatusMessage(t('mitraLive.toolSettings'));
             } else if (toolName === 'get_device_status') {
-              setStatusMessage('🔋 डिवाइस बैटरी व स्टेटस जांचा जा रहा है...');
+              setStatusMessage(t('mitraLive.toolBattery'));
             } else if (toolName === 'browse_device_files') {
-              setStatusMessage('📁 डिवाइस फ़ाइल्स खोजी जा रही हैं...');
+              setStatusMessage(t('mitraLive.toolFiles'));
             } else if (toolName === 'get_global_weather') {
-              setStatusMessage('🌤️ Open-Meteo लाइव मौसम डेटा प्राप्त हो रहा है...');
+              setStatusMessage(t('mitraLive.toolWeather'));
             } else if (toolName === 'get_global_datetime') {
-              setStatusMessage('🕒 Python दिनांक व समय जांच रहा है...');
+              setStatusMessage(t('mitraLive.toolDatetime'));
             } else if (toolName === 'get_market_prices') {
-              setStatusMessage('📊 लाइव मार्केट, सोना व क्रिप्टो भाव देखा जा रहा है...');
+              setStatusMessage(t('mitraLive.toolMarkets'));
             } else if (toolName === 'web_search') {
-              setStatusMessage('🌐 लाइव वेब और ताज़ा समाचार खोजा जा रहा है...');
+              setStatusMessage(t('mitraLive.toolWebSearch'));
             } else if (toolName === 'search_wikipedia') {
-              setStatusMessage('📚 Wikipedia से सटीक जानकारी जांची जा रही है...');
+              setStatusMessage(t('mitraLive.toolWikipedia'));
             } else if (toolName === 'recall_session_memory') {
-              setStatusMessage('🧠 आपकी अपलोड की गई किताब/फाइल/मेमोरी खोजी जा रही है...');
+              setStatusMessage(t('mitraLive.toolMemory'));
             }
           } else if (msg.toolActivity.status === 'completed') {
-            setStatusMessage(`Gemini Live सक्रिय है • आवाज़: ${selectedVoiceRef.current}`);
+            setStatusMessage(t('mitraLive.liveActiveVoice', { voice: selectedVoiceRef.current }));
             setActiveToolActivity({ name: toolName, status: 'completed', query: toolQuery || undefined });
             if (Array.isArray(msg.toolActivity.sources) && msg.toolActivity.sources.length > 0) {
               setLiveToolSources((prev) => {
@@ -1386,7 +1386,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               }
             }, Math.min(4000, 400 * Math.pow(2, attempt)));
           } else {
-            const maxMsg = 'लाइव सत्र पुनः कनेक्ट करने की अधिकतम सीमा पूरी हुई। कृपया कॉल फिर से शुरू करें।';
+            const maxMsg = t('mitraLive.maxReconnect');
             setCallPhase('error');
             setStatusMessage(maxMsg);
             setErrorMessage(maxMsg);
@@ -1398,7 +1398,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           const { code, reason } = msg.liveClosed;
           if (!setupCompleteRef.current && activeModelRef.current === primaryModelRef.current && !fallbackTriedRef.current) {
             fallbackTriedRef.current = true;
-            setStatusMessage(`${fallbackModelRef.current} बैकअप से जुड़ रहा है...`);
+            setStatusMessage(t('mitraLive.connectingBackup', { model: fallbackModelRef.current }));
             connectLiveWebSocket(fallbackModelRef.current, selectedVoiceRef.current, false);
             return;
           }
@@ -1414,7 +1414,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             return;
           }
           if (code !== 1000) {
-            const closedMsg = reason || `कॉल डिस्कनेक्ट हो गई (कोड: ${code})`;
+            const closedMsg = reason || t('mitraLive.callDisconnected', { code });
             setCallPhase('error');
             setStatusMessage(closedMsg);
             setErrorMessage(closedMsg);
@@ -1467,7 +1467,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         if (wsRef.current !== ws || intentionalCloseRef.current) return;
         if (!setupCompleteRef.current && modelToUse === primaryModelRef.current && !fallbackTriedRef.current) {
           fallbackTriedRef.current = true;
-          setStatusMessage(`${fallbackModelRef.current} बैकअप पर स्विच हो रहा है...`);
+          setStatusMessage(t('mitraLive.switchingBackup', { model: fallbackModelRef.current }));
           connectLiveWebSocket(fallbackModelRef.current, selectedVoiceRef.current, false);
         }
       };
@@ -1483,7 +1483,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
         if (!setupCompleteRef.current && modelToUse === primaryModelRef.current && !fallbackTriedRef.current) {
           fallbackTriedRef.current = true;
-          setStatusMessage(`${fallbackModelRef.current} बैकअप से जुड़ रहा है...`);
+          setStatusMessage(t('mitraLive.connectingBackup', { model: fallbackModelRef.current }));
           connectLiveWebSocket(fallbackModelRef.current, selectedVoiceRef.current, false);
           return;
         }
@@ -1501,14 +1501,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
 
         if (ev.code !== 1000) {
-          const closedMsg = ev.reason || `कॉल डिस्कनेक्ट हो गई (कोड: ${ev.code})`;
+          const closedMsg = ev.reason || t('mitraLive.callDisconnected', { code: ev.code });
           setCallPhase('error');
           setStatusMessage(closedMsg);
           setErrorMessage(closedMsg);
         }
       };
     },
-    [appendOrMergeTranscript, brand.englishShortName, customGeminiKey, ensureAudioPipeline, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand]
+    [appendOrMergeTranscript, brand.englishShortName, customGeminiKey, ensureAudioPipeline, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, t]
   );
 
   const speakHybridReply = useCallback(async (textToSpeak: string, voiceId: GeminiLiveVoice, epoch?: number) => {
@@ -1604,7 +1604,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     isHybridTurnBusyRef.current = true;
     setIsHybridThinking(true);
     appendOrMergeTranscript('user', trimmed, false);
-    setStatusMessage(`🧠 ${brand.shortName} सोच रहे हैं...`);
+    setStatusMessage(t('mitraLive.thinkingStatus', { brand: brand.shortName }));
 
     const visionSnapshot = liveVisionRef.current?.captureSnapshotBase64?.() || undefined;
     const historyPayload = transcriptRef.current.slice(-16).map((m) => ({
@@ -1721,7 +1721,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       const finalVisible = fullReply.trim();
       if (finalVisible) {
         appendOrMergeTranscript('assistant', finalVisible, false);
-        setStatusMessage(`${brand.liveName} सक्रिय • ${providerLabel}`);
+        setStatusMessage(t('mitraLive.activeProvider', { liveName: brand.liveName, provider: providerLabel }));
       }
       if (speechBuffer.trim()) {
         enqueueSentence(speechBuffer);
@@ -1729,8 +1729,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       await sentenceQueueChain;
     } catch (err: any) {
       if (err?.name !== 'AbortError' && turnEpoch === hybridTtsEpochRef.current && !intentionalCloseRef.current) {
-        appendOrMergeTranscript('system', err?.message || 'संपर्क में समस्या आई, कृपया पुनः बोलें।', false);
-        setStatusMessage(`${brand.liveName} सक्रिय • आवाज़: ${selectedVoiceRef.current}`);
+        appendOrMergeTranscript('system', err?.message || t('mitraLive.connectionIssueRetry'), false);
+        setStatusMessage(t('mitraLive.brandActiveVoice', { liveName: brand.liveName, voice: selectedVoiceRef.current }));
       }
     } finally {
       if (turnEpoch === hybridTtsEpochRef.current) {
@@ -1740,11 +1740,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           hybridAbortRef.current = null;
         }
         if (!intentionalCloseRef.current && !isMutedRef.current) {
-          setStatusMessage(`${brand.liveName} • सुन रहे हैं...`);
+          setStatusMessage(t('mitraLive.brandListening', { liveName: brand.liveName }));
         }
       }
     }
-  }, [brand.fullName, brand.liveName, brand.shortName, appendOrMergeTranscript, customGeminiKey, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, interruptHybridPlayback, preferredLanguage, speakHybridReply]);
+  }, [brand.fullName, brand.liveName, brand.shortName, appendOrMergeTranscript, customGeminiKey, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, interruptHybridPlayback, preferredLanguage, speakHybridReply, t]);
 
   const startHybridSpeechRecognition = useCallback(() => {
     if (typeof window === 'undefined' || intentionalCloseRef.current || isMutedRef.current) return;
@@ -1843,7 +1843,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       setActiveModel('NVIDIA NIM + Live Vision');
       setErrorMessage(null);
       setCallPhase('connected');
-      setStatusMessage(`${brand.liveName} (Hybrid Voice + Vision) सक्रिय • आवाज़: ${voiceToUse}`);
+      setStatusMessage(t('mitraLive.hybridActiveVoice', { liveName: brand.liveName, voice: voiceToUse }));
       setSessionEpoch((e) => e + 1);
       try {
         await ensureAudioPipeline();
@@ -1852,7 +1852,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       }
       startHybridSpeechRecognition();
     },
-    [brand.liveName, ensureAudioPipeline, startHybridSpeechRecognition]
+    [brand.liveName, ensureAudioPipeline, startHybridSpeechRecognition, t]
   );
 
   const startHybridVoiceLiveModeRef = useRef(startHybridVoiceLiveMode);
@@ -1878,9 +1878,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     if (isGuestMode || !currentUser || currentUser.isAnonymous) {
       setIsAuthRequiredError(true);
       setCallPhase('error');
-      setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+      setStatusMessage(t('mitraLive.signInRequiredTitle'));
       setErrorMessage(
-        `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to start a live voice session).`
+        t('mitraLive.signInRequiredSession', { liveName: brand.liveName })
       );
       return;
     }
@@ -1890,15 +1890,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     if (!hasBearerToken) {
       setIsAuthRequiredError(true);
       setCallPhase('error');
-      setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+      setStatusMessage(t('mitraLive.signInRequiredTitle'));
       setErrorMessage(
-        `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to start a live voice session).`
+        t('mitraLive.signInRequiredSession', { liveName: brand.liveName })
       );
       return;
     }
 
     setCallPhase('initializing');
-    setStatusMessage(`${brand.liveName} तैयार हो रहा है...`);
+    setStatusMessage(t('mitraLive.preparingLive', { liveName: brand.liveName }));
 
     const syncedVoice = getInitialSavedVoice(preferredVoice);
     setSelectedVoice(syncedVoice);
@@ -1935,9 +1935,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
       if (res.status === 401) {
         setIsAuthRequiredError(true);
         setCallPhase('error');
-        setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+        setStatusMessage(t('mitraLive.signInRequiredTitle'));
         setErrorMessage(
-          `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to start a live voice session).`
+          t('mitraLive.signInRequiredSession', { liveName: brand.liveName })
         );
         return;
       }
@@ -1947,7 +1947,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         const errMsg =
           typeof data.error === 'string'
             ? data.error
-            : data.error?.message || `${brand.liveName} इनिशियलाइज़ करने में विफल रहा।`;
+            : data.error?.message || t('mitraLive.initFailed', { liveName: brand.liveName });
         throw new Error(errMsg);
       }
 
@@ -1977,12 +1977,12 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
       connectLiveWebSocket(primaryModelRef.current, syncedVoice, false);
     } catch (err: any) {
-      const msg = err?.message || 'कनेक्शन शुरू करने में त्रुटि हुई।';
+      const msg = err?.message || t('mitraLive.startConnError');
       setCallPhase('error');
-      setStatusMessage('कनेक्शन स्थापित नहीं हो सका');
+      setStatusMessage(t('mitraLive.connFailed'));
       setErrorMessage(msg);
     }
-  }, [brand.englishName, brand.fullName, brand.liveName, connectLiveWebSocket, customGeminiKey, duplexModeEnabled, getOrCreateVoiceManager, isGuestMode, liveTranslateEnabled, preferredLanguage, preferredVoice, sessionId, startHybridVoiceLiveMode]);
+  }, [brand.englishName, brand.fullName, brand.liveName, connectLiveWebSocket, customGeminiKey, duplexModeEnabled, getOrCreateVoiceManager, isGuestMode, liveTranslateEnabled, preferredLanguage, preferredVoice, sessionId, startHybridVoiceLiveMode, t]);
 
   useEffect(() => {
     if (isOpen) {
@@ -2198,7 +2198,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
   const handleVisionInsightGenerated = useCallback(
     (result: VisionAnalysisResult) => {
-      const label = result.streamType === 'screen' ? '🖥️ स्क्रीन विश्लेषण' : '📷 कैमरा विश्लेषण';
+      const label = result.streamType === 'screen' ? t('mitraLive.screenAnalysis') : t('mitraLive.cameraAnalysis');
       const summaryText = result.voiceResponse || result.summary;
       if (summaryText) {
         appendOrMergeTranscript('assistant', `[${label}] ${summaryText}`, false);
@@ -2342,7 +2342,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
         hybridAudioRef.current = null;
       }
-      setStatusMessage(`${brand.liveName} सक्रिय है • आवाज़: ${normalized}`);
+      setStatusMessage(t('mitraLive.brandActiveVoice', { liveName: brand.liveName, voice: normalized }));
       return;
     }
 
@@ -2371,9 +2371,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     const currentUser = auth?.currentUser;
     if (isGuestMode || !currentUser || currentUser.isAnonymous) {
       setIsAuthRequiredError(true);
-      setStatusMessage('लाइव वॉइस मोड के लिए साइन इन आवश्यक है');
+      setStatusMessage(t('mitraLive.signInRequiredTitle'));
       setErrorMessage(
-        `${brand.liveName} का उपयोग करने के लिए कृपया अपने खाते से साइन इन करें (Please sign in to preview voices).`
+        t('mitraLive.signInRequiredPreview', { liveName: brand.liveName })
       );
       return;
     }
@@ -2399,7 +2399,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           ...(storedGroqKey ? { 'x-groq-api-key': storedGroqKey } : {}),
         },
         body: JSON.stringify({
-          text: `नमस्ते दोस्त! मैं ${brand.shortName} हूँ, और आप मेरी ${voiceId} आवाज़ सुन रहे हैं।`,
+          text: t('mitraLive.voicePreviewSample', { brand: brand.shortName, voice: voiceId }),
           voice: voiceId,
         }),
       });
@@ -2442,7 +2442,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN || !setupCompleteRef.current) {
-      const waitMsg = 'कनेक्शन तैयार होने के बाद संदेश भेजें।';
+      const waitMsg = t('mitraLive.waitBeforeSend');
       setStatusMessage(waitMsg);
       setErrorMessage(waitMsg);
       return;
@@ -2540,22 +2540,22 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
   const orbStateLabel =
     callPhase === 'initializing' || callPhase === 'connecting'
-      ? 'कनेक्ट हो रहे हैं...'
+      ? t('mitraLive.stateConnecting')
       : callPhase === 'reconnecting'
-      ? 'री-कनेक्ट हो रहे हैं...'
+      ? t('mitraLive.stateReconnecting')
       : callPhase === 'error'
-      ? 'कनेक्शन रुका हुआ है'
+      ? t('mitraLive.statePausedError')
       : isAiSpeaking
-      ? `Speaking · ${brand.shortName} बोल रहे हैं...`
+      ? t('mitraLive.stateSpeaking', { brand: brand.shortName })
       : isHybridThinking
-      ? 'Thinking · सोच रहे हैं...'
+      ? t('mitraLive.stateThinking')
       : isMuted
-      ? 'Paused · माइक म्यूट है'
-      : 'Listening · सुन रहे हैं...';
+      ? t('mitraLive.stateMuted')
+      : t('mitraLive.stateListening');
 
   const latestTranscriptLine =
     callPhase === 'error'
-      ? statusMessage || errorMessage || 'कनेक्शन स्थापित नहीं हो सका'
+      ? statusMessage || errorMessage || t('mitraLive.connFailed')
       : transcript.length > 0
       ? transcript[transcript.length - 1].text
       : statusMessage;
@@ -2593,7 +2593,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             type="button"
             onClick={handleExitMiniPip}
             className="px-2 py-1 rounded-lg bg-[#151822] hover:bg-[#1E2230] border border-[#282C3A] text-[10px] font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-            title="पूर्ण स्क्रीन खोलें"
+            title={t('mitraLive.openFullscreen')}
           >
             <Maximize2 className="w-3 h-3" />
             <span>Expand</span>
@@ -2613,13 +2613,13 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           <button
             type="button"
             onClick={handleToggleMute}
-            aria-label={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
+            aria-label={isMuted ? t('mitraLive.unmuteMic') : t('mitraLive.muteMic')}
             className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
               isMuted
                 ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
                 : 'bg-[#171A23] border-[#282C3A] text-slate-200 hover:text-white'
             }`}
-            title={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
+            title={isMuted ? t('mitraLive.unmuteMic') : t('mitraLive.muteMic')}
           >
             {isMuted ? <MicOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Mic className="w-3.5 h-3.5" aria-hidden="true" />}
           </button>
@@ -2627,10 +2627,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             type="button"
             onClick={handleEndCall}
             className="h-8 px-3 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-            title="कॉल समाप्त करें"
+            title={t('mitraLive.endCall')}
           >
             <Square className="w-3 h-3 fill-current" />
-            <span>समाप्त</span>
+            <span>{t('mitraLive.endShort')}</span>
           </button>
         </div>
       </div>
@@ -2740,7 +2740,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 type="button"
                 data-testid="mitra-mini-pip-btn"
                 onClick={() => void handleEnterMiniPip()}
-                aria-label="Mini PiP मोड खोलें"
+                aria-label={t('mitraLive.openMiniPip')}
                 className="min-w-[40px] min-h-[40px] px-2.5 rounded-[12px] bg-[#151822] border border-[#282C3A] text-slate-200 hover:text-white hover:bg-[#1E2230] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                 title="Mini PiP"
               >
@@ -2751,7 +2751,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               <button
                 type="button"
                 onClick={handleEndCall}
-                aria-label="लाइव कॉल बंद करें"
+                aria-label={t('mitraLive.closeLiveCall')}
                 className="min-w-[40px] min-h-[40px] rounded-[12px] bg-[#151822] border border-[#282C3A] text-slate-300 hover:text-white hover:bg-[#1E2230] flex items-center justify-center transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
@@ -2783,20 +2783,20 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                         onRequestSignIn();
                       })();
                     }}
-                    aria-label="साइन इन करें"
+                    aria-label={t('mitraLive.signIn')}
                     className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    <span>साइन इन करें</span>
+                    <span>{t('mitraLive.signIn')}</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={startLiveSession}
-                    aria-label="लाइव सेशन पुनः जोड़ें"
+                    aria-label={t('mitraLive.reconnectAria')}
                     className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>पुनः जुड़ें</span>
+                    <span>{t('mitraLive.reconnect')}</span>
                   </button>
                 )}
               </div>
@@ -2951,8 +2951,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                       <span className="font-semibold text-slate-200 truncate">
                         {activeToolActivity.name === 'web_search'
                           ? activeToolActivity.status === 'running'
-                            ? 'लाइव वेब खोज चल रही है'
-                            : 'लाइव वेब स्रोत प्राप्त हुए'
+                            ? t('mitraLive.webSearching')
+                            : t('mitraLive.webSourcesReady')
                           : activeToolActivity.name}
                         {activeToolActivity.query ? ` · "${activeToolActivity.query}"` : ''}
                       </span>
@@ -2994,7 +2994,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 data-testid="live-primary-mic-btn"
                 onClick={handleToggleMute}
                 aria-pressed={isMuted}
-                aria-label={isMuted ? 'माइक अनम्यूट करें' : 'माइक म्यूट करें'}
+                aria-label={isMuted ? t('mitraLive.unmuteMic') : t('mitraLive.muteMic')}
                 className={`min-h-[44px] px-4 rounded-[14px] border inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                   isMuted
                     ? 'bg-rose-950/85 border-rose-500/60 text-rose-200'
@@ -3006,7 +3006,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 ) : (
                   <Mic className="w-4 h-4 text-teal-400 shrink-0" aria-hidden="true" />
                 )}
-                <span>{isMuted ? 'अनम्यूट' : 'माइक'}</span>
+                <span>{isMuted ? t('mitraLive.unmute') : t('mitraLive.mic')}</span>
               </button>
 
               <button
@@ -3014,7 +3014,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 data-testid="live-primary-camera-btn"
                 onClick={handleToggleCamera}
                 aria-pressed={visionSource === 'camera'}
-                aria-label={visionSource === 'camera' ? 'कैमरा बंद करें' : 'कैमरा चालू करें'}
+                aria-label={visionSource === 'camera' ? t('mitraLive.cameraOff') : t('mitraLive.cameraOn')}
                 className={`min-h-[44px] px-4 rounded-[14px] border inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                   visionSource === 'camera'
                     ? 'bg-gradient-to-r from-indigo-600 to-teal-600 border-transparent text-white shadow-sm'
@@ -3026,14 +3026,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 ) : (
                   <Video className="w-4 h-4 text-indigo-400 shrink-0" aria-hidden="true" />
                 )}
-                <span>कैमरा</span>
+                <span>{t('mitraLive.camera')}</span>
               </button>
 
               <button
                 type="button"
                 data-testid="mitra-live-more-btn"
                 onClick={() => setIsMoreSheetOpen(true)}
-                aria-label="अधिक लाइव विकल्प (Screen Share, Voices, Transcript)"
+                aria-label={t('mitraLive.moreAria')}
                 className="min-h-[44px] px-4 rounded-[14px] border border-white/12 bg-[#151926] hover:bg-[#1d2233] text-slate-100 inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
               >
                 <MoreHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -3045,7 +3045,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 data-testid="live-primary-end-btn"
                 onClick={handleEndCall}
                 disabled={isSavingMemory}
-                aria-label={isSavingMemory ? 'मेमोरी सहेजी जा रही है' : 'कॉल समाप्त करें'}
+                aria-label={isSavingMemory ? t('mitraLive.savingMemoryAria') : t('mitraLive.endCall')}
                 className="min-h-[44px] px-5 rounded-[14px] bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
               >
                 {isSavingMemory ? (
@@ -3053,7 +3053,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 ) : (
                   <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                 )}
-                <span>{isSavingMemory ? 'सहेज रहे...' : 'समाप्त'}</span>
+                <span>{isSavingMemory ? t('mitraLive.savingShort') : t('mitraLive.endShort')}</span>
               </button>
             </div>
           </footer>
@@ -3067,7 +3067,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         testId="mitra-live-more-sheet"
         title="More Live Controls"
         subtitle={`${brand.liveName} • Screen Share, HD Voices, Acoustic Mode & Transcript`}
-        closeLabel="More विकल्प बंद करें"
+        closeLabel={t('mitraLive.moreCloseLabel')}
       >
         <div className="space-y-4">
           {/* Vision & Honest Mobile Screen Share Notice */}
@@ -3077,14 +3077,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 <Eye className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
                 <div>
                   <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Auto-Vision (देखकर बताए)
+                    {t('mitraLive.autoVisionTitle')}
                   </p>
                   <p className="text-caption text-slate-600 dark:text-slate-400">
                     {proactiveVisionEnabled
                       ? proactiveStatus === 'watching'
-                        ? 'सक्रिय — बदलते फ्रेम देख रहा है'
-                        : 'कैमरा सक्रिय होने की प्रतीक्षा'
-                      : 'बंद'}
+                        ? t('mitraLive.autoVisionWatching')
+                        : t('mitraLive.autoVisionWaiting')
+                      : t('mitraLive.autoVisionOff')}
                   </p>
                 </div>
               </div>
@@ -3188,7 +3188,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                     <MonitorOff className="w-4 h-4 text-slate-400" aria-hidden="true" />
                   )}
                   <span>
-                    {visionSource === 'screen' ? 'स्क्रीन शेयर बंद करें' : 'स्क्रीन शेयर (Desktop Screen Share)'}
+                    {visionSource === 'screen' ? t('mitraLive.stopScreenShare') : t('mitraLive.startScreenShare')}
                   </span>
                 </span>
                 <span className="text-[11px] font-mono">
@@ -3219,7 +3219,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 onClick={() => setShowAllVoices((v) => !v)}
                 className="text-xs font-semibold text-indigo-600 dark:text-teal-400 inline-flex items-center gap-1 cursor-pointer"
               >
-                <span>{showAllVoices ? 'कम दिखाएँ' : `सभी ${MITRA_VOICE_PROFILES.length} देखें`}</span>
+                <span>{showAllVoices ? t('mitraLive.showLessVoices') : t('mitraLive.showAllVoices', { count: MITRA_VOICE_PROFILES.length })}</span>
                 {showAllVoices ? <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" /> : <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />}
               </button>
             </div>
@@ -3252,14 +3252,14 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 <div className="flex items-center gap-1.5">
                   {(
                     [
-                      { key: 'all', label: `सभी (${MITRA_VOICE_PROFILES.length})` },
+                      { key: 'all', label: t('mitraLive.voicesAll', { count: MITRA_VOICE_PROFILES.length }) },
                       {
                         key: 'female',
-                        label: `महिला (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'female').length})`,
+                        label: t('mitraLive.voicesFemale', { count: MITRA_VOICE_PROFILES.filter((v) => v.gender === 'female').length }),
                       },
                       {
                         key: 'male',
-                        label: `पुरुष (${MITRA_VOICE_PROFILES.filter((v) => v.gender === 'male').length})`,
+                        label: t('mitraLive.voicesMale', { count: MITRA_VOICE_PROFILES.filter((v) => v.gender === 'male').length }),
                       },
                     ] as const
                   ).map((tab) => (
@@ -3313,7 +3313,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                         <button
                           type="button"
                           onClick={(e) => void handlePreviewVoice(vId, e)}
-                          aria-label={`${vp.id} आवाज़ सुनें`}
+                          aria-label={t('mitraLive.listenVoiceAria', { voice: vp.id })}
                           className="min-w-[36px] min-h-[36px] rounded-[10px] border border-slate-200 dark:border-[#2A2F40] bg-slate-100 dark:bg-[#0D0F16] text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
                         >
                           {isPreviewing ? (
@@ -3394,13 +3394,13 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
             <div className="max-h-40 overflow-y-auto custom-scrollbar space-y-2">
               {transcript.length === 0 ? (
                 <p className="text-xs text-slate-600 dark:text-slate-400 italic text-center py-2">
-                  बोलें या नीचे लिखकर {brand.shortName} से संवाद करें...
+                  {t('mitraLive.transcriptEmpty', { brand: brand.shortName })}
                 </p>
               ) : (
                 transcript.map((item) => (
                   <div key={item.id} className="text-xs leading-relaxed whitespace-pre-wrap break-words">
                     <span className="font-semibold mr-1.5 text-indigo-600 dark:text-teal-300">
-                      {item.role === 'user' ? 'आप:' : item.role === 'system' ? 'सिस्टम:' : `${brand.shortName}:`}
+                      {item.role === 'user' ? t('mitraLive.roleYou') : item.role === 'system' ? t('mitraLive.roleSystem') : `${brand.shortName}:`}
                     </span>
                     <span className="text-slate-900 dark:text-slate-100">{item.text}</span>
                   </div>
@@ -3414,18 +3414,18 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 type="text"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
-                aria-label="कॉल के दौरान संदेश टाइप करें"
-                placeholder={`कॉल में संदेश लिखें...`}
+                aria-label={t('mitraLive.midCallInputAria')}
+                placeholder={t('mitraLive.midCallPlaceholder')}
                 className="flex-1 min-w-0 rounded-[12px] bg-white dark:bg-[#0B0C11] border border-slate-200 dark:border-[#262A38] px-3 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!textInput.trim() || callPhase !== 'connected'}
-                aria-label="संदेश भेजें"
+                aria-label={t('mitraLive.sendAria')}
                 className={`min-h-[38px] px-3.5 rounded-[12px] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer shrink-0 ${styles.sendButton}`}
               >
                 <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>भेजें</span>
+                <span>{t('mitraLive.send')}</span>
               </button>
             </form>
           </div>

@@ -176,7 +176,8 @@ function buildSanitizedDictionaryMap(rawObj: unknown): Map<TranslationKey, strin
   for (const key of EN_KEYS) {
     const candidate = incoming.get(key);
     const fallback = EN_MAP.get(key) || key;
-    if (typeof candidate === 'string' && candidate.trim().length > 0 && candidate.length <= 320) {
+    const maxLen = key === 'app.welcomeGreeting' ? 600 : 320;
+    if (typeof candidate === 'string' && candidate.trim().length > 0 && candidate.length <= maxLen) {
       cleanMap.set(key, candidate.trim());
       populatedCount += 1;
     } else {

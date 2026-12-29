@@ -8,6 +8,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Mic, MicOff, Volume2, VolumeX, Sparkles, Radio, Loader2, X, RefreshCw } from 'lucide-react';
 import { ThemeAccent } from '../types';
+import { useI18n } from '../i18n';
 
 interface FloatingVoiceWidgetProps {
   themeAccent?: ThemeAccent;
@@ -21,6 +22,7 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
   autoSpeakResponse = false,
   preferredVoice = 'Aoede',
 }) => {
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
@@ -125,7 +127,7 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
           <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
             <div className="flex items-center gap-2 min-w-0">
               <Radio className="w-4 h-4 text-cyan-400 animate-pulse shrink-0" />
-              <span className="text-xs font-semibold text-white truncate">वाइब्रेंट वॉयस असिस्टेंट (Offline TTS)</span>
+              <span className="text-xs font-semibold text-white truncate">{t('floatingVoice.title')}</span>
             </div>
             <button
               type="button"
@@ -145,11 +147,11 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
 
           <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 min-h-[70px] flex flex-col justify-center text-xs text-slate-300 font-mono">
             {isListening ? (
-              <span className="text-cyan-400 animate-pulse">सुन रहा हूँ... बोलिए: "{transcript || '...'}"</span>
+              <span className="text-cyan-400 animate-pulse">{t('floatingVoice.listening', { text: transcript || '...' })}</span>
             ) : transcript ? (
               <span>{transcript}</span>
             ) : (
-              <span className="text-slate-500 text-center">माइक बटन दबाकर बोलें या ऑफ़लाइन वॉयस सिंथेसिस का उपयोग करें</span>
+              <span className="text-slate-500 text-center">{t('floatingVoice.idleHint')}</span>
             )}
           </div>
 
@@ -164,7 +166,7 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
               }`}
             >
               {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              <span>{isListening ? 'सुनना बंद करें' : 'बोलकर पूछें (Voice)'}</span>
+              <span>{isListening ? t('floatingVoice.stopListening') : t('floatingVoice.askByVoice')}</span>
             </button>
 
             {isSpeaking && (
@@ -173,7 +175,7 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
                 onClick={stopSpeaking}
                 aria-label="Stop speaking"
                 className="ml-2 min-w-[44px] min-h-[44px] flex items-center justify-center p-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-semibold cursor-pointer"
-                title="बोलना बंद करें"
+                title={t('floatingVoice.stopSpeaking')}
               >
                 <VolumeX className="w-4 h-4" />
               </button>
@@ -187,7 +189,7 @@ export const FloatingVoiceWidget: React.FC<FloatingVoiceWidgetProps> = ({
         onClick={() => setIsOpen(!isOpen)}
         aria-label="Toggle voice assistant"
         className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-tr from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-xl shadow-cyan-900/40 flex items-center justify-center transition-transform hover:scale-105 active:scale-95 cursor-pointer relative"
-        title="वॉइस असिस्टेंट खोलें"
+        title={t('floatingVoice.openAssistant')}
       >
         <Mic className="w-5 h-5 sm:w-6 sm:h-6" />
         {isListening && (

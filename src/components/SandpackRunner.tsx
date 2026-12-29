@@ -14,6 +14,7 @@ import {
 import { nightOwl } from '@codesandbox/sandpack-themes';
 import { Terminal, AlertCircle, Wrench } from 'lucide-react';
 import { SandpackConfigResult } from '../utils/sandpackAdapter';
+import { useI18n } from '../i18n';
 
 export interface SandpackConsoleEntry {
   id: string;
@@ -214,6 +215,7 @@ export const SandpackRunner: React.FC<SandpackRunnerProps> = ({
   onAutoFixError,
   isFixing = false,
 }) => {
+  const { t } = useI18n();
   const [internalError, setInternalError] = useState<string | null>(null);
   const [internalConsoleOpen, setInternalConsoleOpen] = useState(showConsole);
 
@@ -242,7 +244,7 @@ export const SandpackRunner: React.FC<SandpackRunnerProps> = ({
       >
         <AlertCircle className="w-6 h-6 text-amber-400" />
         <div className="space-y-1 max-w-md">
-          <p className="text-xs font-semibold text-amber-200">प्रीव्यू लोड नहीं हो सका</p>
+          <p className="text-xs font-semibold text-amber-200">{t('sandpack.previewLoadFailed')}</p>
           <p className="text-[11px] text-slate-400">{fallbackMsg}</p>
         </div>
         {onAutoFixError && (

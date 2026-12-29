@@ -20,6 +20,7 @@ import { triggerBlobDownload } from '../utils/fileDownload';
 import { authenticatedFetch } from '../lib/firebase';
 
 import { apiUrl } from '../lib/apiBase';
+import { useI18n } from '../i18n';
 
 interface AudioSegment {
   speaker: 'Host' | 'Mitra';
@@ -48,6 +49,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
   initialTitle = 'Desi Audio Notes',
   themeAccent = 'cyan',
 }) => {
+  const { t } = useI18n();
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<AudioNotesPayload | null>(null);
@@ -71,7 +73,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
   // Generate Audio Notes script from content
   const generateScript = async (content: string, title?: string) => {
     if (!content || content.trim().length < 15) {
-      setError('ऑडियो नोट्स बनाने के लिए सामग्री बहुत छोटी है। (Content too short)');
+      setError(t('audioNotes.contentTooShort'));
       return;
     }
     setLoading(true);
@@ -103,7 +105,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
         segments: json.segments || [],
       });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'ऑडियो नोट्स बनाने में विफल। कृपया पुनः प्रयास करें।');
+      setError(err instanceof Error ? err.message : t('audioNotes.generateFailed'));
     } finally {
       setLoading(false);
     }
@@ -381,10 +383,10 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
             <div className="py-16 text-center space-y-3">
               <Loader2 className="w-8 h-8 text-cyan-400 animate-spin mx-auto" />
               <p className="text-sm text-slate-300 font-medium">
-                देसी ऑडियो नोट्स और 2-स्पीकर पॉडकास्ट स्क्रिप्ट तैयार की जा रही है...
+                {t('audioNotes.preparingTitle')}
               </p>
               <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                होस्ट (Puck) और मित्रा (Kore) के बीच जीवंत हिंदी/हिंग्लिश संवाद रचा जा रहा है।
+                {t('audioNotes.preparingSub')}
               </p>
             </div>
           )}
@@ -396,7 +398,7 @@ export const AudioNotesModal: React.FC<AudioNotesModalProps> = ({
                 onClick={() => generateScript(initialContent, initialTitle)}
                 className="text-xs text-cyan-400 hover:underline flex items-center gap-1 font-medium"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> पुनः प्रयास करें (Retry)
+                <RotateCcw className="w-3.5 h-3.5" /> {t('audioNotes.retry')}
               </button>
             </div>
           )}

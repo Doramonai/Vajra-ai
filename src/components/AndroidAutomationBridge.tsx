@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 
 export const BatteryStatusWidget: React.FC<{
   themeAccent?: ThemeAccent;
@@ -32,6 +33,7 @@ export const BatteryStatusWidget: React.FC<{
   onQueryIntent,
   onOpenControls,
 }) => {
+  const { t } = useI18n();
   const [batteryState, setBatteryState] = useState<BatteryState>({
     level: 85,
     charging: true,
@@ -123,7 +125,7 @@ export const BatteryStatusWidget: React.FC<{
               </span>
             </div>
             <p className="text-[10px] text-slate-400">
-              {batteryState.charging ? '⚡ Charging (चार्जिंग चालू है)' : '🔋 Discharging (बैटरी पर चल रहा है)'}
+              {batteryState.charging ? t('androidBridge.charging') : t('androidBridge.discharging')}
             </p>
           </div>
         </div>
@@ -136,7 +138,7 @@ export const BatteryStatusWidget: React.FC<{
             }}
             disabled={isRefreshing}
             className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white transition-colors cursor-pointer active:scale-95"
-            title="रिफ्रेश करें"
+            title={t('androidBridge.refresh')}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
           </button>
@@ -147,7 +149,7 @@ export const BatteryStatusWidget: React.FC<{
       <div className="space-y-1">
         <div className="flex items-center justify-between text-xs font-mono font-bold">
           <span className="text-slate-300 flex items-center gap-1">
-            <span>स्तर (Battery Level):</span>
+            <span>{t('androidBridge.batteryLevel')}</span>
             <span className="text-white text-sm">{batteryState.level}%</span>
           </span>
           <span className={`text-[10px] uppercase font-semibold ${batteryState.charging ? 'text-emerald-400' : batteryState.level <= 15 ? 'text-rose-400 font-bold' : 'text-amber-400'}`}>
@@ -171,7 +173,7 @@ export const BatteryStatusWidget: React.FC<{
           </div>
           <div>
             <div className="font-bold text-white text-[11px]">Low Battery Power Saver Mode</div>
-            <div className="text-[10px] text-slate-400">&lt;15% ऑटो नोटिफिकेशन लिसनर सक्षम</div>
+            <div className="text-[10px] text-slate-400">{t('androidBridge.lowBatteryAutoListener')}</div>
           </div>
         </div>
 
@@ -193,7 +195,7 @@ export const BatteryStatusWidget: React.FC<{
           className="w-full py-2 px-3 rounded-xl bg-indigo-950/70 hover:bg-indigo-900/80 border border-indigo-500/40 text-indigo-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
           <Smartphone className="w-3.5 h-3.5" />
-          <span>फोन नोटिफिकेशन व क्लॉक डिवाइस कंट्रोलर खोलें</span>
+          <span>{t('androidBridge.openDeviceController')}</span>
         </button>
       )}
 

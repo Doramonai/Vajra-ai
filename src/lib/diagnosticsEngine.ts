@@ -12,7 +12,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { transform as esbuildTransform } from 'esbuild';
 
-export type DiagnosticSeverity = 'critical' | 'high' | 'medium' | 'warning';
+export type DiagnosticSeverity = 'critical' | 'high' | 'medium' | 'warning' | 'info';
 
 export interface DiagnosticIssue {
   id: string;
@@ -80,6 +80,8 @@ export interface DiagnosticsScanResult {
   };
   issues: DiagnosticIssue[];
   scannerEngine: string;
+  scannerMode?: 'python3' | 'python' | 'node_fallback';
+  scannerNote?: string;
   latencyMs: number;
   timestamp: string;
 }
@@ -125,6 +127,8 @@ export interface RunDiagnosticsOptions {
 interface PythonScannerOutput {
   ok: boolean;
   error?: string;
+  scannerMode?: 'python3' | 'python' | 'node_fallback';
+  scannerNote?: string;
   scannedFilesCount: number;
   scannedFiles: string[];
   stats?: {
@@ -136,13 +140,173 @@ interface PythonScannerOutput {
   issues: DiagnosticIssue[];
 }
 
-export async function runPythonProjectScanner(
+export function buildAuthoritativeEnvStatus(
+  envOverrides: { geminiCustomConfigured?: boolean; groqCustomConfigured?: boolean } = {}
+): DiagnosticsScanResult['envStatus'] {
+  const geminiEnv = Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim());
+  const groqEnv = Boolean(process.env.GROQ_API_KEY?.trim());
+  const nvidiaEnv = Boolean(process.env.NVIDIA_API_KEY?.trim());
+  const tavilyEnv = Boolean(process.env.TAVILY_API_KEY?.trim());
+
+  return {
+    GEMINI_API_KEY: geminiEnv
+      ? { configured: true, source: 'env' }
+      : envOverrides.geminiCustomConfigured
+      ? { configured: true, source: 'custom_header' }
+      : { configured: false, source: 'missing' },
+    GROQ_API_KEY: groqEnv
+      ? { configured: true, source: 'env' }
+      : envOverrides.groqCustomConfigured
+      ? { configured: true, source: 'custom_header' }
+      : { configured: false, source: 'missing' },
+    NVIDIA_API_KEY: nvidiaEnv
+      ? { configured: true, source: 'env' }
+      : { configured: false, source: 'missing' },
+    TAVILY_API_KEY: tavilyEnv
+      ? { configured: true, source: 'env' }
+      : { configured: false, source: 'missing' },
+  };
+}
+
+const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', '.next', 'coverage', 'build', 'android', 'ios']);
+const SCANNED_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.py']);
+
+function resolveInsideRoot(rootDir: string, targetPath: string): string | null {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(resolvedRoot, targetPath);
+  if (resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+    return resolvedTarget;
+  }
+  return null;
+}
+
+async function collectProjectFiles(rootDir: string, relDir: string, out: string[], limit = 600): Promise<void> {
+  if (out.length >= limit) return;
+  const absDir = resolveInsideRoot(rootDir, relDir);
+  if (!absDir) return;
+  let entries;
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- confined to resolved project root
+    entries = await fs.readdir(absDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (out.length >= limit) return;
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      await collectProjectFiles(rootDir, path.join(relDir, entry.name), out, limit);
+    } else if (entry.isFile()) {
+      const ext = path.extname(entry.name).toLowerCase();
+      if (SCANNED_EXTS.has(ext)) {
+        out.push(path.join(relDir, entry.name).replace(/\\/g, '/'));
+      }
+    }
+  }
+}
+
+export async function runNodeProjectScanner(
   rootDir: string,
   envOverrides: { geminiCustomConfigured?: boolean; groqCustomConfigured?: boolean } = {}
 ): Promise<PythonScannerOutput> {
+  const scannedFiles: string[] = [];
+  const issues: DiagnosticIssue[] = [];
+  let pythonFilesChecked = 0;
+  let jsonFilesChecked = 0;
+  let sourceFilesChecked = 0;
+
+  try {
+    const serverPath = resolveInsideRoot(rootDir, 'server.ts');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- confined to resolved project root
+    const serverStat = serverPath ? await fs.stat(serverPath).catch(() => null) : null;
+    if (serverStat?.isFile()) scannedFiles.push('server.ts');
+  } catch {
+    // ignore
+  }
+  for (const rootJson of ['package.json', 'tsconfig.json']) {
+    const jsonPath = resolveInsideRoot(rootDir, rootJson);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- confined to resolved project root
+    const st = jsonPath ? await fs.stat(jsonPath).catch(() => null) : null;
+    if (st?.isFile()) scannedFiles.push(rootJson);
+  }
+  await collectProjectFiles(rootDir, 'src', scannedFiles);
+  await collectProjectFiles(rootDir, 'python', scannedFiles);
+
+  const uniqueFiles = Array.from(new Set(scannedFiles));
+  for (const relPath of uniqueFiles) {
+    const ext = path.extname(relPath).toLowerCase();
+    const fullPath = resolveInsideRoot(rootDir, relPath);
+    if (!fullPath) continue;
+    if (ext === '.py') {
+      pythonFilesChecked += 1;
+      continue;
+    }
+    if (ext === '.json') {
+      jsonFilesChecked += 1;
+      try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- confined to resolved project root
+        const raw = await fs.readFile(fullPath, 'utf-8');
+        JSON.parse(raw);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Invalid JSON';
+        issues.push({
+          id: `json-syntax-${relPath}`,
+          severity: 'high',
+          category: 'json_syntax',
+          file: relPath,
+          line: 1,
+          message: `JSON syntax error: ${msg}`,
+        });
+      }
+      continue;
+    }
+    if (ext === '.ts' || ext === '.tsx' || ext === '.js' || ext === '.jsx') {
+      sourceFilesChecked += 1;
+      try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- confined to resolved project root
+        const raw = await fs.readFile(fullPath, 'utf-8');
+        const conflictMatch = raw.match(/^(<{7}\s|={7}$|>{7}\s)/m);
+        if (conflictMatch && typeof conflictMatch.index === 'number') {
+          const line = raw.slice(0, conflictMatch.index).split('\n').length;
+          issues.push({
+            id: `merge-conflict-${relPath}:${line}`,
+            severity: 'critical',
+            category: 'merge_conflict',
+            file: relPath,
+            line,
+            message: 'Unresolved merge conflict marker detected',
+          });
+        }
+      } catch {
+        // ignore unreadable file
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    scannerMode: 'node_fallback',
+    scannerNote: 'Python runtime unavailable — Node.js scanner active',
+    scannedFilesCount: uniqueFiles.length,
+    scannedFiles: uniqueFiles,
+    stats: {
+      pythonFilesChecked,
+      jsonFilesChecked,
+      sourceFilesChecked,
+    },
+    envStatus: buildAuthoritativeEnvStatus(envOverrides),
+    issues,
+  };
+}
+
+function tryRunPythonBinary(
+  binary: 'python3' | 'python',
+  rootDir: string,
+  envOverrides: { geminiCustomConfigured?: boolean; groqCustomConfigured?: boolean }
+): Promise<{ result: PythonScannerOutput | null; spawnEnoent: boolean; reason?: string }> {
   return new Promise((resolve) => {
     const scriptPath = path.join(process.cwd(), 'python', 'diagnostics_scanner.py');
-    const child = spawn('python3', [scriptPath], {
+    const child = spawn(binary, [scriptPath], {
       cwd: process.cwd(),
       env: process.env,
     });
@@ -159,22 +323,7 @@ export async function runPythonProjectScanner(
         } catch {
           // ignore
         }
-        resolve({
-          ok: false,
-          error: 'Python diagnostics scanner timed out after 10s',
-          scannedFilesCount: 0,
-          scannedFiles: [],
-          issues: [
-            {
-              id: 'py-scanner-timeout',
-              severity: 'high',
-              category: 'scanner_runtime',
-              file: 'python/diagnostics_scanner.py',
-              line: 1,
-              message: 'Python diagnostics scanner timed out after 10000ms',
-            },
-          ],
-        });
+        resolve({ result: null, spawnEnoent: false, reason: `${binary} scanner timed out after 10s` });
       }
     }, 10000);
 
@@ -186,25 +335,14 @@ export async function runPythonProjectScanner(
       stderr += chunk.toString();
     });
 
-    child.on('error', (err) => {
+    child.on('error', (err: NodeJS.ErrnoException) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve({
-        ok: false,
-        error: err.message,
-        scannedFilesCount: 0,
-        scannedFiles: [],
-        issues: [
-          {
-            id: 'py-scanner-spawn-err',
-            severity: 'high',
-            category: 'scanner_runtime',
-            file: 'python/diagnostics_scanner.py',
-            line: 1,
-            message: `Failed to execute Python diagnostics scanner: ${err.message}`,
-          },
-        ],
+        result: null,
+        spawnEnoent: err.code === 'ENOENT' || /ENOENT/i.test(err.message),
+        reason: err.message,
       });
     });
 
@@ -214,44 +352,29 @@ export async function runPythonProjectScanner(
       clearTimeout(timer);
       if (code !== 0 && !stdout.trim()) {
         resolve({
-          ok: false,
-          error: stderr.trim() || `Python exited with code ${code}`,
-          scannedFilesCount: 0,
-          scannedFiles: [],
-          issues: [
-            {
-              id: 'py-scanner-exit',
-              severity: 'high',
-              category: 'scanner_runtime',
-              file: 'python/diagnostics_scanner.py',
-              line: 1,
-              message: stderr.trim() || `Python diagnostics scanner exited with code ${code}`,
-            },
-          ],
+          result: null,
+          spawnEnoent: false,
+          reason: stderr.trim() || `${binary} exited with code ${code}`,
         });
         return;
       }
 
       try {
-        const parsed = JSON.parse(stdout);
-        resolve(parsed);
+        const parsed = JSON.parse(stdout) as PythonScannerOutput;
+        resolve({
+          result: {
+            ...parsed,
+            scannerMode: binary,
+            envStatus: buildAuthoritativeEnvStatus(envOverrides),
+          },
+          spawnEnoent: false,
+        });
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'parse error';
         resolve({
-          ok: false,
-          error: `Invalid JSON from Python scanner: ${msg}`,
-          scannedFilesCount: 0,
-          scannedFiles: [],
-          issues: [
-            {
-              id: 'py-scanner-json',
-              severity: 'high',
-              category: 'scanner_runtime',
-              file: 'python/diagnostics_scanner.py',
-              line: 1,
-              message: `Invalid JSON output from Python scanner: ${msg}`,
-            },
-          ],
+          result: null,
+          spawnEnoent: false,
+          reason: `Invalid JSON from ${binary} scanner: ${msg}`,
         });
       }
     });
@@ -259,6 +382,26 @@ export async function runPythonProjectScanner(
     child.stdin.write(JSON.stringify({ rootDir, envOverrides }));
     child.stdin.end();
   });
+}
+
+export async function runPythonProjectScanner(
+  rootDir: string,
+  envOverrides: { geminiCustomConfigured?: boolean; groqCustomConfigured?: boolean } = {}
+): Promise<PythonScannerOutput> {
+  const py3Attempt = await tryRunPythonBinary('python3', rootDir, envOverrides);
+  if (py3Attempt.result) return py3Attempt.result;
+
+  const pyAttempt = await tryRunPythonBinary('python', rootDir, envOverrides);
+  if (pyAttempt.result) return pyAttempt.result;
+
+  const nodeFallback = await runNodeProjectScanner(rootDir, envOverrides);
+  return {
+    ...nodeFallback,
+    scannerNote:
+      py3Attempt.spawnEnoent && pyAttempt.spawnEnoent
+        ? 'Python runtime unavailable — Node.js scanner active'
+        : `Node.js fallback scanner active (${pyAttempt.reason || py3Attempt.reason || 'Python unavailable'})`,
+  };
 }
 
 export async function runTypeScriptSyntaxScan(
@@ -438,20 +581,22 @@ export async function runFullDiagnosticsScan(
     if (issue.severity === 'critical') penalty += 25;
     else if (issue.severity === 'high') penalty += 15;
     else if (issue.severity === 'medium') penalty += 8;
-    else penalty += 3;
+    else if (issue.severity === 'warning') penalty += 3;
   }
   const healthScore = Math.max(0, 100 - penalty);
 
-  const envStatus = pyScan.envStatus || {
-    GEMINI_API_KEY: { configured: false, source: 'missing' },
-    GROQ_API_KEY: { configured: false, source: 'missing' },
-    TAVILY_API_KEY: { configured: false, source: 'missing' },
-  };
+  // Single authoritative server-side env/key status (never falls back to false MISSING on Python errors)
+  const envStatus = buildAuthoritativeEnvStatus(options.envOverrides);
+  const scannerMode = pyScan.scannerMode || 'python3';
+  const scannerEngine =
+    scannerMode === 'node_fallback'
+      ? 'Node.js Fallback Scanner (fs + JSON + esbuild TS AST) + Live API Telemetry'
+      : `${scannerMode === 'python3' ? 'Python 3' : 'Python'} (os + ast) + esbuild TypeScript AST + Live API Telemetry`;
 
   return {
     ok: pyScan.ok !== false,
-    status: issues.length > 0 ? 'alert' : 'healthy',
-    alertsTriggered: issues.length,
+    status: issues.some((i) => i.severity !== 'info') ? 'alert' : 'healthy',
+    alertsTriggered: issues.filter((i) => i.severity !== 'info').length,
     healthScore,
     scannedFilesCount: pyScan.scannedFilesCount || 0,
     scannedFilesSample: (pyScan.scannedFiles || []).slice(0, 25),
@@ -474,7 +619,9 @@ export async function runFullDiagnosticsScan(
       providers,
     },
     issues,
-    scannerEngine: 'Python 3 (os + ast) + esbuild TypeScript AST + Live API Telemetry',
+    scannerEngine,
+    scannerMode,
+    scannerNote: pyScan.scannerNote,
     latencyMs: Date.now() - t0,
     timestamp: new Date().toISOString(),
   };

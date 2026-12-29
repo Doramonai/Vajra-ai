@@ -25,6 +25,9 @@ import {
   mapSupabaseRowToDocument,
   recordSupabaseSuccess,
   recordSupabaseFailure,
+  isSupabaseQuotaRestrictedError,
+  isSupabaseInQuotaCooldown,
+  activateSupabaseQuotaCooldown,
 } from './chromaSupabaseSync.ts';
 import type { ChromaCollection } from './chromaCollection.ts';
 
@@ -38,6 +41,10 @@ export async function executeEnsureHydratedForScope<M = Record<string, unknown>>
 ): Promise<boolean> {
   const client = getSupabaseAdmin();
   if (!client) return false;
+
+  if (isSupabaseInQuotaCooldown() && process.env.STRICT_SUPABASE_DURABILITY !== 'true') {
+    return false;
+  }
 
   if (scope.userId !== undefined && isDisallowedUserKey(scope.userId)) {
     return false;
@@ -63,10 +70,14 @@ export async function executeEnsureHydratedForScope<M = Record<string, unknown>>
       const { data, error } = await scopedSelect;
       if (error) {
         recordSupabaseFailure('read', error.message, safeUid || undefined, collection.name);
-        console.error(
-          `[ChromaDB Supabase] Failed to hydrate vector_memories (${safeUid ? `user "${safeUid}"` : `session "${safeSid}"`}):`,
-          error.message
-        );
+        if (isSupabaseQuotaRestrictedError(error.message)) {
+          activateSupabaseQuotaCooldown(error.message);
+        } else {
+          console.error(
+            `[ChromaDB Supabase] Failed to hydrate vector_memories (${safeUid ? `user "${safeUid}"` : `session "${safeSid}"`}):`,
+            error.message
+          );
+        }
         if (process.env.STRICT_SUPABASE_DURABILITY === 'true') {
           throw new Error(`[ChromaDB Supabase] Read failed: ${error.message}`);
         }

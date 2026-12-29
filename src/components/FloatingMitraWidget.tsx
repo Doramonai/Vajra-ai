@@ -17,6 +17,7 @@ import { RobotAvatar } from './RobotAvatar';
 import { ThemeAccent, MobileChatMessage } from '../types';
 import { executeAndroidBridgeIntent, getDeviceBatteryStatus, getStoredHardwareState } from '../lib/androidBridge';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { useI18n } from '../i18n';
 import { AppBottomSheet } from './ui/RadixPrimitives';
 
 interface FloatingMitraWidgetProps {
@@ -37,6 +38,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
   dockMode = 'fixed',
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const [summaryText, setSummaryText] = useState<string | null>(null);
   const [isSummarizing, setIsSummarizing] = useState(false);
@@ -110,7 +112,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
 
   const handleSummarizeScreen = async () => {
     if (messages.length === 0) {
-      setSummaryText('चैट में कोई हालिया संदेश उपलब्ध नहीं हैं।');
+      setSummaryText(t('floatingMitra.noRecentMessages'));
       return;
     }
     setIsSummarizing(true);
@@ -118,15 +120,15 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
 
     const recentContext = messages
       .slice(-6)
-      .map((m) => `${m.role === 'user' ? 'आप' : brand.shortName}: ${m.content}`)
+      .map((m) => `${m.role === 'user' ? t('floatingMitra.roleYou') : brand.shortName}: ${m.content}`)
       .join('\n');
 
     try {
-      const prompt = `कृपया निम्नलिखित हालिया चैट बातचीत का 2-3 वाक्यों में संक्षिप्त और स्पष्ट हिंदी सारांश प्रदान करें:\n\n${recentContext}`;
+      const prompt = t('floatingMitra.summaryPrompt', { context: recentContext });
       await onSendMessage(prompt);
-      setSummaryText('चैट सारांश मुख्य विंडो में भेज दिया गया है!');
+      setSummaryText(t('floatingMitra.summarySent'));
     } catch {
-      setSummaryText('सारांश जनरेट करने में असमर्थ।');
+      setSummaryText(t('floatingMitra.summaryFailed'));
     } finally {
       setIsSummarizing(false);
     }
@@ -141,7 +143,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       target: 'flashlight',
       value: nextVal,
     });
-    showFeedback(nextVal ? 'फ्लैशलाइट चालू की गई' : 'फ्लैशलाइट बंद की गई');
+    showFeedback(nextVal ? t('floatingMitra.flashlightOn') : t('floatingMitra.flashlightOff'));
   };
 
   const togglePowerSaver = async () => {
@@ -152,7 +154,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       action: 'TOGGLE',
       value: nextVal,
     });
-    showFeedback(nextVal ? 'पावर सेवर मोड सक्रिय (ON)' : 'पावर सेवर मोड बंद (OFF)');
+    showFeedback(nextVal ? t('floatingMitra.powerSaverOnMsg') : t('floatingMitra.powerSaverOffMsg'));
   };
 
   const toggleMedia = async () => {
@@ -162,16 +164,16 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       type: 'MEDIA_CONTROL',
       action: nextState ? 'PLAY' : 'PAUSE',
     });
-    showFeedback(nextState ? 'मीडिया प्लेबैक शुरू' : 'मीडिया प्लेबैक रोका गया');
+    showFeedback(nextState ? t('floatingMitra.mediaStarted') : t('floatingMitra.mediaPaused'));
   };
 
   const setQuickAlarm = async () => {
     await executeAndroidBridgeIntent({
       type: 'SET_ALARM',
       action: 'CREATE',
-      value: { time: '06:30', label: 'प्रातःकाल योग व कार्य' },
+      value: { time: '06:30', label: t('floatingMitra.morningAlarmLabel') },
     });
-    showFeedback('06:30 AM अलार्म सेट किया गया');
+    showFeedback(t('floatingMitra.alarmSetMsg'));
   };
 
   return (
@@ -220,7 +222,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
           <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
             <span className="flex items-center gap-1.5">
               <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-              <span>स्क्रीन / चैट सारांश</span>
+              <span>{t('floatingMitra.summaryHeading')}</span>
             </span>
             <button
               type="button"
@@ -229,7 +231,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
               aria-label="Summarize recent chat messages"
               className="min-h-[40px] px-3 py-1 rounded-[10px] accent-gradient-bg text-xs font-semibold disabled:opacity-50 cursor-pointer"
             >
-              {isSummarizing ? 'विश्लेषण...' : 'सारांश लें'}
+              {isSummarizing ? t('floatingMitra.analyzing') : t('floatingMitra.getSummary')}
             </button>
           </div>
           {summaryText && (
@@ -255,7 +257,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
               }`}
             >
               <Flashlight className="w-4 h-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-              <span>{flashlightOn ? 'टॉर्च ON' : 'टॉर्च OFF'}</span>
+              <span>{flashlightOn ? t('floatingMitra.torchOn') : t('floatingMitra.torchOff')}</span>
             </button>
 
             <button
@@ -269,7 +271,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
               }`}
             >
               <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              <span>{powerSaverOn ? 'पावर सेवर ON' : 'पावर सेवर'}</span>
+              <span>{powerSaverOn ? t('floatingMitra.powerSaverOn') : t('floatingMitra.powerSaver')}</span>
             </button>
 
             <button
@@ -283,7 +285,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
               ) : (
                 <Play className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
               )}
-              <span>{isPlayingMedia ? 'रोकें' : 'मीडिया चलाएं'}</span>
+              <span>{isPlayingMedia ? t('floatingMitra.pauseMedia') : t('floatingMitra.playMedia')}</span>
             </button>
 
             <button
@@ -293,7 +295,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
               className="min-h-[44px] p-2.5 rounded-[12px] bg-slate-50 dark:bg-[#0d1017] border border-slate-200 dark:border-[#262935] text-slate-800 dark:text-slate-200 text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer"
             >
               <AlarmClock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-              <span>06:30 अलार्म</span>
+              <span>{t('floatingMitra.alarmTile')}</span>
             </button>
           </div>
         </div>
@@ -307,7 +309,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
           className="w-full min-h-[44px] rounded-[12px] accent-gradient-bg text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
         >
           <Sparkles className="w-4 h-4" aria-hidden="true" />
-          <span>{brand.liveName} खोलें</span>
+          <span>{t('floatingMitra.openLive', { liveName: brand.liveName })}</span>
         </button>
       </AppBottomSheet>
     </>
