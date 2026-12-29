@@ -415,9 +415,21 @@ function renderTextStyles(text: string, keyPrefix: string): React.ReactNode {
   });
 }
 
+function extractCleanHostname(urlStr: string): string {
+  try {
+    const parsed = new URL(urlStr);
+    return parsed.hostname.replace(/^www\./i, '');
+  } catch {
+    return 'source';
+  }
+}
+
 function renderInlineFormatting(text: string): React.ReactNode {
+  // Normalize line-broken Markdown links: [label](\s*https://...\s*) -> [label](https://...)
+  const sanitizedText = text.replace(/\[([^\]]+)\]\(\s*(https?:\/\/[^\s)]+)\s*\)/g, '[$1]($2)');
+
   // Split on inline code `...` first so URLs/brackets inside code stay literal
-  const parts = text.split(/(`[^`]+`)/g);
+  const parts = sanitizedText.split(/(`[^`]+`)/g);
 
   return parts.map((part, index) => {
     if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
@@ -437,8 +449,12 @@ function renderInlineFormatting(text: string): React.ReactNode {
     return linkParts.map((lPart, lIndex) => {
       const linkMatch = lPart.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
       if (linkMatch) {
-        const label = linkMatch[1].trim();
+        let label = linkMatch[1].trim();
         const href = linkMatch[2].trim();
+        // If the label itself is a raw URL or path slug, display a compact domain badge
+        if (/^https?:\/\//i.test(label) || label.includes('://') || (label.includes('.') && label.includes('/'))) {
+          label = `${extractCleanHostname(href)} ↗`;
+        }
         return (
           <a
             key={`${index}-link-${lIndex}`}
@@ -452,7 +468,35 @@ function renderInlineFormatting(text: string): React.ReactNode {
           </a>
         );
       }
-      return renderTextStyles(lPart, `${index}-${lIndex}`);
+
+      // In regular prose, detect bare URLs and render as compact clickable domain badges
+      const bareUrlRegex = /(https?:\/\/[^\s<)\]]+)/g;
+      const textParts = lPart.split(bareUrlRegex);
+      return textParts.map((tPart, tIndex) => {
+        if (/^https?:\/\//i.test(tPart)) {
+          const trailingMatch = tPart.match(/[.,;:!?]+$/);
+          const trailingPunctuation = trailingMatch ? trailingMatch[0] : '';
+          const cleanUrl = trailingPunctuation ? tPart.slice(0, -trailingPunctuation.length) : tPart;
+          const hostLabel = extractCleanHostname(cleanUrl);
+
+          return (
+            <React.Fragment key={`${index}-${lIndex}-bare-${tIndex}`}>
+              <a
+                href={cleanUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.2 mx-0.5 rounded text-xs font-medium text-indigo-600 dark:text-teal-400 bg-indigo-50 dark:bg-teal-950/40 border border-indigo-200 dark:border-teal-800/50 hover:underline align-baseline"
+                title={cleanUrl}
+              >
+                <span>{hostLabel}</span>
+                <span className="text-[10px] leading-none opacity-80">↗</span>
+              </a>
+              {trailingPunctuation}
+            </React.Fragment>
+          );
+        }
+        return renderTextStyles(tPart, `${index}-${lIndex}-${tIndex}`);
+      });
     });
   });
 }

@@ -12,6 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getAdminDb } from './firebase-admin.ts';
 import { getSupabaseAdmin, type SupabaseClient } from './supabaseAdmin.ts';
+import {
+  activateSupabaseQuotaCooldown,
+  isSupabaseInQuotaCooldown,
+  isSupabaseQuotaRestrictedError,
+} from '../db/chromaSupabaseSync.ts';
 
 
 export interface UserProviderCredentialsInput {
@@ -724,9 +729,49 @@ export class SupabaseProviderSettingsRepository implements ProviderSettingsRepos
     this.getClient = getClient;
   }
 
+  private async readFallbackEnvelope(safeUid: string): Promise<EncryptedRecordEnvelope | null> {
+    const mem = inMemoryCache.get(safeUid)?.envelope;
+    if (mem) return mem;
+    if (!isProductionServerEnv() || Boolean(process.env.USER_PROVIDER_SETTINGS_PATH?.trim())) {
+      try {
+        return await new FileProviderSettingsRepository(getSettingsFilePath).get(safeUid);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private async writeFallbackEnvelope(safeUid: string, record: EncryptedRecordEnvelope): Promise<boolean> {
+    if (!isProductionServerEnv() || Boolean(process.env.USER_PROVIDER_SETTINGS_PATH?.trim())) {
+      try {
+        await new FileProviderSettingsRepository(getSettingsFilePath).set(safeUid, record);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private async deleteFallbackEnvelope(safeUid: string): Promise<boolean> {
+    if (!isProductionServerEnv() || Boolean(process.env.USER_PROVIDER_SETTINGS_PATH?.trim())) {
+      try {
+        await new FileProviderSettingsRepository(getSettingsFilePath).delete(safeUid);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   async get(uid: string): Promise<EncryptedRecordEnvelope | null> {
     const safeUid = normalizeUid(uid);
     if (!safeUid) throw new Error('Authenticated user ID required');
+    if (isSupabaseInQuotaCooldown()) {
+      return await this.readFallbackEnvelope(safeUid);
+    }
     const client = this.getClient();
     if (!client) {
       throw new Error('Supabase admin client is not initialized');
@@ -738,6 +783,10 @@ export class SupabaseProviderSettingsRepository implements ProviderSettingsRepos
       .maybeSingle();
 
     if (error) {
+      if (isSupabaseQuotaRestrictedError(error.message)) {
+        activateSupabaseQuotaCooldown(error.message);
+        return await this.readFallbackEnvelope(safeUid);
+      }
       throw new Error(`Failed to load provider settings from Supabase: ${error.message}`);
     }
     if (!data || !data.encrypted_record) {
@@ -757,6 +806,11 @@ export class SupabaseProviderSettingsRepository implements ProviderSettingsRepos
   async set(uid: string, record: EncryptedRecordEnvelope): Promise<void> {
     const safeUid = normalizeUid(uid);
     if (!safeUid) throw new Error('Authenticated user ID required');
+    if (isSupabaseInQuotaCooldown()) {
+      const wroteLocal = await this.writeFallbackEnvelope(safeUid, record);
+      if (wroteLocal) return;
+      throw new Error('Supabase quota restricted — provider settings temporarily read-only');
+    }
     const client = this.getClient();
     if (!client) {
       throw new Error('Supabase admin client is not initialized');
@@ -774,6 +828,11 @@ export class SupabaseProviderSettingsRepository implements ProviderSettingsRepos
       );
 
     if (error) {
+      if (isSupabaseQuotaRestrictedError(error.message)) {
+        activateSupabaseQuotaCooldown(error.message);
+        const wroteLocal = await this.writeFallbackEnvelope(safeUid, record);
+        if (wroteLocal) return;
+      }
       throw new Error(`Failed to save provider settings to Supabase: ${error.message}`);
     }
   }
@@ -781,6 +840,10 @@ export class SupabaseProviderSettingsRepository implements ProviderSettingsRepos
   async delete(uid: string): Promise<void> {
     const safeUid = normalizeUid(uid);
     if (!safeUid) throw new Error('Authenticated user ID required');
+    if (isSupabaseInQuotaCooldown()) {
+      await this.deleteFallbackEnvelope(safeUid);
+      return;
+    }
     const client = this.getClient();
     if (!client) {
       throw new Error('Supabase admin client is not initialized');
@@ -791,6 +854,11 @@ export class SupabaseProviderSettingsRepository implements ProviderSettingsRepos
       .eq('uid', safeUid);
 
     if (error) {
+      if (isSupabaseQuotaRestrictedError(error.message)) {
+        activateSupabaseQuotaCooldown(error.message);
+        await this.deleteFallbackEnvelope(safeUid);
+        return;
+      }
       throw new Error(`Failed to delete provider settings from Supabase: ${error.message}`);
     }
   }

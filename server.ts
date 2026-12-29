@@ -215,6 +215,16 @@ import {
   parseCoordinateString,
   type NewsArticleRecord,
 } from './src/lib/liveTools.ts';
+import { canonicalizeSearchUrl } from './src/lib/tools/webMarketSearchTools.ts';
+import {
+  isExaConfigured,
+  isFirecrawlConfigured,
+  isBrightDataConfigured,
+  searchWithExa,
+  searchWithFirecrawl,
+  searchWithBrightDataSerp,
+  type ProviderSearchResult,
+} from './src/server/searchProviders.ts';
 import { getLanguageItem } from './src/data/languages.ts';
 import {
   AVAILABLE_MODELS,
@@ -1050,6 +1060,9 @@ const chatRequestSchema = z
     documentText: z.string().max(600000).optional(),
     stream: z.boolean().optional(),
     searchEnabled: z.boolean().optional(),
+    exaEnabled: z.boolean().optional(),
+    firecrawlEnabled: z.boolean().optional(),
+    brightDataEnabled: z.boolean().optional(),
     requestedOutput: z.enum(['image', 'text']).optional(),
     intentConfidence: z.number().min(0).max(1).optional(),
     semanticRoute: z.string().max(60).optional(),
@@ -2540,6 +2553,9 @@ function syncServerHealthManagerAuth(
     sarvamEnvConfigured,
     sarvamCustomConfigured,
     tavilyConfigured: Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5),
+    exaConfigured: isExaConfigured(),
+    firecrawlConfigured: isFirecrawlConfigured(),
+    brightDataConfigured: isBrightDataConfigured(),
   });
 
   return {
@@ -4232,6 +4248,118 @@ export interface ResearchResult {
   answer?: string;
 }
 
+/**
+ * 3-Angle Semantic Query Expansion (Solves strict boolean AND matching on local/multilingual news queries).
+ * Generates up to 3 angles via fast LLM (budget <= 2500ms):
+ * Angle 1: Exact user query intact (Devanagari / original phrasing preserved)
+ * Angle 2: Short core Hindi news query (3-4 essential words: main location/area + core subject/role in Hindi)
+ * Angle 3: Short core English news-headline query (3-5 essential words: main location/area + role/incident in standard Indian English news phrasing)
+ */
+export async function generate3AngleSearchQueries(
+  query: string,
+  credentials: {
+    groqKey?: string;
+    geminiKey?: string;
+    nvidiaKey?: string;
+  } = {}
+): Promise<string[]> {
+  const clean = (query || '').trim();
+  if (!clean || clean.length < 3) return [clean].filter(Boolean);
+
+  const wordCount = clean.split(/\s+/).length;
+  if (wordCount <= 2) return [clean];
+
+  const expansionPrompt = `Analyze this user query for real-time news and live web search:
+"${clean}"
+
+Generate up to 3 distinct search query angles to solve strict boolean AND keyword matching across multi-lingual news feeds:
+Angle 1: Intact original query (preserve exact user wording / Devanagari).
+Angle 2: Short core Hindi news query (3-4 essential words: main location/area + core subject/role in Hindi).
+Angle 3: Short core English news headline query (3-5 essential words: main location/area + role/incident in standard Indian English news phrasing).
+
+Output ONLY valid JSON in this exact structure with no extra text or markdown:
+{"queries": ["original query", "short hindi core", "short english core"]}`;
+
+  const parseJsonQueries = (text: string): string[] | null => {
+    try {
+      const stripped = stripThinkTags(text).replace(/```json/gi, '').replace(/```/g, '').trim();
+      const firstBrace = stripped.indexOf('{');
+      const lastBrace = stripped.lastIndexOf('}');
+      if (firstBrace === -1 || lastBrace === -1) return null;
+      const parsed = JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
+      if (Array.isArray(parsed?.queries)) {
+        const list = parsed.queries
+          .map((q: unknown) => (typeof q === 'string' ? q.trim() : ''))
+          .filter((q: string) => q.length > 0);
+        if (list.length > 0) {
+          return Array.from(new Set([clean, ...list])).slice(0, 3);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  // 1. Fast Groq Query Expansion (~200ms) with 2500ms timeout budget
+  const effectiveGroq = (credentials.groqKey || resolveGroqApiKey() || '').trim();
+  if (effectiveGroq.length > 5 && !isPlaceholderOrEmptyCredential(effectiveGroq)) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${effectiveGroq}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-20b',
+          messages: [{ role: 'user', content: expansionPrompt }],
+          reasoning_effort: 'low',
+          temperature: 0.1,
+          max_tokens: 150,
+        }),
+        signal: AbortSignal.timeout(2500),
+      });
+      if (res.ok) {
+        const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const content = j?.choices?.at(0)?.message?.content || '';
+        const parsed = parseJsonQueries(content);
+        if (parsed && parsed.length > 1) return parsed;
+      }
+    } catch {
+      // cascade to Gemini
+    }
+  }
+
+  // 2. Fast Gemini Query Expansion (gemini-3.5-flash-lite) with 2500ms timeout budget
+  const gemKey = (credentials.geminiKey || resolveGeminiApiKey() || '').trim();
+  if (gemKey.length > 5 && !isPlaceholderOrEmptyCredential(gemKey)) {
+    let gemTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const aiClient = getAiClient(gemKey);
+      const gemPromise = aiClient.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: [{ role: 'user', parts: [{ text: expansionPrompt }] }],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      });
+      const gemRes = (await Promise.race([
+        gemPromise,
+        new Promise<never>((_, reject) => {
+          gemTimer = setTimeout(() => reject(new Error('Gemini query expansion timeout')), 2500);
+        }),
+      ])) as { text?: string };
+      const parsed = parseJsonQueries(gemRes?.text || '');
+      if (parsed && parsed.length > 1) return parsed;
+    } catch {
+      // fail-open
+    } finally {
+      if (gemTimer !== null) clearTimeout(gemTimer);
+    }
+  }
+
+  return [clean];
+}
+
 function buildRealtimeNewsVerificationPrompt(
   currentDate: string,
   verifiedArticles: NewsArticleRecord[],
@@ -4251,7 +4379,7 @@ function buildRealtimeNewsVerificationPrompt(
 Today's exact date is: ${currentDate}.
 
 1. STRICT SOURCE & DATE FILTERING
-- Use ONLY the results returned by Google News RSS, Bing News RSS, DuckDuckGo, Wikipedia (for background context only), and Tavily API (${options.tavilyEnabled ? 'ENABLED by user' : 'optional deep-search OFF; free Google News RSS, Bing News RSS & DuckDuckGo live feeds active'}).
+- Use ONLY the results returned by Google News RSS, Bing News RSS, DuckDuckGo, Wikipedia (for background context only), and enabled live search engines (${options.tavilyEnabled ? 'Live Search APIs ENABLED by user' : 'paid search toggles OFF; free Google News RSS, Bing News RSS & DuckDuckGo live feeds active'}).
 - Check the publication date/timestamp of every article. Include ONLY news published today (${currentDate}) or within the last 24 hours.
 - Discard any older or undated article, even if it looks important.
 
@@ -4262,7 +4390,8 @@ Today's exact date is: ${currentDate}.
 
 3. MANDATORY VERIFIED CITATIONS
 - Every single news bullet MUST end with a clickable Markdown link to its exact source URL provided in the tool output:
-  ([Source Name](exact_url))
+  ([Source Name](exact_url)) or a compact bracket number ([1](exact_url)).
+- When citing a source inline, attach ONLY a short clickable Markdown link using the outlet name (e.g. [Jagran](url)) or a compact bracket number (e.g. [1](url)). NEVER write raw URLs (http/https), bare domains, or URL slugs as visible text anywhere in your message.
 - NEVER write vague attribution like "according to reports" without a URL, and NEVER invent or guess a URL.
 
 4. OUTPUT FORMAT
@@ -4389,7 +4518,7 @@ ${formattedSnippets}${dateSafetyNote}
 
 ⚠️ STRICT ANTI-HALLUCINATION GROUNDING DIRECTIVE:
 1. One event = one verified source/date/location. NEVER blend details (victim, vehicle type, location, role, or date) from two unrelated articles into a single fabricated story.
-2. NEVER invent, translate, or merge publication names. Cite ONLY the exact source name and exact URL returned verbatim above as ([Source Name](exact_url)).
+2. NEVER invent, translate, or merge publication names. Cite ONLY the exact source name and exact URL returned verbatim above as ([Source Name](exact_url)) or a compact bracket number ([1](exact_url)). When citing a source inline, attach ONLY a short clickable Markdown link using the outlet name (e.g. [Jagran](url)) or a compact bracket number (e.g. [1](url)). NEVER write raw URLs (http/https), bare domains, or URL slugs as visible text anywhere in your message.
 3. If no article matches the exact asked event, explicitly state in the user's language that no verified source confirms that exact event, then list related verified incidents separately with their exact dates, locations, and real source links.
 4. When the user questions or asks to double-check a prior answer, do NOT rewrite from memory or guess unverified specifics — keep every victim, vehicle type, location, and date locked strictly to the returned snippets.`;
 
@@ -5435,7 +5564,7 @@ export async function identifyAndSearchFromImage(params: {
     `- Search Queries Executed: ${extracted.queries.join(' | ')}`,
     wikiBlock ? `- Wikipedia Reference: ${wikiBlock}` : '',
     snippetLines.length > 0 ? `- Live Web Search Results:\n${snippetLines.join('\n')}` : '',
-    `- MANDATORY GROUNDING RULES: Provide exact pricing, specifications, reviews, or factual information grounded in the verified web results above. Include clickable Markdown source links ([Source Name](exact_url)) from the verified URLs above without altering URLs. Reply clearly in ${langHint}.`,
+    `- MANDATORY GROUNDING RULES: Provide exact pricing, specifications, reviews, or factual information grounded in the verified web results above. When citing a source inline, attach ONLY a short clickable Markdown link using the outlet name (e.g. [Jagran](url)) or a compact bracket number (e.g. [1](url)). NEVER write raw URLs (http/https), bare domains, or URL slugs as visible text anywhere in your message. Reply clearly in ${langHint}.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -5445,7 +5574,7 @@ export async function identifyAndSearchFromImage(params: {
     `🔎 [PHOTO-TO-WEB-SEARCH GROUNDING — Subject: ${extracted.subject}]:`,
     wikiBlock ? `- Wiki: ${wikiBlock.slice(0, 240)}` : '',
     compactSnippets.length > 0 ? compactSnippets.join('\n') : '',
-    `Use exact prices/specs & clickable Markdown links [Title](exact_url) above in ${langHint}.`,
+    `Use exact prices/specs & clickable short Markdown links [Title](exact_url) or [1](exact_url) above in ${langHint}. Never write raw URLs or URL slugs in visible text.`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -6924,6 +7053,13 @@ app.get(['/health', '/api/health'], async (req, res) => {
     hasApiKey: Boolean(resolvedGemini),
     hasNvidiaKey: Boolean(resolvedNvidia),
     hasTavilyKey: Boolean(process.env.TAVILY_API_KEY),
+    hasExaKey: isExaConfigured(),
+    hasFirecrawlKey: isFirecrawlConfigured(),
+    hasBrightDataKey: isBrightDataConfigured(),
+    tavilyConfigured: Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5),
+    exaConfigured: isExaConfigured(),
+    firecrawlConfigured: isFirecrawlConfigured(),
+    brightDataConfigured: isBrightDataConfigured(),
     providerAvailability: {
       gemini: Boolean(resolvedGemini),
       groq: Boolean(resolvedGroq),
@@ -6931,6 +7067,10 @@ app.get(['/health', '/api/health'], async (req, res) => {
       cloudflare: hasCfCreds,
       openrouter: Boolean(resolvedOpenRouter),
       sarvam: Boolean(resolvedSarvam),
+      tavily: Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5),
+      exa: isExaConfigured(),
+      firecrawl: isFirecrawlConfigured(),
+      brightdata: isBrightDataConfigured(),
     },
     weatherService: 'Open-Meteo Global Real-Time Meteorological Engine',
     latencyMs: Date.now() - t0,
@@ -9062,6 +9202,9 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       files, // optional: Array<{ data: base64String, mimeType?: string, name?: string }>
       documentText: rawDocumentText, // optional document/pdf text extracted
       searchEnabled = false,
+      exaEnabled = false,
+      firecrawlEnabled = false,
+      brightDataEnabled = false,
       cascadeIntent,
       requestedOutput: requestedOutputHint,
       intentConfidence: intentConfidenceHint,
@@ -9274,12 +9417,26 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       cascadeIntent === 'CODING' ||
       /\b(?:code|function|class|html|css|react|typescript|python|portfolio|app|script)\b/i.test(textPrompt)
     );
+    const anyPaidSearchRequested = Boolean(
+      searchEnabled === true ||
+      exaEnabled === true ||
+      firecrawlEnabled === true ||
+      brightDataEnabled === true
+    );
+    const paidSearchSignature = [
+      searchEnabled === true ? 'tv' : '',
+      exaEnabled === true ? 'ex' : '',
+      firecrawlEnabled === true ? 'fc' : '',
+      brightDataEnabled === true ? 'bd' : '',
+    ]
+      .filter(Boolean)
+      .join(',');
     const chatFeatureBucket: FeatureRateBucket =
       attachmentImageList.length > 0
         ? 'vision'
         : earlyBucketIsCode
         ? 'coding'
-        : searchEnabled === true
+        : anyPaidSearchRequested
         ? 'web_search'
         : 'chat';
     traceIntentRoute = chatFeatureBucket;
@@ -10004,7 +10161,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       !detectedLocation &&
       !shouldLookupCurrency &&
       !hasUrlOrYoutubeIntent &&
-      searchEnabled !== true &&
+      !anyPaidSearchRequested &&
       (semanticRoute
         ? semanticRoute.isCasualChat === true && semanticRoute.route === 'OFFLINE_LLM'
         : textPrompt.trim().length > 0 && textPrompt.trim().length < 24 && !/\d/.test(textPrompt))
@@ -10268,41 +10425,264 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         : '') +
       `\n⚠️ STRICT ANTI-HALLUCINATION GROUNDING RULES:\n` +
       `1. One event = one verified source/date/location. NEVER blend details (victim, vehicle type, location, role, or date) from two unrelated articles into a single fabricated story.\n` +
-      `2. NEVER invent, translate, or merge publication names. Cite ONLY the exact source name and exact URL returned verbatim above as ([Source Name](exact_url)).\n` +
+      `2. NEVER invent, translate, or merge publication names. Cite ONLY the exact source name and exact URL returned verbatim above as ([Source Name](exact_url)) or a compact bracket number ([1](exact_url)). When citing a source inline, attach ONLY a short clickable Markdown link using the outlet name (e.g. [Jagran](url)) or a compact bracket number (e.g. [1](url)). NEVER write raw URLs (http/https), bare domains, or URL slugs as visible text anywhere in your message.\n` +
       `3. If no article matches the exact asked event, explicitly state in the user's language that no verified source confirms that exact event, then list related verified incidents separately with their exact dates, locations, and real source links.\n` +
       `4. When the user questions or asks to double-check a prior answer, do NOT rewrite from memory or guess unverified specifics — keep every victim, vehicle type, location, and date locked strictly to the returned snippets. NEVER claim lack of live web data when results above are present!`;
 
     const webSearchTask = async () => {
-      if (searchEnabled === true) {
+      // 3-Angle Semantic Query Expansion (Solves strict boolean AND matching on local/multilingual news queries)
+      const semanticIsNews = effectiveSearchType === 'breaking_news' || effectiveSearchType === 'event_or_past_news';
+      let multiAngleQueries: string[] = [effectiveSearchQuery];
+      if (semanticIsNews || effectiveSearchQuery.split(/\s+/).length >= 3) {
+        multiAngleQueries = await generate3AngleSearchQueries(effectiveSearchQuery, {
+          groqKey: clientGroqKey,
+          geminiKey: clientKey,
+          nvidiaKey: resolveNvidiaApiKey(scopedCreds.customNvidiaKey),
+        }).catch(() => [effectiveSearchQuery]);
+      }
+
+      if (anyPaidSearchRequested) {
+        const searchStart = Date.now();
         const searchDepth = isDeepThinkingMode ? 'advanced' : 'basic';
+        const strictLive60s = effectiveSearchType === 'breaking_news' || fresh24h;
+        const primaryLang = effectiveQueryLanguages.includes('hi') ? 'hi' : 'en';
+
+        const activeEngineLabels = [
+          searchEnabled === true ? 'Tavily' : '',
+          exaEnabled === true ? 'Exa AI' : '',
+          firecrawlEnabled === true ? 'Firecrawl v2' : '',
+          brightDataEnabled === true ? 'Bright Data SERP' : '',
+        ].filter(Boolean);
+
         emitProcessStep({
           id: 'web-search',
           phase: 'search',
-          label: isDeepThinkingMode
-            ? 'Tavily Deep Search से गहन वेब खोज की जा रही है...'
-            : 'Tavily Live Search से ताज़ा जानकारी खोजी जा रही है...',
-          detail: `Tavily ${searchDepth === 'advanced' ? 'Advanced Deep Research' : 'Live Web Search'} (${effectiveTimeRange}): "${effectiveSearchQuery.slice(0, 65)}"`,
+          label: `${activeEngineLabels.join(' + ')} से लाइव वेब खोज की जा रही है...`,
+          detail: `Engines: ${activeEngineLabels.join(', ')} (${effectiveTimeRange}) • "${effectiveSearchQuery.slice(0, 55)}"`,
           status: 'running',
         });
-        const searchStart = Date.now();
-        const research = await fetchTavilyResearch(effectiveSearchQuery, searchDepth, {
-          isNews: effectiveSearchType === 'breaking_news' || effectiveSearchType === 'event_or_past_news',
-          timeRange: effectiveTimeRange,
-          searchType: effectiveSearchType,
-        }).catch((tavErr) => {
-          console.warn('[Tavily Research Error]:', sanitizeErrorMessage(tavErr));
-          return null;
-        });
+
+        const seenCanonical = new Set<string>(
+          researchSources
+            .map((s) => canonicalizeSearchUrl(s.url))
+            .filter(Boolean)
+        );
+        const pushUniquePaidResult = (title: string, url: string, article?: NewsArticleRecord) => {
+          const canonical = canonicalizeSearchUrl(url);
+          if (!canonical || seenCanonical.has(canonical)) return;
+          seenCanonical.add(canonical);
+          researchSources.push({ title: title || url, url });
+          if (article) {
+            verifiedNewsArticles.push(article);
+          }
+        };
+
+        const contextSections: string[] = [];
+        const providerSummaries: string[] = [];
+        let tavilyHasResults = false;
+        let exaHasResults = false;
+        let totalPaidResults = 0;
+        const tavilyConfigured = Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5);
+        const exaConfigured = isExaConfigured();
+        const firecrawlConfigured = isFirecrawlConfigured();
+        const brightDataConfigured = isBrightDataConfigured();
+        const requestRegion = typeof preferredLanguage === 'string' && preferredLanguage !== 'auto' ? preferredLanguage : primaryLang;
+
+        const runTavilyTask = async () => {
+          if (searchEnabled !== true) return;
+          if (!tavilyConfigured) {
+            providerSummaries.push('Tavily: unconfigured');
+            emitProcessStep({
+              id: 'search-tavily',
+              phase: 'search',
+              label: 'Tavily फ़ॉलबैक सक्रिय — मुफ़्त स्रोत उपयोग हो रहे हैं',
+              detail: 'TAVILY_API_KEY not configured',
+              status: 'fallback',
+              latencyMs: 0,
+            });
+            return;
+          }
+          const t0 = Date.now();
+          emitProcessStep({
+            id: 'search-tavily',
+            phase: 'search',
+            label: 'Tavily Live Search खोज रही है...',
+            detail: effectiveSearchQuery.slice(0, 60),
+            status: 'running',
+          });
+          const res = await fetchTavilyResearch(effectiveSearchQuery, searchDepth, {
+            isNews: semanticIsNews,
+            timeRange: effectiveTimeRange,
+            searchType: effectiveSearchType,
+          }).catch((err) => {
+            console.warn('[Tavily Research Error]:', sanitizeErrorMessage(err));
+            return null;
+          });
+          const count = res?.sources?.length || 0;
+          tavilyHasResults = count > 0;
+          totalPaidResults += count;
+          if (res && count > 0) {
+            for (const [idx, s] of res.sources.entries()) {
+              const art = res.verifiedArticles?.at(idx);
+              pushUniquePaidResult(s.title, s.url, art);
+            }
+            contextSections.push(res.contextString);
+            providerSummaries.push(`Tavily: ${count}`);
+            emitProcessStep({
+              id: 'search-tavily',
+              phase: 'search',
+              label: `Tavily से ${count} सत्यापित स्रोत मिले`,
+              detail: res.sources.slice(0, 2).map((s) => s.title).join(' • '),
+              status: 'done',
+              latencyMs: Date.now() - t0,
+            });
+          } else {
+            providerSummaries.push('Tavily: 0');
+            emitProcessStep({
+              id: 'search-tavily',
+              phase: 'search',
+              label: 'Tavily उपलब्ध नहीं या 0 परिणाम — मुफ़्त फ़ॉलबैक सक्रिय',
+              detail: '0 results returned',
+              status: 'fallback',
+              latencyMs: Date.now() - t0,
+            });
+          }
+        };
+
+        const runExternalProvider = async (
+          enabled: boolean,
+          configured: boolean,
+          stepId: string,
+          displayName: string,
+          missingSecretLabel: string,
+          runner: () => Promise<ProviderSearchResult>
+        ) => {
+          if (!enabled) return;
+          if (!configured) {
+            providerSummaries.push(`${displayName}: unconfigured`);
+            emitProcessStep({
+              id: stepId,
+              phase: 'search',
+              label: `${displayName} फ़ॉलबैक सक्रिय`,
+              detail: missingSecretLabel,
+              status: 'fallback',
+              latencyMs: 0,
+            });
+            return;
+          }
+          emitProcessStep({
+            id: stepId,
+            phase: 'search',
+            label: `${displayName} से लाइव वेब खोज हो रही है...`,
+            detail: effectiveSearchQuery.slice(0, 60),
+            status: 'running',
+          });
+          const out = await runner();
+          if (out.status === 'success' && out.results.length > 0) {
+            totalPaidResults += out.results.length;
+            if (out.provider === 'exa') exaHasResults = true;
+            const lines = out.results.map((art, idx) => {
+              pushUniquePaidResult(art.title, art.url, art);
+              const dateTag = art.pubDate || art.date || 'undated/missing';
+              return `[${displayName} #${idx + 1}] (pubDate: ${dateTag}) ${art.title}\nSource: ${art.source} | URL: ${art.url}\nHighlights/Snippet: ${art.snippet}`;
+            });
+            contextSections.push(
+              `[${displayName.toUpperCase()} LIVE SEARCH RESULTS — Current Date: ${runtimeCurrentDate}]:\n${lines.join('\n\n')}`
+            );
+            providerSummaries.push(`${displayName}: ${out.results.length}`);
+            emitProcessStep({
+              id: stepId,
+              phase: 'search',
+              label: `${displayName} से ${out.results.length} परिणाम मिले`,
+              detail: out.results.slice(0, 2).map((r) => r.title).join(' • '),
+              status: 'done',
+              latencyMs: out.latencyMs,
+            });
+          } else {
+            const errNote = out.error || (out.status === 'success' ? '0 results returned' : `${displayName} unavailable`);
+            if (out.status === 'error') {
+              console.warn(`[${displayName} Search Fallback]:`, redactSecretPatterns(errNote));
+            }
+            providerSummaries.push(`${displayName}: ${out.status === 'success' ? 0 : 'fallback'}`);
+            emitProcessStep({
+              id: stepId,
+              phase: 'search',
+              label:
+                out.status === 'success'
+                  ? `${displayName} ने 0 परिणाम लौटाए — अन्य स्रोत उपयोग हो रहे हैं`
+                  : `${displayName} फ़ॉलबैक सक्रिय`,
+              detail: redactSecretPatterns(errNote),
+              status: 'fallback',
+              latencyMs: out.latencyMs,
+            });
+          }
+        };
+
+        const tasks: Array<Promise<unknown>> = [
+          runTavilyTask(),
+          runExternalProvider(exaEnabled === true, exaConfigured, 'search-exa', 'Exa AI', 'EXA_API_KEY not configured', () =>
+            searchWithExa({
+              query: effectiveSearchQuery,
+              isNews: semanticIsNews,
+              strictLive60s,
+              language: primaryLang,
+              userLocation: requestRegion,
+              timeRange: effectiveTimeRange,
+            })
+          ),
+          runExternalProvider(
+            firecrawlEnabled === true,
+            firecrawlConfigured,
+            'search-firecrawl',
+            'Firecrawl v2',
+            'FIRECRAWL_API_KEY not configured',
+            () =>
+              searchWithFirecrawl({
+                query: effectiveSearchQuery,
+                isNews: semanticIsNews,
+                language: primaryLang,
+                userLocation: requestRegion,
+                timeRange: effectiveTimeRange,
+              })
+          ),
+          runExternalProvider(
+            brightDataEnabled === true,
+            brightDataConfigured,
+            'search-brightdata',
+            'Bright Data SERP',
+            'BRIGHTDATA_API_KEY or BRIGHTDATA_SERP_ZONE not configured',
+            () =>
+              searchWithBrightDataSerp({
+                query: effectiveSearchQuery,
+                isNews: semanticIsNews,
+                language: primaryLang,
+                userLocation: requestRegion,
+                timeRange: effectiveTimeRange,
+              })
+          ),
+        ];
+        await Promise.allSettled(tasks);
+
+        if (contextSections.length > 0) {
+          const exaDirective = exaHasResults
+            ? `\n4. Prefer verified publishedDate, title, and highlights returned from Exa as the primary evidence for live news/current events.` +
+              `\n5. Flag explicitly when any result's publication date is missing or older than the asked window.`
+            : '';
+          tavilyContext =
+            `${contextSections.join('\n\n')}\n\n` +
+            `⚠️ STRICT ANTI-HALLUCINATION GROUNDING DIRECTIVE:\n` +
+            `1. One event = one verified source/date/location. NEVER blend details (victim, vehicle type, location, role, or date) from two unrelated articles into a single fabricated story.\n` +
+            `2. NEVER invent, translate, or merge dates, headlines, or newspaper names not present in the tool output. Cite ONLY the exact source name and exact verified http/https URL returned verbatim above as ([Source Name](exact_url)) or a compact bracket number ([1](exact_url)). When citing a source inline, attach ONLY a short clickable Markdown link using the outlet name (e.g. [Jagran](url)) or a compact bracket number (e.g. [1](url)). NEVER write raw URLs (http/https), bare domains, or URL slugs as visible text anywhere in your message.\n` +
+            `3. Preserve real publication dates accurately and never present older or undated articles as today's news.` +
+            exaDirective;
+        }
 
         let ddgSupplement: Awaited<ReturnType<typeof executeDuckDuckGoSearchTool>> | null = null;
-        if (research && research.sources.length > 0) {
-          tavilyContext = research.contextString;
-          researchSources = [...researchSources, ...research.sources];
-          verifiedNewsArticles.push(...(research.verifiedArticles || []));
-        } else {
+        if (totalPaidResults === 0) {
           ddgSupplement = await executeDuckDuckGoSearchTool({
             query: effectiveSearchQuery,
             cleanQuery: effectiveSearchQuery,
+            expandedQueries: multiAngleQueries,
             allowTavily: false,
             timeRange: effectiveTimeRange,
             searchType: effectiveSearchType,
@@ -10311,55 +10691,40 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             console.warn('[DDG Supplement Error]:', sanitizeErrorMessage(ddgErr));
             return null;
           });
-        }
-
-        if (ddgSupplement?.status === 'success' && ddgSupplement.results.length > 0) {
-          ddgContext = formatDdgContextBlock(ddgSupplement);
-          for (const r of ddgSupplement.results.slice(0, 6)) {
-            if (r.url && !researchSources.some((s) => s.url === r.url)) {
-              researchSources.push({ title: r.title, url: r.url });
+          if (ddgSupplement?.status === 'success' && ddgSupplement.results.length > 0) {
+            ddgContext = formatDdgContextBlock(ddgSupplement);
+            for (const r of ddgSupplement.results.slice(0, 6)) {
+              pushUniquePaidResult(r.title, r.url);
             }
-          }
-          if (ddgSupplement.verifiedArticles?.length) {
-            for (const art of ddgSupplement.verifiedArticles) {
-              if (!verifiedNewsArticles.some((v) => v.url === art.url)) {
-                verifiedNewsArticles.push(art);
-              }
-              if (art.url && !researchSources.some((s) => s.url === art.url)) {
-                researchSources.push({ title: art.title, url: art.url });
+            if (ddgSupplement.verifiedArticles?.length) {
+              for (const art of ddgSupplement.verifiedArticles) {
+                pushUniquePaidResult(art.title, art.url, art);
               }
             }
           }
-        } else if (ddgSupplement && (ddgSupplement.ddgCaptchaBlocked || ddgSupplement.freeRssFallbackActive || ddgSupplement.status === 'error')) {
-          console.warn(
-            '[DDG Supplement Diagnostic]:',
-            ddgSupplement.ddgCaptchaBlocked
-              ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used'
-              : ddgSupplement.error || 'DuckDuckGo returned 0 results'
-          );
         }
 
         const usedRssFallback = Boolean(
           ddgSupplement &&
-            (!research || research.sources.length === 0) &&
+            totalPaidResults === 0 &&
             (ddgSupplement.ddgCaptchaBlocked || ddgSupplement.freeRssFallbackActive)
         );
         const captchaNote = usedRssFallback ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used' : '';
+        const ddgCount = ddgSupplement?.results?.length || 0;
+        const combinedCount = researchSources.length || Math.max(totalPaidResults, verifiedNewsArticles.length, ddgCount);
 
-        if (verifiedNewsArticles.length > 0 || (research && research.sources.length > 0) || Boolean(ddgContext)) {
+        if (verifiedNewsArticles.length > 0 || totalPaidResults > 0 || Boolean(ddgContext)) {
           if (fresh24h && verifiedNewsArticles.length > 0) {
             newsVerificationContext = buildRealtimeNewsVerificationPrompt(runtimeCurrentDate, verifiedNewsArticles, {
-              tavilyEnabled: Boolean(research?.sources.length),
+              tavilyEnabled: Boolean(tavilyHasResults || totalPaidResults > 0),
             });
           }
-          const tavilyCount = research?.sources?.length || 0;
-          const ddgCount = ddgSupplement?.results?.length || 0;
-          const combinedCount = researchSources.length || Math.max(tavilyCount, verifiedNewsArticles.length, ddgCount);
-          const sourcePreview = (research?.sources?.length ? research.sources : researchSources)
+          const sourcePreview = researchSources
             .slice(0, 3)
             .map((s) => s.title)
             .join(' • ');
-          const searchMeta = `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${combinedCount} परिणाम (Tavily: ${tavilyCount}, Web/RSS: ${ddgCount})`;
+          const summaryBits = [...providerSummaries, ...(ddgCount > 0 ? [`Web/RSS: ${ddgCount}`] : [])].join(', ');
+          const searchMeta = `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${combinedCount} परिणाम (${summaryBits})`;
           emitProcessStep({
             id: 'web-search',
             phase: 'search',
@@ -10376,23 +10741,28 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             phase: 'search',
             label: 'वेब खोज पूरी — लाइव वेब से 0 परिणाम मिले',
             detail: `Query: "${effectiveSearchQuery.slice(0, 45)}" • ${captchaNote || ddgSupplement?.error || '0 results returned'}`,
-            status: 'done',
+            status: 'fallback',
             latencyMs: Date.now() - searchStart,
           });
         }
       } else if (
-        searchEnabled !== true &&
+        !anyPaidSearchRequested &&
         !detectedLocation &&
         !shouldLookupCurrency &&
         (semanticRoute?.route === 'WEB_SEARCH' ||
           cascadeIntent === 'LIVE_DATA_SEARCH' ||
           (!isNonSearchTopic && wantsFreeWebLookup))
       ) {
+        const anglesDetail =
+          multiAngleQueries.length > 1
+            ? `Angles: ${multiAngleQueries.join(' | ')}`
+            : `${runtimeCurrentDate} • ${effectiveSearchQuery.slice(0, 50)}`;
+
         emitProcessStep({
           id: 'ddg-search',
           phase: 'search',
-          label: 'मुफ़्त 24h लाइव खोज (DuckDuckGo df=d + Google News RSS) से तथ्य देखे जा रहे हैं...',
-          detail: `${runtimeCurrentDate} • ${effectiveSearchQuery.slice(0, 50)}`,
+          label: 'मुफ़्त 24h लाइव खोज (DuckDuckGo + Google/Bing News RSS बहु-कोणीय) से तथ्य देखे जा रहे हैं...',
+          detail: anglesDetail.slice(0, 110),
           status: 'running',
         });
         const ddgStart = Date.now();
@@ -10400,6 +10770,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           const ddgData = await executeDuckDuckGoSearchTool({
             query: effectiveSearchQuery,
             cleanQuery: effectiveSearchQuery,
+            expandedQueries: multiAngleQueries,
             allowTavily: false,
             timeRange: effectiveTimeRange,
             searchType: effectiveSearchType,
@@ -10424,13 +10795,15 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
                 researchSources.push({ title: r.title, url: r.url });
               }
             }
+            const anglesUsed = ddgData.expandedQueriesUsed || multiAngleQueries;
+            const anglesNote = anglesUsed.length > 1 ? ` • ${anglesUsed.length} कोण समानांतर खोजे गए` : '';
             emitProcessStep({
               id: 'ddg-search',
               phase: 'search',
               label: `${ddgData.source} से ${ddgData.results.length} लाइव परिणाम प्राप्त हुए`,
               detail: captchaBlocked
-                ? `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${ddgData.results.length} परिणाम (DuckDuckGo CAPTCHA cooldown — RSS fallback used)`
-                : `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${ddgData.results.length} परिणाम${ddgData.results[0]?.title ? ` • ${ddgData.results[0].title.slice(0, 50)}` : ''}`,
+                ? `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${ddgData.results.length} परिणाम (DuckDuckGo CAPTCHA cooldown — RSS fallback used)${anglesNote}`
+                : `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${ddgData.results.length} परिणाम${ddgData.results.at(0)?.title ? ` • ${ddgData.results.at(0)?.title.slice(0, 50)}` : ''}${anglesNote}`,
               status: 'done',
               latencyMs: Date.now() - ddgStart,
             });
@@ -10780,7 +11153,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       webSearchWallMs,
       memoryAndRagWallMs,
       supabaseReadWriteMs: registerSessionFileMs + getSessionFilesMs + summarizeChromaMs + queryArtifactChunksMs,
-      supabaseLastError: supabaseLastErrorForReq,
+      ...(supabaseLastErrorForReq ? { supabaseDiagnostic: supabaseLastErrorForReq } : {}),
       registerSessionFileMs,
       getSessionFilesMs,
       summarizeChromaVectorContextMs: summarizeChromaMs,
@@ -11767,7 +12140,7 @@ row1_val1,row1_val2,row1_val3
         hasUrlOrYoutubeIntent ||
         effectiveNeedsMemoryRecall ||
         asksCalculatorIntent ||
-        searchEnabled === true ||
+        anyPaidSearchRequested ||
         /\b(?:weather|news|price|gold|silver|bitcoin|stock|currency|exchange|wikipedia|calculate|recall|search|lookup|youtube|summarize|webpage|article|alarm|flashlight|torch|brightness|volume|battery|vibrate|whatsapp|sms|call|maps|directions|device\s*files?|browse\s*files?)\b|(?:मौसम|ताज़ा|समाचार|खबर|भाव|दाम|अलार्म|टॉर्च|फ्लैशलाइट|बैटरी|वॉल्यूम|ब्राइटनेस|कॉल|व्हाट्सऐप|नक्शा|मैप)/i.test(textPrompt))
     );
 
@@ -12381,7 +12754,8 @@ row1_val1,row1_val2,row1_val3
           .set(textPrompt, requestedModel, sanitized, {
             userId: effectiveUserId,
             workspaceId: requestedWorkspaceId,
-            searchEnabled: searchEnabled === true,
+            searchEnabled: anyPaidSearchRequested,
+            searchSignature: paidSearchSignature,
           })
           .catch(() => {});
       }
@@ -12392,7 +12766,8 @@ row1_val1,row1_val2,row1_val3
       const cachedHit = await semanticCacheManager.get(textPrompt, requestedModel, 0.94, {
         userId: effectiveUserId,
         workspaceId: requestedWorkspaceId,
-        searchEnabled: searchEnabled === true,
+        searchEnabled: anyPaidSearchRequested,
+        searchSignature: paidSearchSignature,
       });
       if (cachedHit.hit && cachedHit.response) {
         const safeCachedText = sanitizeAiOutboundLinks(redactSecretPatterns(cachedHit.response));
@@ -20473,8 +20848,17 @@ async function resolveRequestScopedCredentialsAsync(req: any) {
         if (err instanceof ProviderSettingsConfigError) {
           throw err;
         }
-        console.warn(`[ProviderSettingsStore] Async credential lookup fallback for UID ${uid}:`, sanitizeErrorMessage(err));
+        const safeErrMsg = sanitizeErrorMessage(err);
+        if (/exceed_egress_quota|egress.*quota|service for this project is restricted/i.test(safeErrMsg)) {
+          console.info(`[ProviderSettingsStore] Supabase quota restricted — using local cached credentials for UID ${uid}`);
+        } else {
+          console.warn(`[ProviderSettingsStore] Async credential lookup fallback for UID ${uid}:`, safeErrMsg);
+        }
         userStored = getUserProviderCredentials(uid);
+        scopedCredentialCache.set(uid, {
+          creds: userStored,
+          expiresAt: Date.now() + SCOPED_CREDENTIAL_CACHE_TTL_MS,
+        });
       }
     }
   }

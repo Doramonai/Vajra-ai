@@ -111,6 +111,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSpeak: false,
   speechRate: 1.0,
   searchGrounding: false,
+  exaSearchEnabled: false,
+  firecrawlSearchEnabled: false,
+  brightDataSearchEnabled: false,
   appName: DEFAULT_APP_BRAND_NAME,
   thinkingLevel: 'MEDIUM',
   preferredVoice: getPreferredVoice(),
@@ -261,6 +264,9 @@ function AppContent() {
           ...DEFAULT_SETTINGS,
           ...parsed,
           searchGrounding: parsed.searchGrounding === true,
+          exaSearchEnabled: parsed.exaSearchEnabled === true,
+          firecrawlSearchEnabled: parsed.firecrawlSearchEnabled === true,
+          brightDataSearchEnabled: parsed.brightDataSearchEnabled === true,
           preferredVoice: (parsed.preferredVoice && String(parsed.preferredVoice).startsWith('sarvam:'))
             ? String(parsed.preferredVoice).trim().toLowerCase()
             : normalizeLiveVoice(parsed.preferredVoice || getPreferredVoice()),
@@ -1206,6 +1212,9 @@ function AppContent() {
         primaryModel: settings.primaryModel,
         thinkingLevel: settings.thinkingLevel,
         searchEnabled: settings.searchGrounding === true,
+        exaEnabled: settings.exaSearchEnabled === true,
+        firecrawlEnabled: settings.firecrawlSearchEnabled === true,
+        brightDataEnabled: settings.brightDataSearchEnabled === true,
         cascadeIntent: decision.intent,
         requestedOutput: decision.requestedOutput,
         intentConfidence: decision.confidence,
@@ -2720,6 +2729,13 @@ function AppContent() {
         }
         searchGrounding={settings.searchGrounding}
         onToggleSearchGrounding={() => handleUpdateSettings({ searchGrounding: !settings.searchGrounding })}
+        exaSearchEnabled={settings.exaSearchEnabled === true}
+        onToggleExaSearch={() => handleUpdateSettings({ exaSearchEnabled: !settings.exaSearchEnabled })}
+        firecrawlSearchEnabled={settings.firecrawlSearchEnabled === true}
+        onToggleFirecrawlSearch={() => handleUpdateSettings({ firecrawlSearchEnabled: !settings.firecrawlSearchEnabled })}
+        brightDataSearchEnabled={settings.brightDataSearchEnabled === true}
+        onToggleBrightDataSearch={() => handleUpdateSettings({ brightDataSearchEnabled: !settings.brightDataSearchEnabled })}
+        searchServerAvailability={serverProviderAvailability}
         autoSpeak={settings.autoSpeak}
         onToggleAutoSpeak={() => handleUpdateSettings({ autoSpeak: !settings.autoSpeak })}
         preferredVoice={settings.preferredVoice || getPreferredVoice()}

@@ -965,6 +965,8 @@ const SECRET_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
   { regex: /\bsk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{20,}/g, replacement: '[REDACTED_API_KEY]' },
   { regex: /\brzp_(?:live|test)_[A-Za-z0-9]{10,}/g, replacement: '[REDACTED_RAZORPAY_KEY]' },
   { regex: /\btvly-[A-Za-z0-9_-]{12,}/g, replacement: '[REDACTED_TAVILY_KEY]' },
+  { regex: /\bexa_sk_[A-Za-z0-9_-]{12,}/g, replacement: '[REDACTED_EXA_KEY]' },
+  { regex: /\bfc-[0-9a-fA-F]{16,}\b/g, replacement: '[REDACTED_FIRECRAWL_KEY]' },
   { regex: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, replacement: '[REDACTED_JWT]' },
   {
     regex: /\b(password|passwd|pwd|api_?key|secret_?key|access_?token|refresh_?token|client_?secret|private_?key|auth_?token)\b(\s*[:=]\s*["']?)(?!\[REDACTED)([A-Za-z0-9._\-+/@#$%^&*=!]{8,})(["']?)/gi,
@@ -1033,6 +1035,8 @@ const STREAM_OVERLAP_PREFIXES = [
   'rzp_live_',
   'rzp_test_',
   'tvly-',
+  'exa_sk_',
+  'fc-',
   'Bearer ',
   'bearer ',
   'eyJ',

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { RobotAvatar } from './RobotAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeAccent, AppScreen, ChatSession, MITRA_VOICE_PROFILES, SARVAM_VOICE_PROFILES } from '../types';
+import type { ServerProviderAvailabilityMap } from '../lib/modelSelectorStatus';
 import { CONSUMER_ENGINE_TIERS, resolveConsumerEngineTier } from '../lib/consumerEngineTiers';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { useDebounce } from '../hooks/useDebounce';
@@ -101,6 +102,13 @@ interface SidebarDrawerProps {
   onSelectEngineTier?: (tier: { primaryModel: string; thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' }) => void;
   searchGrounding?: boolean;
   onToggleSearchGrounding?: () => void;
+  exaSearchEnabled?: boolean;
+  onToggleExaSearch?: () => void;
+  firecrawlSearchEnabled?: boolean;
+  onToggleFirecrawlSearch?: () => void;
+  brightDataSearchEnabled?: boolean;
+  onToggleBrightDataSearch?: () => void;
+  searchServerAvailability?: ServerProviderAvailabilityMap | null;
   autoSpeak?: boolean;
   onToggleAutoSpeak?: () => void;
   preferredVoice?: string;
@@ -145,6 +153,13 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onSelectEngineTier,
   searchGrounding = false,
   onToggleSearchGrounding,
+  exaSearchEnabled = false,
+  onToggleExaSearch,
+  firecrawlSearchEnabled = false,
+  onToggleFirecrawlSearch,
+  brightDataSearchEnabled = false,
+  onToggleBrightDataSearch,
+  searchServerAvailability,
   autoSpeak = false,
   onToggleAutoSpeak,
   preferredVoice = 'Aoede',
@@ -1006,19 +1021,80 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   {onToggleSearchGrounding && (
                     <button
                       type="button"
+                      aria-pressed={searchGrounding}
                       onClick={onToggleSearchGrounding}
                       className={`px-2.5 py-2 rounded-xl border text-[10px] font-semibold flex items-center justify-between gap-1 transition-colors cursor-pointer ${
                         searchGrounding
                           ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                           : 'bg-[#131620] border-[#262935] text-slate-400 hover:text-slate-200'
                       }`}
-                      title={t('sidebar.tavilyTitle')}
+                      title={`Tavily (1,000 credits/mo) — ${searchServerAvailability?.tavily ? 'Ready' : 'Secret Missing'}`}
                     >
                       <span className="flex items-center gap-1 truncate">
                         <Globe className="w-3 h-3 shrink-0" />
                         <span>Tavily</span>
                       </span>
                       <span className="font-mono text-[9px]">{searchGrounding ? 'ON' : 'OFF'}</span>
+                    </button>
+                  )}
+
+                  {onToggleExaSearch && (
+                    <button
+                      type="button"
+                      aria-pressed={exaSearchEnabled}
+                      onClick={onToggleExaSearch}
+                      className={`px-2.5 py-2 rounded-xl border text-[10px] font-semibold flex items-center justify-between gap-1 transition-colors cursor-pointer ${
+                        exaSearchEnabled
+                          ? 'bg-indigo-950/60 border-indigo-500/50 text-indigo-200'
+                          : 'bg-[#131620] border-[#262935] text-slate-400 hover:text-slate-200'
+                      }`}
+                      title={`Exa AI ($10/mo free credit) — ${searchServerAvailability?.exa ? 'Ready' : 'Secret Missing'}`}
+                    >
+                      <span className="flex items-center gap-1 truncate">
+                        <Search className="w-3 h-3 shrink-0" />
+                        <span>Exa AI</span>
+                      </span>
+                      <span className="font-mono text-[9px]">{exaSearchEnabled ? 'ON' : 'OFF'}</span>
+                    </button>
+                  )}
+
+                  {onToggleFirecrawlSearch && (
+                    <button
+                      type="button"
+                      aria-pressed={firecrawlSearchEnabled}
+                      onClick={onToggleFirecrawlSearch}
+                      className={`px-2.5 py-2 rounded-xl border text-[10px] font-semibold flex items-center justify-between gap-1 transition-colors cursor-pointer ${
+                        firecrawlSearchEnabled
+                          ? 'bg-amber-950/60 border-amber-500/50 text-amber-200'
+                          : 'bg-[#131620] border-[#262935] text-slate-400 hover:text-slate-200'
+                      }`}
+                      title={`Firecrawl v2 (1,000 credits/mo) — ${searchServerAvailability?.firecrawl ? 'Ready' : 'Secret Missing'}`}
+                    >
+                      <span className="flex items-center gap-1 truncate">
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>Firecrawl</span>
+                      </span>
+                      <span className="font-mono text-[9px]">{firecrawlSearchEnabled ? 'ON' : 'OFF'}</span>
+                    </button>
+                  )}
+
+                  {onToggleBrightDataSearch && (
+                    <button
+                      type="button"
+                      aria-pressed={brightDataSearchEnabled}
+                      onClick={onToggleBrightDataSearch}
+                      className={`px-2.5 py-2 rounded-xl border text-[10px] font-semibold flex items-center justify-between gap-1 transition-colors cursor-pointer ${
+                        brightDataSearchEnabled
+                          ? 'bg-teal-950/60 border-teal-500/50 text-teal-200'
+                          : 'bg-[#131620] border-[#262935] text-slate-400 hover:text-slate-200'
+                      }`}
+                      title={`Bright Data SERP (5,000 req/mo) — ${searchServerAvailability?.brightdata ? 'Ready' : 'Secret Missing'}`}
+                    >
+                      <span className="flex items-center gap-1 truncate">
+                        <Globe className="w-3 h-3 shrink-0" />
+                        <span>Bright Data</span>
+                      </span>
+                      <span className="font-mono text-[9px]">{brightDataSearchEnabled ? 'ON' : 'OFF'}</span>
                     </button>
                   )}
 

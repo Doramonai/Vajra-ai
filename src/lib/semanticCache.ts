@@ -15,6 +15,7 @@ export interface SemanticCacheScope {
   userId?: string;
   workspaceId?: string;
   searchEnabled?: boolean;
+  searchSignature?: string;
 }
 
 export interface SemanticCacheEntry {
@@ -61,12 +62,15 @@ function resolveTenantScope(scope?: SemanticCacheScope): {
   }
   const workspaceId = String(scope.workspaceId || 'personal').trim() || 'personal';
   const searchEnabled = Boolean(scope.searchEnabled);
+  const searchSig = typeof scope.searchSignature === 'string' && scope.searchSignature.trim()
+    ? `:${scope.searchSignature.trim()}`
+    : '';
   return {
     allowed: true,
     userId,
     workspaceId,
     searchEnabled,
-    scopeKey: `u:${userId}|w:${workspaceId}|s:${searchEnabled ? '1' : '0'}`,
+    scopeKey: `u:${userId}|w:${workspaceId}|s:${searchEnabled ? '1' : '0'}${searchSig}`,
   };
 }
 

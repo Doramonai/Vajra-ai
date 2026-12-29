@@ -2716,29 +2716,95 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </>
           )}
 
-          {/* Tavily Search Grounding Toggle */}
-          <div className="pt-2 border-t border-[#262935] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
-              <div>
-                <span className="text-xs font-bold text-slate-200">{t('settings.tavilyTitle')}</span>
-                <p className="text-[10px] text-slate-500">
-                  {settings.searchGrounding
-                    ? t('settings.tavilyOn')
-                    : t('settings.tavilyOff')}
-                </p>
+          {/* Independent Live Web Search Engines (All Paid Providers Default OFF) */}
+          <div className="pt-3 border-t border-[#262935] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div>
+                  <span className="text-xs font-bold text-slate-200">{t('settings.tavilyTitle')}</span>
+                  <p className="text-[10px] text-slate-500">
+                    All paid search engines default to OFF (0 credits spent). Free DuckDuckGo + Google/Bing RSS stay active automatically.
+                  </p>
+                </div>
               </div>
             </div>
-            <button
-              onClick={() => onUpdateSettings({ searchGrounding: !settings.searchGrounding })}
-              className={`px-3 py-1 rounded-full text-xs font-semibold transition-all shrink-0 cursor-pointer ${
-                settings.searchGrounding
-                  ? 'bg-emerald-500 text-slate-950 font-bold shadow-sm shadow-emerald-500/20'
-                  : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {settings.searchGrounding ? t('settings.toggleOn') : t('settings.toggleOff')}
-            </button>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {(
+                [
+                  {
+                    id: 'tavily',
+                    name: 'Tavily',
+                    creditNote: '1,000 credits/mo',
+                    enabled: settings.searchGrounding === true,
+                    ready: Boolean(serverProviderAvailability?.tavily),
+                    onToggle: () => onUpdateSettings({ searchGrounding: !settings.searchGrounding }),
+                  },
+                  {
+                    id: 'exa',
+                    name: 'Exa AI',
+                    creditNote: '$10/mo free credit',
+                    enabled: settings.exaSearchEnabled === true,
+                    ready: Boolean(serverProviderAvailability?.exa),
+                    onToggle: () => onUpdateSettings({ exaSearchEnabled: !settings.exaSearchEnabled }),
+                  },
+                  {
+                    id: 'firecrawl',
+                    name: 'Firecrawl v2',
+                    creditNote: '1,000 credits/mo (auto-renews, OFF by default)',
+                    enabled: settings.firecrawlSearchEnabled === true,
+                    ready: Boolean(serverProviderAvailability?.firecrawl),
+                    onToggle: () => onUpdateSettings({ firecrawlSearchEnabled: !settings.firecrawlSearchEnabled }),
+                  },
+                  {
+                    id: 'brightdata',
+                    name: 'Bright Data SERP',
+                    creditNote: '5,000 free req/mo (renews 1st, OFF by default)',
+                    enabled: settings.brightDataSearchEnabled === true,
+                    ready: Boolean(serverProviderAvailability?.brightdata),
+                    onToggle: () => onUpdateSettings({ brightDataSearchEnabled: !settings.brightDataSearchEnabled }),
+                  },
+                ] as const
+              ).map((engine) => (
+                <div
+                  key={engine.id}
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors ${
+                    engine.enabled
+                      ? 'bg-emerald-950/25 border-emerald-500/40'
+                      : 'bg-[#08090C] border-[#262935]'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-200 truncate">{engine.name}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
+                          engine.ready
+                            ? 'bg-emerald-950/60 border-emerald-500/35 text-emerald-300'
+                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        {engine.ready ? 'Ready' : 'Secret Missing'}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-400 font-mono truncate">{engine.creditNote}</p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={engine.enabled}
+                    onClick={engine.onToggle}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all shrink-0 cursor-pointer ${
+                      engine.enabled
+                        ? 'bg-emerald-500 text-slate-950 font-bold shadow-sm shadow-emerald-500/20'
+                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {engine.enabled ? t('settings.toggleOn') : t('settings.toggleOff')}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 

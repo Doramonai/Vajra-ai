@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+test('Privacy Policy legal/transparency upgrade across all 36 locales', () => {
+  const dir = path.resolve(process.cwd(), 'src/i18n/locales');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+
+  assert.equal(files.length, 36, 'Must have exactly 36 locale files');
+
+  const requiredSearchProviders = ['Tavily', 'Exa AI', 'Firecrawl', 'Bright Data SERP'];
+
+  for (const file of files) {
+    const filePath = path.join(dir, file);
+    const content = fs.readFileSync(filePath, 'utf8');
+
+    let parsed: Record<string, string>;
+    try {
+      parsed = JSON.parse(content);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.fail(`Locale file ${file} failed JSON parse: ${msg}`);
+    }
+
+    // Verify sections p1 through p10 exist
+    for (let i = 1; i <= 10; i++) {
+      assert.ok(parsed[`privacy.p${i}Title`], `${file} missing privacy.p${i}Title`);
+      assert.ok(parsed[`privacy.p${i}Body`], `${file} missing privacy.p${i}Body`);
+    }
+
+    // Verify p11Body contains all 4 search providers
+    const p11Body = parsed['privacy.p11Body'];
+    assert.ok(p11Body, `${file} missing privacy.p11Body`);
+    for (const provider of requiredSearchProviders) {
+      assert.ok(
+        p11Body.includes(provider),
+        `${file} privacy.p11Body missing provider "${provider}"`
+      );
+    }
+
+    // Verify p12Body contains {email} and DPDP/children floor
+    const p12Body = parsed['privacy.p12Body'];
+    assert.ok(p12Body, `${file} missing privacy.p12Body`);
+    assert.ok(
+      p12Body.includes('{email}'),
+      `${file} privacy.p12Body missing {email} placeholder`
+    );
+    assert.ok(
+      p12Body.includes('13') && p12Body.includes('DPDP'),
+      `${file} privacy.p12Body must mention 13+ and DPDP`
+    );
+  }
+
+  // Verify Hindi locale specific text
+  const hiJson = JSON.parse(fs.readFileSync(path.join(dir, 'hi.json'), 'utf8'));
+  assert.ok(hiJson['privacy.p11Body'].includes('वैकल्पिक वेब-सर्च प्रोवाइडर'));
+  assert.ok(hiJson['privacy.p12Body'].includes('भारत के DPDP Act के अनुसार 18 वर्ष'));
+
+  // Verify PrivacyPolicyView.tsx plain-text charter export wiring
+  const viewPath = path.resolve(process.cwd(), 'src/components/PrivacyPolicyView.tsx');
+  const viewContent = fs.readFileSync(viewPath, 'utf8');
+  assert.ok(
+    viewContent.includes("11. ${t('privacy.p11Title')}: ${t('privacy.p11Body')}"),
+    'PrivacyPolicyView must include p11 in charterPlainText'
+  );
+  assert.ok(
+    viewContent.includes("12. ${t('privacy.p12Title')}: ${t('privacy.p12Body', { email: SUPPORT_EMAIL })}"),
+    'PrivacyPolicyView must include p12 with email in charterPlainText'
+  );
+});

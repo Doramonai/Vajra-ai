@@ -365,6 +365,9 @@ export interface AppSettings {
   autoSpeak: boolean;
   speechRate: number;
   searchGrounding: boolean;
+  exaSearchEnabled?: boolean;
+  firecrawlSearchEnabled?: boolean;
+  brightDataSearchEnabled?: boolean;
   appName: 'तत्व AI' | 'मित्र AI' | 'वज्र AI' | string;
   thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
   preferredLanguage?: string;

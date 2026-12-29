@@ -20,7 +20,7 @@ export interface NewsArticleRecord {
   source: string;
   date: string;
   pubDate: string;
-  engine: 'duckduckgo' | 'google_news_rss' | 'bing_news_rss' | 'tavily' | 'market' | 'web';
+  engine: 'duckduckgo' | 'google_news_rss' | 'bing_news_rss' | 'tavily' | 'exa' | 'firecrawl' | 'brightdata' | 'market' | 'web';
 }
 
 export interface WebSearchResult {
@@ -923,7 +923,11 @@ interface DuckDuckGoInstantAnswerResponse {
 export async function executeDuckDuckGoSearchTool(params: {
   query: string;
   cleanQuery?: string;
+  expandedQueries?: string[];
   allowTavily?: boolean;
+  allowExa?: boolean;
+  allowFirecrawl?: boolean;
+  allowBrightData?: boolean;
   strictNews24h?: boolean;
   timeRange?: SemanticSearchTimeRange;
   searchType?: SemanticSearchType;
@@ -935,13 +939,23 @@ export async function executeDuckDuckGoSearchTool(params: {
     ddgCaptchaBlocked?: boolean;
     tavilyEnabled?: boolean;
     tavilyExecuted?: boolean;
+    exaEnabled?: boolean;
+    exaExecuted?: boolean;
+    firecrawlEnabled?: boolean;
+    firecrawlExecuted?: boolean;
+    brightDataEnabled?: boolean;
+    brightDataExecuted?: boolean;
     isNewsQuery?: boolean;
     timeRangeUsed?: SemanticSearchTimeRange;
     usedRelaxedFallback?: boolean;
+    expandedQueriesUsed?: string[];
   }
 > {
   const query = (params.query || '').trim();
   const allowTavily = params.allowTavily === true;
+  const allowExa = params.allowExa === true;
+  const allowFirecrawl = params.allowFirecrawl === true;
+  const allowBrightData = params.allowBrightData === true;
   const currentDate = getRuntimeCurrentDateString();
 
   if (!query) {
@@ -957,6 +971,12 @@ export async function executeDuckDuckGoSearchTool(params: {
       ddgCaptchaBlocked: false,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted: false,
+      exaEnabled: Boolean(allowExa),
+      exaExecuted: false,
+      firecrawlEnabled: Boolean(allowFirecrawl),
+      firecrawlExecuted: false,
+      brightDataEnabled: Boolean(allowBrightData),
+      brightDataExecuted: false,
       timeRangeUsed: params.timeRange ?? 'any',
       usedRelaxedFallback: false,
     };
@@ -1127,24 +1147,37 @@ export async function executeDuckDuckGoSearchTool(params: {
         ? fetchFlipkartLiveProductListings(effectiveSearchQuery, browserHeaders)
         : Promise.resolve([] as NewsArticleRecord[]);
 
-    // Always-on multi-edition RSS in free / fallback mode (zero keyword gating)
-    const newsRssPromise = Promise.allSettled([
-      safeFetchPublicUrl(
-        `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=en-IN&gl=IN&ceid=IN:en`,
-        { headers: browserHeaders },
-        { timeoutMs: 6000 }
-      ),
-      safeFetchPublicUrl(
-        `https://news.google.com/rss/search?q=${encodeURIComponent(effectiveSearchQuery)}&hl=hi&gl=IN&ceid=IN:hi`,
-        { headers: browserHeaders },
-        { timeoutMs: 6000 }
-      ),
-      safeFetchPublicUrl(
-        `https://www.bing.com/news/search?q=${encodeURIComponent(effectiveSearchQuery)}&format=rss${bingLocaleParams}`,
-        { headers: browserHeaders },
-        { timeoutMs: 5500 }
-      ),
-    ]);
+    const rawExpanded = Array.isArray(params.expandedQueries) ? params.expandedQueries : [];
+    const distinctQueries = Array.from(
+      new Set(
+        [effectiveSearchQuery, ...rawExpanded]
+          .map((q) => (typeof q === 'string' ? q.trim() : ''))
+          .filter((q) => q.length > 0)
+      )
+    ).slice(0, 3);
+
+    // Always-on multi-edition RSS across all distinct angles in parallel (solves strict boolean AND matching on local/multilingual queries)
+    const rssFetchTasks: Promise<Response | null>[] = [];
+    for (const eq of distinctQueries) {
+      rssFetchTasks.push(
+        safeFetchPublicUrl(
+          `https://news.google.com/rss/search?q=${encodeURIComponent(eq)}&hl=en-IN&gl=IN&ceid=IN:en`,
+          { headers: browserHeaders },
+          { timeoutMs: 6000 }
+        ),
+        safeFetchPublicUrl(
+          `https://news.google.com/rss/search?q=${encodeURIComponent(eq)}&hl=hi&gl=IN&ceid=IN:hi`,
+          { headers: browserHeaders },
+          { timeoutMs: 6000 }
+        ),
+        safeFetchPublicUrl(
+          `https://www.bing.com/news/search?q=${encodeURIComponent(eq)}&format=rss${bingLocaleParams}`,
+          { headers: browserHeaders },
+          { timeoutMs: 5500 }
+        )
+      );
+    }
+    const newsRssPromise = Promise.allSettled(rssFetchTasks);
 
     const iaPromise =
       semanticSearchType === 'general_web' || semanticSearchType === 'factual_reference'
@@ -1169,37 +1202,46 @@ export async function executeDuckDuckGoSearchTool(params: {
       }
     }
 
-    let gnEnQueryXml = '';
-    let gnHiQueryXml = '';
-    let bingNewsXml = '';
+    const fetchedRssXmls: Array<{ gnEnXml: string; gnHiXml: string; bingXml: string; angleQuery: string }> = [];
     if (newsRssOutcomes.status === 'fulfilled' && Array.isArray(newsRssOutcomes.value)) {
-      const [gnEnRes, gnHiRes, bingNewsRes] = newsRssOutcomes.value;
-      gnEnQueryXml =
-        gnEnRes?.status === 'fulfilled' && gnEnRes.value?.ok
-          ? await gnEnRes.value.text().catch(() => '')
-          : '';
-      gnHiQueryXml =
-        gnHiRes?.status === 'fulfilled' && gnHiRes.value?.ok
-          ? await gnHiRes.value.text().catch(() => '')
-          : '';
-      bingNewsXml =
-        bingNewsRes?.status === 'fulfilled' && bingNewsRes.value?.ok
-          ? await bingNewsRes.value.text().catch(() => '')
-          : '';
-
       const rssTimeRange: SemanticSearchTimeRange = isPriceOrProductQuery ? 'any' : effectiveTimeRange;
-      if (hasHindiLang && gnHiQueryXml) {
-        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
-      }
-      if (gnEnQueryXml) {
-        for (const item of parseGoogleNewsRss(gnEnQueryXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
-      }
-      if (!hasHindiLang && gnHiQueryXml) {
-        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
-      }
-      if (bingNewsXml) {
-        for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { timeRange: rssTimeRange, nowMs })) {
-          pushUnique(item);
+      const allOutcomes = newsRssOutcomes.value;
+
+      for (let qIdx = 0; qIdx < distinctQueries.length; qIdx++) {
+        const offset = qIdx * 3;
+        const gnEnRes = allOutcomes.at(offset);
+        const gnHiRes = allOutcomes.at(offset + 1);
+        const bingNewsRes = allOutcomes.at(offset + 2);
+        const currentAngleQuery = distinctQueries.at(qIdx) || effectiveSearchQuery;
+
+        const gnEnXml =
+          gnEnRes?.status === 'fulfilled' && gnEnRes.value?.ok
+            ? await gnEnRes.value.text().catch(() => '')
+            : '';
+        const gnHiXml =
+          gnHiRes?.status === 'fulfilled' && gnHiRes.value?.ok
+            ? await gnHiRes.value.text().catch(() => '')
+            : '';
+        const bingXml =
+          bingNewsRes?.status === 'fulfilled' && bingNewsRes.value?.ok
+            ? await bingNewsRes.value.text().catch(() => '')
+            : '';
+
+        fetchedRssXmls.push({ gnEnXml, gnHiXml, bingXml, angleQuery: currentAngleQuery });
+
+        if (hasHindiLang && gnHiXml) {
+          for (const item of parseGoogleNewsRss(gnHiXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
+        }
+        if (gnEnXml) {
+          for (const item of parseGoogleNewsRss(gnEnXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
+        }
+        if (!hasHindiLang && gnHiXml) {
+          for (const item of parseGoogleNewsRss(gnHiXml, { timeRange: rssTimeRange, nowMs })) pushUnique(item);
+        }
+        if (bingXml) {
+          for (const item of parseBingRssResults(bingXml, currentAngleQuery, { timeRange: rssTimeRange, nowMs })) {
+            pushUnique(item);
+          }
         }
       }
     }
@@ -1248,18 +1290,20 @@ export async function executeDuckDuckGoSearchTool(params: {
     if (effectiveTimeRange !== 'any' && verifiedArticles.length === 0) {
       usedRelaxedFallback = true;
       for (const item of relaxedTavilyResults) pushUnique(item);
-      if (hasHindiLang && gnHiQueryXml) {
-        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: 'any', nowMs })) pushUnique(item);
-      }
-      if (gnEnQueryXml) {
-        for (const item of parseGoogleNewsRss(gnEnQueryXml, { timeRange: 'any', nowMs })) pushUnique(item);
-      }
-      if (!hasHindiLang && gnHiQueryXml) {
-        for (const item of parseGoogleNewsRss(gnHiQueryXml, { timeRange: 'any', nowMs })) pushUnique(item);
-      }
-      if (bingNewsXml) {
-        for (const item of parseBingRssResults(bingNewsXml, effectiveSearchQuery, { timeRange: 'any', nowMs })) {
-          pushUnique(item);
+      for (const xmlRecord of fetchedRssXmls) {
+        if (hasHindiLang && xmlRecord.gnHiXml) {
+          for (const item of parseGoogleNewsRss(xmlRecord.gnHiXml, { timeRange: 'any', nowMs })) pushUnique(item);
+        }
+        if (xmlRecord.gnEnXml) {
+          for (const item of parseGoogleNewsRss(xmlRecord.gnEnXml, { timeRange: 'any', nowMs })) pushUnique(item);
+        }
+        if (!hasHindiLang && xmlRecord.gnHiXml) {
+          for (const item of parseGoogleNewsRss(xmlRecord.gnHiXml, { timeRange: 'any', nowMs })) pushUnique(item);
+        }
+        if (xmlRecord.bingXml) {
+          for (const item of parseBingRssResults(xmlRecord.bingXml, xmlRecord.angleQuery, { timeRange: 'any', nowMs })) {
+            pushUnique(item);
+          }
         }
       }
     }
@@ -1310,10 +1354,16 @@ export async function executeDuckDuckGoSearchTool(params: {
       }
     }
 
-    const queryTokens = effectiveSearchQuery
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((t) => t.length >= 2 && /[\p{L}\p{N}]/u.test(t));
+    const allQueryStrings = [effectiveSearchQuery, ...distinctQueries];
+    const queryTokens = Array.from(
+      new Set(
+        allQueryStrings
+          .join(' ')
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((t) => t.length >= 2 && /[\p{L}\p{N}]/u.test(t))
+      )
+    );
 
     verifiedArticles.sort((a, b) => {
       if (usedRelaxedFallback) {
@@ -1382,9 +1432,16 @@ export async function executeDuckDuckGoSearchTool(params: {
       ddgCaptchaBlocked,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted,
+      exaEnabled: Boolean(allowExa),
+      exaExecuted: false,
+      firecrawlEnabled: Boolean(allowFirecrawl),
+      firecrawlExecuted: false,
+      brightDataEnabled: Boolean(allowBrightData),
+      brightDataExecuted: false,
       isNewsQuery: isSemanticNewsSearch,
       timeRangeUsed: usedRelaxedFallback ? 'any' : effectiveTimeRange,
       usedRelaxedFallback,
+      expandedQueriesUsed: distinctQueries,
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Web search failed';
@@ -1400,7 +1457,14 @@ export async function executeDuckDuckGoSearchTool(params: {
       ddgCaptchaBlocked: false,
       tavilyEnabled: Boolean(allowTavily),
       tavilyExecuted: false,
+      exaEnabled: Boolean(allowExa),
+      exaExecuted: false,
+      firecrawlEnabled: Boolean(allowFirecrawl),
+      firecrawlExecuted: false,
+      brightDataEnabled: Boolean(allowBrightData),
+      brightDataExecuted: false,
       isNewsQuery: isSemanticNewsSearch,
+      expandedQueriesUsed: [],
     };
   }
 }

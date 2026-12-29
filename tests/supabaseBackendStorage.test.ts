@@ -44,6 +44,10 @@ import {
   generateEmbedding,
   type ChromaVectorDocument,
 } from '../src/db/chromaVectorStore.ts';
+import {
+  isSupabaseInQuotaCooldown,
+  recordSupabaseSuccess,
+} from '../src/db/chromaSupabaseSync.ts';
 
 /**
  * Creates an in-memory mock Supabase client mirroring Supabase JS Postgrest query builder.
@@ -616,6 +620,48 @@ describe('Supabase Integration: supabaseAdmin, Provider Settings & Vector Memori
       assert.ok(hydrated.loaded >= 1);
       assert.equal(colB.get('hydrate-doc-1')?.text, 'Updated cloud vector memory via updateAsync');
       assert.equal(colB.get('hydrate-doc-newer-local')?.text, 'Brand new local doc');
+    });
+
+    it('activates shared Supabase quota cooldown on exceed_egress_quota and stops repeated remote lookups', async () => {
+      let queryCalls = 0;
+      const quotaMock = {
+        from() {
+          return {
+            select() {
+              return {
+                eq() {
+                  return {
+                    async maybeSingle() {
+                      queryCalls += 1;
+                      return {
+                        data: null,
+                        error: {
+                          message:
+                            'Service for this project is restricted due to the following violations: exceed_egress_quota.',
+                        },
+                      };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      } as unknown as SupabaseClient;
+
+      const repo = new SupabaseProviderSettingsRepository(() => quotaMock);
+      try {
+        const first = await repo.get('firebase-uid-quota-test-1');
+        assert.equal(first, null);
+        assert.equal(isSupabaseInQuotaCooldown(), true);
+        assert.equal(queryCalls, 1);
+
+        const second = await repo.get('firebase-uid-quota-test-1');
+        assert.equal(second, null);
+        assert.equal(queryCalls, 1, 'Expected second lookup during cooldown to skip Supabase');
+      } finally {
+        recordSupabaseSuccess('read');
+      }
     });
   });
 });

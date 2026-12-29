@@ -10,7 +10,18 @@
 
 import { providerCircuitBreaker } from './circuitBreaker.ts';
 
-export type ProviderId = 'gemini' | 'groq' | 'nvidia' | 'cloudflare' | 'openrouter' | 'sarvam' | 'tavily' | 'open_meteo';
+export type ProviderId =
+  | 'gemini'
+  | 'groq'
+  | 'nvidia'
+  | 'cloudflare'
+  | 'openrouter'
+  | 'sarvam'
+  | 'tavily'
+  | 'exa'
+  | 'firecrawl'
+  | 'brightdata'
+  | 'open_meteo';
 
 export type ErrorClassification =
   | 'OK'
@@ -314,6 +325,57 @@ class CentralApiHealthManager {
       lastErrorClass: 'OK',
     });
 
+    this.providers.set('exa', {
+      provider: 'exa',
+      displayName: 'Exa AI Live Search',
+      connectivity: 'unconfigured',
+      authStatus: 'missing_key',
+      quotaStatus: 'ok',
+      rollingLatencyMs: 0,
+      totalRequests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      lastSuccessAt: null,
+      lastSuccessModel: null,
+      lastErrorAt: null,
+      lastErrorMessage: null,
+      lastErrorClass: 'OK',
+    });
+
+    this.providers.set('firecrawl', {
+      provider: 'firecrawl',
+      displayName: 'Firecrawl v2 Search & Scrape',
+      connectivity: 'unconfigured',
+      authStatus: 'missing_key',
+      quotaStatus: 'ok',
+      rollingLatencyMs: 0,
+      totalRequests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      lastSuccessAt: null,
+      lastSuccessModel: null,
+      lastErrorAt: null,
+      lastErrorMessage: null,
+      lastErrorClass: 'OK',
+    });
+
+    this.providers.set('brightdata', {
+      provider: 'brightdata',
+      displayName: 'Bright Data SERP API',
+      connectivity: 'unconfigured',
+      authStatus: 'missing_key',
+      quotaStatus: 'ok',
+      rollingLatencyMs: 0,
+      totalRequests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      lastSuccessAt: null,
+      lastSuccessModel: null,
+      lastErrorAt: null,
+      lastErrorMessage: null,
+      lastErrorClass: 'OK',
+    });
+
     this.providers.set('open_meteo', {
       provider: 'open_meteo',
       displayName: 'Open-Meteo Weather Engine',
@@ -346,6 +408,9 @@ class CentralApiHealthManager {
     sarvamEnvConfigured?: boolean;
     sarvamCustomConfigured?: boolean;
     tavilyConfigured: boolean;
+    exaConfigured?: boolean;
+    firecrawlConfigured?: boolean;
+    brightDataConfigured?: boolean;
   }) {
     const gem = this.providers.get('gemini')!;
     if (config.geminiCustomConfigured) {
@@ -437,6 +502,22 @@ class CentralApiHealthManager {
       tavily.connectivity = 'unconfigured';
     } else if (tavily.connectivity === 'unconfigured') {
       tavily.connectivity = 'connected';
+    }
+
+    for (const [id, isConfigured] of [
+      ['exa', Boolean(config.exaConfigured)],
+      ['firecrawl', Boolean(config.firecrawlConfigured)],
+      ['brightdata', Boolean(config.brightDataConfigured)],
+    ] as const) {
+      const slot = this.providers.get(id);
+      if (slot) {
+        slot.authStatus = isConfigured ? 'authenticated_env' : 'missing_key';
+        if (!isConfigured) {
+          slot.connectivity = 'unconfigured';
+        } else if (slot.connectivity === 'unconfigured') {
+          slot.connectivity = 'connected';
+        }
+      }
     }
   }
 

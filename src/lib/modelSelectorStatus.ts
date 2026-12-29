@@ -41,6 +41,10 @@ export interface ServerProviderAvailabilityMap {
   cloudflare?: boolean;
   openrouter?: boolean;
   sarvam?: boolean;
+  tavily?: boolean;
+  exa?: boolean;
+  firecrawl?: boolean;
+  brightdata?: boolean;
 }
 
 export interface DiagnosticModelStatusEntry {

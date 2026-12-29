@@ -135,6 +135,14 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
     deps.syncServerHealthManagerAuth(req, scoped);
 
     const tavilyConfigured = Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5);
+    const exaConfigured = Boolean(process.env.EXA_API_KEY && process.env.EXA_API_KEY.trim().length > 5);
+    const firecrawlConfigured = Boolean(process.env.FIRECRAWL_API_KEY && process.env.FIRECRAWL_API_KEY.trim().length > 5);
+    const brightDataConfigured = Boolean(
+      process.env.BRIGHTDATA_API_KEY &&
+      process.env.BRIGHTDATA_API_KEY.trim().length > 5 &&
+      process.env.BRIGHTDATA_SERP_ZONE &&
+      process.env.BRIGHTDATA_SERP_ZONE.trim().length > 0
+    );
     const xaiConfigured = Boolean(
       (process.env.XAI_API_KEY && process.env.XAI_API_KEY.trim().length > 5) ||
       (process.env.GROK_API_KEY && process.env.GROK_API_KEY.trim().length > 5)
@@ -161,6 +169,9 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
       sarvamConfigured: Boolean(sarvamKey),
       sarvamSource: scoped.customSarvamKey ? 'Custom Key' : (envSarvam ? 'Server Environment' : 'None'),
       tavilyConfigured,
+      exaConfigured,
+      firecrawlConfigured,
+      brightDataConfigured,
     });
   });
 
