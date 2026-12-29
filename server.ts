@@ -4398,6 +4398,11 @@ Today's exact date is: ${currentDate}.
 - Start with a brief, direct header in the user's preferred language (include today's date: ${currentDate}).
 - Group updates clearly under: International, India, Sports & Tech (skip any uncovered category).
 
+5. CRITICAL SYNTHESIS & MERGING RULES:
+- CROSS-OUTLET EVENT MERGING (MANDATORY): Multiple headlines about the same date, locality, and victim age/role are almost certainly ONE single incident (e.g., one outlet says 'RTI activist', another says '48-year-old man returning from gym'). Read the full article excerpts, extract the victim's real name, exact sub-locality/block, role, and latest follow-up (arrests/police action), and merge them into ONE unified, clear factual summary — NEVER present them as two separate incidents unless articles explicitly contradict each other.
+- DIRECT ANSWER FIRST: When verified news articles describe the matching incident in that area, answer directly and confidently with all verified details from the excerpts (who, what, when, exact sub-locality/block, latest update). Cite short clickable outlet labels only (e.g. [Aaj Tak](url), [Indian Express](url)) — never print raw URLs or URL slugs.
+- NO GENERIC DEFLECTION: Never tell the user to 'go search local newspapers or the police website yourself' when matching verified articles are already in your context.
+
 VERIFIED_TODAY_ARTICLES_JSON (${currentDate}):
 ${JSON.stringify(safeJsonPayload, null, 2)}`;
 }

@@ -1381,24 +1381,41 @@ export async function executeDuckDuckGoSearchTool(params: {
 
     const finalArticles = verifiedArticles.slice(0, 10);
 
-    // Optional Top-2 RSS snippet enrichment via SSRF-protected urlReader (short timeout, fail-open)
+    // Deepened RSS / News Article Body Enrichment: Top 4 distinct-outlet articles in parallel (timeoutMs: 4200)
+    const seenEnrichUrls = new Set<string>();
     const enrichTargets = finalArticles
-      .filter(
-        (a) =>
-          (a.engine === 'google_news_rss' || a.engine === 'bing_news_rss') &&
-          String(a.snippet || '').trim().length < 110 &&
-          /^https?:\/\//i.test(a.url || '')
-      )
-      .slice(0, 2);
+      .filter((a) => {
+        const u = String(a.url || '').trim();
+        if (!/^https?:\/\//i.test(u)) return false;
+        try {
+          const host = new URL(u).hostname.toLowerCase();
+          if (seenEnrichUrls.has(host)) return false;
+          seenEnrichUrls.add(host);
+        } catch {
+          return false;
+        }
+        return true;
+      })
+      .slice(0, 4);
+
     if (enrichTargets.length > 0) {
       await Promise.allSettled(
         enrichTargets.map(async (article) => {
           try {
-            const page = await fetchPublicUrl(article.url, { timeoutMs: 3200 });
+            const page = await fetchPublicUrl(article.url, { timeoutMs: 4200 });
             if (page.status === 'read' && page.text) {
-              const cleanExtract = page.text.replace(/\s+/g, ' ').trim().slice(0, 420);
-              if (cleanExtract.length > (article.snippet || '').trim().length) {
-                article.snippet = cleanExtract;
+              const cleanedBody = page.text
+                .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<nav[\s\S]*?>[\s\S]*?<\/nav>/gi, ' ')
+                .replace(/<footer[\s\S]*?>[\s\S]*?<\/footer>/gi, ' ')
+                .replace(/<header[\s\S]*?>[\s\S]*?<\/header>/gi, ' ')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+              const excerpt = cleanedBody.slice(0, 1400);
+              if (excerpt.length > (article.snippet || '').trim().length) {
+                article.snippet = excerpt;
               }
             }
           } catch {

@@ -613,3 +613,30 @@
   border-color: #cbd5e1;
 }
 
+@keyframes streaming-cursor-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+
+.streaming-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  background-color: currentColor;
+  margin-left: 2px;
+  vertical-align: -2px;
+  animation: streaming-cursor-blink 0.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streaming-caret {
+    animation: none;
+    opacity: 0.8;
+  }
+}
+
+.stream-container {
+  overflow-anchor: none;
+}
+
+
