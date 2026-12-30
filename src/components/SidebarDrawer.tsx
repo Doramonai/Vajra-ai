@@ -4,7 +4,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeAccent, AppScreen, ChatSession, MITRA_VOICE_PROFILES, SARVAM_VOICE_PROFILES } from '../types';
 import type { ServerProviderAvailabilityMap } from '../lib/modelSelectorStatus';
 import { CONSUMER_ENGINE_TIERS, resolveConsumerEngineTier } from '../lib/consumerEngineTiers';
-import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import { useDebounce } from '../hooks/useDebounce';
 import { useAppAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
@@ -174,7 +174,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenFeedback,
 }) => {
   const { user } = useAppAuth();
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
   const isGuestMode = !user || user.provider === 'guest';
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -395,12 +395,17 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
         <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-slate-200 dark:border-[#262935] flex-shrink-0">
           {(() => {
             const brand = resolveActiveBrandIdentity(appName);
+            const localizedBrand = getLocalizedBrandNames(brand, uiLanguage);
             return (
               <div className="flex items-center gap-2.5 min-w-0">
                 <RobotAvatar size="sm" accent={themeAccent} pulse />
                 <div className="min-w-0">
-                  <div className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">{brand.fullName}</div>
-                  <div className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 break-words">{brand.englishName} · {brand.taglineEn}</div>
+                  <div className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">{localizedBrand.fullName}</div>
+                  <div className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 break-words">
+                    {localizedBrand.isDevanagari
+                      ? `${brand.englishName} · ${localizedBrand.tagline}`
+                      : localizedBrand.tagline}
+                  </div>
                 </div>
               </div>
             );

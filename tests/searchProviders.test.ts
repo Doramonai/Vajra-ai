@@ -111,10 +111,10 @@ test('Exa AI sends compliant request payload, preserves Devanagari query, parses
       assert.equal(capturedUrl, 'https://api.exa.ai/search');
       assert.equal(capturedHeaders['x-api-key'], 'exa_sk_unit_test_placeholder_0001');
       assert.equal(capturedBody.type, 'auto');
-      assert.equal(capturedBody.numResults, 6);
+      assert.equal(capturedBody.numResults, 5);
       assert.equal(capturedBody.userLocation, 'IN');
       assert.equal(capturedBody.query, 'भारत में आज की ताज़ा खबर');
-      assert.deepEqual(capturedBody.contents, { highlights: true, maxAgeHours: 0 });
+      assert.deepEqual(capturedBody.contents, { highlights: true });
       assert.equal('livecrawl' in capturedBody, false);
 
       assert.equal(out.status, 'success');
@@ -169,6 +169,8 @@ test('Firecrawl v2 parses both object {web, news} and array data, omits scrapeOp
       const okOut = await searchWithFirecrawl({ query: 'RBI announcement today', isNews: true });
       assert.deepEqual(capturedBody.sources, ['web', 'news']);
       assert.equal(capturedBody.limit, 5);
+      assert.equal(capturedBody.country, 'IN');
+      assert.equal(capturedBody.location, 'India');
       assert.equal('scrapeOptions' in capturedBody, false);
       assert.equal(okOut.status, 'success');
       assert.equal(okOut.results.length, 2);
@@ -269,7 +271,7 @@ test('Bright Data SERP encodes Google Search URL cleanly, honors x-brd-error, an
         });
         assert.equal(capturedBody.zone, 'serp_zone_test');
         assert.equal(capturedBody.format, 'raw');
-        assert.equal(capturedBody.data_format, 'parsed_light');
+        assert.equal('data_format' in capturedBody, false);
         const target = new URL(String(capturedBody.url));
         assert.equal(target.searchParams.get('gl'), 'in');
         assert.equal(target.searchParams.get('hl'), 'hi');
@@ -396,3 +398,162 @@ test('Exa startPublishedDate, Firecrawl date window (no tbs), missing-date prese
     globalThis.fetch = origFetch;
   }
 });
+
+test('Exa retries once with minimal body on HTTP 400 and surfaces sanitized error details without leaking keys', async () => {
+  const origFetch = globalThis.fetch;
+  const bodies: Array<Record<string, unknown>> = [];
+  let mode: 'retry-ok' | 'retry-fail' = 'retry-ok';
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body || '{}')));
+    if (bodies.length === 1) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid field userLocation with key exa_sk_supersecret12345' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (mode === 'retry-fail') {
+      return new Response(
+        JSON.stringify({ message: 'Bad query parameter with exa_sk_supersecret12345' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        results: [{ title: 'Recovered Exa Result', url: 'https://example.com/ok', highlights: ['Clean snippet'] }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    await withEnv({ EXA_API_KEY: 'exa_sk_supersecret12345' }, async () => {
+      const okOut = await searchWithExa({
+        query: 'India tech news',
+        timeRange: '7d',
+        userLocation: 'en-US',
+      });
+      assert.equal(bodies.length, 2);
+      assert.equal('userLocation' in bodies[0], true);
+      assert.equal('startPublishedDate' in bodies[0], true);
+      assert.deepEqual(bodies[1], {
+        query: 'India tech news',
+        type: 'auto',
+        numResults: 5,
+        contents: { highlights: true },
+      });
+      assert.equal(okOut.status, 'success');
+      assert.equal(okOut.results.length, 1);
+
+      bodies.length = 0;
+      mode = 'retry-fail';
+      const errOut = await searchWithExa({ query: 'India tech news', timeRange: '24h' });
+      assert.equal(errOut.status, 'error');
+      assert.equal(errOut.httpStatus, 400);
+      assert.match(errOut.error || '', /Bad query parameter/);
+      assert.doesNotMatch(errOut.error || '', /supersecret12345/);
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Bright Data distinguishes zone errors from auth failures and Firecrawl filters empty-title results & redacts fc keys', async () => {
+  const origFetch = globalThis.fetch;
+  let scenario: 'bd-zone' | 'fc-filter' | 'fc-400' = 'bd-zone';
+
+  globalThis.fetch = (async () => {
+    if (scenario === 'bd-zone') {
+      return new Response(
+        JSON.stringify({ error: 'Invalid zone name serp_missing_zone' }),
+        { status: 403, headers: { 'Content-Type': 'application/json', 'x-brd-error': 'zone not found' } }
+      );
+    }
+    if (scenario === 'fc-400') {
+      return new Response(
+        JSON.stringify({ error: 'Invalid location parameter fc-0123456789abcdef0123456789abcdef' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        data: {
+          web: [
+            { title: '', url: 'https://example.com/no-title', description: 'Should be skipped' },
+            { title: 'Valid Firecrawl Title', url: 'https://example.com/valid', description: 'Strong snippet' },
+          ],
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    await withEnv(
+      {
+        BRIGHTDATA_API_KEY: '00000000-0000-0000-0000-000000000001',
+        BRIGHTDATA_SERP_ZONE: 'serp_missing_zone',
+        FIRECRAWL_API_KEY: 'fc-0123456789abcdef0123456789abcdef',
+      },
+      async () => {
+        const bdOut = await searchWithBrightDataSerp({ query: 'India news' });
+        assert.equal(bdOut.status, 'error');
+        assert.equal(bdOut.httpStatus, 403);
+        assert.match(bdOut.error || '', /zone/i);
+        assert.doesNotMatch(bdOut.error || '', /00000000-0000/);
+
+        scenario = 'fc-filter';
+        const fcOk = await searchWithFirecrawl({ query: 'India news' });
+        assert.equal(fcOk.status, 'success');
+        assert.equal(fcOk.results.length, 1);
+        assert.equal(fcOk.results[0].title, 'Valid Firecrawl Title');
+
+        scenario = 'fc-400';
+        const fcErr = await searchWithFirecrawl({ query: 'India news' });
+        assert.equal(fcErr.status, 'error');
+        assert.equal(fcErr.httpStatus, 400);
+        assert.match(fcErr.error || '', /Invalid location parameter/);
+        assert.doesNotMatch(fcErr.error || '', /0123456789abcdef/);
+      }
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Exa surfaces clean non-sensitive EXA_API_KEY rejection message on HTTP 401/403 and scrubs echoed headers', async () => {
+  const origFetch = globalThis.fetch;
+  let statusCode = 401;
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error: 'Unauthorized x-api-key: raw_header_secret_999 Authorization: Bearer fake_jwt_token_888',
+      }),
+      { status: statusCode, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    await withEnv({ EXA_API_KEY: 'exa_sk_unit_test_placeholder_0001' }, async () => {
+      statusCode = 401;
+      const out401 = await searchWithExa({ query: 'India news' });
+      assert.equal(out401.status, 'error');
+      assert.equal(out401.httpStatus, 401);
+      assert.match(out401.error || '', /EXA_API_KEY secret was rejected/i);
+      assert.doesNotMatch(out401.error || '', /raw_header_secret_999/);
+      assert.doesNotMatch(out401.error || '', /fake_jwt_token_888/);
+      assert.doesNotMatch(out401.error || '', /placeholder_0001/);
+
+      statusCode = 403;
+      const out403 = await searchWithExa({ query: 'India news' });
+      assert.equal(out403.status, 'error');
+      assert.equal(out403.httpStatus, 403);
+      assert.match(out403.error || '', /EXA_API_KEY secret was rejected/i);
+      assert.doesNotMatch(out403.error || '', /raw_header_secret_999/);
+      assert.doesNotMatch(out403.error || '', /placeholder_0001/);
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+

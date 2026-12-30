@@ -98,7 +98,7 @@ import { compressImageDataUrl } from './utils/imageCompress';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from './lib/libraryStore';
 import { detectInChatArtifacts } from './utils/artifactDetector';
 import { executeAndroidBridgeIntent, upsertDeviceAlarm } from './lib/androidBridge';
-import { resolveActiveBrandIdentity, DEFAULT_APP_BRAND_NAME } from './lib/brandIdentity';
+import { resolveActiveBrandIdentity, getLocalizedBrandNames, DEFAULT_APP_BRAND_NAME } from './lib/brandIdentity';
 import { I18nProvider, getSavedUiLanguage, translate, useI18n } from './i18n';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -121,15 +121,20 @@ const DEFAULT_SETTINGS: AppSettings = {
   uiLanguage: getSavedUiLanguage(),
 };
 
-const buildWelcomeGreeting = (appName: string = DEFAULT_APP_BRAND_NAME, id: string = 'welcome-0'): MobileChatMessage => {
+const buildWelcomeGreeting = (
+  appName: string = DEFAULT_APP_BRAND_NAME,
+  id: string = 'welcome-0',
+  uiLanguageOverride?: string
+): MobileChatMessage => {
   const brand = resolveActiveBrandIdentity(appName);
-  const lang = getSavedUiLanguage();
+  const lang = uiLanguageOverride || getSavedUiLanguage();
+  const localizedBrand = getLocalizedBrandNames(brand, lang);
   return {
     id,
     role: 'model',
-    content: translate(lang, 'app.welcomeGreeting', { brand: brand.shortName }),
+    content: translate(lang, 'app.welcomeGreeting', { brand: localizedBrand.shortName }),
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    modelName: brand.fullName,
+    modelName: localizedBrand.fullName,
   };
 };
 
@@ -152,7 +157,7 @@ import { apiUrl, getApiBaseUrl, diagnoseApiBaseConfig, isCapacitorOrAndroidWebVi
 
 function AppContent() {
   const { user, getAuthHeaders, persistenceChecked, isAuthenticated } = useAppAuth();
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showGeoWeather, setShowGeoWeather] = useState(false);
   const [showYouTubeLab, setShowYouTubeLab] = useState(false);
@@ -293,7 +298,7 @@ function AppContent() {
   // Fetch safe boolean-only backend provider availability once on mount (single source of truth)
   useEffect(() => {
     let cancelled = false;
-    fetch(apiUrl('/api/health'))
+    fetch(apiUrl('/api/providers/availability'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.providerAvailability && typeof data.providerAvailability === 'object') {
@@ -532,12 +537,15 @@ function AppContent() {
     return () => clearTimeout(timer);
   }, [sessions, currentSessionId, loaded, scopedSessionsKey, scopedCurrentSessionKey]);
 
-  // Dynamically synchronize the active brand title & welcome greeting if the user changes appName
+  // Dynamically synchronize the active brand title & welcome greeting if the user changes appName or UI language
   useEffect(() => {
     const brand = resolveActiveBrandIdentity(settings.appName);
+    const localizedBrand = getLocalizedBrandNames(brand, uiLanguage);
     const activeName = brand.fullName;
     if (typeof document !== 'undefined') {
-      document.title = `${brand.fullName} • ${brand.englishName} — Personal AI Assistant`;
+      document.title = localizedBrand.isDevanagari
+        ? `${localizedBrand.fullName} • ${brand.englishName} — Personal AI Assistant`
+        : `${localizedBrand.fullName} — Personal AI Assistant`;
     }
     setSessions((prev) =>
       prev.map((session) => {
@@ -545,14 +553,14 @@ function AppContent() {
           session.messages.length === 1 &&
           session.messages[0].id.startsWith('welcome-')
         ) {
-          const updatedGreeting = buildWelcomeGreeting(activeName, session.messages[0].id);
+          const updatedGreeting = buildWelcomeGreeting(activeName, session.messages[0].id, uiLanguage);
           updatedGreeting.timestamp = session.messages[0].timestamp || updatedGreeting.timestamp;
           return { ...session, messages: [updatedGreeting] };
         }
         return session;
       })
     );
-  }, [settings.appName]);
+  }, [settings.appName, uiLanguage]);
 
   // Helper to update active session messages (persisted locally in IndexedDB; semantic RAG turns archived in Chroma Vector DB)
   const setMessages = (

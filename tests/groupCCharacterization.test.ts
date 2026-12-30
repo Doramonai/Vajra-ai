@@ -50,8 +50,14 @@ describe('Group C1/C3 Characterization Suite (Pre-Split Behavior Lock)', () => {
 
     const apiHealth = await fetch(`${baseUrl}/api/health`);
     assert.equal(apiHealth.status, 200);
-    const apiHealthJson = (await apiHealth.json()) as { ok?: boolean; providerAvailability?: Record<string, boolean> };
-    assert.equal(typeof apiHealthJson.providerAvailability, 'object');
+    const apiHealthJson = (await apiHealth.json()) as { ok?: boolean; status?: string };
+    assert.equal(apiHealthJson.ok, true);
+    assert.equal(typeof apiHealthJson.status, 'string');
+
+    const provAvail = await fetch(`${baseUrl}/api/providers/availability`);
+    assert.equal(provAvail.status, 200);
+    const provAvailJson = (await provAvail.json()) as { ok?: boolean; providerAvailability?: Record<string, boolean> };
+    assert.equal(typeof provAvailJson.providerAvailability, 'object');
 
     const dir = await fetch(`${baseUrl}/api/models/directory`);
     assert.equal(dir.status, 200);

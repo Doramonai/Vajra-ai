@@ -90,7 +90,11 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   // for static/reloaded messages so parallel or overlapping steps are never double-counted.
   const maxStepLatencyMs = safeSteps.reduce(
     (maxMs, s) =>
-      s.id !== 'model-handoff' && typeof s.latencyMs === 'number' && s.status !== 'running'
+      s.id !== 'model-handoff' &&
+      s.errorSource !== 'UPSTREAM_GOVERNOR' &&
+      !s.id.startsWith('governor-block-') &&
+      typeof s.latencyMs === 'number' &&
+      s.status !== 'running'
         ? Math.max(maxMs, s.latencyMs)
         : maxMs,
     0
@@ -220,10 +224,14 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
               const isLast = index === safeSteps.length - 1;
               const isRunning = step.status === 'running';
               const isFallback = step.status === 'fallback';
+              const isGovernorBlock =
+                step.errorSource === 'UPSTREAM_GOVERNOR' ||
+                (step.errorSource === undefined && step.id.startsWith('governor-block-'));
 
               return (
                 <li
                   key={step.id || index}
+                  data-error-source={step.errorSource || undefined}
                   className="relative flex items-start justify-between gap-3 pb-2.5 last:pb-0"
                 >
                   {!isLast && (
@@ -243,7 +251,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
                       ) : isFallback ? (
                         <AlertTriangle
                           className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0"
-                          aria-label="Fallback triggered"
+                          aria-label={isGovernorBlock ? 'Governor skipped model' : 'Fallback triggered'}
                         />
                       ) : (
                         <CheckCircle2
@@ -280,6 +288,10 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
                     {isRunning ? (
                       <span className="inline-flex items-center px-2 py-0.5 rounded-[8px] text-xs font-mono font-medium bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/50">
                         active
+                      </span>
+                    ) : isGovernorBlock ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] text-xs font-mono font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
+                        governor{step.governorReason ? ` · ${step.governorReason}` : ''}
                       </span>
                     ) : isFallback ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] text-xs font-mono font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">

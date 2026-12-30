@@ -52,7 +52,7 @@ test('Part A — ChatView.tsx header keeps only Account, Live & Settings and rem
 
   // Essential controls preserved
   assert.ok(header.includes('UserProfileMenu'), 'Header must preserve Account/UserProfileMenu');
-  assert.ok(header.includes('brand.liveName'), 'Header must preserve Live button');
+  assert.ok(header.includes('localizedBrand.liveName'), 'Header must preserve Live button');
   assert.ok(header.includes('onOpenSettings'), 'Header must preserve Settings button');
 
   // Per-message PDF download preserved

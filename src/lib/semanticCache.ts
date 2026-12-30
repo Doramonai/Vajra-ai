@@ -166,7 +166,7 @@ export class SemanticCacheManager {
   public normalizeQuery(text: string): { normalized: string; tokens: string[] } {
     const clean = (text || '')
       .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -195,7 +195,7 @@ export class SemanticCacheManager {
   private extractPolaritySignature(text: string): string {
     const clean = (text || '')
       .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s']/gu, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}\s']/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     const polarityTokens = [

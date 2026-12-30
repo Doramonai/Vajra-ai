@@ -80,22 +80,40 @@ function classifyProviderRequest(url: string, init?: RequestInit): {
     }
   }
   const model = String(parsedBody?.model || '');
+  const firstMsgContent = Array.isArray(parsedBody?.messages)
+    ? String((parsedBody.messages[0] as { content?: unknown } | undefined)?.content || '')
+    : '';
+  const gemFirstText = Array.isArray(parsedBody?.contents)
+    ? String((parsedBody.contents[0] as { parts?: Array<{ text?: unknown }> } | undefined)?.parts?.[0]?.text || '')
+    : '';
+  const gemSysText = Array.isArray((parsedBody?.systemInstruction as { parts?: Array<{ text?: unknown }> } | undefined)?.parts)
+    ? String((parsedBody.systemInstruction as { parts: Array<{ text?: unknown }> }).parts[0]?.text || '')
+    : '';
+  const isBackgroundHelperPrompt =
+    firstMsgContent.startsWith('You are an ultra-fast semantic router') ||
+    firstMsgContent.startsWith('Analyze this user query for real-time news') ||
+    gemFirstText.startsWith('Analyze this user query for real-time news') ||
+    gemSysText.startsWith('You are an ultra-fast semantic router');
 
   if (url.startsWith('https://generativelanguage.googleapis.com/')) {
     if (url.includes('/decisions') || model.includes('decision')) {
       return { provider: 'background-guard', model: 'gemini-decision-2' };
     }
     const match = url.match(/\/models\/([^:?/]+)/);
-    return { provider: 'gemini', model: match?.[1] || model || 'gemini-unknown' };
+    const resolvedGemModel = match?.[1] || model || 'gemini-unknown';
+    if (resolvedGemModel === 'gemini-3.5-flash-lite' && isBackgroundHelperPrompt) {
+      return { provider: 'background-guard', model: resolvedGemModel };
+    }
+    return { provider: 'gemini', model: resolvedGemModel };
   }
   if (url.startsWith('https://api.groq.com/')) {
-    if (model.includes('prompt-guard') || model.includes('safeguard')) {
+    if (model.includes('prompt-guard') || model.includes('safeguard') || isBackgroundHelperPrompt) {
       return { provider: 'background-guard', model };
     }
     return { provider: 'groq', model };
   }
   if (url.startsWith('https://integrate.api.nvidia.com/')) {
-    if (model.includes('decision')) {
+    if (model.includes('decision') || isBackgroundHelperPrompt) {
       return { provider: 'background-guard', model };
     }
     return { provider: 'nvidia', model };

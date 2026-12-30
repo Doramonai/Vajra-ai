@@ -62,30 +62,31 @@ function resolveChromiumExecutable(): string | undefined {
 
 async function enterChat(page: Page): Promise<void> {
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await page.waitForTimeout(600);
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const ta = page.locator('textarea').first();
+    if (await ta.isVisible().catch(() => false)) {
+      return;
+    }
 
-  // If already in chat, return quickly
-  const ta = page.locator('textarea').first();
-  if (await ta.isVisible().catch(() => false)) {
-    return;
+    const guestBtn = page.getByRole('button', { name: /Continue as Guest|लॉगिन किए बिना आगे बढ़ें/i }).first();
+    if (await guestBtn.isVisible().catch(() => false)) {
+      await guestBtn.click().catch(() => {});
+      await page.waitForTimeout(300);
+      continue;
+    }
+
+    const startBtn = page.getByRole('button', { name: /Get Started|Start|शुरू करें/i }).first();
+    if (await startBtn.isVisible().catch(() => false)) {
+      await startBtn.click().catch(() => {});
+      await page.waitForTimeout(300);
+      continue;
+    }
+
+    await page.waitForTimeout(250);
   }
 
-  // Try guest button or landing CTA
-  const guestBtn = page.getByRole('button', { name: /लॉगिन किए बिना आगे बढ़ें/i });
-  if (await guestBtn.isVisible().catch(() => false)) {
-    await guestBtn.click();
-    await page.waitForSelector('textarea', { timeout: 15_000 });
-    return;
-  }
-
-  const startBtn = page.getByRole('button', { name: /शुरू करें/i }).first();
-  if (await startBtn.isVisible().catch(() => false)) {
-    await startBtn.click();
-    await page.waitForSelector('textarea', { timeout: 15_000 });
-    return;
-  }
-
-  await page.waitForSelector('textarea', { timeout: 15_000 });
+  await page.waitForSelector('textarea', { timeout: 5_000 });
 }
 
 interface ViewportMetrics {

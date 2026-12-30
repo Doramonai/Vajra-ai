@@ -256,7 +256,9 @@ export interface SanitizedRequestDiagnostics {
   durationMs: number;
   contentType?: string;
   responseSizeBytes?: number;
-  errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT';
+  errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT' | 'UPSTREAM_GOVERNOR_BLOCK';
+  errorSource?: 'UPSTREAM_GOVERNOR' | 'PROVIDER' | 'INTERNAL';
+  governorReason?: string;
   retryAfterMs?: number;
   finishReason?: string | null;
   keySource?: 'custom_key' | 'server_env';
@@ -307,7 +309,9 @@ export function createSanitizedRequestDiagnostics(input: {
   durationMs: number;
   contentType?: string | null;
   responseSizeBytes?: number;
-  errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT';
+  errorCategory?: ModelErrorCode | 'NONE' | 'CLIENT_ABORT' | 'UPSTREAM_GOVERNOR_BLOCK';
+  errorSource?: 'UPSTREAM_GOVERNOR' | 'PROVIDER' | 'INTERNAL';
+  governorReason?: string;
   retryAfterMs?: number;
   finishReason?: string;
   keySource?: 'custom_key' | 'server_env';
@@ -325,6 +329,8 @@ export function createSanitizedRequestDiagnostics(input: {
       ? { responseSizeBytes: Math.max(0, Math.round(input.responseSizeBytes)) }
       : {}),
     ...(input.errorCategory ? { errorCategory: input.errorCategory } : {}),
+    ...(input.errorSource ? { errorSource: input.errorSource } : {}),
+    ...(input.governorReason ? { governorReason: String(input.governorReason).slice(0, 64) } : {}),
     ...(typeof input.retryAfterMs === 'number' && Number.isFinite(input.retryAfterMs) && input.retryAfterMs > 0
       ? { retryAfterMs: Math.round(input.retryAfterMs) }
       : {}),

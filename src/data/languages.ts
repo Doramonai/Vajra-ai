@@ -253,7 +253,7 @@ export function getLanguageItem(codeOrCustom?: string): WorldLanguageItem | null
 
 export function getLanguageDisplayLabel(codeOrCustom?: string): string {
   if (!codeOrCustom || codeOrCustom === 'auto') {
-    return 'Auto-Detect: स्वतः पहचानें, हर भाषा समर्थित';
+    return 'Auto-Detect: Automatically detects every supported language';
   }
   const found = getLanguageItem(codeOrCustom);
   if (found) {

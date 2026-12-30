@@ -16,7 +16,7 @@ import {
 import { RobotAvatar } from './RobotAvatar';
 import { ThemeAccent, MobileChatMessage } from '../types';
 import { executeAndroidBridgeIntent, getDeviceBatteryStatus, getStoredHardwareState } from '../lib/androidBridge';
-import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import { useI18n } from '../i18n';
 import { AppBottomSheet } from './ui/RadixPrimitives';
 
@@ -38,7 +38,8 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
   dockMode = 'fixed',
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
+  const localizedBrand = getLocalizedBrandNames(brand, uiLanguage);
   const [isOpen, setIsOpen] = useState(false);
   const [summaryText, setSummaryText] = useState<string | null>(null);
   const [isSummarizing, setIsSummarizing] = useState(false);
@@ -120,7 +121,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
 
     const recentContext = messages
       .slice(-6)
-      .map((m) => `${m.role === 'user' ? t('floatingMitra.roleYou') : brand.shortName}: ${m.content}`)
+      .map((m) => `${m.role === 'user' ? t('floatingMitra.roleYou') : localizedBrand.shortName}: ${m.content}`)
       .join('\n');
 
     try {
@@ -184,20 +185,20 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
           data-testid="floating-mitra-trigger"
           className={
             dockMode === 'stage'
-              ? 'absolute bottom-3 right-3 sm:right-5 z-30 pointer-events-auto'
+              ? 'absolute bottom-2 right-2.5 sm:bottom-3 sm:right-5 z-30 pointer-events-auto'
               : 'fixed bottom-[calc(env(safe-area-inset-bottom)+18.5rem)] sm:bottom-[calc(env(safe-area-inset-bottom)+12.25rem)] right-3 sm:right-5 z-30 pointer-events-auto'
           }
         >
           <button
             type="button"
             onClick={() => setIsOpen(true)}
-            aria-label={`Open ${brand.fullName} quick widget`}
+            aria-label={`Open ${localizedBrand.fullName} quick widget`}
             className="group min-w-[44px] min-h-[44px] p-2 rounded-full accent-gradient-bg shadow-lg border border-white/25 hover:scale-105 active:scale-95 transition-transform cursor-pointer flex items-center gap-2"
-            title={`${brand.fullName} Quick Widget`}
+            title={`${localizedBrand.fullName} Quick Widget`}
           >
             <RobotAvatar size="sm" accent={themeAccent} pulse={false} />
             <span className="hidden md:group-hover:inline text-xs font-semibold pr-1">
-              {brand.englishShortName}
+              {localizedBrand.shortName}
             </span>
           </button>
         </div>
@@ -207,7 +208,7 @@ export const FloatingMitraWidget: React.FC<FloatingMitraWidgetProps> = ({
       <AppBottomSheet
         open={isOpen}
         onOpenChange={setIsOpen}
-        title={`${brand.fullName} Quick Assistant`}
+        title={`${localizedBrand.fullName} Quick Assistant`}
         subtitle={`Battery ${batteryLevel}% • Quick Actions`}
         testId="floating-mitra-sheet"
         closeLabel="Close quick assistant"

@@ -147,13 +147,13 @@ export function getHeaderConnectionStatus(
   ctx?: ModelSelectorStatusContext
 ): { isOnline: boolean; label: string } {
   if (!ctx) {
-    return { isOnline: false, label: 'कॉन्फ़िग लंबित' };
+    return { isOnline: false, label: 'Setup Pending' };
   }
   const anyConfigured = PROVIDER_KEYS.some((k) => getProviderEntry(ctx.providers, k)?.configured);
   if (anyConfigured) {
-    return { isOnline: true, label: 'ऑनलाइन' };
+    return { isOnline: true, label: 'Online' };
   }
-  return { isOnline: false, label: 'कॉन्फ़िग लंबित' };
+  return { isOnline: false, label: 'Setup Pending' };
 }
 
 function isFailurePingStatus(status?: PingStateKind): boolean {

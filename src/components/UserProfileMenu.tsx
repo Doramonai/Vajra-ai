@@ -80,6 +80,11 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
     );
   }
 
+  const effectiveDisplayName =
+    user.provider === 'guest' || user.displayName === 'अतिथि (Guest)'
+      ? t('auth.guestLabel')
+      : user.displayName || user.email || t('profile.verifiedUser');
+
   return (
     <div className="relative" ref={menuRef}>
       <button
@@ -87,22 +92,22 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
         onClick={() => setIsOpen(!isOpen)}
         aria-haspopup="menu"
         aria-expanded={isOpen}
-        aria-label={`Account menu: ${user.displayName || user.email || 'User'}`}
+        aria-label={`Account menu: ${effectiveDisplayName}`}
         className="min-h-[40px] sm:min-h-[42px] flex items-center gap-1.5 sm:gap-2 px-2 py-1 rounded-xl bg-slate-100 dark:bg-[#151821] border border-slate-300 dark:border-[#262935] hover:border-slate-400 dark:hover:border-slate-500 text-slate-800 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
       >
         {user.photoUrl ? (
           <img
             src={user.photoUrl}
-            alt={user.displayName || 'User'}
+            alt={effectiveDisplayName}
             className="w-6 h-6 rounded-lg object-cover border border-slate-300 dark:border-[#262935] shrink-0"
           />
         ) : (
           <div className="w-6 h-6 rounded-lg bg-blue-100 dark:bg-blue-950 border border-blue-400/60 dark:border-blue-500/40 text-blue-800 dark:text-blue-300 flex items-center justify-center text-xs font-bold shrink-0">
-            {(user.displayName || user.email || 'U')[0].toUpperCase()}
+            {(effectiveDisplayName || 'U')[0].toUpperCase()}
           </div>
         )}
         <span className="text-xs font-medium max-w-[110px] truncate hidden sm:inline">
-          {user.displayName || user.email}
+          {effectiveDisplayName}
         </span>
         <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
       </button>
@@ -115,7 +120,7 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
           {/* User Details */}
           <div className="p-2 rounded-xl bg-slate-50 dark:bg-[#08090C] border border-slate-200 dark:border-[#202330] space-y-1">
             <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
-              {user.displayName || t('profile.verifiedUser')}
+              {effectiveDisplayName}
             </div>
             <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate font-mono">
               {user.email || (user.provider === 'guest' ? t('profile.guestSession') : t('profile.unknownEmail'))}

@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { auth } from '../lib/firebase';
-import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import {
   SUPPORT_EMAIL,
   SUPPORT_DISPLAY_NAME,
@@ -181,7 +181,8 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
   sessionCount,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
+  const localizedBrand = getLocalizedBrandNames(brand, uiLanguage);
   const accent =
     themeAccent === 'cyan'
       ? ACCENT_STYLES.cyan
@@ -258,10 +259,12 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
   const charterPlainText = useMemo(
     () =>
       [
-        `${brand.fullName} (${brand.englishName}) — ${t('privacy.title')}`,
+        localizedBrand.isDevanagari
+          ? `${localizedBrand.fullName} (${brand.englishName}) — ${t('privacy.title')}`
+          : `${localizedBrand.fullName} — ${t('privacy.title')}`,
         `${t('privacy.badgeUpdated')} | ${t('privacy.badgeTls')} | ${t('privacy.badgeZeroSale')}`,
         '',
-        t('privacy.heroSubtitle', { brand: brand.fullName }),
+        t('privacy.heroSubtitle', { brand: localizedBrand.fullName }),
         '',
         `1. ${t('privacy.p1Title')}: ${t('privacy.p1Body')}`,
         `2. ${t('privacy.p2Title')}: ${t('privacy.p2Body')}`,
@@ -270,7 +273,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         `5. ${t('privacy.p5Title')}: ${t('privacy.p5Body')}`,
         `6. ${t('privacy.p6Title')}: ${t('privacy.p6Body')}`,
         `7. ${t('privacy.p7Title')}: ${t('privacy.p7Body')}`,
-        `8. ${t('privacy.p8Title', { liveName: brand.liveName })}: ${t('privacy.p8Body')}`,
+        `8. ${t('privacy.p8Title', { liveName: localizedBrand.liveName })}: ${t('privacy.p8Body')}`,
         `9. ${t('privacy.p9Title')}: ${t('privacy.p9Body')}`,
         `10. ${t('privacy.p10Title')}: ${t('privacy.p10Body')}`,
         `11. ${t('privacy.p11Title')}: ${t('privacy.p11Body')}`,
@@ -280,7 +283,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         verbatimRetentionNotice,
         `${t('privacy.contactHeading')}: ${SUPPORT_EMAIL}`,
       ].join('\n'),
-    [brand.fullName, brand.englishName, brand.liveName, t, verbatimRetentionNotice]
+    [localizedBrand.fullName, localizedBrand.isDevanagari, localizedBrand.liveName, brand.englishName, t, verbatimRetentionNotice]
   );
 
   const handleCopyCharter = async () => {
@@ -415,7 +418,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
           </button>
           <span className="font-display font-bold text-sm sm:text-lg leading-tight text-white min-w-0 break-words">
-            {brand.fullName} · {t('privacy.title')}
+            {localizedBrand.fullName} · {t('privacy.title')}
           </span>
         </div>
 
@@ -489,7 +492,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
             </h1>
 
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-3xl">
-              {t('privacy.heroSubtitle', { brand: brand.fullName })}
+              {t('privacy.heroSubtitle', { brand: localizedBrand.fullName })}
             </p>
 
             {/* Three Core Trust Commitments */}
@@ -787,7 +790,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <Camera className={`w-4 h-4 shrink-0 ${accent.text}`} />
                     <h3 className="font-display text-base font-semibold text-white">
-                      {t('privacy.p8Title', { liveName: brand.liveName })}
+                      {t('privacy.p8Title', { liveName: localizedBrand.liveName })}
                     </h3>
                   </div>
                   <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{t('privacy.p8Body')}</p>
@@ -1018,7 +1021,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                 {t('privacy.contactSub', { name: SUPPORT_DISPLAY_NAME })}
               </p>
               <div className="text-xs font-semibold text-slate-200">
-                {t('privacy.grievanceDesk', { brand: brand.fullName })}
+                {t('privacy.grievanceDesk', { brand: localizedBrand.fullName })}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="text-xs font-mono text-teal-300 break-all">{SUPPORT_EMAIL}</div>
@@ -1074,7 +1077,7 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
 
           {/* Clean Institutional Footer */}
           <footer className="pt-6 border-t border-[#262935] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-            <span>{t('privacy.footerBrandLine', { brand: brand.fullName, englishName: brand.englishName })}</span>
+            <span>{t('privacy.footerBrandLine', { brand: localizedBrand.fullName, englishName: brand.englishName })}</span>
             <span>{t('privacy.footerRight')}</span>
           </footer>
         </div>

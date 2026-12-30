@@ -13,7 +13,7 @@ import {
 } from '../lib/sttLanguages';
 import { UserProfileMenu } from './UserProfileMenu';
 import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, ALL_TTS_VOICE_PROFILES, InChatArtifact, ChatAttachmentItem } from '../types';
-import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import { useI18n } from '../i18n';
 import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
@@ -172,6 +172,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
   const [showReactionPicker, setShowReactionPicker] = useState(false);
   const reactionPickerRef = useRef<HTMLDivElement>(null);
   const deferredContent = React.useDeferredValue(msg.content);
+  const effectiveContent = msg.isStreaming ? msg.content : deferredContent;
 
   useEffect(() => {
     if (!showReactionPicker) return;
@@ -186,20 +187,36 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
 
   const renderedImg = React.useMemo(() => {
     return msg.generatedImageUrl || (() => {
-      const m = (deferredContent || '').match(/!\[.*?\]\((data:image\/[^)]+|https?:\/\/[^)]+)\)/);
+      const m = (effectiveContent || '').match(/!\[.*?\]\((data:image\/[^)]+|https?:\/\/[^)]+)\)/);
       return m ? m[1] : undefined;
     })();
-  }, [msg.generatedImageUrl, deferredContent]);
+  }, [msg.generatedImageUrl, effectiveContent]);
 
   const rawText = React.useMemo(() => {
-    return (deferredContent || '')
+    return (effectiveContent || '')
       .replace(/!\[.*?\]\((data:image\/[^)]+|https?:\/\/[^)]+)\)/g, '')
       .trim();
-  }, [deferredContent]);
+  }, [effectiveContent]);
 
   const { artifacts, cleanedText } = React.useMemo(() => {
     return detectInChatArtifacts(rawText, Boolean(msg.isStreaming));
   }, [rawText, msg.isStreaming]);
+
+  const renderArtifactCallback = useCallback(
+    (art: InChatArtifact) => (
+      <InChatArtifactWidget
+        artifact={art}
+        themeAccent={themeAccent}
+        appName={appName}
+        isStreaming={Boolean(msg.isStreaming)}
+        onRefinePrompt={(prompt) => {
+          onSetInputText(prompt);
+        }}
+        onOpenInDevLab={onOpenInDevLab}
+      />
+    ),
+    [themeAccent, appName, msg.isStreaming, onSetInputText, onOpenInDevLab]
+  );
 
 
 
@@ -457,18 +474,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               content={cleanedText || (renderedImg ? t('chat.imageReadyShort') : artifacts.length > 0 ? '' : msg.content)}
               isStreaming={msg.isStreaming}
               artifacts={artifacts}
-              renderArtifact={(art) => (
-                <InChatArtifactWidget
-                  artifact={art}
-                  themeAccent={themeAccent}
-                  appName={appName}
-                  isStreaming={Boolean(msg.isStreaming)}
-                  onRefinePrompt={(prompt) => {
-                    onSetInputText(prompt);
-                  }}
-                  onOpenInDevLab={onOpenInDevLab}
-                />
-              )}
+              renderArtifact={renderArtifactCallback}
             />
           )}
 
@@ -624,18 +630,18 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 type="button"
                 onClick={() => onCopy(msg.id, msg.content)}
                 className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
-                title="Copy message"
-                aria-label={`Copy message ${msg.id.slice(-4)}`}
+                title={t('chat.copyMessageTitle')}
+                aria-label={`${t('chat.copyMessageTitle')} ${msg.id.slice(-4)}`}
               >
                 {isCopied ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                    <span className="hidden sm:inline text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">Copied</span>
+                    <span className="hidden sm:inline text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">{t('formattedMsg.copied')}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden sm:inline text-[10px] font-medium">Copy</span>
+                    <span className="hidden sm:inline text-[10px] font-medium">{t('chat.copy')}</span>
                   </>
                 )}
               </button>
@@ -646,10 +652,10 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 disabled={isDownloadingPdf}
                 className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
                 title={t('chat.downloadPdfTitle')}
-                aria-label={`Download PDF for message ${msg.id.slice(-4)}`}
+                aria-label={`${t('chat.downloadPdfTitle')} ${msg.id.slice(-4)}`}
               >
                 <FileDown className={`w-3.5 h-3.5 shrink-0 ${isDownloadingPdf ? 'animate-bounce text-cyan-600 dark:text-cyan-400' : ''}`} />
-                <span className="hidden sm:inline text-[10px] font-medium">PDF</span>
+                <span className="hidden sm:inline text-[10px] font-medium">{t('chat.pdfShort')}</span>
               </button>
 
               {onRetryMessage && (
@@ -863,15 +869,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   providerStatusContext,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
+  const localizedBrand = getLocalizedBrandNames(brand, uiLanguage);
   const quickPromptsScrollRef = useRef<HTMLDivElement>(null);
   const [inputText, setInputText] = useState('');
   const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>(() => loadPromptTemplates());
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [localCrossVerifyEnabled, setLocalCrossVerifyEnabled] = useState(false);
   const isCrossVerifyEnabled = isCrossVerifyEnabledProp ?? localCrossVerifyEnabled;
-  const activeEngineLabel = getConsumerEngineDisplayLabel(primaryModel, thinkingLevel);
+  const rawEngineLabel = getConsumerEngineDisplayLabel(primaryModel, thinkingLevel);
+  const activeEngineLabel = rawEngineLabel === 'Auto Smart' ? t('chat.engineAutoSmart') : rawEngineLabel;
   const headerConnStatus = getHeaderConnectionStatus(providerStatusContext);
+  const headerConnLabel = headerConnStatus.isOnline ? t('chat.statusOnline') : t('chat.statusConfigPending');
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   // Keep local setter reference unused-free when prop controls state
   void onToggleCrossVerify;
@@ -1345,11 +1354,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
     },
   }[themeAccent]), [themeAccent]);
 
+  // Smooth 60fps streaming reveal buffer refs
+  const targetTextRef = useRef<string>('');
+  const displayedTextRef = useRef<string>('');
+  const pendingStreamBufferRef = useRef<string>('');
+  const streamRafIdRef = useRef<number | null>(null);
+  const scrollRafIdRef = useRef<number | null>(null);
+  const activeStreamIdRef = useRef<string | null>(null);
+  const [revealedStreamContent, setRevealedStreamContent] = useState<string>('');
+
+  const cancelStreamAnimations = useCallback(() => {
+    if (streamRafIdRef.current !== null) {
+      cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = null;
+    }
+    if (scrollRafIdRef.current !== null) {
+      cancelAnimationFrame(scrollRafIdRef.current);
+      scrollRafIdRef.current = null;
+    }
+  }, []);
+
+  const scheduleStreamAutoScroll = useCallback(() => {
+    if (scrollRafIdRef.current !== null) return;
+    scrollRafIdRef.current = requestAnimationFrame(() => {
+      scrollRafIdRef.current = null;
+      const el = scrollContainerRef.current;
+      if (!el || !isUserNearBottomRef.current) return;
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distanceFromBottom < 120) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  }, []);
+
   const handleViewportScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom < 140;
+    const nearBottom = distanceFromBottom < 120;
     isUserNearBottomRef.current = nearBottom;
     setShowScrollBottomBtn((prev) => (prev === !nearBottom ? prev : !nearBottom));
   }, []);
@@ -1365,28 +1407,146 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, []);
 
-  // Smart auto-scroll: smooth on new committed message; instant scrollTop during streaming only if near bottom
+  // Adaptive 60fps requestAnimationFrame token reveal loop (flushes instantly on done/error/abort/reset)
+  useEffect(() => {
+    if (!streamingMessage) {
+      cancelStreamAnimations();
+      activeStreamIdRef.current = null;
+      targetTextRef.current = '';
+      displayedTextRef.current = '';
+      pendingStreamBufferRef.current = '';
+      setRevealedStreamContent((prev) => (prev === '' ? prev : ''));
+      return;
+    }
+
+    const incomingId = streamingMessage.id;
+    const incomingText = streamingMessage.content || '';
+    const isNewStream = activeStreamIdRef.current !== incomingId;
+
+    if (isNewStream) {
+      cancelStreamAnimations();
+      activeStreamIdRef.current = incomingId;
+      displayedTextRef.current = '';
+      targetTextRef.current = incomingText;
+      pendingStreamBufferRef.current = incomingText;
+      if (!streamingMessage.isStreaming || incomingText.length === 0) {
+        displayedTextRef.current = incomingText;
+        pendingStreamBufferRef.current = '';
+        setRevealedStreamContent(incomingText);
+        if (incomingText.length > 0) scheduleStreamAutoScroll();
+        return;
+      }
+    } else {
+      targetTextRef.current = incomingText;
+    }
+
+    // Flush 100% instantly when stream finishes, or when content shrinks/diverges (retry/error replacement)
+    if (
+      !streamingMessage.isStreaming ||
+      incomingText.length < displayedTextRef.current.length ||
+      !incomingText.startsWith(displayedTextRef.current)
+    ) {
+      if (streamRafIdRef.current !== null) {
+        cancelAnimationFrame(streamRafIdRef.current);
+        streamRafIdRef.current = null;
+      }
+      displayedTextRef.current = incomingText;
+      pendingStreamBufferRef.current = '';
+      setRevealedStreamContent(incomingText);
+      scheduleStreamAutoScroll();
+      return;
+    }
+
+    pendingStreamBufferRef.current = incomingText.slice(displayedTextRef.current.length);
+    if (pendingStreamBufferRef.current.length === 0) {
+      return;
+    }
+
+    if (streamRafIdRef.current !== null) {
+      return;
+    }
+
+    const tick = () => {
+      const target = targetTextRef.current;
+      const currentLen = displayedTextRef.current.length;
+      const backlog = target.length - currentLen;
+
+      if (backlog <= 0) {
+        pendingStreamBufferRef.current = '';
+        streamRafIdRef.current = null;
+        return;
+      }
+
+      // Adaptive catch-up: ~2-6 chars/frame for small backlog, scaling smoothly for bursts
+      let step: number;
+      if (backlog <= 12) {
+        step = Math.min(backlog, 2);
+      } else if (backlog <= 36) {
+        step = Math.min(6, Math.max(3, Math.ceil(backlog / 6)));
+      } else if (backlog <= 150) {
+        step = Math.ceil(backlog / 5);
+      } else {
+        step = Math.ceil(backlog / 3);
+      }
+
+      let nextLen = Math.min(target.length, currentLen + step);
+      // Avoid splitting UTF-16 surrogate pairs (emojis / astral plane scripts)
+      if (nextLen < target.length) {
+        const lastCode = target.charCodeAt(nextLen - 1);
+        if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+          nextLen = Math.min(target.length, nextLen + 1);
+        }
+      }
+
+      const nextDisplayed = target.slice(0, nextLen);
+      displayedTextRef.current = nextDisplayed;
+      pendingStreamBufferRef.current = target.slice(nextLen);
+      setRevealedStreamContent(nextDisplayed);
+      scheduleStreamAutoScroll();
+
+      if (nextLen < target.length) {
+        streamRafIdRef.current = requestAnimationFrame(tick);
+      } else {
+        streamRafIdRef.current = null;
+      }
+    };
+
+    streamRafIdRef.current = requestAnimationFrame(tick);
+  }, [streamingMessage, cancelStreamAnimations, scheduleStreamAutoScroll]);
+
+  const smoothedStreamingMessage = useMemo<MobileChatMessage | null>(() => {
+    if (!streamingMessage) return null;
+    if (!streamingMessage.isStreaming) return streamingMessage;
+    return {
+      ...streamingMessage,
+      content: revealedStreamContent,
+    };
+  }, [streamingMessage, revealedStreamContent]);
+
+  const handleStopStreamingWithFlush = useCallback(() => {
+    cancelStreamAnimations();
+    const target = targetTextRef.current;
+    displayedTextRef.current = target;
+    pendingStreamBufferRef.current = '';
+    setRevealedStreamContent(target);
+    onStopStreaming?.();
+  }, [cancelStreamAnimations, onStopStreaming]);
+
+  // Smart auto-scroll: smooth on new committed message
   useEffect(() => {
     if (isUserNearBottomRef.current) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages.length, isLoading]);
 
-  useEffect(() => {
-    if (!streamingMessage || !isUserNearBottomRef.current) return;
-    const el = scrollContainerRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [streamingMessage]);
-
-  // Clean up voice synthesis, recognition, and timers on unmount
+  // Clean up voice synthesis, recognition, rAF loops, and timers on unmount
   useEffect(() => {
     const copyTimer = copyTimerRef;
     const voiceErrTimer = voiceErrTimerRef;
     const pdfErrTimer = pdfErrTimerRef;
     const recognitionCtrl = recognitionControllerRef;
     return () => {
+      cancelStreamAnimations();
       stopSpeech();
       if (recognitionCtrl.current) {
         recognitionCtrl.current.stop();
@@ -1395,7 +1555,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (voiceErrTimer.current) clearTimeout(voiceErrTimer.current);
       if (pdfErrTimer.current) clearTimeout(pdfErrTimer.current);
     };
-  }, []);
+  }, [cancelStreamAnimations]);
 
   // Listen for navigation & tool triggers from SidebarDrawer & FloatingMitraWidget
   useEffect(() => {
@@ -2496,18 +2656,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            aria-label={`${brand.fullName} settings and status`}
+            aria-label={`${localizedBrand.fullName} settings and status`}
             className="flex items-center gap-2 cursor-pointer select-none rounded-xl px-1 sm:px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800/40 transition-all min-w-0 text-left"
-            title={`${brand.fullName} - ${brand.taglineEn}`}
+            title={`${localizedBrand.fullName} - ${localizedBrand.tagline}`}
           >
             <RobotAvatar size="sm" accent={themeAccent} pulse />
             <div className="min-w-0">
               <h1 className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white tracking-tight truncate leading-tight">
-                {brand.fullName}
+                {localizedBrand.fullName}
               </h1>
               <div className="hidden xs:flex items-center gap-1.5">
                 <span className="text-xs text-slate-600 dark:text-slate-300 font-medium truncate">
-                  {headerConnStatus.label} · {activeEngineLabel}
+                  {headerConnLabel} · {activeEngineLabel}
                 </span>
               </div>
             </div>
@@ -2529,11 +2689,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             data-testid="chat-live-call-btn"
             onClick={() => setIsMitraLiveOpen(true)}
             className="min-h-[42px] sm:min-h-[44px] min-w-[42px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full accent-gradient-bg shadow-md text-white font-bold text-xs transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
-            title={`${brand.liveName} — Direct Multimodal Voice & Vision Call`}
-            aria-label={`Open ${brand.liveName}`}
+            title={`${localizedBrand.liveName} — Direct Multimodal Voice & Vision Call`}
+            aria-label={`Open ${localizedBrand.liveName}`}
           >
             <Radio className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden xs:inline">{brand.liveName}</span>
+            <span className="hidden xs:inline">{localizedBrand.liveName}</span>
           </button>
 
           <button
@@ -2708,20 +2868,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         ))}
 
-        {/* Isolated Active Streaming Assistant Bubble (Updates at ~40ms/RAF without touching history) */}
-        {streamingMessage && (
+        {/* Isolated Active Streaming Assistant Bubble (60fps rAF reveal without touching history) */}
+        {smoothedStreamingMessage && (
           <ChatMessageBubbleItem
-            key={streamingMessage.id}
-            msg={streamingMessage}
+            key={smoothedStreamingMessage.id}
+            msg={smoothedStreamingMessage}
             msgIndex={messages.length}
             prevMsg={messages.length > 0 ? messages[messages.length - 1] : null}
             accentStyles={accentStyles}
             themeAccent={themeAccent}
             appName={brand.fullName}
-            isSpeaking={currentlySpeakingId === streamingMessage.id}
-            isCopied={copiedId === streamingMessage.id}
-            isDownloadingPdf={downloadingPdfId === streamingMessage.id}
-            reaction={reactionsMap[streamingMessage.id] || ''}
+            isSpeaking={currentlySpeakingId === smoothedStreamingMessage.id}
+            isCopied={copiedId === smoothedStreamingMessage.id}
+            isDownloadingPdf={downloadingPdfId === smoothedStreamingMessage.id}
+            reaction={reactionsMap[smoothedStreamingMessage.id] || ''}
             onSpeak={handleSpeak}
             onCopy={handleCopy}
             onExportPdf={handleExportPdf}
@@ -2745,7 +2905,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <RobotAvatar size="xs" accent={themeAccent} pulse />
             <div className={`p-3 rounded-2xl bg-[#111318] border border-[#262935] ${accentStyles.aiBorder} shadow-lg text-xs text-slate-400 flex items-center gap-2`}>
               <Sparkles className={`w-3.5 h-3.5 ${accentStyles.text} animate-spin`} />
-              <span>{t('chat.brandThinking', { brand: brand.fullName })}</span>
+              <span>{t('chat.brandThinking', { brand: localizedBrand.fullName })}</span>
             </div>
           </div>
         )}
@@ -2908,18 +3068,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ref={quickPromptsScrollRef}
                 className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pl-11 pr-11 sm:pl-7 sm:pr-9 no-scrollbar scroll-smooth text-[11px] [mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_right,black_0%,black_88%,transparent_100%)]"
               >
-                {customTemplates.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    aria-label={`Use prompt template: ${tpl.label}`}
-                    onClick={() => onSendMessage(tpl.prompt)}
-                    title={tpl.prompt}
-                    className="min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-500/35 hover:border-teal-500 text-indigo-900 dark:text-indigo-100 hover:text-indigo-950 dark:hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
-                  >
-                    ⚡ {tpl.label}
-                  </button>
-                ))}
+                {customTemplates.map((tpl) => {
+                  const localizedTplLabel =
+                    tpl.id === 'tpl-2d-game'
+                      ? t('chat.tpl2dGame')
+                      : tpl.id === 'tpl-debug-code'
+                      ? t('chat.tplDebugCode')
+                      : tpl.id === 'tpl-exam-notes'
+                      ? t('chat.tplExamNotes')
+                      : tpl.id === 'tpl-deep-compare'
+                      ? t('chat.tplDeepCompare')
+                      : tpl.label;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      aria-label={`Use prompt template: ${localizedTplLabel}`}
+                      onClick={() => onSendMessage(tpl.prompt)}
+                      title={tpl.prompt}
+                      className="min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-500/35 hover:border-teal-500 text-indigo-900 dark:text-indigo-100 hover:text-indigo-950 dark:hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
+                    >
+                      ⚡ {localizedTplLabel}
+                    </button>
+                  );
+                })}
                 {QUICK_PROMPTS.map((qp, idx) => (
                   <button
                     key={idx}
@@ -3605,7 +3777,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {isLoading && onStopStreaming ? (
                 <button
                   type="button"
-                  onClick={onStopStreaming}
+                  onClick={handleStopStreamingWithFlush}
                   className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-white text-slate-950 hover:bg-slate-200 shadow-lg transition-all active:scale-95 cursor-pointer"
                   title={t('chat.stopGenerating')}
                   aria-label={t('chat.stopGenerating')}

@@ -117,7 +117,7 @@ test('Phase 1 UI & Server wiring: server.ts wires crashAlert; FloatingMitraWidge
   assert.ok(serverSrc.includes("source: 'uncaughtException'"), 'uncaughtException should call sendCrashAlert');
 
   assert.match(floatingSrc, /dockMode\?: 'fixed' \| 'stage'/);
-  assert.match(floatingSrc, /absolute bottom-3 right-3 sm:right-5 z-30 pointer-events-auto/);
+  assert.match(floatingSrc, /absolute bottom-2 right-2\.5 sm:bottom-3 sm:right-5 z-30 pointer-events-auto/);
   assert.match(chatViewSrc, /<FloatingMitraWidget[\s\S]*dockMode="stage"/);
   assert.match(chatViewSrc, /<MitraLiveModal[\s\S]*isGuestMode=\{isGuestUser\}/);
 

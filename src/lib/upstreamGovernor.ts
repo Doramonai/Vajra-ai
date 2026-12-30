@@ -23,9 +23,9 @@ export type GovernorBlockReason =
   | 'provider_cooldown'
   | 'rpm_budget';
 
-export const GOVERNOR_MAX_DISTINCT_MODELS = 3;
+export const GOVERNOR_MAX_DISTINCT_MODELS = 8;
 export const GOVERNOR_EXTRA_FAST_FAIL_SLOTS = 1;
-export const GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST = 9;
+export const GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST = 12;
 export const GOVERNOR_FAST_FAIL_THRESHOLD_MS = 2_000;
 export const GOVERNOR_MAX_ATTEMPTS_PER_MODEL = 3;
 export const GOVERNOR_DEFAULT_429_COOLDOWN_MS = 15_000;
@@ -48,8 +48,12 @@ export function isGovernedProvider(provider: string | undefined | null): provide
   return p === 'openrouter' || p === 'nvidia' || p === 'cloudflare' || p === 'gemini';
 }
 
-function getEnvRpmLimit(envKey: string, fallback: number): number {
-  const raw = Number(process.env[envKey]);
+function getEnvRpmLimit(envKey: 'GOVERNOR_OPENROUTER_FREE_RPM' | 'GOVERNOR_NVIDIA_RPM', fallback: number): number {
+  const rawStr =
+    envKey === 'GOVERNOR_OPENROUTER_FREE_RPM'
+      ? process.env.GOVERNOR_OPENROUTER_FREE_RPM
+      : process.env.GOVERNOR_NVIDIA_RPM;
+  const raw = Number(rawStr);
   if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
   return fallback;
 }
@@ -81,8 +85,7 @@ export function parseRetryAfterMs(headers?: Headers | Record<string, string | st
     raw = (headers as Headers).get('retry-after') ?? undefined;
   } else {
     const rec = headers as Record<string, string | string[] | undefined>;
-    const key = Object.keys(rec).find((k) => k.toLowerCase() === 'retry-after');
-    const val = key ? rec[key] : undefined;
+    const val = Object.entries(rec).find(([k]) => k.toLowerCase() === 'retry-after')?.[1];
     raw = Array.isArray(val) ? val[0] : val;
   }
   if (!raw) return null;
@@ -101,6 +104,29 @@ export function parseRetryAfterMs(headers?: Headers | Record<string, string | st
   return null;
 }
 
+export type ErrorSource = 'UPSTREAM_GOVERNOR' | 'PROVIDER' | 'INTERNAL';
+
+export interface ErrorProvenanceMeta {
+  errorSource: ErrorSource;
+  httpStatus?: number;
+  provider?: string;
+  model?: string;
+  governorReason?: GovernorBlockReason;
+  retryAfterMs?: number;
+}
+
+export interface UpstreamGovernorBlockEvent {
+  errorSource: 'UPSTREAM_GOVERNOR';
+  httpStatus: 429;
+  provider: 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini';
+  model: string;
+  reason: GovernorBlockReason;
+  retryAfterMs: number;
+  message: string;
+}
+
+export type UpstreamGovernorBlockListener = (event: UpstreamGovernorBlockEvent) => void;
+
 interface UpstreamRequestContext {
   requestId: string;
   distinctModelsByAccount: Map<string, Set<string>>;
@@ -109,6 +135,7 @@ interface UpstreamRequestContext {
   fastFailedModelsByAccount: Map<string, Set<string>>;
   blockedModelsByAccount: Map<string, Set<string>>;
   extraSlotUsedByAccount: Set<string>;
+  onBlock?: UpstreamGovernorBlockListener;
 }
 
 const requestStorage = new AsyncLocalStorage<UpstreamRequestContext>();
@@ -124,6 +151,23 @@ export function enterUpstreamContext<T>(requestId: string, fn: () => T): T {
     extraSlotUsedByAccount: new Set(),
   };
   return requestStorage.run(ctx, fn);
+}
+
+export function registerUpstreamBlockListener(listener: UpstreamGovernorBlockListener | undefined): void {
+  const ctx = requestStorage.getStore();
+  if (ctx) {
+    ctx.onBlock = listener;
+  }
+}
+
+function notifyGovernorBlock(event: UpstreamGovernorBlockEvent): void {
+  const ctx = requestStorage.getStore();
+  if (!ctx?.onBlock) return;
+  try {
+    ctx.onBlock(event);
+  } catch {
+    // Never let diagnostics emission interrupt provider fallback flow
+  }
 }
 
 export function getUpstreamContext(): UpstreamRequestContext | undefined {
@@ -217,7 +261,7 @@ function computePercentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
-  return sorted[idx];
+  return sorted.at(idx) ?? null;
 }
 
 function detectProviderFromUrl(urlStr: string): GovernedProvider | null {
@@ -258,8 +302,9 @@ function extractAuthHeader(headers?: HeadersInit): string | undefined {
     const entry = headers.find(([k]) => k.toLowerCase() === 'authorization');
     return entry?.[1];
   }
-  const key = Object.keys(headers).find((k) => k.toLowerCase() === 'authorization');
-  return key ? headers[key] : undefined;
+  return Object.entries(headers as Record<string, string>).find(
+    ([k]) => k.toLowerCase() === 'authorization'
+  )?.[1];
 }
 
 function pruneRpmWindow(key: string, now: number): number[] {
@@ -538,7 +583,12 @@ function recordFailureCooldown(
   }
 }
 
-export function buildSynthetic429Response(reason: GovernorBlockReason, retryAfterMs: number, message: string): Response {
+export function buildSynthetic429Response(
+  reason: GovernorBlockReason,
+  retryAfterMs: number,
+  message: string,
+  meta?: { provider?: string; model?: string }
+): Response {
   const retryAfterSec = Math.max(1, Math.ceil(retryAfterMs / 1000));
   return new Response(
     JSON.stringify({
@@ -546,8 +596,12 @@ export function buildSynthetic429Response(reason: GovernorBlockReason, retryAfte
         message,
         type: 'upstream_governor_blocked',
         code: 429,
+        httpStatus: 429,
+        errorSource: 'UPSTREAM_GOVERNOR' as const,
         governorReason: reason,
         retryAfterMs,
+        ...(meta?.provider ? { provider: meta.provider } : {}),
+        ...(meta?.model ? { model: meta.model } : {}),
       },
     }),
     {
@@ -610,7 +664,19 @@ export async function governedFetch(
   });
   if (!decision.allowed) {
     if (bucket) bucket.blockedByReason[decision.reason] += 1;
-    return buildSynthetic429Response(decision.reason, decision.retryAfterMs, decision.message);
+    notifyGovernorBlock({
+      errorSource: 'UPSTREAM_GOVERNOR',
+      httpStatus: 429,
+      provider,
+      model,
+      reason: decision.reason,
+      retryAfterMs: decision.retryAfterMs,
+      message: decision.message,
+    });
+    return buildSynthetic429Response(decision.reason, decision.retryAfterMs, decision.message, {
+      provider,
+      model,
+    });
   }
 
   const startMs = Date.now();
@@ -647,17 +713,140 @@ export async function governedFetch(
 }
 
 export class UpstreamGovernorError extends Error {
+  readonly errorSource: ErrorSource = 'UPSTREAM_GOVERNOR';
+  readonly httpStatus = 429;
   readonly status = 429;
   readonly code = 429;
   readonly governorReason: GovernorBlockReason;
   readonly retryAfterMs: number;
+  readonly provider?: string;
+  readonly model?: string;
 
-  constructor(reason: GovernorBlockReason, retryAfterMs: number, message: string) {
+  constructor(
+    reason: GovernorBlockReason,
+    retryAfterMs: number,
+    message: string,
+    meta?: { provider?: string; model?: string }
+  ) {
     super(message);
     this.name = 'UpstreamGovernorError';
     this.governorReason = reason;
     this.retryAfterMs = retryAfterMs;
+    this.provider = meta?.provider;
+    this.model = meta?.model;
   }
+}
+
+export function isUpstreamGovernorResponse(res?: Response | null): boolean {
+  const hdr = res?.headers?.get?.('x-upstream-governor');
+  return typeof hdr === 'string' && hdr.trim().length > 0;
+}
+
+export function isUpstreamGovernorError(err: unknown): err is UpstreamGovernorError {
+  if (err instanceof UpstreamGovernorError) return true;
+  if (err && typeof err === 'object') {
+    const rec = err as { name?: unknown; errorSource?: unknown };
+    return rec.name === 'UpstreamGovernorError' || rec.errorSource === 'UPSTREAM_GOVERNOR';
+  }
+  return false;
+}
+
+const VALID_GOVERNOR_REASONS: ReadonlySet<string> = new Set([
+  'distinct_models_cap',
+  'attempts_per_model_cap',
+  'model_cooldown',
+  'provider_cooldown',
+  'rpm_budget',
+]);
+
+export function classifyErrorProvenance(input: {
+  response?: Response | null;
+  err?: unknown;
+  httpStatus?: number;
+  provider?: string;
+  model?: string;
+  retryAfterMs?: number | null;
+}): ErrorProvenanceMeta {
+  const { response, err, provider, model } = input;
+  const errRec = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
+
+  if (err instanceof UpstreamGovernorError || (errRec && errRec.errorSource === 'UPSTREAM_GOVERNOR')) {
+    const rawReason = errRec?.governorReason;
+    const governorReason =
+      typeof rawReason === 'string' && VALID_GOVERNOR_REASONS.has(rawReason)
+        ? (rawReason as GovernorBlockReason)
+        : undefined;
+    const retryMsRaw = typeof errRec?.retryAfterMs === 'number' ? errRec.retryAfterMs : input.retryAfterMs;
+    return {
+      errorSource: 'UPSTREAM_GOVERNOR',
+      httpStatus: 429,
+      provider: (typeof errRec?.provider === 'string' ? errRec.provider : provider) || undefined,
+      model: (typeof errRec?.model === 'string' ? errRec.model : model) || undefined,
+      governorReason,
+      ...(typeof retryMsRaw === 'number' && Number.isFinite(retryMsRaw) && retryMsRaw >= 0
+        ? { retryAfterMs: Math.round(retryMsRaw) }
+        : {}),
+    };
+  }
+
+  const govHeader = response?.headers?.get?.('x-upstream-governor')?.trim();
+  if (govHeader) {
+    const headerRetryMs = parseRetryAfterMs(response?.headers) ?? input.retryAfterMs;
+    const governorReason = VALID_GOVERNOR_REASONS.has(govHeader)
+      ? (govHeader as GovernorBlockReason)
+      : undefined;
+    return {
+      errorSource: 'UPSTREAM_GOVERNOR',
+      httpStatus: response?.status || 429,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      governorReason,
+      ...(typeof headerRetryMs === 'number' && Number.isFinite(headerRetryMs) && headerRetryMs >= 0
+        ? { retryAfterMs: Math.round(headerRetryMs) }
+        : {}),
+    };
+  }
+
+  // Real upstream HTTP response (including real provider HTTP 429 without x-upstream-governor)
+  if (response) {
+    const headerRetryMs = parseRetryAfterMs(response.headers) ?? input.retryAfterMs;
+    return {
+      errorSource: 'PROVIDER',
+      httpStatus: response.status,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(typeof headerRetryMs === 'number' && Number.isFinite(headerRetryMs) && headerRetryMs >= 0
+        ? { retryAfterMs: Math.round(headerRetryMs) }
+        : {}),
+    };
+  }
+
+  const extractedStatus =
+    typeof input.httpStatus === 'number' && Number.isFinite(input.httpStatus)
+      ? input.httpStatus
+      : extractErrorStatus(err) ?? undefined;
+  const errRetryMs =
+    errRec && typeof errRec.retryAfterMs === 'number' && Number.isFinite(errRec.retryAfterMs)
+      ? errRec.retryAfterMs
+      : input.retryAfterMs;
+
+  if (provider || (typeof extractedStatus === 'number' && extractedStatus >= 400)) {
+    return {
+      errorSource: 'PROVIDER',
+      ...(typeof extractedStatus === 'number' ? { httpStatus: extractedStatus } : {}),
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(typeof errRetryMs === 'number' && Number.isFinite(errRetryMs) && errRetryMs >= 0
+        ? { retryAfterMs: Math.round(errRetryMs) }
+        : {}),
+    };
+  }
+
+  return {
+    errorSource: 'INTERNAL',
+    ...(typeof extractedStatus === 'number' ? { httpStatus: extractedStatus } : {}),
+    ...(model ? { model } : {}),
+  };
 }
 
 function extractErrorStatus(err: unknown): number | null {
@@ -709,7 +898,19 @@ export async function governedCall<T>(
   });
   if (!decision.allowed) {
     bucket.blockedByReason[decision.reason] += 1;
-    throw new UpstreamGovernorError(decision.reason, decision.retryAfterMs, decision.message);
+    notifyGovernorBlock({
+      errorSource: 'UPSTREAM_GOVERNOR',
+      httpStatus: 429,
+      provider,
+      model,
+      reason: decision.reason,
+      retryAfterMs: decision.retryAfterMs,
+      message: decision.message,
+    });
+    throw new UpstreamGovernorError(decision.reason, decision.retryAfterMs, decision.message, {
+      provider,
+      model,
+    });
   }
 
   const startMs = Date.now();

@@ -13,7 +13,7 @@ import {
   Moon,
 } from 'lucide-react';
 import { Language, AppViewMode } from '../types';
-import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import { useI18n } from '../i18n';
 import { AppDialog } from './ui/RadixPrimitives';
 
@@ -47,6 +47,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [showInfoModal, setShowInfoModal] = useState(false);
   const { t, uiLanguage, setUiLanguage } = useI18n();
   const brand = resolveActiveBrandIdentity(appName);
+  const localizedBrand = getLocalizedBrandNames(brand, uiLanguage);
   const activeHeaderLang = uiLanguage === 'hi' || language === 'hi' ? 'hi' : 'en';
 
   const handleSelectQuickLang = (next: Language) => {
@@ -74,7 +75,9 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <h1 className="text-base sm:text-lg md:text-xl font-bold accent-gradient-text tracking-tight truncate">
-                {appName ? brand.fullName : `${brand.fullName} · ${brand.englishShortName}`}
+                {localizedBrand.isDevanagari && !appName
+                  ? `${localizedBrand.fullName} · ${brand.englishShortName}`
+                  : localizedBrand.fullName}
               </h1>
               <span className="hidden sm:inline-block text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-teal-300 whitespace-nowrap shrink-0">
                 v3.8
@@ -224,7 +227,7 @@ export const Header: React.FC<HeaderProps> = ({
         open={showInfoModal}
         onOpenChange={setShowInfoModal}
         title={t('header.whyBetterHeader')}
-        description={t('header.whyBetterSubtitle', { brand: brand.fullName })}
+        description={t('header.whyBetterSubtitle', { brand: localizedBrand.fullName })}
         closeLabel={t('app.close')}
       >
         <div className="space-y-4">
@@ -233,7 +236,7 @@ export const Header: React.FC<HeaderProps> = ({
               <Layers className="w-5 h-5 text-indigo-600 dark:text-teal-400" aria-hidden="true" />
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              {t('header.whyBetterSubtitle', { brand: brand.fullName })}
+              {t('header.whyBetterSubtitle', { brand: localizedBrand.fullName })}
             </p>
           </div>
 
@@ -266,7 +269,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <tr>
                     <th className="p-2.5">{t('header.featureCol')}</th>
                     <th className="p-2.5">{t('header.singleModelCol')}</th>
-                    <th className="p-2.5 text-indigo-700 dark:text-teal-300 font-bold">{brand.fullName}</th>
+                    <th className="p-2.5 text-indigo-700 dark:text-teal-300 font-bold">{localizedBrand.fullName}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-[#222634] text-slate-700 dark:text-slate-300">

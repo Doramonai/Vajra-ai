@@ -20,6 +20,8 @@ import {
   getGovernorDiagnostics,
   resetGovernorForTests,
   UpstreamGovernorError,
+  GOVERNOR_MAX_DISTINCT_MODELS,
+  GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST,
 } from '../src/lib/upstreamGovernor.ts';
 import {
   classifyEmptyReply,
@@ -112,14 +114,14 @@ test('P1: Upstream governor caps amplification <= 9 real calls per provider for 
       });
       const realCalls = fake.getCount();
       assert.ok(
-        realCalls <= 9,
-        `Expected <= 9 real upstream requests for status ${status}, got ${realCalls}`
+        realCalls <= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST,
+        `Expected <= ${GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST} real upstream requests for status ${status}, got ${realCalls}`
       );
       if (status === 429 || status === 503) {
-        // Cooldown stops immediate retries after first failure on each model -> at most 3 real calls (1 per distinct model)
+        // Cooldown stops immediate retries after first failure on each model -> at most 1 call per distinct model
         assert.ok(
-          realCalls <= 3,
-          `Expected cooldown to stop immediate retries (<= 3 real calls) for status ${status}, got ${realCalls}`
+          realCalls <= GOVERNOR_MAX_DISTINCT_MODELS,
+          `Expected cooldown to stop immediate retries (<= ${GOVERNOR_MAX_DISTINCT_MODELS} real calls) for status ${status}, got ${realCalls}`
         );
       }
     } finally {

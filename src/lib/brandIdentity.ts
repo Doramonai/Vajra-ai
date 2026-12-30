@@ -77,3 +77,57 @@ export function resolveActiveBrandIdentity(appName?: string | null): BrandIdenti
     taglineEn: 'Personal AI Companion',
   };
 }
+
+const DEVANAGARI_UI_LOCALES = new Set([
+  'hi',
+  'mr',
+  'ne',
+  'sa',
+  'mai',
+  'doi',
+  'kok',
+  'brx',
+]);
+
+export function isDevanagariLocale(uiLanguage?: string | null): boolean {
+  const normalized = (uiLanguage || '').trim().toLowerCase();
+  if (!normalized || normalized === 'hi-latn') return false;
+  const base = normalized.split('-')[0];
+  return DEVANAGARI_UI_LOCALES.has(base);
+}
+
+export interface LocalizedBrandNames {
+  fullName: string;
+  shortName: string;
+  liveName: string;
+  tagline: string;
+  isDevanagari: boolean;
+}
+
+export function getLocalizedBrandNames(
+  appNameOrBrand?: string | BrandIdentityProfile | null,
+  uiLanguage?: string | null
+): LocalizedBrandNames {
+  const brand =
+    appNameOrBrand && typeof appNameOrBrand === 'object'
+      ? appNameOrBrand
+      : resolveActiveBrandIdentity(appNameOrBrand);
+  const useDevanagari = isDevanagariLocale(uiLanguage);
+  if (useDevanagari) {
+    return {
+      fullName: brand.fullName,
+      shortName: brand.shortName,
+      liveName: brand.liveName,
+      tagline: brand.taglineHi,
+      isDevanagari: true,
+    };
+  }
+  return {
+    fullName: brand.englishName,
+    shortName: brand.englishShortName,
+    liveName: brand.englishLiveName,
+    tagline: brand.taglineEn,
+    isDevanagari: false,
+  };
+}
+

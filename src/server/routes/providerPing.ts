@@ -143,10 +143,8 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
       process.env.BRIGHTDATA_SERP_ZONE &&
       process.env.BRIGHTDATA_SERP_ZONE.trim().length > 0
     );
-    const xaiConfigured = Boolean(
-      (process.env.XAI_API_KEY && process.env.XAI_API_KEY.trim().length > 5) ||
-      (process.env.GROK_API_KEY && process.env.GROK_API_KEY.trim().length > 5)
-    );
+    // Note: No api.x.ai / Grok chat client exists in this app; XAI_API_KEY / GROK_API_KEY
+    // is not an active provider and must never be aliased to EXA_API_KEY or GROQ_API_KEY.
 
     res.json({
       geminiConfigured: Boolean(resolvedGemini),
@@ -155,7 +153,6 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
       groqSource: scoped.customGroqKey ? 'Custom Key' : (envGroq ? 'Server Environment' : 'None'),
       openrouterConfigured: Boolean(openrouterKey),
       openrouterSource: scoped.customOpenRouterKey ? 'Custom Key' : (envOpenRouter ? 'Server Environment' : 'None'),
-      xaiConfigured,
       nvidiaConfigured: Boolean(resolvedNvidia),
       nvidiaSource: scoped.customNvidiaKey ? 'Custom Key' : (envNvidia ? 'Server Environment' : 'None'),
       cloudflareConfigured: Boolean(resolvedCloudflare.accountId && resolvedCloudflare.apiToken),

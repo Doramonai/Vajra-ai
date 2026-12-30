@@ -1031,24 +1031,24 @@ export async function callCloudflareChatModel(
         }
       }
 
-      res = await fetchWithPhaseTimeout(url, retryPayload, timeoutMs);
+      const retrySerialized = JSON.stringify(retryPayload);
+      if (retrySerialized !== JSON.stringify(fullPayload)) {
+        res = await fetchWithPhaseTimeout(url, retryPayload, timeoutMs);
 
-      // If targeted retry still returns 400/422 and optional fields remain, perform one final bare minimal retry
-      if ((res.status === 400 || res.status === 422) && hasOptionalPayloadFields(retryPayload) && !options.signal?.aborted) {
-        const secondErr = await res.clone().text().catch(() => '');
-        const secondIsTokenLimit = /max_tokens|max.?completion|token.?limit|exceeds?\s+(?:model|context)?\s*limit/i.test(secondErr);
-        if (!secondIsTokenLimit) {
-          await res.text().catch(() => '');
-          res = await fetchWithPhaseTimeout(
-            url,
-            {
-              model: modelId,
-              messages,
-              max_tokens: maxTokens,
-              stream,
-            },
-            timeoutMs
-          );
+        // If targeted retry still returns 400/422 and optional fields remain, perform one final bare minimal retry
+        if ((res.status === 400 || res.status === 422) && hasOptionalPayloadFields(retryPayload) && !options.signal?.aborted) {
+          const secondErr = await res.clone().text().catch(() => '');
+          const secondIsTokenLimit = /max_tokens|max.?completion|token.?limit|exceeds?\s+(?:model|context)?\s*limit/i.test(secondErr);
+          const barePayload = {
+            model: modelId,
+            messages,
+            max_tokens: maxTokens,
+            stream,
+          };
+          if (!secondIsTokenLimit && JSON.stringify(barePayload) !== retrySerialized) {
+            await res.text().catch(() => '');
+            res = await fetchWithPhaseTimeout(url, barePayload, timeoutMs);
+          }
         }
       }
     }

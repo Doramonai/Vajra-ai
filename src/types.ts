@@ -288,6 +288,13 @@ export interface ChatProcessStep {
   detail?: string;
   status: 'running' | 'done' | 'fallback';
   latencyMs?: number;
+  errorSource?: 'UPSTREAM_GOVERNOR' | 'PROVIDER' | 'INTERNAL';
+  httpStatus?: number;
+  provider?: string;
+  model?: string;
+  governorReason?: string;
+  retryAfterMs?: number;
+  operation?: 'search' | 'scrape';
 }
 
 export interface CrossVerifyConsensus {

@@ -219,7 +219,11 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
       .filter((p) => fs.existsSync(p))
       .map((p) => fs.readFileSync(p, 'utf8'))
       .join('\n');
-    assert.equal(/maxTokens:\s*isLargeCodeTask\s*\|\|\s*isDeepThinkingMode\s*\?\s*65536\s*:\s*32768/.test(serverSrc), true);
+    assert.equal(
+      /const baseMaxTokens\s*=\s*isLargeCodeTask\s*\|\|\s*isDeepThinkingMode\s*\?\s*65536\s*:\s*32768/.test(serverSrc) &&
+      /maxTokens:\s*isFlashLiteModel\s*\?\s*Math\.max\(4096,\s*Math\.min\(baseMaxTokens,\s*32768\)\)\s*:\s*Math\.max\(4096,\s*baseMaxTokens\)/.test(serverSrc),
+      true
+    );
     assert.match(serverSrc, /idleChunkTimeoutMs:\s*STREAM_CHUNK_IDLE_TIMEOUT_MS/);
     assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after \$\{gemTuning\.idleChunkTimeoutMs\}ms/);
     assert.match(serverSrc, /DOMContentLoaded/);

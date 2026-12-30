@@ -71,7 +71,7 @@ test('Sidebar & Model Catalog: getConsumerEngineDisplayLabel resolves friendly n
 
 test('Model Isolation: background models are strictly excluded from selectable chat models', () => {
   assert.equal(AVAILABLE_MODELS.length, 51);
-  assert.equal(SPECIALIZED_SYSTEM_MODELS.length, 67);
+  assert.equal(SPECIALIZED_SYSTEM_MODELS.length, 66);
 
   const selectableIds = new Set(AVAILABLE_MODELS.map((m) => m.id));
   for (const bgId of BACKGROUND_ONLY_MODEL_IDS) {

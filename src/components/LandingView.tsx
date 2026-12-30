@@ -3,7 +3,7 @@ import { RobotAvatar } from './RobotAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UserProfileMenu } from './UserProfileMenu';
 import { ThemeAccent } from '../types';
-import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import { useI18n } from '../i18n';
 import {
   MessageSquare,
@@ -71,7 +71,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
 }) => {
   void onCycleTheme;
   const brand = resolveActiveBrandIdentity(appName);
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
+  const localizedBrand = getLocalizedBrandNames(brand, uiLanguage);
 
   const accentClasses = {
     text: 'text-indigo-600 dark:text-teal-400',
@@ -89,11 +90,13 @@ export const LandingView: React.FC<LandingViewProps> = ({
           <RobotAvatar size="sm" accent={themeAccent} pulse={false} />
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-display font-bold text-base sm:text-lg tracking-tight text-slate-900 dark:text-white truncate">
-              {brand.fullName}
+              {localizedBrand.fullName}
             </span>
-            <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-teal-300 font-mono shrink-0">
-              {brand.englishShortName}
-            </span>
+            {localizedBrand.isDevanagari && (
+              <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-teal-300 font-mono shrink-0">
+                {brand.englishShortName}
+              </span>
+            )}
           </div>
         </div>
 
@@ -152,7 +155,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight font-display">
           {t('landing.heroTitlePrefix')} <br />
           <span className={`bg-gradient-to-r ${accentClasses.gradientText} bg-clip-text text-transparent`}>
-            {t('landing.heroTitleWith', { brand: brand.fullName })}
+            {t('landing.heroTitleWith', { brand: localizedBrand.fullName })}
           </span>
         </h1>
 
@@ -167,7 +170,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
           onClick={() => onStartChat()}
           className={`mt-6 w-full sm:w-auto min-w-[240px] min-h-[48px] px-6 py-3 rounded-[16px] text-sm font-bold text-white flex items-center justify-center gap-2 shadow-lg transition-all active:scale-[0.98] cursor-pointer ${accentClasses.btn}`}
         >
-          <span>{t('landing.talkWithBrand', { brand: brand.fullName })}</span>
+          <span>{t('landing.talkWithBrand', { brand: localizedBrand.fullName })}</span>
           <ArrowRight className="w-4 h-4 rtl:rotate-180" aria-hidden="true" />
         </button>
 
@@ -411,7 +414,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
         {/* Footer */}
         <footer className="mt-6 text-center text-caption">
           6-Engine AI Cascade · Groq · NVIDIA · Gemini · Cloudflare · OpenRouter · Sarvam AI <br />
-          {brand.fullName} ({brand.englishName}) · {t('landing.footerTagline')}
+          {localizedBrand.isDevanagari
+            ? `${localizedBrand.fullName} (${brand.englishName}) · ${t('landing.footerTagline')}`
+            : `${localizedBrand.fullName} · ${t('landing.footerTagline')}`}
         </footer>
       </main>
     </div>

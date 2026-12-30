@@ -106,9 +106,52 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const circleRef = useRef<L.Circle | null>(null);
   const initializedRef = useRef(false);
+  const nightMapStyleRef = useRef<boolean>(nightMapStyle);
+  nightMapStyleRef.current = nightMapStyle;
+
+  const attachBaseTileLayer = useCallback((map: L.Map, useDark: boolean) => {
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+
+    const createOsmLayer = () =>
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 18,
+        attribution: '&copy; OpenStreetMap',
+      });
+
+    if (!useDark) {
+      const osmLayer = createOsmLayer().addTo(map);
+      tileLayerRef.current = osmLayer;
+      return;
+    }
+
+    let fellBackToOsm = false;
+    const darkLayer = L.tileLayer(
+      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      {
+        subdomains: 'abcd',
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
+      }
+    );
+    darkLayer.on('tileerror', () => {
+      if (fellBackToOsm || tileLayerRef.current !== darkLayer) return;
+      fellBackToOsm = true;
+      if (mapInstanceRef.current === map) {
+        map.removeLayer(darkLayer);
+        const osmFallback = createOsmLayer().addTo(map);
+        tileLayerRef.current = osmFallback;
+      }
+    });
+    darkLayer.addTo(map);
+    tileLayerRef.current = darkLayer;
+  }, []);
 
   const accentBadge = {
     violet: 'border-violet-500/40 text-violet-300 bg-violet-950/70',
@@ -194,8 +237,8 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
           displayName,
           data.temperatureC !== undefined ? formatTemp(data.temperatureC, tempUnit) : undefined
         );
-      } catch (err: any) {
-        setErrorMsg(err?.message || t('geo.errLoadWeather'));
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : t('geo.errLoadWeather'));
       } finally {
         setLoadingWeather(false);
       }
@@ -228,8 +271,8 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
             data.temperatureC !== undefined ? formatTemp(data.temperatureC, tempUnit) : undefined
           );
         }
-      } catch (err: any) {
-        setErrorMsg(err?.message || t('geo.errSearchWeather'));
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : t('geo.errSearchWeather'));
       } finally {
         setLoadingWeather(false);
       }
@@ -270,6 +313,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
+        tileLayerRef.current = null;
         markerRef.current = null;
         circleRef.current = null;
       }
@@ -277,22 +321,20 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
       return;
     }
 
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
+    const container = mapContainerRef.current;
+    if (!container || mapInstanceRef.current) return;
 
     const initialLat = initialWeatherCoordsRef.current.lat;
     const initialLon = initialWeatherCoordsRef.current.lon;
 
-    const map = L.map(mapContainerRef.current, {
+    const map = L.map(container, {
       center: [initialLat, initialLon],
       zoom: 6,
       zoomControl: true,
       attributionControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 18,
-      attribution: '&copy; OpenStreetMap',
-    }).addTo(map);
+    attachBaseTileLayer(map, nightMapStyleRef.current);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
       loadWeatherByCoordsRef.current(e.latlng.lat, e.latlng.lng);
@@ -300,9 +342,25 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
     mapInstanceRef.current = map;
 
-    const timer = setTimeout(() => {
-      map.invalidateSize();
-    }, 120);
+    const rafId = requestAnimationFrame(() => {
+      map.invalidateSize({ pan: false });
+    });
+
+    let resizeRafId: number | null = null;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            if (resizeRafId !== null) cancelAnimationFrame(resizeRafId);
+            resizeRafId = requestAnimationFrame(() => {
+              if (mapInstanceRef.current === map) {
+                map.invalidateSize({ pan: false });
+              }
+            });
+          })
+        : null;
+    if (resizeObserver) {
+      resizeObserver.observe(container);
+    }
 
     if (!initializedRef.current) {
       initializedRef.current = true;
@@ -310,9 +368,27 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
     }
 
     return () => {
-      clearTimeout(timer);
+      cancelAnimationFrame(rafId);
+      if (resizeRafId !== null) cancelAnimationFrame(resizeRafId);
+      resizeObserver?.disconnect();
     };
-  }, [isOpen]);
+  }, [isOpen, attachBaseTileLayer]);
+
+  // Swap base tile layer cleanly on Night Mode toggle without destroying map instance or losing center/zoom
+  const mountedNightStyleRef = useRef<boolean>(nightMapStyle);
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!isOpen || !map) return;
+    if (mountedNightStyleRef.current === nightMapStyle && tileLayerRef.current) return;
+    mountedNightStyleRef.current = nightMapStyle;
+    attachBaseTileLayer(map, nightMapStyle);
+    const rafId = requestAnimationFrame(() => {
+      if (mapInstanceRef.current === map) {
+        map.invalidateSize({ pan: false });
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [isOpen, nightMapStyle, attachBaseTileLayer]);
 
   // Close on Escape key
   useEffect(() => {
@@ -539,14 +615,7 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
           {/* Left: Interactive GeoMap Canvas */}
           <div className="lg:col-span-7 relative min-h-[260px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-[#262935] bg-[#090c12]">
-            <div
-              ref={mapContainerRef}
-              className={`w-full h-full ${
-                nightMapStyle
-                  ? '[&_.leaflet-tile-pane]:brightness-90 [&_.leaflet-tile-pane]:contrast-105 [&_.leaflet-tile-pane]:saturate-90'
-                  : ''
-              }`}
-            />
+            <div ref={mapContainerRef} className="w-full h-full min-h-[260px]" />
 
             {/* Map Top Floating Instruction & Style Toggle */}
             <div className="absolute top-3 right-3 z-[500] flex items-center gap-2">

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { safeFetchPublicUrl } from '../securityShield.ts';
+import { redactSecretPatterns, safeFetchPublicUrl, sanitizeErrorMessage } from '../securityShield.ts';
 import { executeWikipediaTool } from './geoWeatherTools.ts';
 import {
   deriveQueryLanguagesFromScript,
@@ -1109,6 +1109,16 @@ export async function executeDuckDuckGoSearchTool(params: {
                 }
               }
             }
+          } else {
+            const rawErr = await tvRes.text().catch(() => '');
+            const cleanErr = redactSecretPatterns(sanitizeErrorMessage(rawErr))
+              .replace(/\btvly-[A-Za-z0-9_-]{8,}\b/gi, '[REDACTED_KEY]')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 160);
+            console.warn(
+              `[Tavily Fallback Warning]: HTTP ${tvRes.status}${cleanErr ? ` — ${cleanErr}` : ''}`
+            );
           }
         } catch {
           // continue cleanly to background stack

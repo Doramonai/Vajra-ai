@@ -261,12 +261,12 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   customGeminiKey,
   preferredVoice,
   preferredLanguage = 'auto',
-  appName = 'तत्व AI',
+  appName,
   isGuestMode = false,
   onRequestSignIn,
 }) => {
-  const brand = resolveActiveBrandIdentity(appName);
   const { t } = useI18n();
+  const brand = resolveActiveBrandIdentity(appName || t('brand.defaultAppName'));
   const styles = THEME_CONFIG[themeAccent] || THEME_CONFIG.violet;
 
   const [callPhase, setCallPhase] = useState<CallPhase>('idle');

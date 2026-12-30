@@ -112,6 +112,7 @@ interface BenchmarkPreset {
   nameKey: TranslationKey;
   descriptionKey: TranslationKey;
   prompt: string;
+  promptKey?: TranslationKey;
 }
 
 const PRESET_QUERIES: BenchmarkPreset[] = [
@@ -140,8 +141,8 @@ const PRESET_QUERIES: BenchmarkPreset[] = [
     id: 'indic',
     nameKey: 'bench.presetIndicName',
     descriptionKey: 'bench.presetIndicDesc',
-    prompt:
-      'कृत्रिम बुद्धिमत्ता (Artificial Intelligence) के भारतीय शिक्षा और कृषि क्षेत्र में 3 मुख्य लाभ तथा 2 प्रमुख सावधानियां संक्षेप में स्पष्ट कीजिए। उत्तर सटीक और बिंदुवार होना चाहिए।',
+    prompt: '',
+    promptKey: 'bench.presetIndicPrompt',
   },
   {
     id: 'fast_summary',
@@ -186,9 +187,8 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
   onNavigate,
   onSendToChat,
 }) => {
-  const { t, uiLanguage } = useI18n();
-  const isDevanagariUi = /^(hi|mr|ne|mai|doi|kok|sa|brx)\b/i.test(uiLanguage);
-  const brandName = isDevanagariUi ? 'तत्व AI' : 'Tattva AI';
+  const { t } = useI18n();
+  const brandName = t('brand.defaultAppName');
   // State
   const [selectedPresetId, setSelectedPresetId] = useState<string>('reasoning');
   const [customPrompt, setCustomPrompt] = useState<string>(PRESET_QUERIES[0].prompt);
@@ -294,7 +294,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
   // Handle Preset Selection
   const handleSelectPreset = (preset: BenchmarkPreset) => {
     setSelectedPresetId(preset.id);
-    setCustomPrompt(preset.prompt);
+    setCustomPrompt(preset.promptKey ? t(preset.promptKey) : preset.prompt);
   };
 
   // Model Selection

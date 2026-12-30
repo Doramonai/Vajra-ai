@@ -141,9 +141,8 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
   initialQuery,
   appName,
 }) => {
-  const { t, uiLanguage } = useI18n();
-  const isDevanagariUi = /^(hi|mr|ne|mai|doi|kok|sa|brx)\b/i.test(uiLanguage);
-  const defaultBrandName = isDevanagariUi ? 'तत्व AI' : 'Tattva AI';
+  const { t } = useI18n();
+  const defaultBrandName = t('brand.defaultAppName');
   const brand = resolveActiveBrandIdentity(appName || readSettingsContext().appName || defaultBrandName);
   const [query, setQuery] = useState('');
   const [activeCategoryId, setActiveCategoryId] = useState<string>('trending');

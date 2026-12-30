@@ -514,7 +514,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const guestUser: AppUser = {
       id: `guest-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       email: null,
-      displayName: 'अतिथि (Guest)',
+      displayName: 'Guest',
       photoUrl: null,
       provider: 'guest',
     };

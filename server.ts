@@ -223,6 +223,7 @@ import {
   searchWithExa,
   searchWithFirecrawl,
   searchWithBrightDataSerp,
+  getFirecrawlTelemetry,
   type ProviderSearchResult,
 } from './src/server/searchProviders.ts';
 import { getLanguageItem } from './src/data/languages.ts';
@@ -319,6 +320,7 @@ import {
 import { runtimeStore, RUNTIME_KEYS } from './src/server/state/runtimeStore.ts';
 import {
   enterUpstreamContext,
+  registerUpstreamBlockListener,
   governedFetch,
   governedCall,
   deriveAccountKey,
@@ -327,6 +329,10 @@ import {
   getGovernorDiagnostics,
   recordUpstreamEmptyOutput,
   recordUpstreamFallbackReason,
+  classifyErrorProvenance,
+  isUpstreamGovernorResponse,
+  type ErrorSource,
+  type ErrorProvenanceMeta,
 } from './src/lib/upstreamGovernor.ts';
 import {
   bindCapabilityStore,
@@ -3995,17 +4001,20 @@ const HINGLISH_CITY_MAP: Record<string, string> = {
   'goa': 'Goa',
 };
 
-function normalizeExtractedLocation(raw: string): string | null {
+export function normalizeExtractedLocation(raw: string): string | null {
   const cleaned = String(raw || '')
     .trim()
     .replace(/^(?:in|of|for|at|from|में|का|की|के|पर|से)\s+/i, '')
     .replace(/\s+(?:today|tomorrow|now|currently|please|weather|temperature|forecast|mausam|मौसम|तापमान|बारिश|में|का|की|के|है|कैसा|कैसी|कैसे|बताओ|बताइए|चेक|करो|\?|\.|,)+$/i, '')
     .replace(/[?!.,।;:]+$/g, '')
     .trim();
-  if (!cleaned || cleaned.length < 2 || cleaned.length > 48) return null;
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 72) return null;
   if (/^-?\d{1,2}\.\d+\s*,\s*-?\d{1,3}\.\d+$/.test(cleaned)) return cleaned;
+  // Reject degenerate fragments (e.g., single Devanagari consonant + matra like "बी" or digit-only tokens)
+  const baseChars = cleaned.replace(/[\s\p{M}\p{P}]+/gu, '');
+  if (baseChars.length < 2 || !/[\p{L}]/u.test(baseChars)) return null;
   const words = cleaned.split(/\s+/).filter(Boolean);
-  if (words.length === 0 || words.length > 4) return null;
+  if (words.length === 0 || words.length > 8) return null;
   if (words.every((w) => NON_CITY_LOCATION_STOPWORDS.has(w.toLowerCase()))) return null;
   if (HINDI_CITY_MAP[cleaned]) return HINDI_CITY_MAP[cleaned];
   const lower = cleaned.toLowerCase();
@@ -4017,7 +4026,7 @@ function normalizeExtractedLocation(raw: string): string | null {
   return cleaned;
 }
 
-function extractLocationFromPrompt(prompt: string): string | null {
+export function extractLocationFromPrompt(prompt: string): string | null {
   const clean = prompt.trim();
 
   // Pattern 0: Explicit coordinates inside a weather prompt ("28.61, 77.23 weather")
@@ -4027,29 +4036,28 @@ function extractLocationFromPrompt(prompt: string): string | null {
   }
 
   // Pattern 1: English "weather in/of/for <location>", "temperature in/of/for <location>"
-  const enMatch = clean.match(/(?:weather|temperature|forecast|climate|rain)\s+(?:in|of|for|at)\s+([a-zA-Z\u0900-\u097F\s,-]{2,40}?)(?:\s+(?:today|tomorrow|now|currently|please|this week|\?|\.|$))/i);
+  const enMatch = clean.match(/(?:weather|temperature|forecast|climate|rain)\s+(?:in|of|for|at)\s+([a-zA-Z0-9\u0900-\u097F\s,-]{2,64}?)(?:\s+(?:today|tomorrow|now|currently|please|this week)\b|[?.!।]|$)/i);
   if (enMatch && enMatch[1]) {
     const normalized = normalizeExtractedLocation(enMatch[1]);
     if (normalized) return normalized;
   }
 
   // Pattern 2: English "<location> weather / temperature"
-  const enPreMatch = clean.match(/^([a-zA-Z\s]{2,30})\s+(?:weather|temperature|climate|forecast)/i);
+  const enPreMatch = clean.match(/^([a-zA-Z0-9\u0900-\u097F\s,-]{2,64})\s+(?:weather|temperature|climate|forecast)/i);
   if (enPreMatch && enPreMatch[1]) {
     const normalized = normalizeExtractedLocation(enPreMatch[1]);
     if (normalized) return normalized;
   }
 
   // Pattern 3: Hindi/Hinglish "<location> ka mausam / me mausam / तापमान / बारिश"
-  const hiMatch1 = clean.match(/([a-zA-Z\u0900-\u097F\s]{2,30})\s+(?:का\s+मौसम|में\s+मौसम|का\s+तापमान|में\s+बारिश|ka\s+mausam|me\s+mausam|mein\s+mausam|temperature)/i);
+  const hiMatch1 = clean.match(/([a-zA-Z0-9\u0900-\u097F\s,-]{2,64})\s+(?:का\s+मौसम|में\s+मौसम|का\s+तापमान|में\s+बारिश|ka\s+mausam|me\s+mausam|mein\s+mausam|temperature)/i);
   if (hiMatch1 && hiMatch1[1]) {
-    const tailWords = hiMatch1[1].trim().split(/\s+/).slice(-2).join(' ');
-    const normalized = normalizeExtractedLocation(tailWords) || normalizeExtractedLocation(hiMatch1[1]);
+    const normalized = normalizeExtractedLocation(hiMatch1[1]);
     if (normalized) return normalized;
   }
 
   // Pattern 4: Hindi "मौसम कैसा है <location> में / का"
-  const hiMatch2 = clean.replace(/\s+/g, ' ').match(/(?:मौसम|तापमान|बारिश) (?:कैसा है|कैसी है|अनुमान|बताओ|बताइए|चेक करो) (?:in |में |का )?([a-zA-Z\u0900-\u097F\s]{2,30})/i);
+  const hiMatch2 = clean.replace(/\s+/g, ' ').match(/(?:मौसम|तापमान|बारिश) (?:कैसा है|कैसी है|अनुमान|बताओ|बताइए|चेक करो) (?:in |में |का )?([a-zA-Z0-9\u0900-\u097F\s,-]{2,64})/i);
   if (hiMatch2 && hiMatch2[1]) {
     const normalized = normalizeExtractedLocation(hiMatch2[1]);
     if (normalized) return normalized;
@@ -4164,15 +4172,51 @@ interface WeatherReport {
 
 let lastOpenMeteoFailureReason: string | null = null;
 
-async function fetchOpenMeteoWeatherWithReason(location: string): Promise<{ report: WeatherReport | null; failureReason: string | null; normalizedLocation: string }> {
+export async function fetchOpenMeteoWeatherWithReason(location: string): Promise<{ report: WeatherReport | null; failureReason: string | null; normalizedLocation: string }> {
   const t0 = Date.now();
   const rawLoc = location.trim();
   const searchTarget = HINDI_CITY_MAP[rawLoc] || HINGLISH_CITY_MAP[rawLoc.toLowerCase()] || rawLoc;
   try {
     const coords = parseCoordinateString(searchTarget);
-    const result = coords
+    let resolvedQuery = searchTarget;
+    let result = coords
       ? await executeGlobalWeatherTool({ latitude: coords.latitude, longitude: coords.longitude })
       : await executeGlobalWeatherTool({ location: searchTarget });
+
+    if (!coords && (result.status !== 'success' || typeof result.temperatureC !== 'number')) {
+      // Fallback: if a known city from existing HINDI_CITY_MAP / HINGLISH_CITY_MAP appears in a granular locality phrase, retry it
+      let fallbackCity: string | null = null;
+      for (const [hindiCity, enCity] of Object.entries(HINDI_CITY_MAP)) {
+        if (rawLoc.includes(hindiCity) && enCity.toLowerCase() !== searchTarget.toLowerCase()) {
+          fallbackCity = enCity;
+          break;
+        }
+      }
+      if (!fallbackCity) {
+        const lowerLoc = rawLoc.toLowerCase();
+        for (const [hinglishCity, enCity] of Object.entries(HINGLISH_CITY_MAP)) {
+          const idx = lowerLoc.indexOf(hinglishCity);
+          if (idx === -1) continue;
+          const before = idx === 0 ? '' : lowerLoc[idx - 1];
+          const after = idx + hinglishCity.length >= lowerLoc.length ? '' : lowerLoc[idx + hinglishCity.length];
+          if (
+            (before === '' || !/[a-z0-9_]/.test(before)) &&
+            (after === '' || !/[a-z0-9_]/.test(after)) &&
+            enCity.toLowerCase() !== searchTarget.toLowerCase()
+          ) {
+            fallbackCity = enCity;
+            break;
+          }
+        }
+      }
+      if (fallbackCity) {
+        const retryResult = await executeGlobalWeatherTool({ location: fallbackCity });
+        if (retryResult.status === 'success' && typeof retryResult.temperatureC === 'number') {
+          result = retryResult;
+          resolvedQuery = fallbackCity;
+        }
+      }
+    }
 
     if (result.status !== 'success' || typeof result.temperatureC !== 'number') {
       const reason = result.error || `geocoding/forecast unavailable for "${searchTarget}"`;
@@ -4221,7 +4265,7 @@ Use these precise live meteorological values to give an accurate, friendly, and 
         contextString,
       },
       failureReason: null,
-      normalizedLocation: searchTarget,
+      normalizedLocation: result.locationName || resolvedQuery,
     };
   } catch (err: any) {
     const errMsg = sanitizeErrorMessage(err, 'Open-Meteo request failed');
@@ -4236,6 +4280,71 @@ Use these precise live meteorological values to give an accurate, friendly, and 
 async function fetchOpenMeteoWeather(location: string): Promise<WeatherReport | null> {
   const res = await fetchOpenMeteoWeatherWithReason(location);
   return res.report;
+}
+
+export function sanitizeSearchQueryForNewsAndWeb(rawQuery: string): string {
+  const cleaned = String(rawQuery || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(
+      /\b(?:perform|conduct|execute|run|do|provide|give|write|create|generate)(?:\s+(?:a|an|the))?(?:\s+(?:comprehensive|detailed|thorough|full|complete|read-only|read\s+only|end-to-end|deep|live|real-time|exhaustive|quick))?\s+(?:audit|scan|analysis|review|check|inspection|report|summary|investigation|verification|test|benchmark)\b/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:read-only|non-destructive|do\s+not\s+modify|without\s+modifying|strictly|carefully|systematically|step-by-step|please|kindly|explain\s+in\s+detail|in\s+hindi|in\s+english|in\s+hinglish|json\s+only|markdown\s+table)\b/gi,
+      ' '
+    )
+    .replace(/\r?\n+/g, '\n')
+    .trim();
+
+  let candidate = cleaned.length >= 3 ? cleaned : String(rawQuery || '').trim();
+
+  // For long multi-clause/multi-question prompts (>120 chars), pick the most substantive clause
+  if (candidate.length > 120) {
+    const clauses = candidate
+      .split(/(?:\n+|[?।;]+|\.(?=\s+))/)
+      .map((c) => c.replace(/\s+/g, ' ').trim())
+      .filter((c) => c.length >= 8);
+    if (clauses.length >= 2) {
+      const scoreClause = (clause: string): number => {
+        const hasNonLatin = /[\u0900-\u097F]/.test(clause) ? 40 : 0;
+        const hasDigits = /\d/.test(clause) ? 15 : 0;
+        const wordCount = clause.split(/\s+/).length;
+        const isMetaOnly = /\b(?:formatting\s+instructions?|bullet\s+points?|respond\s+in|answer\s+in|output\s+format)\b/i.test(clause);
+        return (isMetaOnly ? -100 : 0) + hasNonLatin + hasDigits + Math.min(clause.length, 140) + Math.min(wordCount, 20);
+      };
+      const best = [...clauses].sort((a, b) => scoreClause(b) - scoreClause(a))[0];
+      if (best) candidate = best;
+    }
+  }
+
+  candidate = candidate.replace(/\s+/g, ' ').trim();
+  if (candidate.length <= 140) {
+    return candidate.replace(/[^\p{L}\p{M}\p{N}\s.'"-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Always preserve Unicode combining marks (\p{M}) and truncate strictly on word boundaries
+  const tokens = candidate
+    .replace(/[^\p{L}\p{M}\p{N}\s.'"-]/gu, ' ')
+    .split(/\s+/)
+    .filter(
+      (tok) =>
+        tok.length > 1 &&
+        !/^(?:the|and|for|with|from|that|this|into|onto|your|about|have|will|does|must|only|all|any|are|was|were|you|can|should)$/i.test(
+          tok
+        )
+    );
+
+  const selected: string[] = [];
+  let charLen = 0;
+  for (const tok of tokens) {
+    const nextLen = charLen + (selected.length > 0 ? 1 : 0) + tok.length;
+    if (nextLen > 140 && selected.length >= 4) break;
+    selected.push(tok);
+    charLen = nextLen;
+    if (selected.length >= 20) break;
+  }
+  return selected.join(' ').trim();
 }
 
 // ============================================================================
@@ -4280,25 +4389,117 @@ Angle 3: Short core English news headline query (3-5 essential words: main locat
 Output ONLY valid JSON in this exact structure with no extra text or markdown:
 {"queries": ["original query", "short hindi core", "short english core"]}`;
 
+  const normalizeForDedup = (value: string): string =>
+    value
+      .normalize('NFC')
+      .toLowerCase()
+      .replace(/[\p{P}\p{S}\s]+/gu, ' ')
+      .trim();
+
+  const extractNumericTokens = (value: string): Set<string> => {
+    const nums = value.match(/\d+/g);
+    return new Set(nums || []);
+  };
+
+  const detectUnexpectedForeignScript = (candidate: string, original: string): boolean => {
+    // Allow Latin, Devanagari, common digits/punctuation/whitespace, plus any script range already in original.
+    // Reject unrelated scripts (e.g. Han/Cyrillic/Arabic/Hangul) unless present in original query.
+    const originalHasNonLatinNonDeva = /[^\u0000-\u024F\u0900-\u097F\s\d\p{P}\p{S}]/u.test(original);
+    if (originalHasNonLatinNonDeva) return false;
+    return /[^\u0000-\u024F\u0900-\u097F\s\d\p{P}\p{S}]/u.test(candidate);
+  };
+
+  const hasPromptLeak = (candidate: string): boolean => {
+    if (/[\r\n{}[\]`]/.test(candidate)) return true;
+    if (/https?:\/\/|<\/?think>|system\s*:/i.test(candidate)) return true;
+    return /analyze this user query|boolean and|valid json|indian english news phrasing|angle\s*[123]|"queries"|short hindi core|short english core/i.test(
+      candidate
+    );
+  };
+
+  const tokenizeComparable = (value: string): string[] =>
+    value
+      .normalize('NFC')
+      .toLowerCase()
+      .split(/[\s\p{P}\p{S}]+/u)
+      .map((tok) => tok.trim())
+      .filter((tok) => tok.length >= 3);
+
+  const originalNorm = normalizeForDedup(clean);
+  const originalNumbers = extractNumericTokens(clean);
+  const originalHasDeva = /[\u0900-\u097F]/.test(clean);
+  const originalHasLatin = /[A-Za-z]/.test(clean);
+  const originalTokens = tokenizeComparable(clean);
+  const maxExpansionChars = Math.min(160, Math.max(80, Math.ceil(clean.length * 1.8)));
+
+  const isValidExpansionAngle = (candidateRaw: unknown, seenNorms: Set<string>): string | null => {
+    if (typeof candidateRaw !== 'string') return null;
+    const candidate = candidateRaw.replace(/\s+/g, ' ').trim();
+    if (candidate.length < 3 || candidate.length > maxExpansionChars) return null;
+
+    const words = candidate.split(/\s+/).filter(Boolean);
+    if (words.length === 0 || words.length > 10) return null;
+    if (hasPromptLeak(candidate)) return null;
+    if (detectUnexpectedForeignScript(candidate, clean)) return null;
+
+    const candHasDeva = /[\u0900-\u097F]/.test(candidate);
+    const candHasLatin = /[A-Za-z]/.test(candidate);
+    if (!candHasDeva && !candHasLatin) return null;
+
+    // Do not introduce hallucinated numbers/years/sector IDs missing from the original query
+    const candNumbers = extractNumericTokens(candidate);
+    for (const num of candNumbers) {
+      if (!originalNumbers.has(num)) return null;
+    }
+
+    // Same-script lexical grounding (without hardcoded stop-word lists):
+    // When both share the same script family and the original query has length>=3 tokens,
+    // require at least one shared token or 4-char stem prefix so unrelated hallucinations are discarded.
+    const sameScriptDeva = originalHasDeva && candHasDeva && !originalHasLatin && !candHasLatin;
+    const sameScriptLatin = originalHasLatin && candHasLatin && !originalHasDeva && !candHasDeva;
+    if ((sameScriptDeva || sameScriptLatin) && originalTokens.length > 0) {
+      const candTokens = tokenizeComparable(candidate);
+      const sharesGrounding = candTokens.some((ct) =>
+        originalTokens.some(
+          (ot) =>
+            ct === ot ||
+            (ct.length >= 4 && ot.length >= 4 && ct.slice(0, 4) === ot.slice(0, 4))
+        )
+      );
+      if (!sharesGrounding) return null;
+    }
+
+    const norm = normalizeForDedup(candidate);
+    if (!norm || norm === originalNorm || seenNorms.has(norm)) return null;
+    seenNorms.add(norm);
+    return candidate;
+  };
+
   const parseJsonQueries = (text: string): string[] | null => {
     try {
       const stripped = stripThinkTags(text).replace(/```json/gi, '').replace(/```/g, '').trim();
       const firstBrace = stripped.indexOf('{');
       const lastBrace = stripped.lastIndexOf('}');
-      if (firstBrace === -1 || lastBrace === -1) return null;
-      const parsed = JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
-      if (Array.isArray(parsed?.queries)) {
-        const list = parsed.queries
-          .map((q: unknown) => (typeof q === 'string' ? q.trim() : ''))
-          .filter((q: string) => q.length > 0);
-        if (list.length > 0) {
-          return Array.from(new Set([clean, ...list])).slice(0, 3);
+      if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) return null;
+      const parsed: unknown = JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const queriesField = (parsed as { queries?: unknown }).queries;
+      if (!Array.isArray(queriesField)) return null;
+
+      // Angle 1 is ALWAYS the exact preserved original user query
+      const seenNorms = new Set<string>([originalNorm]);
+      const validatedExpansions: string[] = [];
+      for (const item of queriesField) {
+        const accepted = isValidExpansionAngle(item, seenNorms);
+        if (accepted) {
+          validatedExpansions.push(accepted);
+          if (validatedExpansions.length >= 2) break;
         }
       }
+      return [clean, ...validatedExpansions].slice(0, 3);
     } catch {
-      // ignore
+      return null;
     }
-    return null;
   };
 
   // 1. Fast Groq Query Expansion (~200ms) with 2500ms timeout budget
@@ -4452,11 +4653,19 @@ async function fetchTavilyResearch(
         include_answer: true,
         max_results: searchDepth === 'advanced' ? 6 : 5,
       }),
-      signal: AbortSignal.timeout(searchDepth === 'advanced' ? 10000 : 6000),
+      signal: AbortSignal.timeout(4500),
     });
 
     if (!res.ok) {
-      console.warn(`Tavily search responded with status ${res.status}`);
+      const rawErrBody = await res.text().catch(() => '');
+      const sanitizedDetail = redactSecretPatterns(sanitizeErrorMessage(rawErrBody))
+        .replace(/\btvly-[A-Za-z0-9_-]{8,}\b/gi, '[REDACTED_KEY]')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 160);
+      console.warn(
+        `Tavily search responded with status ${res.status}${sanitizedDetail ? `: ${sanitizedDetail}` : ''}`
+      );
       return null;
     }
 
@@ -5796,6 +6005,7 @@ export interface SemanticLiveRouteDecision {
   route: 'OFFLINE_LLM' | 'WIKIPEDIA' | 'WEB_SEARCH';
   searchQuery: string;
   wikiSubject: string;
+  location?: string;
   needsFresh24h: boolean;
   searchPlan: SemanticSearchPlan;
   needsMemoryRecall: boolean;
@@ -5885,7 +6095,7 @@ async function classifyLiveDataRouteWithLlm(
 
   const systemPrompt = `You are an ultra-fast semantic router, memory gate, and search planner for a multilingual AI assistant (Hindi, Hinglish, regional Indian languages, English).
 Classify the user's message into STRICT JSON only (no markdown, no explanation):
-{"route":"OFFLINE_LLM"|"WIKIPEDIA"|"WEB_SEARCH","needLiveSearch":true|false,"searchType":"breaking_news"|"event_or_past_news"|"general_web"|"factual_reference","timeRange":"24h"|"7d"|"30d"|"any","queryLanguages":["hi","en"],"cleanQuery":"concise spelling-normalized search query","searchQuery":"same concise query","wikiSubject":"clean encyclopedia entity title","needsFresh24h":true|false,"needsMemoryRecall":true|false,"recallConcepts":["concept1","concept2"],"isCasualChat":true|false}
+{"route":"OFFLINE_LLM"|"WIKIPEDIA"|"WEB_SEARCH","needLiveSearch":true|false,"searchType":"breaking_news"|"event_or_past_news"|"general_web"|"factual_reference","timeRange":"24h"|"7d"|"30d"|"any","queryLanguages":["hi","en"],"cleanQuery":"concise spelling-normalized search query","searchQuery":"same concise query","wikiSubject":"clean encyclopedia entity title","location":"city/locality if weather query else empty","needsFresh24h":true|false,"needsMemoryRecall":true|false,"recallConcepts":["concept1","concept2"],"isCasualChat":true|false}
 
 Routing, memory & planning rules:
 - WEB_SEARCH: current news, breaking events, past news/incidents, recent sports/scores/winners, live prices/rates/costs/products, schedules, elections/appointments, releases, rankings, or post-cutoff real-world facts in ANY language or script.
@@ -5935,10 +6145,15 @@ Routing, memory & planning rules:
     const needsMemoryRecall = Boolean(obj.needsMemoryRecall);
     const recallConcepts = needsMemoryRecall ? normalizeRecallConcepts(obj.recallConcepts) : [];
     const isCasualChat = Boolean(obj.isCasualChat && route === 'OFFLINE_LLM' && !needsMemoryRecall);
+    const semanticLocation =
+      typeof obj.location === 'string' && obj.location.trim()
+        ? obj.location.trim().slice(0, 72)
+        : undefined;
     return {
       route,
       searchQuery: rawClean,
       wikiSubject,
+      ...(semanticLocation ? { location: semanticLocation } : {}),
       needsFresh24h,
       searchPlan: {
         needLiveSearch,
@@ -6273,9 +6488,12 @@ export function resolveProviderCodingTuning(options: {
         modelId.startsWith('gemini-3') ||
         modelId === 'gemini-flash-latest' ||
         modelId === 'gemini-flash-lite-latest';
+      const isFlashLiteModel = /flash-lite/i.test(modelId);
+      const baseMaxTokens = isLargeCodeTask || isDeepThinkingMode ? 65536 : 32768;
       return {
-        maxTokens: isLargeCodeTask || isDeepThinkingMode ? 65536 : 32768,
-        retryMaxTokens: isLargeCodeTask ? 65536 : 32768,
+        // Ensure Flash-Lite / fallback Gemini streaming always has ample output headroom (>= 4096)
+        maxTokens: isFlashLiteModel ? Math.max(4096, Math.min(baseMaxTokens, 32768)) : Math.max(4096, baseMaxTokens),
+        retryMaxTokens: isFlashLiteModel ? Math.max(4096, Math.min(baseMaxTokens, 32768)) : Math.max(4096, baseMaxTokens),
         // Never pass legacy temperature/topP overrides for Gemini 3/4/Helium/latest models
         temperature: isHeliumModel ? undefined : (isCoding ? 0.25 : undefined),
         timeoutMs: 360_000,
@@ -7026,9 +7244,9 @@ app.post('/api/health/reset-provider-cooldown', burstRateLimitMiddleware, async 
   }
 });
 
-// Health check endpoint (/health and /api/health)
-app.get(['/health', '/api/health'], async (req, res) => {
-  const t0 = Date.now();
+const APP_HEALTH_VERSION = process.env.npm_package_version || '1.0.0-rc.1';
+
+function getSafeProviderAvailabilityMap() {
   const resolvedGemini = resolveGeminiApiKey();
   const resolvedGroq = resolveGroqApiKey();
   const resolvedNvidia = resolveNvidiaApiKey();
@@ -7036,6 +7254,79 @@ app.get(['/health', '/api/health'], async (req, res) => {
   const resolvedOpenRouter = resolveOpenRouterApiKey();
   const resolvedSarvam = resolveSarvamApiKey();
   const hasCfCreds = Boolean(resolvedCf.accountId && resolvedCf.apiToken);
+  const tavilyConfigured = Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5);
+  return {
+    resolvedGemini,
+    resolvedGroq,
+    resolvedNvidia,
+    hasCfCreds,
+    resolvedOpenRouter,
+    resolvedSarvam,
+    tavilyConfigured,
+    providerAvailability: {
+      gemini: Boolean(resolvedGemini),
+      groq: Boolean(resolvedGroq),
+      nvidia: Boolean(resolvedNvidia),
+      cloudflare: hasCfCreds,
+      openrouter: Boolean(resolvedOpenRouter),
+      sarvam: Boolean(resolvedSarvam),
+      tavily: tavilyConfigured,
+      exa: isExaConfigured(),
+      firecrawl: isFirecrawlConfigured(),
+      brightdata: isBrightDataConfigured(),
+    },
+  };
+}
+
+// Public minimal health check endpoint (/health and /api/health) — never exposes paths, counts, or raw errors
+app.get(['/health', '/api/health'], async (_req, res) => {
+  try {
+    const dbHealth = await checkDatabaseHealth();
+    const isDbHealthy = Boolean(dbHealth?.available) && dbHealth?.state !== 'UNAVAILABLE';
+    const statusLabel =
+      !dbHealth?.available || dbHealth?.state === 'UNAVAILABLE'
+        ? 'unavailable'
+        : dbHealth?.state === 'DEGRADED'
+        ? 'degraded'
+        : 'ok';
+    res.status(isDbHealthy ? 200 : 503).json({
+      ok: isDbHealthy,
+      status: statusLabel,
+      timestamp: new Date().toISOString(),
+      version: APP_HEALTH_VERSION,
+    });
+  } catch {
+    res.status(503).json({
+      ok: false,
+      status: 'unavailable',
+      timestamp: new Date().toISOString(),
+      version: APP_HEALTH_VERSION,
+    });
+  }
+});
+
+// Public boolean-only provider availability flags for UI status badges (no secrets, paths, or error strings)
+app.get('/api/providers/availability', (_req, res) => {
+  const { providerAvailability } = getSafeProviderAvailabilityMap();
+  res.json({
+    ok: true,
+    providerAvailability,
+  });
+});
+
+// Full diagnostics health endpoint (Admin-only)
+app.get('/api/admin/health', requireAdminMiddleware, async (_req, res) => {
+  const t0 = Date.now();
+  const {
+    resolvedGemini,
+    resolvedGroq,
+    resolvedNvidia,
+    hasCfCreds,
+    resolvedOpenRouter,
+    resolvedSarvam,
+    tavilyConfigured,
+    providerAvailability,
+  } = getSafeProviderAvailabilityMap();
   const modelStatus =
     resolvedGemini || resolvedGroq || resolvedNvidia || hasCfCreds || resolvedOpenRouter || resolvedSarvam
       ? 'verified'
@@ -7049,7 +7340,9 @@ app.get(['/health', '/api/health'], async (req, res) => {
       ? 'degraded'
       : 'healthy';
   res.status(isDbHealthy ? 200 : 503).json({
+    ok: isDbHealthy,
     status: statusLabel,
+    version: APP_HEALTH_VERSION,
     service: 'Tattva AI',
     appName: 'तत्त्व AI (Tattva AI)',
     engine: 'Multi-Provider Adaptive Cascade (Gemini • Groq • NVIDIA NIM • Cloudflare • OpenRouter • Sarvam)',
@@ -7061,22 +7354,11 @@ app.get(['/health', '/api/health'], async (req, res) => {
     hasExaKey: isExaConfigured(),
     hasFirecrawlKey: isFirecrawlConfigured(),
     hasBrightDataKey: isBrightDataConfigured(),
-    tavilyConfigured: Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5),
+    tavilyConfigured,
     exaConfigured: isExaConfigured(),
     firecrawlConfigured: isFirecrawlConfigured(),
     brightDataConfigured: isBrightDataConfigured(),
-    providerAvailability: {
-      gemini: Boolean(resolvedGemini),
-      groq: Boolean(resolvedGroq),
-      nvidia: Boolean(resolvedNvidia),
-      cloudflare: hasCfCreds,
-      openrouter: Boolean(resolvedOpenRouter),
-      sarvam: Boolean(resolvedSarvam),
-      tavily: Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5),
-      exa: isExaConfigured(),
-      firecrawl: isFirecrawlConfigured(),
-      brightdata: isBrightDataConfigured(),
-    },
+    providerAvailability,
     weatherService: 'Open-Meteo Global Real-Time Meteorological Engine',
     latencyMs: Date.now() - t0,
     timestamp: new Date().toISOString(),
@@ -9152,11 +9434,13 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
   let lastResolvedThinkingLevel: string | undefined;
   let requestDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
   let sseKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  let lastActiveStreamChunkAt = 0;
   let isDeadlineAborted = false;
   let traceUserId = '';
   let traceWorkspaceId: string | undefined;
   let traceIntentRoute = 'chat';
   let traceEmitted = false;
+  let lastFailureProvenance: ErrorProvenanceMeta | null = null;
   let keySourceResolver: ((provider: string) => 'custom_key' | 'server_env') | null = null;
   const recordAttemptDiagnostic = (entry: Omit<Parameters<typeof createSanitizedRequestDiagnostics>[0], 'requestId'>) => {
     const resolvedKeySource = entry.keySource ?? (keySourceResolver ? keySourceResolver(entry.provider) : undefined);
@@ -9489,8 +9773,22 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         ? rawDeadlineMs
         : DEFAULT_CHAT_REQUEST_DEADLINE_MS;
     isDeadlineAborted = false;
-    requestDeadlineTimer = setTimeout(() => {
-      if (!isClientDisconnected) {
+    const armRequestDeadline = (delayMs: number) => {
+      if (requestDeadlineTimer) {
+        clearTimeout(requestDeadlineTimer);
+      }
+      requestDeadlineTimer = setTimeout(() => {
+        if (isClientDisconnected) return;
+        const streamIdleWindowMs = Math.min(STREAM_CHUNK_IDLE_TIMEOUT_MS, 60_000);
+        if (
+          isStreamingRequested &&
+          lastActiveStreamChunkAt > 0 &&
+          Date.now() - lastActiveStreamChunkAt < streamIdleWindowMs
+        ) {
+          // Do not prematurely abort an active streaming response that is still emitting tokens
+          armRequestDeadline(streamIdleWindowMs);
+          return;
+        }
         isDeadlineAborted = true;
         isClientDisconnected = true;
         try {
@@ -9515,8 +9813,9 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             }
           }
         }
-      }
-    }, requestDeadlineMs);
+      }, delayMs);
+    };
+    armRequestDeadline(requestDeadlineMs);
     req.on('aborted', markClientAborted);
     req.on('close', () => {
       if (!req.complete && !res.writableEnded) {
@@ -9634,6 +9933,13 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       detail?: string;
       status: 'running' | 'done' | 'fallback';
       latencyMs?: number;
+      errorSource?: ErrorSource;
+      httpStatus?: number;
+      provider?: string;
+      model?: string;
+      governorReason?: string;
+      retryAfterMs?: number;
+      operation?: 'search' | 'scrape';
     }) => {
       const idx = processSteps.findIndex((s) => s.id === step.id);
       if (idx >= 0) {
@@ -9684,6 +9990,97 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         modelHandoffState.lastFallbackReason = step.detail || step.label;
       }
     };
+    const emitModelFailureStepWithProvenance = (opts: {
+      id: string;
+      phase: 'model' | 'thinking' | 'coding';
+      provider: string;
+      model: string;
+      httpStatus: number;
+      errBodyOrErr: unknown;
+      response?: Response;
+      retryAfterMs?: number;
+      latencyMs: number;
+      providerLabel: string;
+      providerDetail?: string;
+    }): ErrorProvenanceMeta => {
+      const prov = classifyErrorProvenance({
+        response: opts.response,
+        err: opts.errBodyOrErr,
+        httpStatus: opts.httpStatus,
+        provider: opts.provider,
+        model: opts.model,
+        retryAfterMs: opts.retryAfterMs,
+      });
+      lastFailureProvenance = prov;
+      if (prov.errorSource === 'UPSTREAM_GOVERNOR') {
+        const reasonTag = prov.governorReason || 'rate_guard';
+        emitProcessStep({
+          id: opts.id,
+          phase: opts.phase,
+          label: `Governor paused ${opts.provider.toUpperCase()}/${opts.model} (${reasonTag})`,
+          detail: prov.retryAfterMs
+            ? `Reason: ${reasonTag} · Cooldown remaining: ${prov.retryAfterMs}ms · Trying next model`
+            : `Reason: ${reasonTag} · Trying next model`,
+          status: 'fallback',
+          latencyMs: 0,
+          errorSource: 'UPSTREAM_GOVERNOR',
+          httpStatus: 429,
+          provider: opts.provider,
+          model: opts.model,
+          governorReason: prov.governorReason,
+          retryAfterMs: prov.retryAfterMs,
+        });
+      } else {
+        emitProcessStep({
+          id: opts.id,
+          phase: opts.phase,
+          label: opts.providerLabel,
+          detail: opts.providerDetail,
+          status: 'fallback',
+          latencyMs: opts.latencyMs,
+          errorSource: prov.errorSource,
+          httpStatus: prov.httpStatus ?? opts.httpStatus,
+          provider: opts.provider,
+          model: opts.model,
+          retryAfterMs: prov.retryAfterMs,
+        });
+      }
+      return prov;
+    };
+    registerUpstreamBlockListener((evt) => {
+      const cooldownMs = Math.max(0, Math.round(evt.retryAfterMs || 0));
+      const safeProvider = String(evt.provider || 'provider').toUpperCase();
+      const safeModel = String(evt.model || 'unknown').slice(0, 64);
+      const cleanReason = evt.reason;
+      lastFailureProvenance = {
+        errorSource: 'UPSTREAM_GOVERNOR',
+        httpStatus: 429,
+        provider: String(evt.provider || 'provider'),
+        model: safeModel,
+        governorReason: cleanReason,
+        ...(cooldownMs > 0 ? { retryAfterMs: cooldownMs } : {}),
+      };
+      emitProcessStep({
+        id: `governor-block-${evt.provider}-${safeModel}-${cleanReason}`,
+        phase: 'model',
+        label: `Governor paused ${safeProvider}/${safeModel} (${cleanReason})`,
+        detail:
+          cooldownMs > 0
+            ? `Reason: ${cleanReason} · Cooldown remaining: ${cooldownMs}ms · Trying next model`
+            : `Reason: ${cleanReason} · Trying next model`,
+        status: 'fallback',
+        latencyMs: 0,
+        errorSource: 'UPSTREAM_GOVERNOR',
+        httpStatus: 429,
+        provider: String(evt.provider || 'provider'),
+        model: safeModel,
+        governorReason: cleanReason,
+        ...(cooldownMs > 0 ? { retryAfterMs: cooldownMs } : {}),
+      });
+      console.warn(
+        `[UpstreamGovernor Block] provider=${evt.provider} model=${safeModel} reason=${cleanReason} remainingMs=${cooldownMs}`
+      );
+    });
     emitChatTiming('auth_and_middleware', { authAndMiddlewareMs });
 
     // 0. ACTIVE BACKGROUND SECURITY SHIELD: 5-Layer Prompt & Safety Guard Chain
@@ -10067,7 +10464,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     let chromaMemoryContext: string | null = null;
     let groqChromaMemoryContext: string | null = null;
 
-    const detectedLocation = extractLocationFromPrompt(textPrompt);
+    const regexDetectedLocation = extractLocationFromPrompt(textPrompt);
     const parsedCurrency = parseCurrencyPrompt(textPrompt);
     const hasCompareCurrencyIntent = /\b(?:compare|comparison|vs|versus|difference|chart|graph|history|trend)\b|तुलना|कंपैरिजन|बनाम|ग्राफ|चार्ट/i.test(textPrompt);
     const isWidgetBuildOnly =
@@ -10156,6 +10553,10 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         : null;
     const semanticRouteMs = Date.now() - semanticRouteStart;
 
+    const semanticRouterLocation =
+      semanticRoute?.location ? normalizeExtractedLocation(semanticRoute.location) : null;
+    const detectedLocation = semanticRouterLocation || regexDetectedLocation;
+
     const effectiveNeedsMemoryRecall = Boolean(
       preHasMediaOrFile ||
       semanticRoute?.needsMemoryRecall === true
@@ -10172,32 +10573,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         : textPrompt.trim().length > 0 && textPrompt.trim().length < 24 && !/\d/.test(textPrompt))
     );
 
-    const sanitizeSearchQueryForNewsAndWeb = (rawQuery: string): string => {
-      const cleaned = String(rawQuery || '')
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/https?:\/\/\S+/gi, ' ')
-        .replace(
-          /\b(?:perform|conduct|execute|run|do|provide|give|write|create|generate)(?:\s+(?:a|an|the))?(?:\s+(?:comprehensive|detailed|thorough|full|complete|read-only|read\s+only|end-to-end|deep|live|real-time|exhaustive|quick))?\s+(?:audit|scan|analysis|review|check|inspection|report|summary|investigation|verification|test|benchmark)\b/gi,
-          ' '
-        )
-        .replace(
-          /\b(?:read-only|non-destructive|do\s+not\s+modify|without\s+modifying|strictly|carefully|systematically|step-by-step|please|kindly|explain\s+in\s+detail|in\s+hindi|in\s+english|in\s+hinglish|json\s+only|markdown\s+table)\b/gi,
-          ' '
-        )
-        .replace(/\s+/g, ' ')
-        .trim();
-      const candidate = cleaned.length >= 3 ? cleaned : String(rawQuery || '').replace(/\s+/g, ' ').trim();
-      if (candidate.length <= 90) return candidate;
-      const tokens = candidate
-        .replace(/[^\p{L}\p{N}\s.'"-]/gu, ' ')
-        .split(/\s+/)
-        .filter((tok) => tok.length > 1 && !/^(?:the|and|for|with|from|that|this|into|onto|your|about|have|will|does|must|only|all|any|are|was|were|you|can|should)$/i.test(tok));
-      const compact = tokens.slice(0, 12).join(' ').trim();
-      return (compact || candidate).slice(0, 90).trim();
-    };
-
     const rawEffectiveSearchQuery = (semanticRoute?.searchPlan?.cleanQuery || semanticRoute?.searchQuery || textPrompt).trim() || textPrompt;
-    const effectiveSearchQuery = sanitizeSearchQueryForNewsAndWeb(rawEffectiveSearchQuery) || rawEffectiveSearchQuery.slice(0, 90).trim();
+    const effectiveSearchQuery = sanitizeSearchQueryForNewsAndWeb(rawEffectiveSearchQuery) || sanitizeSearchQueryForNewsAndWeb(textPrompt);
     const effectiveSearchType: SemanticSearchType =
       semanticRoute?.searchPlan?.searchType ?? (isNewsTopicQuery ? 'breaking_news' : 'general_web');
     const effectiveTimeRange: SemanticSearchTimeRange =
@@ -10227,11 +10604,18 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       const weatherLookup = await fetchOpenMeteoWeatherWithReason(detectedLocation);
       if (weatherLookup.report) {
         weatherContext = weatherLookup.report.contextString;
+        const resolvedDisplayName =
+          [weatherLookup.report.locationName, weatherLookup.report.country].filter(Boolean).join(', ') ||
+          weatherLookup.normalizedLocation ||
+          detectedLocation;
         emitProcessStep({
           id: 'weather-live',
           phase: 'weather',
-          label: `${detectedLocation} का लाइव मौसम डेटा प्राप्त हुआ`,
-          detail: weatherLookup.normalizedLocation !== detectedLocation ? `Normalized: ${weatherLookup.normalizedLocation}` : 'Open-Meteo Live Weather API',
+          label: `${resolvedDisplayName} का लाइव मौसम डेटा प्राप्त हुआ`,
+          detail:
+            resolvedDisplayName.toLowerCase() !== detectedLocation.toLowerCase()
+              ? `Query: ${detectedLocation} → Matched: ${resolvedDisplayName}`
+              : 'Open-Meteo Live Weather API',
           status: 'done',
           latencyMs: Date.now() - wStart,
         });
@@ -10288,13 +10672,19 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
 
     const currencyTask = async () => {
       if (!shouldLookupCurrency || !parsedCurrency) return;
-      emitProcessStep({
-        id: 'currency-live',
-        phase: 'search',
-        label: 'Frankfurter सेंट्रल बैंक API से लाइव विदेशी मुद्रा दरें खोजी जा रही हैं...',
-        detail: `${parsedCurrency.amount} ${parsedCurrency.from}${parsedCurrency.to ? ' → ' + parsedCurrency.to : ''}`,
-        status: 'running',
-      });
+      const hasExplicitPair = Boolean(parsedCurrency.to && parsedCurrency.to !== parsedCurrency.from);
+      if (parsedCurrency.from === 'INR' && parsedCurrency.to === 'INR') {
+        return;
+      }
+      if (hasExplicitPair) {
+        emitProcessStep({
+          id: 'currency-live',
+          phase: 'search',
+          label: 'Frankfurter सेंट्रल बैंक API से लाइव विदेशी मुद्रा दरें खोजी जा रही हैं...',
+          detail: `${parsedCurrency.amount} ${parsedCurrency.from} → ${parsedCurrency.to}`,
+          status: 'running',
+        });
+      }
       const cStart = Date.now();
       try {
         const currData = await executeFrankfurterCurrencyTool(parsedCurrency);
@@ -10302,22 +10692,34 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           const rateEntries = Object.entries(currData.rates)
             .map(([curr, rate]) => `${curr}: ${rate}`)
             .join(', ');
-          const targetSummary =
-            parsedCurrency.to && currData.rates[parsedCurrency.to]
-              ? `\nExact Requested Conversion: ${currData.amount} ${currData.base} = ${currData.rates[parsedCurrency.to]} ${parsedCurrency.to}`
-              : '';
+          const targetRate =
+            hasExplicitPair && parsedCurrency.to
+              ? Object.entries(currData.rates).find(([code]) => code === parsedCurrency.to)?.[1]
+              : undefined;
+          const hasValidTargetRate = typeof targetRate === 'number' && Number.isFinite(targetRate);
+          const targetSummary = hasValidTargetRate
+            ? `\nExact Requested Conversion: ${currData.amount} ${currData.base} = ${targetRate} ${parsedCurrency.to}`
+            : '';
           currencyContext = `💵 [LIVE CENTRAL BANK CURRENCY EXCHANGE RATES (${currData.date})]:\nBase Input: ${currData.amount} ${currData.base} = ${rateEntries}${targetSummary}\nSource: European Central Bank / Frankfurter API (Verified Live)`;
-          emitProcessStep({
-            id: 'currency-live',
-            phase: 'search',
-            label:
-              parsedCurrency.to && currData.rates[parsedCurrency.to]
-                ? `लाइव दर प्राप्त: ${currData.amount} ${currData.base} = ${currData.rates[parsedCurrency.to]} ${parsedCurrency.to}`
-                : `लाइव मुद्रा विनिमय दरें प्राप्त हुईं (${currData.amount} ${currData.base} = ₹${currData.rates.INR || 'N/A'})`,
-            status: 'done',
-            latencyMs: Date.now() - cStart,
-          });
-        } else {
+          // Emit Activity row ONLY when an explicit conversion pair was requested and returned a real finite rate
+          if (hasExplicitPair && hasValidTargetRate) {
+            emitProcessStep({
+              id: 'currency-live',
+              phase: 'search',
+              label: `लाइव दर प्राप्त: ${currData.amount} ${currData.base} = ${targetRate} ${parsedCurrency.to}`,
+              status: 'done',
+              latencyMs: Date.now() - cStart,
+            });
+          } else if (hasExplicitPair) {
+            emitProcessStep({
+              id: 'currency-live',
+              phase: 'search',
+              label: `मुद्रा विनिमय दर उपलब्ध नहीं (${parsedCurrency.from} → ${parsedCurrency.to})`,
+              status: 'done',
+              latencyMs: Date.now() - cStart,
+            });
+          }
+        } else if (hasExplicitPair) {
           emitProcessStep({
             id: 'currency-live',
             phase: 'search',
@@ -10329,14 +10731,16 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       } catch (currErr: any) {
         const msg = sanitizeErrorMessage(currErr);
         console.warn('[Currency Tool Error]:', msg);
-        emitProcessStep({
-          id: 'currency-live',
-          phase: 'search',
-          label: 'मुद्रा विनिमय API त्रुटि — सामान्य उत्तर जारी',
-          detail: msg,
-          status: 'done',
-          latencyMs: Date.now() - cStart,
-        });
+        if (hasExplicitPair) {
+          emitProcessStep({
+            id: 'currency-live',
+            phase: 'search',
+            label: 'मुद्रा विनिमय API त्रुटि — सामान्य उत्तर जारी',
+            detail: msg,
+            status: 'done',
+            latencyMs: Date.now() - cStart,
+          });
+        }
       }
     };
 
@@ -10465,6 +10869,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           label: `${activeEngineLabels.join(' + ')} से लाइव वेब खोज की जा रही है...`,
           detail: `Engines: ${activeEngineLabels.join(', ')} (${effectiveTimeRange}) • "${effectiveSearchQuery.slice(0, 55)}"`,
           status: 'running',
+          operation: 'search',
         });
 
         const seenCanonical = new Set<string>(
@@ -10482,8 +10887,17 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           }
         };
 
+        const SEARCH_TOTAL_DEADLINE_MS = 5000;
         const contextSections: string[] = [];
         const providerSummaries: string[] = [];
+        type ProviderSlotKey = 'tavily' | 'exa' | 'firecrawl' | 'brightdata';
+        interface ProviderSlotPayload {
+          contextSection: string;
+          items: Array<{ title: string; url: string; article?: NewsArticleRecord }>;
+        }
+        const providerSlots = new Map<ProviderSlotKey, ProviderSlotPayload>();
+        const activeExternalMeta = new Map<string, { slotKey: Exclude<ProviderSlotKey, 'tavily'>; displayName: string }>();
+        const settledExternalSteps = new Set<string>();
         let tavilyHasResults = false;
         let exaHasResults = false;
         let totalPaidResults = 0;
@@ -10497,24 +10911,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           if (searchEnabled !== true) return;
           if (!tavilyConfigured) {
             providerSummaries.push('Tavily: unconfigured');
-            emitProcessStep({
-              id: 'search-tavily',
-              phase: 'search',
-              label: 'Tavily फ़ॉलबैक सक्रिय — मुफ़्त स्रोत उपयोग हो रहे हैं',
-              detail: 'TAVILY_API_KEY not configured',
-              status: 'fallback',
-              latencyMs: 0,
-            });
             return;
           }
-          const t0 = Date.now();
-          emitProcessStep({
-            id: 'search-tavily',
-            phase: 'search',
-            label: 'Tavily Live Search खोज रही है...',
-            detail: effectiveSearchQuery.slice(0, 60),
-            status: 'running',
-          });
           const res = await fetchTavilyResearch(effectiveSearchQuery, searchDepth, {
             isNews: semanticIsNews,
             timeRange: effectiveTimeRange,
@@ -10524,37 +10922,23 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             return null;
           });
           const count = res?.sources?.length || 0;
-          tavilyHasResults = count > 0;
-          totalPaidResults += count;
           if (res && count > 0) {
-            for (const [idx, s] of res.sources.entries()) {
-              const art = res.verifiedArticles?.at(idx);
-              pushUniquePaidResult(s.title, s.url, art);
-            }
-            contextSections.push(res.contextString);
-            providerSummaries.push(`Tavily: ${count}`);
-            emitProcessStep({
-              id: 'search-tavily',
-              phase: 'search',
-              label: `Tavily से ${count} सत्यापित स्रोत मिले`,
-              detail: res.sources.slice(0, 2).map((s) => s.title).join(' • '),
-              status: 'done',
-              latencyMs: Date.now() - t0,
+            providerSlots.set('tavily', {
+              contextSection: res.contextString,
+              items: res.sources.map((s, idx) => ({
+                title: s.title,
+                url: s.url,
+                article: res.verifiedArticles?.at(idx),
+              })),
             });
+            providerSummaries.push(`Tavily: ${count}`);
           } else {
             providerSummaries.push('Tavily: 0');
-            emitProcessStep({
-              id: 'search-tavily',
-              phase: 'search',
-              label: 'Tavily उपलब्ध नहीं या 0 परिणाम — मुफ़्त फ़ॉलबैक सक्रिय',
-              detail: '0 results returned',
-              status: 'fallback',
-              latencyMs: Date.now() - t0,
-            });
           }
         };
 
         const runExternalProvider = async (
+          slotKey: Exclude<ProviderSlotKey, 'tavily'>,
           enabled: boolean,
           configured: boolean,
           stepId: string,
@@ -10565,6 +10949,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           if (!enabled) return;
           if (!configured) {
             providerSummaries.push(`${displayName}: unconfigured`);
+            settledExternalSteps.add(stepId);
             emitProcessStep({
               id: stepId,
               phase: 'search',
@@ -10572,28 +10957,36 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               detail: missingSecretLabel,
               status: 'fallback',
               latencyMs: 0,
+              operation: 'search',
+              provider: slotKey,
             });
             return;
           }
+          activeExternalMeta.set(stepId, { slotKey, displayName });
           emitProcessStep({
             id: stepId,
             phase: 'search',
             label: `${displayName} से लाइव वेब खोज हो रही है...`,
             detail: effectiveSearchQuery.slice(0, 60),
             status: 'running',
+            operation: 'search',
+            provider: slotKey,
           });
           const out = await runner();
+          settledExternalSteps.add(stepId);
           if (out.status === 'success' && out.results.length > 0) {
-            totalPaidResults += out.results.length;
-            if (out.provider === 'exa') exaHasResults = true;
             const lines = out.results.map((art, idx) => {
-              pushUniquePaidResult(art.title, art.url, art);
               const dateTag = art.pubDate || art.date || 'undated/missing';
               return `[${displayName} #${idx + 1}] (pubDate: ${dateTag}) ${art.title}\nSource: ${art.source} | URL: ${art.url}\nHighlights/Snippet: ${art.snippet}`;
             });
-            contextSections.push(
-              `[${displayName.toUpperCase()} LIVE SEARCH RESULTS — Current Date: ${runtimeCurrentDate}]:\n${lines.join('\n\n')}`
-            );
+            providerSlots.set(slotKey, {
+              contextSection: `[${displayName.toUpperCase()} LIVE SEARCH RESULTS — Current Date: ${runtimeCurrentDate}]:\n${lines.join('\n\n')}`,
+              items: out.results.map((art) => ({
+                title: art.title,
+                url: art.url,
+                article: art,
+              })),
+            });
             providerSummaries.push(`${displayName}: ${out.results.length}`);
             emitProcessStep({
               id: stepId,
@@ -10602,6 +10995,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               detail: out.results.slice(0, 2).map((r) => r.title).join(' • '),
               status: 'done',
               latencyMs: out.latencyMs,
+              operation: out.operation || 'search',
+              provider: slotKey,
             });
           } else {
             const errNote = out.error || (out.status === 'success' ? '0 results returned' : `${displayName} unavailable`);
@@ -10619,13 +11014,15 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               detail: redactSecretPatterns(errNote),
               status: 'fallback',
               latencyMs: out.latencyMs,
+              operation: out.operation || 'search',
+              provider: slotKey,
             });
           }
         };
 
         const tasks: Array<Promise<unknown>> = [
           runTavilyTask(),
-          runExternalProvider(exaEnabled === true, exaConfigured, 'search-exa', 'Exa AI', 'EXA_API_KEY not configured', () =>
+          runExternalProvider('exa', exaEnabled === true, exaConfigured, 'search-exa', 'Exa AI', 'EXA_API_KEY not configured', () =>
             searchWithExa({
               query: effectiveSearchQuery,
               isNews: semanticIsNews,
@@ -10636,6 +11033,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             })
           ),
           runExternalProvider(
+            'firecrawl',
             firecrawlEnabled === true,
             firecrawlConfigured,
             'search-firecrawl',
@@ -10651,6 +11049,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               })
           ),
           runExternalProvider(
+            'brightdata',
             brightDataEnabled === true,
             brightDataConfigured,
             'search-brightdata',
@@ -10666,24 +11065,83 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               })
           ),
         ];
-        await Promise.allSettled(tasks);
+
+        // Hard 5000ms total search deadline so slow/failing search providers never eat into LLM generation time
+        let searchDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const allSettledPromise = Promise.allSettled(tasks);
+          const deadlinePromise = new Promise<'deadline'>((resolve) => {
+            searchDeadlineTimer = setTimeout(() => resolve('deadline'), SEARCH_TOTAL_DEADLINE_MS);
+            if (typeof searchDeadlineTimer.unref === 'function') {
+              searchDeadlineTimer.unref();
+            }
+          });
+          const raceOutcome = await Promise.race([allSettledPromise, deadlinePromise]);
+          if (raceOutcome === 'deadline') {
+            console.warn(`[Search Deadline]: Total search budget (${SEARCH_TOTAL_DEADLINE_MS}ms) reached; proceeding with results collected so far.`);
+            for (const [stepId, meta] of activeExternalMeta.entries()) {
+              if (!settledExternalSteps.has(stepId)) {
+                settledExternalSteps.add(stepId);
+                providerSummaries.push(`${meta.displayName}: timeout`);
+                emitProcessStep({
+                  id: stepId,
+                  phase: 'search',
+                  label: `${meta.displayName} समय सीमा समाप्त — फ़ॉलबैक सक्रिय`,
+                  detail: `Search exceeded ${SEARCH_TOTAL_DEADLINE_MS}ms budget`,
+                  status: 'fallback',
+                  latencyMs: SEARCH_TOTAL_DEADLINE_MS,
+                  operation: 'search',
+                  provider: meta.slotKey,
+                });
+              }
+            }
+          }
+        } finally {
+          if (searchDeadlineTimer) {
+            clearTimeout(searchDeadlineTimer);
+            searchDeadlineTimer = null;
+          }
+        }
+
+        // Rank Tavily first so clean verified Tavily snippets are never crowded out by weaker secondary results
+        const priorityOrder: ProviderSlotKey[] = ['tavily', 'exa', 'firecrawl', 'brightdata'];
+        let primaryWinningProvider: string | undefined;
+        for (const key of priorityOrder) {
+          const payload = providerSlots.get(key);
+          if (!payload || payload.items.length === 0) continue;
+          if (!primaryWinningProvider) primaryWinningProvider = key;
+          if (key === 'tavily') tavilyHasResults = true;
+          if (key === 'exa') exaHasResults = true;
+          totalPaidResults += payload.items.length;
+          for (const entry of payload.items) {
+            pushUniquePaidResult(entry.title, entry.url, entry.article);
+          }
+          contextSections.push(payload.contextSection);
+        }
 
         if (contextSections.length > 0) {
-          const exaDirective = exaHasResults
-            ? `\n4. Prefer verified publishedDate, title, and highlights returned from Exa as the primary evidence for live news/current events.` +
-              `\n5. Flag explicitly when any result's publication date is missing or older than the asked window.`
+          const primaryDirective = tavilyHasResults
+            ? `\n4. Prioritize verified snippets, titles, and URLs returned from Tavily first as primary evidence; use secondary providers only to add missing facts.`
+            : exaHasResults
+            ? `\n4. Prefer verified publishedDate, title, and highlights returned from Exa as the primary evidence for live news/current events.`
             : '';
+          const dateDirective =
+            tavilyHasResults || exaHasResults
+              ? `\n5. Flag explicitly when any result's publication date is missing or older than the asked window.`
+              : '';
           tavilyContext =
             `${contextSections.join('\n\n')}\n\n` +
             `⚠️ STRICT ANTI-HALLUCINATION GROUNDING DIRECTIVE:\n` +
             `1. One event = one verified source/date/location. NEVER blend details (victim, vehicle type, location, role, or date) from two unrelated articles into a single fabricated story.\n` +
             `2. NEVER invent, translate, or merge dates, headlines, or newspaper names not present in the tool output. Cite ONLY the exact source name and exact verified http/https URL returned verbatim above as ([Source Name](exact_url)) or a compact bracket number ([1](exact_url)). When citing a source inline, attach ONLY a short clickable Markdown link using the outlet name (e.g. [Jagran](url)) or a compact bracket number (e.g. [1](url)). NEVER write raw URLs (http/https), bare domains, or URL slugs as visible text anywhere in your message.\n` +
             `3. Preserve real publication dates accurately and never present older or undated articles as today's news.` +
-            exaDirective;
+            primaryDirective +
+            dateDirective;
         }
 
         let ddgSupplement: Awaited<ReturnType<typeof executeDuckDuckGoSearchTool>> | null = null;
         if (totalPaidResults === 0) {
+          const ddgFallbackStart = Date.now();
           ddgSupplement = await executeDuckDuckGoSearchTool({
             query: effectiveSearchQuery,
             cleanQuery: effectiveSearchQuery,
@@ -10696,6 +11154,10 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             console.warn('[DDG Supplement Error]:', sanitizeErrorMessage(ddgErr));
             return null;
           });
+          const fallbackUsedRss = Boolean(
+            ddgSupplement && (ddgSupplement.ddgCaptchaBlocked || ddgSupplement.freeRssFallbackActive)
+          );
+          const fallbackProviderKey = fallbackUsedRss ? 'rss_fallback' : 'duckduckgo';
           if (ddgSupplement?.status === 'success' && ddgSupplement.results.length > 0) {
             ddgContext = formatDdgContextBlock(ddgSupplement);
             for (const r of ddgSupplement.results.slice(0, 6)) {
@@ -10706,6 +11168,31 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
                 pushUniquePaidResult(art.title, art.url, art);
               }
             }
+            emitProcessStep({
+              id: 'ddg-fallback',
+              phase: 'search',
+              label: `${ddgSupplement.source || 'DuckDuckGo / RSS'} फ़ॉलबैक से ${ddgSupplement.results.length} परिणाम मिले`,
+              detail: fallbackUsedRss
+                ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used'
+                : `Fallback source: ${ddgSupplement.source || 'DuckDuckGo'}`,
+              status: 'done',
+              latencyMs: Date.now() - ddgFallbackStart,
+              operation: 'search',
+              provider: fallbackProviderKey,
+            });
+          } else {
+            emitProcessStep({
+              id: 'ddg-fallback',
+              phase: 'search',
+              label: 'DuckDuckGo / RSS फ़ॉलबैक से 0 परिणाम',
+              detail: fallbackUsedRss
+                ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used (0 results)'
+                : ddgSupplement?.error || '0 fallback results returned',
+              status: 'fallback',
+              latencyMs: Date.now() - ddgFallbackStart,
+              operation: 'search',
+              provider: fallbackProviderKey,
+            });
           }
         }
 
@@ -10717,6 +11204,9 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         const captchaNote = usedRssFallback ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used' : '';
         const ddgCount = ddgSupplement?.results?.length || 0;
         const combinedCount = researchSources.length || Math.max(totalPaidResults, verifiedNewsArticles.length, ddgCount);
+        const aggregateWinningProvider =
+          primaryWinningProvider ||
+          (ddgCount > 0 ? (usedRssFallback ? 'rss_fallback' : 'duckduckgo') : undefined);
 
         if (verifiedNewsArticles.length > 0 || totalPaidResults > 0 || Boolean(ddgContext)) {
           if (fresh24h && verifiedNewsArticles.length > 0) {
@@ -10739,6 +11229,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               : `${searchMeta}${sourcePreview ? ` • ${sourcePreview}` : ''}`,
             status: 'done',
             latencyMs: Date.now() - searchStart,
+            operation: 'search',
+            provider: aggregateWinningProvider,
           });
         } else {
           emitProcessStep({
@@ -10748,6 +11240,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             detail: `Query: "${effectiveSearchQuery.slice(0, 45)}" • ${captchaNote || ddgSupplement?.error || '0 results returned'}`,
             status: 'fallback',
             latencyMs: Date.now() - searchStart,
+            operation: 'search',
+            provider: aggregateWinningProvider,
           });
         }
       } else if (
@@ -10769,6 +11263,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           label: 'मुफ़्त 24h लाइव खोज (DuckDuckGo + Google/Bing News RSS बहु-कोणीय) से तथ्य देखे जा रहे हैं...',
           detail: anglesDetail.slice(0, 110),
           status: 'running',
+          operation: 'search',
+          provider: 'duckduckgo',
         });
         const ddgStart = Date.now();
         try {
@@ -10782,6 +11278,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             queryLanguages: effectiveQueryLanguages,
           });
           const captchaBlocked = Boolean(ddgData.ddgCaptchaBlocked || ddgData.freeRssFallbackActive);
+          const freeProviderKey = captchaBlocked ? 'rss_fallback' : 'duckduckgo';
           if (captchaBlocked) {
             console.warn('[DuckDuckGo Web Search Diagnostic]: DuckDuckGo CAPTCHA cooldown — RSS fallback used');
           }
@@ -10811,6 +11308,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
                 : `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${ddgData.results.length} परिणाम${ddgData.results.at(0)?.title ? ` • ${ddgData.results.at(0)?.title.slice(0, 50)}` : ''}${anglesNote}`,
               status: 'done',
               latencyMs: Date.now() - ddgStart,
+              operation: 'search',
+              provider: freeProviderKey,
             });
           } else {
             if (fresh24h) {
@@ -10827,8 +11326,10 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               phase: 'search',
               label: 'मुफ़्त 24h वेब खोज पूरी — कोई सत्यापित परिणाम नहीं मिला',
               detail: zeroMsg,
-              status: 'done',
+              status: ddgData.status === 'error' ? 'fallback' : 'done',
               latencyMs: Date.now() - ddgStart,
+              operation: 'search',
+              provider: freeProviderKey,
             });
           }
         } catch (ddgErr: any) {
@@ -10839,8 +11340,10 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             phase: 'search',
             label: 'लाइव वेब खोज में त्रुटि — उपलब्ध मॉडल ज्ञान से उत्तर जारी',
             detail: msg,
-            status: 'done',
+            status: 'fallback',
             latencyMs: Date.now() - ddgStart,
+            operation: 'search',
+            provider: 'duckduckgo',
           });
         }
       }
@@ -13363,16 +13866,52 @@ row1_val1,row1_val2,row1_val3
                 if (!groqRes.ok) {
                   const errBody = await groqRes.text().catch(() => '');
                   const retryAfterMs = parseRetryAfterHeaderMs(groqRes.headers);
-                  if (cleanAttempt === 0 && (groqRes.status === 400 || groqRes.status === 413 || groqRes.status === 422 || groqRes.status >= 500)) {
+                  const cleanMsgsPreview = groqModel === 'qwen/qwen3.8-27b' && hasImage
+                    ? capGroqVisionImages(buildCompactPlaygroundMessages(baseGroqMessages, 4), 3)
+                    : buildCompactPlaygroundMessages(baseGroqMessages, 4);
+                  const cleanMaxTokPreview = isLargeCodeTask
+                    ? Math.min(groqTuning.maxTokens, groqTuning.retryMaxTokens)
+                    : Math.min(2048, computeDynamicGroqMaxTokens(cleanMsgsPreview, false, groqModel));
+                  const canSimplifyGroq400 =
+                    allowGroqTools ||
+                    (groqModel === 'qwen/qwen3.8-27b' && includeQwenReasoning) ||
+                    cleanMaxTokPreview !== activeGroqMaxTokens ||
+                    JSON.stringify(cleanMsgsPreview) !== JSON.stringify(activeGroqMessages);
+                  const shouldEnterGroqCleanRetry =
+                    cleanAttempt === 0 &&
+                    groqRes.status !== 401 &&
+                    groqRes.status !== 403 &&
+                    ((groqRes.status === 413 || groqRes.status >= 500) ||
+                      ((groqRes.status === 400 || groqRes.status === 422) && canSimplifyGroq400));
+                  if (shouldEnterGroqCleanRetry) {
                     lastFallbackFrom = groqModel;
                     lastFallbackReason = `Groq HTTP ${groqRes.status}`;
                     break;
                   }
-                  if (isExhaustedOrUnavailable(errBody, groqRes.status)) {
-                    markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), groqScopeKey, `HTTP ${groqRes.status}`);
+                  const groqProv = emitModelFailureStepWithProvenance({
+                    id: `model-${groqModel}`,
+                    phase: 'model',
+                    provider: 'groq',
+                    model: groqModel,
+                    httpStatus: groqRes.status,
+                    errBodyOrErr: errBody || `HTTP ${groqRes.status}`,
+                    response: groqRes,
+                    retryAfterMs,
+                    latencyMs: Date.now() - modelStartTime,
+                    providerLabel: groqRes.status === 413
+                      ? `${groqFriendly} अनुरोध बहुत बड़ा / TPM सीमा (HTTP 413) — अगले मॉडल पर शिफ्ट`
+                      : `${groqFriendly} (${formatProviderFailureReason(errBody || `HTTP ${groqRes.status}`, groqRes.status)}) — अगले मॉडल पर शिफ्ट`,
+                    providerDetail: formatCleanErrorDetail(errBody, groqRes.status, Date.now() - modelStartTime),
+                  });
+                  if (groqProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                    if (groqRes.status !== 401 && groqRes.status !== 403 && isExhaustedOrUnavailable(errBody, groqRes.status)) {
+                      markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), groqScopeKey, `HTTP ${groqRes.status}`);
+                    }
+                    liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
+                    apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status, {
+                      skipCircuitTrip: groqRes.status !== 401 && groqRes.status !== 403,
+                    });
                   }
-                  liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
-                  apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
                   const classified = classifyModelError(errBody, groqRes.status);
                   recordAttemptDiagnostic({
                     provider: 'groq',
@@ -13382,22 +13921,17 @@ row1_val1,row1_val2,row1_val3
                     durationMs: Date.now() - modelStartTime,
                     contentType: groqRes.headers.get('content-type'),
                     responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                    errorCategory: classified.code,
-                    retryAfterMs,
+                    errorCategory: groqProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classified.code,
+                    errorSource: groqProv.errorSource,
+                    governorReason: groqProv.governorReason,
+                    retryAfterMs: groqProv.retryAfterMs ?? retryAfterMs,
                   });
                   const groqHttpFail = formatProviderFailureReason(errBody || `HTTP ${groqRes.status}`, groqRes.status);
                   lastFallbackFrom = groqModel;
-                  lastFallbackReason = `Groq ${groqHttpFail}`;
-                  emitProcessStep({
-                    id: `model-${groqModel}`,
-                    phase: 'model',
-                    label: groqRes.status === 413
-                      ? `${groqFriendly} अनुरोध बहुत बड़ा / TPM सीमा (HTTP 413) — अगले मॉडल पर शिफ्ट`
-                      : `${groqFriendly} (${groqHttpFail}) — अगले मॉडल पर शिफ्ट`,
-                    detail: formatCleanErrorDetail(errBody, groqRes.status, Date.now() - modelStartTime),
-                    status: 'fallback',
-                    latencyMs: Date.now() - modelStartTime,
-                  });
+                  lastFallbackReason =
+                    groqProv.errorSource === 'UPSTREAM_GOVERNOR'
+                      ? `Governor paused groq/${groqModel} (${groqProv.governorReason || 'rate_guard'})`
+                      : `Groq ${groqHttpFail}`;
                   addProxyLog({
                     requestId,
                     provider: 'groq',
@@ -13408,7 +13942,7 @@ row1_val1,row1_val2,row1_val3
                     latencyMs: Date.now() - modelStartTime,
                     payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                     sanitizedHeaders: sanitizeHeaders(req.headers),
-                    error: `HTTP ${groqRes.status}: ${errBody.slice(0, 150)}`,
+                    error: `HTTP ${groqRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 150)}`,
                   });
                   break;
                 }
@@ -13894,22 +14428,41 @@ row1_val1,row1_val2,row1_val3
             });
           } catch (groqErr: any) {
             const groqErrCode = extractProviderErrorCode(groqErr);
+            const numericGroqCode = typeof groqErrCode === 'number' ? groqErrCode : 500;
             const groqFailMsg = formatProviderFailureReason(groqErr, groqErrCode);
-            if (isExhaustedOrUnavailable(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : undefined)) {
-              markModelExhausted(groqModel, calculateCooldown(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : 504), groqScopeKey, groqFailMsg);
-            }
-            liteLLMRouter.recordFailure(groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
-            apiHealthManager.recordFailure('groq', groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
-            lastFallbackFrom = groqModel;
-            lastFallbackReason = groqFailMsg;
-            emitProcessStep({
+            const groqCatchProv = emitModelFailureStepWithProvenance({
               id: `model-${groqModel}`,
               phase: 'model',
-              label: `${groqFriendly} (${groqFailMsg}) — अगले मॉडल पर शिफ्ट`,
-              detail: String(groqErr?.message || '').slice(0, 110) || undefined,
-              status: 'fallback',
+              provider: 'groq',
+              model: groqModel,
+              httpStatus: numericGroqCode,
+              errBodyOrErr: groqErr,
               latencyMs: Date.now() - modelStartTime,
+              providerLabel: `${groqFriendly} (${groqFailMsg}) — अगले मॉडल पर शिफ्ट`,
+              providerDetail: redactSecretPatterns(sanitizeErrorMessage(groqErr)).slice(0, 110) || undefined,
             });
+            if (groqCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+              if (isExhaustedOrUnavailable(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : undefined)) {
+                markModelExhausted(groqModel, calculateCooldown(groqErr?.message || '', typeof groqErrCode === 'number' ? groqErrCode : 504), groqScopeKey, groqFailMsg);
+              }
+              liteLLMRouter.recordFailure(groqModel, groqErr, numericGroqCode);
+              apiHealthManager.recordFailure('groq', groqModel, groqErr, numericGroqCode);
+            }
+            recordAttemptDiagnostic({
+              provider: 'groq',
+              model: groqModel,
+              endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+              status: groqCatchProv.httpStatus ?? numericGroqCode,
+              durationMs: Date.now() - modelStartTime,
+              errorCategory: groqCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(groqErr, numericGroqCode).code,
+              errorSource: groqCatchProv.errorSource,
+              governorReason: groqCatchProv.governorReason,
+              retryAfterMs: groqCatchProv.retryAfterMs,
+            });
+            lastFallbackFrom = groqModel;
+            lastFallbackReason = groqCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+              ? `Governor paused groq/${groqModel} (${groqCatchProv.governorReason || 'rate_guard'})`
+              : groqFailMsg;
           }
         }
         if (groqModelsToTry.length > 0 && !streamedAnyChunk && !isClientDisconnected) {
@@ -14157,7 +14710,9 @@ row1_val1,row1_val2,row1_val3
                   const retryAfterMs = parseRetryAfterHeaderMs(nvRes.headers);
                   lastNvidiaHttpStatus = nvRes.status;
                   lastNvidiaHttpErr = errBody;
+                  const nvIsGovernor = isUpstreamGovernorResponse(nvRes);
                   const nvIsNonRecoverable =
+                    nvIsGovernor ||
                     nvAbortCleanAttempts ||
                     nvRes.status === 401 ||
                     nvRes.status === 403 ||
@@ -14169,14 +14724,41 @@ row1_val1,row1_val2,row1_val3
                   if (nvIsNonRecoverable) {
                     nvAbortCleanAttempts = true;
                   } else if (cleanAttempt === 0) {
-                    break;
+                    // For 400/422, cleanAttempt 1 uses pureMinimal:true (strips temperature/tools/compacts messages)
+                    // which modifies payload whenever any of those differ; otherwise avoid unchanged 400 retry.
+                    const compactNvPreview = buildCompactPlaygroundMessages(baseNvidiaMessages, 6);
+                    const hasNvMinimalDiff =
+                      allowTools ||
+                      disableThinkingFirst ||
+                      typeof (nvTuning.temperature ?? (hasImage ? 0.4 : 0.6)) === 'number' ||
+                      JSON.stringify(compactNvPreview) !== JSON.stringify(activeMessages);
+                    if (hasNvMinimalDiff) {
+                      break;
+                    }
+                    nvAbortCleanAttempts = true;
                   }
                   const isAuthFail = nvRes.status === 401 || nvRes.status === 403;
-                  if ((nvIsNonRecoverable || isExhaustedOrUnavailable(errBody, nvRes.status)) && !isAuthFail) {
-                    markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey, `HTTP ${nvRes.status}`);
+                  const nvHttpFail = formatProviderFailureReason(errBody || `HTTP ${nvRes.status}`, nvRes.status);
+                  const nvProv = emitModelFailureStepWithProvenance({
+                    id: `model-${nvModel}`,
+                    phase: 'model',
+                    provider: 'nvidia',
+                    model: nvModel,
+                    httpStatus: nvRes.status,
+                    errBodyOrErr: errBody || `HTTP ${nvRes.status}`,
+                    response: nvRes,
+                    retryAfterMs,
+                    latencyMs: Date.now() - modelStartTime,
+                    providerLabel: `${nvFriendly} उपलब्ध नहीं (${nvHttpFail}) — अगले मॉडल पर शिफ्ट`,
+                    providerDetail: formatCleanErrorDetail(errBody, nvRes.status, Date.now() - modelStartTime),
+                  });
+                  if (nvProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                    if ((nvIsNonRecoverable || isExhaustedOrUnavailable(errBody, nvRes.status)) && !isAuthFail) {
+                      markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey, `HTTP ${nvRes.status}`);
+                    }
+                    liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
+                    apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status, { skipCircuitTrip: !isAuthFail });
                   }
-                  liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
-                  apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status, { skipCircuitTrip: !isAuthFail });
                   const classified = classifyModelError(errBody, nvRes.status);
                   recordAttemptDiagnostic({
                     provider: 'nvidia',
@@ -14186,20 +14768,16 @@ row1_val1,row1_val2,row1_val3
                     durationMs: Date.now() - modelStartTime,
                     contentType: nvRes.headers.get('content-type'),
                     responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                    errorCategory: classified.code,
-                    retryAfterMs,
+                    errorCategory: nvProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classified.code,
+                    errorSource: nvProv.errorSource,
+                    governorReason: nvProv.governorReason,
+                    retryAfterMs: nvProv.retryAfterMs ?? retryAfterMs,
                   });
-                  const nvHttpFail = formatProviderFailureReason(errBody || `HTTP ${nvRes.status}`, nvRes.status);
                   lastFallbackFrom = nvModel;
-                  lastFallbackReason = `NVIDIA ${nvHttpFail}${errBody ? `: ${sanitizeErrorMessage(errBody).slice(0, 80)}` : ''}`;
-                  emitProcessStep({
-                    id: `model-${nvModel}`,
-                    phase: 'model',
-                    label: `${nvFriendly} उपलब्ध नहीं (${nvHttpFail}) — अगले मॉडल पर शिफ्ट`,
-                    detail: formatCleanErrorDetail(errBody, nvRes.status, Date.now() - modelStartTime),
-                    status: 'fallback',
-                    latencyMs: Date.now() - modelStartTime,
-                  });
+                  lastFallbackReason =
+                    nvProv.errorSource === 'UPSTREAM_GOVERNOR'
+                      ? `Governor paused nvidia/${nvModel} (${nvProv.governorReason || 'rate_guard'})`
+                      : `NVIDIA ${nvHttpFail}${errBody ? `: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 80)}` : ''}`;
                   addProxyLog({
                     requestId,
                     provider: 'nvidia',
@@ -14210,7 +14788,7 @@ row1_val1,row1_val2,row1_val3
                     latencyMs: Date.now() - modelStartTime,
                     payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                     sanitizedHeaders: sanitizeHeaders(req.headers),
-                    error: `HTTP ${nvRes.status}: ${errBody.slice(0, 150)}`,
+                    error: `HTTP ${nvRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 150)}`,
                   });
                   break;
                 }
@@ -14825,23 +15403,42 @@ row1_val1,row1_val2,row1_val3
             });
           } catch (nvErr: any) {
             const nvErrCode = extractProviderErrorCode(nvErr);
+            const numericNvCode = typeof nvErrCode === 'number' ? nvErrCode : 500;
             const nvFailMsg = formatProviderFailureReason(nvErr, nvErrCode);
             const isNvAuthErr = nvErrCode === 401 || nvErrCode === 403;
-            if (isExhaustedOrUnavailable(nvErr?.message || '', typeof nvErrCode === 'number' ? nvErrCode : undefined)) {
-              markModelExhausted(nvModel, calculateCooldown(nvErr?.message || '', typeof nvErrCode === 'number' ? nvErrCode : 504), nvidiaScopeKey, nvFailMsg);
-            }
-            liteLLMRouter.recordFailure(nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500);
-            apiHealthManager.recordFailure('nvidia', nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500, { skipCircuitTrip: !isNvAuthErr });
-            lastFallbackFrom = nvModel;
-            lastFallbackReason = nvFailMsg;
-            emitProcessStep({
+            const nvCatchProv = emitModelFailureStepWithProvenance({
               id: `model-${nvModel}`,
               phase: 'model',
-              label: `${nvFriendly} (${nvFailMsg}) — अगले मॉडल पर शिफ्ट`,
-              detail: String(nvErr?.message || '').slice(0, 110) || undefined,
-              status: 'fallback',
+              provider: 'nvidia',
+              model: nvModel,
+              httpStatus: numericNvCode,
+              errBodyOrErr: nvErr,
               latencyMs: Date.now() - modelStartTime,
+              providerLabel: `${nvFriendly} (${nvFailMsg}) — अगले मॉडल पर शिफ्ट`,
+              providerDetail: redactSecretPatterns(sanitizeErrorMessage(nvErr)).slice(0, 110) || undefined,
             });
+            if (nvCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+              if (isExhaustedOrUnavailable(nvErr?.message || '', typeof nvErrCode === 'number' ? nvErrCode : undefined)) {
+                markModelExhausted(nvModel, calculateCooldown(nvErr?.message || '', typeof nvErrCode === 'number' ? nvErrCode : 504), nvidiaScopeKey, nvFailMsg);
+              }
+              liteLLMRouter.recordFailure(nvModel, nvErr, numericNvCode);
+              apiHealthManager.recordFailure('nvidia', nvModel, nvErr, numericNvCode, { skipCircuitTrip: !isNvAuthErr });
+            }
+            recordAttemptDiagnostic({
+              provider: 'nvidia',
+              model: nvModel,
+              endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+              status: nvCatchProv.httpStatus ?? numericNvCode,
+              durationMs: Date.now() - modelStartTime,
+              errorCategory: nvCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(nvErr, numericNvCode).code,
+              errorSource: nvCatchProv.errorSource,
+              governorReason: nvCatchProv.governorReason,
+              retryAfterMs: nvCatchProv.retryAfterMs,
+            });
+            lastFallbackFrom = nvModel;
+            lastFallbackReason = nvCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+              ? `Governor paused nvidia/${nvModel} (${nvCatchProv.governorReason || 'rate_guard'})`
+              : nvFailMsg;
           }
         }
         if (attemptedNvidiaCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
@@ -15001,6 +15598,7 @@ row1_val1,row1_val2,row1_val3
 
                   const emitGemThought = (thoughtChunk: string) => {
                     if (!thoughtChunk) return;
+                    lastActiveStreamChunkAt = Date.now();
                     accumulatedThought += thoughtChunk;
                     if (!isClientDisconnected) {
                       res.write(`data: ${JSON.stringify({ type: 'thought', text: thoughtChunk, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
@@ -15021,6 +15619,7 @@ row1_val1,row1_val2,row1_val3
                       });
                     }
                     streamedAnyChunk = true;
+                    lastActiveStreamChunkAt = Date.now();
                     accumulatedText += cleanDelta;
                     res.write(`data: ${JSON.stringify({ text: cleanDelta, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
                   };
@@ -15203,6 +15802,12 @@ row1_val1,row1_val2,row1_val3
               } catch (attemptErr: any) {
                 const attemptMsg = attemptErr?.message || '';
                 const attemptCode = extractProviderErrorCode(attemptErr);
+                const isGovernorBlock = classifyErrorProvenance({
+                  err: attemptErr,
+                  httpStatus: typeof attemptCode === 'number' ? attemptCode : undefined,
+                  provider: 'gemini',
+                  model: modelName,
+                }).errorSource === 'UPSTREAM_GOVERNOR';
                 const isTimeoutOrAbort = /timeout|timed\s*out|abort|etimedout|econnreset/i.test(attemptMsg);
                 const isTransient503 = attemptCode === 503 || /503|UNAVAILABLE|OVERLOADED/i.test(attemptMsg);
                 const isRateLimitOrNotFound =
@@ -15210,6 +15815,12 @@ row1_val1,row1_val2,row1_val3
                   attemptCode === 429 ||
                   /NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:404|429)/i.test(attemptMsg);
                 const isAuthAbort = attemptCode === 401 || attemptCode === 403 || isClientDisconnected;
+                const minimalGemThinking = getGeminiMinimalThinkingConfig(modelName);
+                const hasSimplifiableGemDiff =
+                  Boolean(config.tools) ||
+                  (Boolean(thinkingConfig) && JSON.stringify(thinkingConfig) !== JSON.stringify(minimalGemThinking)) ||
+                  fullSystemInstruction !== compactPlaygroundSystemInstruction ||
+                  JSON.stringify(turnContents) !== JSON.stringify(compactGeminiContents);
                 const isRecoverableGeminiArgErr =
                   attemptCode === 400 ||
                   attemptCode === 422 ||
@@ -15219,11 +15830,13 @@ row1_val1,row1_val2,row1_val3
                 const shouldRetrySimplified =
                   !streamedAnyChunk &&
                   attemptIdx === 0 &&
+                  !isGovernorBlock &&
                   !isAuthAbort &&
                   !isTransient503 &&
                   !isRateLimitOrNotFound &&
                   !isTimeoutOrAbort &&
-                  isRecoverableGeminiArgErr;
+                  isRecoverableGeminiArgErr &&
+                  hasSimplifiableGemDiff;
                 if (shouldRetrySimplified) {
                   disableThinkingOnRetry = true;
                   disableToolsOnRetry = true;
@@ -15555,19 +16168,37 @@ row1_val1,row1_val2,row1_val3
             const numericCode = typeof provCode === 'number' ? provCode : 500;
             const geminiFailReason = formatProviderFailureReason(cascadeErr, numericCode);
             const isAuthFail = numericCode === 401 || numericCode === 403;
-            liteLLMRouter.recordFailure(modelName, cascadeErr, numericCode);
-            apiHealthManager.recordFailure('gemini', modelName, cascadeErr, numericCode, { skipCircuitTrip: !isAuthFail });
+            const gemProv = emitModelFailureStepWithProvenance({
+              id: `model-${modelName}`,
+              phase: isDeepThinkingMode ? 'thinking' : 'model',
+              provider: 'gemini',
+              model: modelName,
+              httpStatus: numericCode,
+              errBodyOrErr: cascadeErr,
+              latencyMs: Date.now() - geminiModelStartTime,
+              providerLabel: `${geminiFriendly} (${geminiFailReason}) — अगले बैकअप मॉडल पर शिफ्ट`,
+              providerDetail: formatCleanErrorDetail(cascadeErr, numericCode, Date.now() - geminiModelStartTime),
+            });
+            if (gemProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+              liteLLMRouter.recordFailure(modelName, cascadeErr, numericCode);
+              apiHealthManager.recordFailure('gemini', modelName, cascadeErr, numericCode, { skipCircuitTrip: !isAuthFail });
+            }
             recordAttemptDiagnostic({
               provider: 'gemini',
               model: modelName,
               endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:streamGenerateContent',
-              status: numericCode,
+              status: gemProv.httpStatus ?? numericCode,
               durationMs: Date.now() - geminiModelStartTime,
-              errorCategory: classifyModelError(cascadeErr, numericCode).code,
+              errorCategory: gemProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(cascadeErr, numericCode).code,
+              errorSource: gemProv.errorSource,
+              governorReason: gemProv.governorReason,
+              retryAfterMs: gemProv.retryAfterMs,
             });
             lastFallbackFrom = modelName;
-            lastFallbackReason = `${geminiFailReason}`;
-            emitProcessStep({ id: `model-${modelName}`, phase: isDeepThinkingMode ? 'thinking' : 'model', label: `${geminiFriendly} (${geminiFailReason}) — अगले बैकअप मॉडल पर शिफ्ट`, detail: formatCleanErrorDetail(cascadeErr, numericCode, Date.now() - geminiModelStartTime), status: 'fallback', latencyMs: Date.now() - geminiModelStartTime });
+            lastFallbackReason =
+              gemProv.errorSource === 'UPSTREAM_GOVERNOR'
+                ? `Governor paused gemini/${modelName} (${gemProv.governorReason || 'rate_guard'})`
+                : `${geminiFailReason}`;
             addProxyLog({
               requestId,
               provider: 'gemini',
@@ -15578,9 +16209,9 @@ row1_val1,row1_val2,row1_val3
               latencyMs: Date.now() - geminiModelStartTime,
               payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
               sanitizedHeaders: sanitizeHeaders(req.headers),
-              error: errMsg.slice(0, 500) || 'Gemini streaming error',
+              error: redactSecretPatterns(sanitizeErrorMessage(errMsg)).slice(0, 500) || 'Gemini streaming error',
             });
-            if (isExhaustedOrUnavailable(errMsg, cascadeErr.status ?? numericCode)) {
+            if (gemProv.errorSource !== 'UPSTREAM_GOVERNOR' && !isAuthFail && isExhaustedOrUnavailable(errMsg, cascadeErr.status ?? numericCode)) {
               const cooldown = calculateCooldown(errMsg, cascadeErr.status ?? numericCode);
               markModelExhausted(modelName, cooldown, geminiScopeKey, geminiFailReason);
             }
@@ -15788,13 +16419,46 @@ row1_val1,row1_val2,row1_val3
                 const cfErrDetail = extractCloudflareErrorMessage(errTxt);
                 hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
                 const cfNonRecoverable = isCloudflareNonRecoverableError(cfRes.status, cfErrDetail || errTxt);
-                if (cleanAttempt === 0 && !hitDailyQuota && !cfNonRecoverable && isPayloadClassStatus(cfRes.status) && cfRes.status !== 404) {
+                const cfIsGovernor = isUpstreamGovernorResponse(cfRes);
+                const cfCompactPreview = buildCompactPlaygroundMessages(baseCloudflareMessages, 6);
+                const hasCfMinimalDiff =
+                  typeof (cfTuning.temperature ?? 0.65) === 'number' ||
+                  Math.min(activeCfMaxTokens, cfTuning.retryMaxTokens) !== activeCfMaxTokens ||
+                  JSON.stringify(cfCompactPreview) !== JSON.stringify(baseCloudflareMessages);
+                if (
+                  cleanAttempt === 0 &&
+                  !cfIsGovernor &&
+                  !hitDailyQuota &&
+                  !cfNonRecoverable &&
+                  cfRes.status !== 401 &&
+                  cfRes.status !== 403 &&
+                  isPayloadClassStatus(cfRes.status) &&
+                  cfRes.status !== 404 &&
+                  ((cfRes.status !== 400 && cfRes.status !== 422) || hasCfMinimalDiff)
+                ) {
                   continue;
                 }
-                if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
-                  markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), cloudflareScopeKey, `HTTP ${cfRes.status}`);
+                const cfProv = emitModelFailureStepWithProvenance({
+                  id: `model-${cfModel}`,
+                  phase: 'model',
+                  provider: 'cloudflare',
+                  model: cfModel,
+                  httpStatus: cfRes.status,
+                  errBodyOrErr: cfErrDetail || errTxt || `HTTP ${cfRes.status}`,
+                  response: cfRes,
+                  retryAfterMs,
+                  latencyMs: Date.now() - cfStart,
+                  providerLabel: hitDailyQuota
+                    ? `Cloudflare दैनिक 10,000 Neurons कोटा पूर्ण — अन्य Cloudflare मॉडल स्किप किए गए`
+                    : `${cfModel} (HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}) — अगले Cloudflare मॉडल पर शिफ्ट`,
+                  providerDetail: formatCleanErrorDetail(cfErrDetail || errTxt, cfRes.status, Date.now() - cfStart),
+                });
+                if (cfProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                  if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
+                    markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), cloudflareScopeKey, `HTTP ${cfRes.status}`);
+                  }
+                  apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
                 }
-                apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
                 recordAttemptDiagnostic({
                   provider: 'cloudflare',
                   model: cfModel,
@@ -15803,25 +16467,21 @@ row1_val1,row1_val2,row1_val3
                   durationMs: Date.now() - cfStart,
                   contentType: cfRes.headers.get('content-type'),
                   responseSizeBytes: Buffer.byteLength(errTxt, 'utf8'),
-                  errorCategory: classifyModelError(cfErrDetail || errTxt, cfRes.status).code,
-                  retryAfterMs,
+                  errorCategory: cfProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(cfErrDetail || errTxt, cfRes.status).code,
+                  errorSource: cfProv.errorSource,
+                  governorReason: cfProv.governorReason,
+                  retryAfterMs: cfProv.retryAfterMs ?? retryAfterMs,
                 });
                 lastFallbackFrom = cfModel;
-                if (hitDailyQuota) {
+                if (hitDailyQuota && cfProv.errorSource !== 'UPSTREAM_GOVERNOR') {
                   markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
                 }
-                lastFallbackReason = hitDailyQuota
-                  ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
-                  : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
-                emitProcessStep({
-                  id: `model-${cfModel}`,
-                  phase: 'model',
-                  label: hitDailyQuota
-                    ? `Cloudflare दैनिक 10,000 Neurons कोटा पूर्ण — अन्य Cloudflare मॉडल स्किप किए गए`
-                    : `${cfModel} (HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}) — अगले Cloudflare मॉडल पर शिफ्ट`,
-                  status: 'fallback',
-                  latencyMs: Date.now() - cfStart,
-                });
+                lastFallbackReason =
+                  cfProv.errorSource === 'UPSTREAM_GOVERNOR'
+                    ? `Governor paused cloudflare/${cfModel} (${cfProv.governorReason || 'rate_guard'})`
+                    : hitDailyQuota
+                    ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
+                    : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
                 addProxyLog({
                   requestId,
                   provider: 'cloudflare',
@@ -15832,7 +16492,7 @@ row1_val1,row1_val2,row1_val3
                   latencyMs: Date.now() - cfStart,
                   payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                   sanitizedHeaders: sanitizeHeaders(req.headers),
-                  error: `HTTP ${cfRes.status}: ${cfErrDetail || errTxt.slice(0, 150)}`,
+                  error: `HTTP ${cfRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(cfErrDetail || errTxt)).slice(0, 150)}`,
                 });
                 cfHandledErrorLogged = true;
                 break;
@@ -16209,20 +16869,40 @@ row1_val1,row1_val2,row1_val3
             }
           } catch (cfErr: any) {
             const cfErrCode = extractProviderErrorCode(cfErr);
+            const numericCfCode = typeof cfErrCode === 'number' ? cfErrCode : 500;
             const cfFailReason = formatProviderFailureReason(cfErr, cfErrCode);
-            if (isExhaustedOrUnavailable(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : undefined)) {
-              markModelExhausted(cfModel, calculateCooldown(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : 504), cloudflareScopeKey, cfFailReason);
-            }
-            apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, typeof cfErrCode === 'number' ? cfErrCode : 500);
-            lastFallbackFrom = cfModel;
-            lastFallbackReason = cfErr?.message || cfFailReason;
-            emitProcessStep({
+            const cfCatchProv = emitModelFailureStepWithProvenance({
               id: `model-${cfModel}`,
               phase: 'model',
-              label: `${cfModel} (${cfFailReason}) — अगले Cloudflare मॉडल पर शिफ्ट`,
-              status: 'fallback',
+              provider: 'cloudflare',
+              model: cfModel,
+              httpStatus: numericCfCode,
+              errBodyOrErr: cfErr,
               latencyMs: Date.now() - cfStart,
+              providerLabel: `${cfModel} (${cfFailReason}) — अगले Cloudflare मॉडल पर शिफ्ट`,
+              providerDetail: formatCleanErrorDetail(cfErr, numericCfCode, Date.now() - cfStart),
             });
+            if (cfCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+              if (isExhaustedOrUnavailable(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : undefined)) {
+                markModelExhausted(cfModel, calculateCooldown(cfErr?.message || '', typeof cfErrCode === 'number' ? cfErrCode : 504), cloudflareScopeKey, cfFailReason);
+              }
+              apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, numericCfCode);
+            }
+            recordAttemptDiagnostic({
+              provider: 'cloudflare',
+              model: cfModel,
+              endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+              status: cfCatchProv.httpStatus ?? numericCfCode,
+              durationMs: Date.now() - cfStart,
+              errorCategory: cfCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(cfErr, numericCfCode).code,
+              errorSource: cfCatchProv.errorSource,
+              governorReason: cfCatchProv.governorReason,
+              retryAfterMs: cfCatchProv.retryAfterMs,
+            });
+            lastFallbackFrom = cfModel;
+            lastFallbackReason = cfCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+              ? `Governor paused cloudflare/${cfModel} (${cfCatchProv.governorReason || 'rate_guard'})`
+              : (cfErr?.message || cfFailReason);
           }
         }
         if (cfModelPool.length > 0 && !streamedAnyChunk && !isClientDisconnected) {
@@ -16478,7 +17158,9 @@ row1_val1,row1_val2,row1_val3
                   const errBody = prefetchedOrErrBody !== null ? prefetchedOrErrBody : await orRes.text().catch(() => '');
                   const retryAfterMs = parseRetryAfterHeaderMs(orRes.headers);
                   orFatalStatus = orRes.status;
+                  const orIsGovernor = isUpstreamGovernorResponse(orRes);
                   const isNonRecoverableFinal =
+                    orIsGovernor ||
                     orAbortCleanAttempts ||
                     isOpenRouterNonRecoverableError(orRes.status, errBody) ||
                     orRes.status === 401 ||
@@ -16490,15 +17172,40 @@ row1_val1,row1_val2,row1_val3
                   if (isNonRecoverableFinal) {
                     orAbortCleanAttempts = true;
                   } else if (cleanAttempt === 0) {
-                    roundEmptyReason = `OpenRouter HTTP ${orRes.status}${errBody ? `: ${sanitizeErrorMessage(errBody).slice(0, 80)}` : ''}`;
-                    break;
+                    const compactOrPreview = buildCompactPlaygroundMessages(baseOpenRouterMessages, 6);
+                    const hasOrMinimalDiff =
+                      allowTools ||
+                      allowReasoning ||
+                      !useMinimalThisTurn ||
+                      JSON.stringify(compactOrPreview) !== JSON.stringify(activeMessages);
+                    if (hasOrMinimalDiff) {
+                      roundEmptyReason = `OpenRouter HTTP ${orRes.status}${errBody ? `: ${sanitizeErrorMessage(errBody).slice(0, 80)}` : ''}`;
+                      break;
+                    }
+                    orAbortCleanAttempts = true;
                   }
                   const isOrAuthErr = orRes.status === 401 || orRes.status === 403;
-                  if ((isNonRecoverableFinal || isExhaustedOrUnavailable(errBody, orRes.status)) && !isOrAuthErr) {
-                    markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey, `HTTP ${orRes.status}`);
+                  const orFailReasonStr = formatProviderFailureReason(errBody || `OpenRouter HTTP ${orRes.status}`, orRes.status);
+                  const orProv = emitModelFailureStepWithProvenance({
+                    id: `model-${orModel}`,
+                    phase: 'model',
+                    provider: 'openrouter',
+                    model: orModel,
+                    httpStatus: orRes.status,
+                    errBodyOrErr: errBody || `HTTP ${orRes.status}`,
+                    response: orRes,
+                    retryAfterMs,
+                    latencyMs: Date.now() - modelStartTime,
+                    providerLabel: `${orFriendly} उपलब्ध नहीं (${orFailReasonStr}) — अगले :free मॉडल पर शिफ्ट`,
+                    providerDetail: formatCleanErrorDetail(errBody, orRes.status, Date.now() - modelStartTime),
+                  });
+                  if (orProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                    if ((isNonRecoverableFinal || isExhaustedOrUnavailable(errBody, orRes.status)) && !isOrAuthErr) {
+                      markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey, `HTTP ${orRes.status}`);
+                    }
+                    liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
+                    apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status, { skipCircuitTrip: !isOrAuthErr });
                   }
-                  liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
-                  apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status, { skipCircuitTrip: !isOrAuthErr });
                   recordAttemptDiagnostic({
                     provider: 'openrouter',
                     model: orModel,
@@ -16507,19 +17214,16 @@ row1_val1,row1_val2,row1_val3
                     durationMs: Date.now() - modelStartTime,
                     contentType: orRes.headers.get('content-type'),
                     responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                    errorCategory: classifyModelError(errBody, orRes.status).code,
-                    retryAfterMs,
+                    errorCategory: orProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(errBody, orRes.status).code,
+                    errorSource: orProv.errorSource,
+                    governorReason: orProv.governorReason,
+                    retryAfterMs: orProv.retryAfterMs ?? retryAfterMs,
                   });
                   lastFallbackFrom = orModel;
-                  lastFallbackReason = `OpenRouter HTTP ${orRes.status}${errBody ? `: ${errBody.slice(0, 80)}` : ''}`;
-                  emitProcessStep({
-                    id: `model-${orModel}`,
-                    phase: 'model',
-                    label: `${orFriendly} उपलब्ध नहीं (${formatProviderFailureReason(errBody || lastFallbackReason, orRes.status)}) — अगले :free मॉडल पर शिफ्ट`,
-                    detail: formatCleanErrorDetail(errBody, orRes.status, Date.now() - modelStartTime),
-                    status: 'fallback',
-                    latencyMs: Date.now() - modelStartTime,
-                  });
+                  lastFallbackReason =
+                    orProv.errorSource === 'UPSTREAM_GOVERNOR'
+                      ? `Governor paused openrouter/${orModel} (${orProv.governorReason || 'rate_guard'})`
+                      : `OpenRouter HTTP ${orRes.status}${errBody ? `: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 80)}` : ''}`;
                   addProxyLog({
                     requestId,
                     provider: 'openrouter',
@@ -16530,7 +17234,7 @@ row1_val1,row1_val2,row1_val3
                     latencyMs: Date.now() - modelStartTime,
                     payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                     sanitizedHeaders: sanitizeHeaders(req.headers),
-                    error: `HTTP ${orRes.status}: ${errBody.slice(0, 150)}`,
+                    error: `HTTP ${orRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 150)}`,
                   });
                   break;
                 }
@@ -17096,23 +17800,42 @@ row1_val1,row1_val2,row1_val3
             });
           } catch (orErr: any) {
             const orErrCode = extractProviderErrorCode(orErr);
+            const numericOrCode = typeof orErrCode === 'number' ? orErrCode : 500;
             const orFailMsg = formatProviderFailureReason(orErr, orErrCode);
             const isOrAuthErr = orErrCode === 401 || orErrCode === 403;
-            if (isExhaustedOrUnavailable(orErr?.message || '', typeof orErrCode === 'number' ? orErrCode : undefined)) {
-              markModelExhausted(orModel, calculateCooldown(orErr?.message || '', typeof orErrCode === 'number' ? orErrCode : 504), openrouterScopeKey, orFailMsg);
-            }
-            liteLLMRouter.recordFailure(orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500);
-            apiHealthManager.recordFailure('openrouter', orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500, { skipCircuitTrip: !isOrAuthErr });
-            lastFallbackFrom = orModel;
-            lastFallbackReason = `${orFailMsg}${orErr?.message ? `: ${sanitizeErrorMessage(orErr.message).slice(0, 90)}` : ''}`;
-            emitProcessStep({
+            const orCatchProv = emitModelFailureStepWithProvenance({
               id: `model-${orModel}`,
               phase: 'model',
-              label: `${orFriendly} (${orFailMsg}) — अगले :free मॉडल पर शिफ्ट`,
-              detail: String(orErr?.message || '').slice(0, 100) || undefined,
-              status: 'fallback',
+              provider: 'openrouter',
+              model: orModel,
+              httpStatus: numericOrCode,
+              errBodyOrErr: orErr,
               latencyMs: Date.now() - modelStartTime,
+              providerLabel: `${orFriendly} (${orFailMsg}) — अगले :free मॉडल पर शिफ्ट`,
+              providerDetail: redactSecretPatterns(sanitizeErrorMessage(orErr)).slice(0, 100) || undefined,
             });
+            if (orCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+              if (isExhaustedOrUnavailable(orErr?.message || '', typeof orErrCode === 'number' ? orErrCode : undefined)) {
+                markModelExhausted(orModel, calculateCooldown(orErr?.message || '', typeof orErrCode === 'number' ? orErrCode : 504), openrouterScopeKey, orFailMsg);
+              }
+              liteLLMRouter.recordFailure(orModel, orErr, numericOrCode);
+              apiHealthManager.recordFailure('openrouter', orModel, orErr, numericOrCode, { skipCircuitTrip: !isOrAuthErr });
+            }
+            recordAttemptDiagnostic({
+              provider: 'openrouter',
+              model: orModel,
+              endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+              status: orCatchProv.httpStatus ?? numericOrCode,
+              durationMs: Date.now() - modelStartTime,
+              errorCategory: orCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(orErr, numericOrCode).code,
+              errorSource: orCatchProv.errorSource,
+              governorReason: orCatchProv.governorReason,
+              retryAfterMs: orCatchProv.retryAfterMs,
+            });
+            lastFallbackFrom = orModel;
+            lastFallbackReason = orCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+              ? `Governor paused openrouter/${orModel} (${orCatchProv.governorReason || 'rate_guard'})`
+              : `${orFailMsg}${orErr?.message ? `: ${redactSecretPatterns(sanitizeErrorMessage(orErr.message)).slice(0, 90)}` : ''}`;
           }
         }
         if (attemptedOpenRouterCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
@@ -17249,14 +17972,42 @@ row1_val1,row1_val2,row1_val3
                 const retryAfterMs = parseRetryAfterHeaderMs(sarvamRes.headers);
                 lastSarvamErrStatus = sarvamRes.status;
                 lastSarvamErrBody = errBody;
-                if (cleanAttempt === 0 && isPayloadClassStatus(sarvamRes.status) && sarvamRes.status !== 404) {
+                const sarvamIsGovernor = isUpstreamGovernorResponse(sarvamRes);
+                const compactSarvamPreview = buildCompactPlaygroundMessages(sarvamMessages, 6);
+                const hasSarvamMinimalDiff =
+                  JSON.stringify(compactSarvamPreview) !== JSON.stringify(activeSarvamMsgs);
+                if (
+                  cleanAttempt === 0 &&
+                  !sarvamIsGovernor &&
+                  sarvamRes.status !== 401 &&
+                  sarvamRes.status !== 403 &&
+                  isPayloadClassStatus(sarvamRes.status) &&
+                  sarvamRes.status !== 404 &&
+                  ((sarvamRes.status !== 400 && sarvamRes.status !== 422) || hasSarvamMinimalDiff)
+                ) {
                   continue;
                 }
                 const isSarvamAuth = sarvamRes.status === 401 || sarvamRes.status === 403;
-                if (isExhaustedOrUnavailable(errBody, sarvamRes.status)) {
-                  markModelExhausted(sarvamModel, calculateCooldown(errBody, sarvamRes.status, retryAfterMs), sarvamScopeKey, `HTTP ${sarvamRes.status}`);
+                const sarvamHttpFail = formatProviderFailureReason(errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status);
+                const svProv = emitModelFailureStepWithProvenance({
+                  id: `model-${sarvamModel}`,
+                  phase: 'model',
+                  provider: 'sarvam',
+                  model: sarvamModel,
+                  httpStatus: sarvamRes.status,
+                  errBodyOrErr: errBody || `HTTP ${sarvamRes.status}`,
+                  response: sarvamRes,
+                  retryAfterMs,
+                  latencyMs: Date.now() - modelStartTime,
+                  providerLabel: `${sarvamFriendly} उपलब्ध नहीं (${sarvamHttpFail}) — अगले मॉडल पर शिफ्ट`,
+                  providerDetail: formatCleanErrorDetail(errBody, sarvamRes.status, Date.now() - modelStartTime),
+                });
+                if (svProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                  if (!isSarvamAuth && isExhaustedOrUnavailable(errBody, sarvamRes.status)) {
+                    markModelExhausted(sarvamModel, calculateCooldown(errBody, sarvamRes.status, retryAfterMs), sarvamScopeKey, `HTTP ${sarvamRes.status}`);
+                  }
+                  apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status, { skipCircuitTrip: !isSarvamAuth });
                 }
-                apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status, { skipCircuitTrip: !isSarvamAuth });
                 recordAttemptDiagnostic({
                   provider: 'sarvam',
                   model: sarvamModel,
@@ -17265,20 +18016,16 @@ row1_val1,row1_val2,row1_val3
                   durationMs: Date.now() - modelStartTime,
                   contentType: sarvamRes.headers.get('content-type'),
                   responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                  errorCategory: classifyModelError(errBody, sarvamRes.status).code,
-                  retryAfterMs,
+                  errorCategory: svProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(errBody, sarvamRes.status).code,
+                  errorSource: svProv.errorSource,
+                  governorReason: svProv.governorReason,
+                  retryAfterMs: svProv.retryAfterMs ?? retryAfterMs,
                 });
-                const sarvamHttpFail = formatProviderFailureReason(errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status);
                 lastFallbackFrom = sarvamModel;
-                lastFallbackReason = `Sarvam AI ${sarvamHttpFail}`;
-                emitProcessStep({
-                  id: `model-${sarvamModel}`,
-                  phase: 'model',
-                  label: `${sarvamFriendly} उपलब्ध नहीं (${sarvamHttpFail}) — अगले मॉडल पर शिफ्ट`,
-                  detail: formatCleanErrorDetail(errBody, sarvamRes.status, Date.now() - modelStartTime),
-                  status: 'fallback',
-                  latencyMs: Date.now() - modelStartTime,
-                });
+                lastFallbackReason =
+                  svProv.errorSource === 'UPSTREAM_GOVERNOR'
+                    ? `Governor paused sarvam/${sarvamModel} (${svProv.governorReason || 'rate_guard'})`
+                    : `Sarvam AI ${sarvamHttpFail}`;
                 break;
               }
 
@@ -17630,19 +18377,38 @@ row1_val1,row1_val2,row1_val3
             }
           } catch (sarvamErr: any) {
             const sarvamErrCode = extractProviderErrorCode(sarvamErr);
+            const numericSvCode = typeof sarvamErrCode === 'number' ? sarvamErrCode : 500;
             const sarvamFailMsg = formatProviderFailureReason(sarvamErr, sarvamErrCode);
             const isSarvamAuth = sarvamErrCode === 401 || sarvamErrCode === 403;
-            apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, typeof sarvamErrCode === 'number' ? sarvamErrCode : 500, { skipCircuitTrip: !isSarvamAuth });
-            lastFallbackFrom = sarvamModel;
-            lastFallbackReason = `${sarvamFailMsg}${sarvamErr?.message ? `: ${sanitizeErrorMessage(sarvamErr.message).slice(0, 90)}` : ''}`;
-            emitProcessStep({
+            const svCatchProv = emitModelFailureStepWithProvenance({
               id: `model-${sarvamModel}`,
               phase: 'model',
-              label: `${sarvamFriendly} (${sarvamFailMsg}) — अगले मॉडल पर शिफ्ट`,
-              detail: String(sarvamErr?.message || '').slice(0, 100) || undefined,
-              status: 'fallback',
+              provider: 'sarvam',
+              model: sarvamModel,
+              httpStatus: numericSvCode,
+              errBodyOrErr: sarvamErr,
               latencyMs: Date.now() - modelStartTime,
+              providerLabel: `${sarvamFriendly} (${sarvamFailMsg}) — अगले मॉडल पर शिफ्ट`,
+              providerDetail: redactSecretPatterns(sanitizeErrorMessage(sarvamErr)).slice(0, 100) || undefined,
             });
+            if (svCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+              apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, numericSvCode, { skipCircuitTrip: !isSarvamAuth });
+            }
+            recordAttemptDiagnostic({
+              provider: 'sarvam',
+              model: sarvamModel,
+              endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+              status: svCatchProv.httpStatus ?? numericSvCode,
+              durationMs: Date.now() - modelStartTime,
+              errorCategory: svCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(sarvamErr, numericSvCode).code,
+              errorSource: svCatchProv.errorSource,
+              governorReason: svCatchProv.governorReason,
+              retryAfterMs: svCatchProv.retryAfterMs,
+            });
+            lastFallbackFrom = sarvamModel;
+            lastFallbackReason = svCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+              ? `Governor paused sarvam/${sarvamModel} (${svCatchProv.governorReason || 'rate_guard'})`
+              : `${sarvamFailMsg}${sarvamErr?.message ? `: ${redactSecretPatterns(sanitizeErrorMessage(sarvamErr.message)).slice(0, 90)}` : ''}`;
           }
         }
         if (attemptedSarvamCount > 0 && !streamedAnyChunk && !isClientDisconnected) {
@@ -17744,21 +18510,36 @@ row1_val1,row1_val2,row1_val3
           statusCode: isDeadlineAborted ? 504 : 503,
         });
       }
+      const finalStreamProv: ErrorProvenanceMeta = lastFailureProvenance || {
+        errorSource: isDeadlineAborted ? 'INTERNAL' : 'PROVIDER',
+        httpStatus: isDeadlineAborted ? 504 : 503,
+      };
+      const isStreamAuthFailure =
+        finalStreamProv.errorSource === 'PROVIDER' &&
+        (finalStreamProv.httpStatus === 401 || finalStreamProv.httpStatus === 403);
       const noticeText = isDeadlineAborted
         ? '⚠️ अनुरोध की अधिकतम समय सीमा समाप्त हो गई। कृपया पुनः प्रयास करें।'
+        : finalStreamProv.errorSource === 'UPSTREAM_GOVERNOR'
+        ? '⚠️ अपस्ट्रीम सुरक्षा सीमा (Governor Guard) ने अस्थायी रूप से अनुरोध रोका है। कृपया कुछ क्षणों बाद पुनः प्रयास करें।'
+        : isStreamAuthFailure
+        ? '⚠️ API Key अमान्य या अनधिकृत (HTTP 401/403) है। कृपया सेटिंग्स में अपनी API Key जाँचें।'
         : '⚠️ सभी AI मॉडल वर्तमान में अत्यधिक मांग या कोटा सीमा पर हैं। कृपया कुछ क्षणों बाद पुनः प्रयास करें या सेटिंग्स में अपनी निजी API Key दर्ज करें।';
       const sanitizedFallbackDetail = lastFallbackReason ? redactSecretPatterns(sanitizeErrorMessage(lastFallbackReason)) : undefined;
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({
           text: noticeText,
           model: 'Capacity Notice',
-          provider: 'System',
-          modelId: 'system-capacity',
+          provider: finalStreamProv.provider || 'System',
+          modelId: finalStreamProv.model || 'system-capacity',
           friendlyName: 'System Notice',
           allProvidersFailed: true,
           fallbackReason: sanitizedFallbackDetail,
           statusCode: isDeadlineAborted ? 504 : 503,
           errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
+          errorSource: finalStreamProv.errorSource,
+          httpStatus: finalStreamProv.httpStatus,
+          governorReason: finalStreamProv.governorReason,
+          retryAfterMs: finalStreamProv.retryAfterMs,
         })}\n\n`);
         res.write(
           `data: ${JSON.stringify({
@@ -17766,10 +18547,14 @@ row1_val1,row1_val2,row1_val3
             allProvidersFailed: true,
             statusCode: isDeadlineAborted ? 504 : 503,
             errorCategory: isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE',
+            errorSource: finalStreamProv.errorSource,
+            httpStatus: finalStreamProv.httpStatus,
+            governorReason: finalStreamProv.governorReason,
+            retryAfterMs: finalStreamProv.retryAfterMs,
             fallbackReason: sanitizedFallbackDetail,
             model: 'Capacity Notice',
-            provider: 'System',
-            modelId: 'system-capacity',
+            provider: finalStreamProv.provider || 'System',
+            modelId: finalStreamProv.model || 'system-capacity',
             friendlyName: 'System Notice',
             fullText: noticeText,
             sources: researchSources,
@@ -18091,14 +18876,48 @@ row1_val1,row1_val2,row1_val3
               } else {
                 const errBody = await groqRes.text().catch(() => '');
                 const retryAfterMs = parseRetryAfterHeaderMs(groqRes.headers);
-                if (cleanAttempt === 0 && isPayloadClassStatus(groqRes.status) && groqRes.status !== 404) {
+                const groqNsProv = classifyErrorProvenance({
+                  response: groqRes,
+                  err: errBody || `HTTP ${groqRes.status}`,
+                  httpStatus: groqRes.status,
+                  provider: 'groq',
+                  model: groqModel,
+                  retryAfterMs,
+                });
+                lastFailureProvenance = groqNsProv;
+                const cleanNsPrepared = prepareGroqRequestForModel(
+                  groqModel,
+                  buildCompactPlaygroundMessages(baseGroqMessages, 6),
+                  false
+                );
+                const cleanNsMaxTokens = isLargeCodeTask
+                  ? Math.min(cleanNsPrepared.maxTokens, groqTuning.retryMaxTokens)
+                  : cleanNsPrepared.maxTokens;
+                const hasGroqNsMinimalDiff =
+                  allowTools ||
+                  (groqModel === 'qwen/qwen3.8-27b' && includeQwenReasoning) ||
+                  cleanNsMaxTokens !== activeMaxTokens ||
+                  JSON.stringify(cleanNsPrepared.messages) !== JSON.stringify(activeMsgs);
+                if (
+                  cleanAttempt === 0 &&
+                  groqNsProv.errorSource !== 'UPSTREAM_GOVERNOR' &&
+                  groqRes.status !== 401 &&
+                  groqRes.status !== 403 &&
+                  isPayloadClassStatus(groqRes.status) &&
+                  groqRes.status !== 404 &&
+                  ((groqRes.status !== 400 && groqRes.status !== 422) || hasGroqNsMinimalDiff)
+                ) {
                   break;
                 }
-                if (isExhaustedOrUnavailable(errBody, groqRes.status)) {
-                  markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), groqScopeKey);
+                if (groqNsProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                  if (groqRes.status !== 401 && groqRes.status !== 403 && isExhaustedOrUnavailable(errBody, groqRes.status)) {
+                    markModelExhausted(groqModel, calculateCooldown(errBody, groqRes.status, retryAfterMs), groqScopeKey);
+                  }
+                  liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
+                  apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status, {
+                    skipCircuitTrip: groqRes.status !== 401 && groqRes.status !== 403,
+                  });
                 }
-                liteLLMRouter.recordFailure(groqModel, errBody, groqRes.status, retryAfterMs);
-                apiHealthManager.recordFailure('groq', groqModel, errBody || `HTTP ${groqRes.status}`, groqRes.status);
                 recordAttemptDiagnostic({
                   provider: 'groq',
                   model: groqModel,
@@ -18107,11 +18926,16 @@ row1_val1,row1_val2,row1_val3
                   durationMs: Date.now() - groqNonStreamStart,
                   contentType: groqRes.headers.get('content-type'),
                   responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                  errorCategory: classifyModelError(errBody, groqRes.status).code,
-                  retryAfterMs,
+                  errorCategory: groqNsProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(errBody, groqRes.status).code,
+                  errorSource: groqNsProv.errorSource,
+                  governorReason: groqNsProv.governorReason,
+                  retryAfterMs: groqNsProv.retryAfterMs ?? retryAfterMs,
                 });
                 nonStreamFallbackFrom = groqModel;
-                nonStreamFallbackReason = `Groq HTTP ${groqRes.status}`;
+                nonStreamFallbackReason =
+                  groqNsProv.errorSource === 'UPSTREAM_GOVERNOR'
+                    ? `Governor paused groq/${groqModel} (${groqNsProv.governorReason || 'rate_guard'})`
+                    : `Groq HTTP ${groqRes.status}`;
                 addProxyLog({
                   requestId,
                   provider: 'groq',
@@ -18122,7 +18946,7 @@ row1_val1,row1_val2,row1_val3
                   latencyMs: Date.now() - groqNonStreamStart,
                   payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                   sanitizedHeaders: sanitizeHeaders(req.headers),
-                  error: `HTTP ${groqRes.status}: ${errBody.slice(0, 100)}`,
+                  error: `HTTP ${groqRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 100)}`,
                 });
               }
               break;
@@ -18130,10 +18954,33 @@ row1_val1,row1_val2,row1_val3
           }
         } catch (groqErr: any) {
           const groqErrCode = extractProviderErrorCode(groqErr);
-          liteLLMRouter.recordFailure(groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
-          apiHealthManager.recordFailure('groq', groqModel, groqErr, typeof groqErrCode === 'number' ? groqErrCode : 500);
+          const numericGroqErr = typeof groqErrCode === 'number' ? groqErrCode : 500;
+          const groqCatchProv = classifyErrorProvenance({
+            err: groqErr,
+            httpStatus: numericGroqErr,
+            provider: 'groq',
+            model: groqModel,
+          });
+          lastFailureProvenance = groqCatchProv;
+          if (groqCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+            liteLLMRouter.recordFailure(groqModel, groqErr, numericGroqErr);
+            apiHealthManager.recordFailure('groq', groqModel, groqErr, numericGroqErr);
+          }
+          recordAttemptDiagnostic({
+            provider: 'groq',
+            model: groqModel,
+            endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+            status: groqCatchProv.httpStatus ?? numericGroqErr,
+            durationMs: 0,
+            errorCategory: groqCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(groqErr, numericGroqErr).code,
+            errorSource: groqCatchProv.errorSource,
+            governorReason: groqCatchProv.governorReason,
+            retryAfterMs: groqCatchProv.retryAfterMs,
+          });
           nonStreamFallbackFrom = groqModel;
-          nonStreamFallbackReason = formatProviderFailureReason(groqErr, groqErrCode);
+          nonStreamFallbackReason = groqCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+            ? `Governor paused groq/${groqModel} (${groqCatchProv.governorReason || 'rate_guard'})`
+            : formatProviderFailureReason(groqErr, groqErrCode);
         }
       }
       if (!nonStreamResponseText) {
@@ -18428,7 +19275,9 @@ row1_val1,row1_val2,row1_val3
                 const errBody = prefetchedErrBody !== null ? prefetchedErrBody : await nvRes.text().catch(() => '');
                 const retryAfterMs = parseRetryAfterHeaderMs(nvRes.headers);
                 nvFatalStatus = nvRes.status;
+                const nvNsIsGovernor = isUpstreamGovernorResponse(nvRes);
                 const nvIsNonRecoverable =
+                  nvNsIsGovernor ||
                   nvAbortCleanAttempts ||
                   nvRes.status === 401 ||
                   nvRes.status === 403 ||
@@ -18440,14 +19289,34 @@ row1_val1,row1_val2,row1_val3
                 if (nvIsNonRecoverable) {
                   nvAbortCleanAttempts = true;
                 } else if (cleanAttempt === 0) {
-                  break;
+                  const compactNvNsPreview = buildCompactPlaygroundMessages(baseMessages, 6);
+                  const hasNvNsMinimalDiff =
+                    useToolsThisTurn ||
+                    disableThinkingOnTurn ||
+                    typeof (nvTuning.temperature ?? (hasImage ? 0.4 : 0.6)) === 'number' ||
+                    JSON.stringify(compactNvNsPreview) !== JSON.stringify(activeMsgs);
+                  if (hasNvNsMinimalDiff) {
+                    break;
+                  }
+                  nvAbortCleanAttempts = true;
                 }
+                const nvNsProv = classifyErrorProvenance({
+                  response: nvRes,
+                  err: errBody || `HTTP ${nvRes.status}`,
+                  httpStatus: nvRes.status,
+                  provider: 'nvidia',
+                  model: nvModel,
+                  retryAfterMs,
+                });
+                lastFailureProvenance = nvNsProv;
                 const isNvAuthErr = nvRes.status === 401 || nvRes.status === 403;
-                if ((nvIsNonRecoverable || isExhaustedOrUnavailable(errBody, nvRes.status)) && !isNvAuthErr) {
-                  markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey);
+                if (nvNsProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                  if ((nvIsNonRecoverable || isExhaustedOrUnavailable(errBody, nvRes.status)) && !isNvAuthErr) {
+                    markModelExhausted(nvModel, calculateCooldown(errBody, nvRes.status, retryAfterMs), nvidiaScopeKey);
+                  }
+                  liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
+                  apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status, { skipCircuitTrip: !isNvAuthErr });
                 }
-                liteLLMRouter.recordFailure(nvModel, errBody, nvRes.status, retryAfterMs);
-                apiHealthManager.recordFailure('nvidia', nvModel, errBody || `HTTP ${nvRes.status}`, nvRes.status, { skipCircuitTrip: !isNvAuthErr });
                 recordAttemptDiagnostic({
                   provider: 'nvidia',
                   model: nvModel,
@@ -18456,11 +19325,16 @@ row1_val1,row1_val2,row1_val3
                   durationMs: Date.now() - nvNonStreamStart,
                   contentType: nvRes.headers.get('content-type'),
                   responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                  errorCategory: classifyModelError(errBody, nvRes.status).code,
-                  retryAfterMs,
+                  errorCategory: nvNsProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(errBody, nvRes.status).code,
+                  errorSource: nvNsProv.errorSource,
+                  governorReason: nvNsProv.governorReason,
+                  retryAfterMs: nvNsProv.retryAfterMs ?? retryAfterMs,
                 });
                 nonStreamFallbackFrom = nvModel;
-                nonStreamFallbackReason = `NVIDIA HTTP ${nvRes.status}`;
+                nonStreamFallbackReason =
+                  nvNsProv.errorSource === 'UPSTREAM_GOVERNOR'
+                    ? `Governor paused nvidia/${nvModel} (${nvNsProv.governorReason || 'rate_guard'})`
+                    : `NVIDIA HTTP ${nvRes.status}`;
                 addProxyLog({
                   requestId,
                   provider: 'nvidia',
@@ -18471,7 +19345,7 @@ row1_val1,row1_val2,row1_val3
                   latencyMs: Date.now() - nvNonStreamStart,
                   payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                   sanitizedHeaders: sanitizeHeaders(req.headers),
-                  error: `HTTP ${nvRes.status}: ${errBody.slice(0, 120)}`,
+                  error: `HTTP ${nvRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 120)}`,
                 });
               }
               break;
@@ -18479,11 +19353,34 @@ row1_val1,row1_val2,row1_val3
           }
         } catch (nvErr: any) {
           const nvErrCode = extractProviderErrorCode(nvErr);
+          const numericNvNs = typeof nvErrCode === 'number' ? nvErrCode : 500;
           const isNvAuthErr = nvErrCode === 401 || nvErrCode === 403;
-          liteLLMRouter.recordFailure(nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500);
-          apiHealthManager.recordFailure('nvidia', nvModel, nvErr, typeof nvErrCode === 'number' ? nvErrCode : 500, { skipCircuitTrip: !isNvAuthErr });
+          const nvNsCatchProv = classifyErrorProvenance({
+            err: nvErr,
+            httpStatus: numericNvNs,
+            provider: 'nvidia',
+            model: nvModel,
+          });
+          lastFailureProvenance = nvNsCatchProv;
+          if (nvNsCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+            liteLLMRouter.recordFailure(nvModel, nvErr, numericNvNs);
+            apiHealthManager.recordFailure('nvidia', nvModel, nvErr, numericNvNs, { skipCircuitTrip: !isNvAuthErr });
+          }
+          recordAttemptDiagnostic({
+            provider: 'nvidia',
+            model: nvModel,
+            endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+            status: nvNsCatchProv.httpStatus ?? numericNvNs,
+            durationMs: 0,
+            errorCategory: nvNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(nvErr, numericNvNs).code,
+            errorSource: nvNsCatchProv.errorSource,
+            governorReason: nvNsCatchProv.governorReason,
+            retryAfterMs: nvNsCatchProv.retryAfterMs,
+          });
           nonStreamFallbackFrom = nvModel;
-          nonStreamFallbackReason = formatProviderFailureReason(nvErr, nvErrCode);
+          nonStreamFallbackReason = nvNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+            ? `Governor paused nvidia/${nvModel} (${nvNsCatchProv.governorReason || 'rate_guard'})`
+            : formatProviderFailureReason(nvErr, nvErrCode);
         }
       }
       if (attemptedNvidiaCount > 0 && !nonStreamResponseText) {
@@ -18609,6 +19506,12 @@ row1_val1,row1_val2,row1_val3
             } catch (attemptErr: any) {
               const attemptMsg = attemptErr?.message || '';
               const attemptCode = extractProviderErrorCode(attemptErr);
+              const isGovernorBlock = classifyErrorProvenance({
+                err: attemptErr,
+                httpStatus: typeof attemptCode === 'number' ? attemptCode : undefined,
+                provider: 'gemini',
+                model: modelName,
+              }).errorSource === 'UPSTREAM_GOVERNOR';
               const isTimeoutOrAbort = /timeout|timed\s*out|abort|etimedout|econnreset/i.test(attemptMsg);
               const isTransient503 = attemptCode === 503 || /503|UNAVAILABLE|OVERLOADED/i.test(attemptMsg);
               const isRateLimitOrNotFound =
@@ -18616,6 +19519,12 @@ row1_val1,row1_val2,row1_val3
                 attemptCode === 429 ||
                 /NOT_FOUND|RESOURCE_EXHAUSTED|HTTP\s*(?:404|429)/i.test(attemptMsg);
               const isAuthErr = attemptCode === 401 || attemptCode === 403;
+              const minimalGemNsThinking = getGeminiMinimalThinkingConfig(modelName);
+              const hasSimplifiableGemNsDiff =
+                Boolean(config.tools) ||
+                (Boolean(thinkingConfig) && JSON.stringify(thinkingConfig) !== JSON.stringify(minimalGemNsThinking)) ||
+                fullSystemInstruction !== compactPlaygroundSystemInstruction ||
+                JSON.stringify(turnContents) !== JSON.stringify(compactGeminiContents);
               const isRecoverableGeminiArgErr =
                 attemptCode === 400 ||
                 attemptCode === 422 ||
@@ -18624,11 +19533,13 @@ row1_val1,row1_val2,row1_val3
                 /\b(?:tool|tools|function_declaration|functionDeclaration|functionCalling|schema)\b/i.test(attemptMsg);
               const shouldRetrySimplified =
                 attemptIdx === 0 &&
+                !isGovernorBlock &&
                 !isAuthErr &&
                 !isTransient503 &&
                 !isRateLimitOrNotFound &&
                 !isTimeoutOrAbort &&
-                isRecoverableGeminiArgErr;
+                isRecoverableGeminiArgErr &&
+                hasSimplifiableGemNsDiff;
               if (shouldRetrySimplified) {
                 disableThinkingOnRetry = true;
                 disableToolsOnRetry = true;
@@ -18715,18 +19626,32 @@ row1_val1,row1_val2,row1_val3
           const provCode = extractProviderErrorCode(cascadeErr);
           const numericCode = typeof provCode === 'number' ? provCode : 500;
           const isAuthFail = numericCode === 401 || numericCode === 403;
-          liteLLMRouter.recordFailure(modelName, cascadeErr, numericCode);
-          apiHealthManager.recordFailure('gemini', modelName, cascadeErr, numericCode, { skipCircuitTrip: !isAuthFail });
+          const gemNsProv = classifyErrorProvenance({
+            err: cascadeErr,
+            httpStatus: numericCode,
+            provider: 'gemini',
+            model: modelName,
+          });
+          lastFailureProvenance = gemNsProv;
+          if (gemNsProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+            liteLLMRouter.recordFailure(modelName, cascadeErr, numericCode);
+            apiHealthManager.recordFailure('gemini', modelName, cascadeErr, numericCode, { skipCircuitTrip: !isAuthFail });
+          }
           recordAttemptDiagnostic({
             provider: 'gemini',
             model: modelName,
             endpoint: 'https://generativelanguage.googleapis.com/v1beta/models:generateContent',
-            status: numericCode,
+            status: gemNsProv.httpStatus ?? numericCode,
             durationMs: Date.now() - geminiNonStreamStart,
-            errorCategory: classifyModelError(cascadeErr, numericCode).code,
+            errorCategory: gemNsProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(cascadeErr, numericCode).code,
+            errorSource: gemNsProv.errorSource,
+            governorReason: gemNsProv.governorReason,
+            retryAfterMs: gemNsProv.retryAfterMs,
           });
           nonStreamFallbackFrom = modelName;
-          nonStreamFallbackReason = formatProviderFailureReason(cascadeErr, numericCode);
+          nonStreamFallbackReason = gemNsProv.errorSource === 'UPSTREAM_GOVERNOR'
+            ? `Governor paused gemini/${modelName} (${gemNsProv.governorReason || 'rate_guard'})`
+            : formatProviderFailureReason(cascadeErr, numericCode);
           addProxyLog({
             requestId,
             provider: 'gemini',
@@ -18737,9 +19662,9 @@ row1_val1,row1_val2,row1_val3
             latencyMs: Date.now() - geminiNonStreamStart,
             payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
             sanitizedHeaders: sanitizeHeaders(req.headers),
-            error: errMsg.slice(0, 500) || 'Gemini error',
+            error: redactSecretPatterns(sanitizeErrorMessage(errMsg)).slice(0, 500) || 'Gemini error',
           });
-          if (isExhaustedOrUnavailable(errMsg, cascadeErr.status ?? numericCode)) {
+          if (gemNsProv.errorSource !== 'UPSTREAM_GOVERNOR' && !isAuthFail && isExhaustedOrUnavailable(errMsg, cascadeErr.status ?? numericCode)) {
             markModelExhausted(modelName, calculateCooldown(errMsg, cascadeErr.status ?? numericCode), geminiScopeKey);
           }
         }
@@ -18953,13 +19878,40 @@ row1_val1,row1_val2,row1_val3
               const cfErrDetail = extractCloudflareErrorMessage(errTxt);
               hitDailyQuota = isCloudflareQuotaError(cfRes.status, cfErrDetail || errTxt);
               const cfNonRecoverable = isCloudflareNonRecoverableError(cfRes.status, cfErrDetail || errTxt);
-              if (cleanAttempt === 0 && !hitDailyQuota && !cfNonRecoverable && isPayloadClassStatus(cfRes.status) && cfRes.status !== 404) {
+              const cfNsIsGovernor = isUpstreamGovernorResponse(cfRes);
+              const cfNsCompactPreview = buildCompactPlaygroundMessages(baseCloudflareMessages, 6);
+              const hasCfNsMinimalDiff =
+                typeof (cfTuning.temperature ?? 0.65) === 'number' ||
+                Math.min(activeCfMaxTokens, cfTuning.retryMaxTokens) !== activeCfMaxTokens ||
+                JSON.stringify(cfNsCompactPreview) !== JSON.stringify(baseCloudflareMessages);
+              if (
+                cleanAttempt === 0 &&
+                !cfNsIsGovernor &&
+                !hitDailyQuota &&
+                !cfNonRecoverable &&
+                cfRes.status !== 401 &&
+                cfRes.status !== 403 &&
+                isPayloadClassStatus(cfRes.status) &&
+                cfRes.status !== 404 &&
+                ((cfRes.status !== 400 && cfRes.status !== 422) || hasCfNsMinimalDiff)
+              ) {
                 continue;
               }
-              if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
-                markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), cloudflareScopeKey);
+              const cfNsProv = classifyErrorProvenance({
+                response: cfRes,
+                err: cfErrDetail || errTxt || `HTTP ${cfRes.status}`,
+                httpStatus: cfRes.status,
+                provider: 'cloudflare',
+                model: cfModel,
+                retryAfterMs,
+              });
+              lastFailureProvenance = cfNsProv;
+              if (cfNsProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                if ((cfNonRecoverable || isExhaustedOrUnavailable(cfErrDetail || errTxt, cfRes.status)) && cfRes.status !== 401 && cfRes.status !== 403) {
+                  markModelExhausted(cfModel, calculateCooldown(cfErrDetail || errTxt, cfRes.status, retryAfterMs), cloudflareScopeKey);
+                }
+                apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
               }
-              apiHealthManager.recordFailure('cloudflare', cfModel, cfErrDetail || errTxt || `HTTP ${cfRes.status}`, cfRes.status);
               recordAttemptDiagnostic({
                 provider: 'cloudflare',
                 model: cfModel,
@@ -18968,16 +19920,21 @@ row1_val1,row1_val2,row1_val3
                 durationMs: Date.now() - cfStart,
                 contentType: cfRes.headers.get('content-type'),
                 responseSizeBytes: Buffer.byteLength(errTxt, 'utf8'),
-                errorCategory: classifyModelError(cfErrDetail || errTxt, cfRes.status).code,
-                retryAfterMs,
+                errorCategory: cfNsProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(cfErrDetail || errTxt, cfRes.status).code,
+                errorSource: cfNsProv.errorSource,
+                governorReason: cfNsProv.governorReason,
+                retryAfterMs: cfNsProv.retryAfterMs ?? retryAfterMs,
               });
               nonStreamFallbackFrom = cfModel;
-              if (hitDailyQuota) {
+              if (hitDailyQuota && cfNsProv.errorSource !== 'UPSTREAM_GOVERNOR') {
                 markCloudflareDailyQuotaExhausted(clientCfCreds.accountId);
               }
-              nonStreamFallbackReason = hitDailyQuota
-                ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
-                : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
+              nonStreamFallbackReason =
+                cfNsProv.errorSource === 'UPSTREAM_GOVERNOR'
+                  ? `Governor paused cloudflare/${cfModel} (${cfNsProv.governorReason || 'rate_guard'})`
+                  : hitDailyQuota
+                  ? 'Cloudflare दैनिक 10,000 Neurons कोटा समाप्त (00:00 UTC पर रीसेट)'
+                  : `Cloudflare HTTP ${cfRes.status}${cfErrDetail ? `: ${cfErrDetail}` : ''}`;
               addProxyLog({
                 requestId,
                 provider: 'cloudflare',
@@ -18988,7 +19945,7 @@ row1_val1,row1_val2,row1_val3
                 latencyMs: Date.now() - cfStart,
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
-                error: `HTTP ${cfRes.status}: ${cfErrDetail || errTxt.slice(0, 150)}`,
+                error: `HTTP ${cfRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(cfErrDetail || errTxt)).slice(0, 150)}`,
               });
               break;
             }
@@ -18996,9 +19953,32 @@ row1_val1,row1_val2,row1_val3
           if (hitDailyQuota) break;
         } catch (cfErr: any) {
           const cfErrCode = extractProviderErrorCode(cfErr);
-          apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, typeof cfErrCode === 'number' ? cfErrCode : 500);
+          const numericCfNs = typeof cfErrCode === 'number' ? cfErrCode : 500;
+          const cfNsCatchProv = classifyErrorProvenance({
+            err: cfErr,
+            httpStatus: numericCfNs,
+            provider: 'cloudflare',
+            model: cfModel,
+          });
+          lastFailureProvenance = cfNsCatchProv;
+          if (cfNsCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+            apiHealthManager.recordFailure('cloudflare', cfModel, cfErr, numericCfNs);
+          }
+          recordAttemptDiagnostic({
+            provider: 'cloudflare',
+            model: cfModel,
+            endpoint: `https://api.cloudflare.com/client/v4/accounts/${clientCfCreds.accountId}/ai/v1/chat/completions`,
+            status: cfNsCatchProv.httpStatus ?? numericCfNs,
+            durationMs: 0,
+            errorCategory: cfNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(cfErr, numericCfNs).code,
+            errorSource: cfNsCatchProv.errorSource,
+            governorReason: cfNsCatchProv.governorReason,
+            retryAfterMs: cfNsCatchProv.retryAfterMs,
+          });
           nonStreamFallbackFrom = cfModel;
-          nonStreamFallbackReason = formatProviderFailureReason(cfErr, cfErrCode);
+          nonStreamFallbackReason = cfNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+            ? `Governor paused cloudflare/${cfModel} (${cfNsCatchProv.governorReason || 'rate_guard'})`
+            : formatProviderFailureReason(cfErr, cfErrCode);
         }
       }
       if (!nonStreamResponseText) {
@@ -19343,7 +20323,9 @@ row1_val1,row1_val2,row1_val3
                 const errBody = prefetchedOrErrBody !== null ? prefetchedOrErrBody : await orRes.text().catch(() => '');
                 const retryAfterMs = parseRetryAfterHeaderMs(orRes.headers);
                 orFatalStatus = orRes.status;
+                const orNsIsGovernor = isUpstreamGovernorResponse(orRes);
                 const isNonRecoverableFinal =
+                  orNsIsGovernor ||
                   orAbortCleanAttempts ||
                   isOpenRouterNonRecoverableError(orRes.status, errBody) ||
                   orRes.status === 401 ||
@@ -19355,14 +20337,34 @@ row1_val1,row1_val2,row1_val3
                 if (isNonRecoverableFinal) {
                   orAbortCleanAttempts = true;
                 } else if (cleanAttempt === 0) {
-                  break;
+                  const compactOrNsPreview = buildCompactPlaygroundMessages(baseMessages, 6);
+                  const hasOrNsMinimalDiff =
+                    allowTools ||
+                    allowReasoning ||
+                    !isCleanRetry ||
+                    JSON.stringify(compactOrNsPreview) !== JSON.stringify(activeMsgs);
+                  if (hasOrNsMinimalDiff) {
+                    break;
+                  }
+                  orAbortCleanAttempts = true;
                 }
+                const orNsProv = classifyErrorProvenance({
+                  response: orRes,
+                  err: errBody || `HTTP ${orRes.status}`,
+                  httpStatus: orRes.status,
+                  provider: 'openrouter',
+                  model: orModel,
+                  retryAfterMs,
+                });
+                lastFailureProvenance = orNsProv;
                 const isOrAuthErr = orRes.status === 401 || orRes.status === 403;
-                if ((isNonRecoverableFinal || isExhaustedOrUnavailable(errBody, orRes.status)) && !isOrAuthErr) {
-                  markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey);
+                if (orNsProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                  if ((isNonRecoverableFinal || isExhaustedOrUnavailable(errBody, orRes.status)) && !isOrAuthErr) {
+                    markModelExhausted(orModel, calculateCooldown(errBody, orRes.status, retryAfterMs), openrouterScopeKey);
+                  }
+                  liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
+                  apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status, { skipCircuitTrip: !isOrAuthErr });
                 }
-                liteLLMRouter.recordFailure(orModel, errBody, orRes.status, retryAfterMs);
-                apiHealthManager.recordFailure('openrouter', orModel, errBody || `HTTP ${orRes.status}`, orRes.status, { skipCircuitTrip: !isOrAuthErr });
                 recordAttemptDiagnostic({
                   provider: 'openrouter',
                   model: orModel,
@@ -19371,11 +20373,15 @@ row1_val1,row1_val2,row1_val3
                   durationMs: Date.now() - orNonStreamStart,
                   contentType: orRes.headers.get('content-type'),
                   responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                  errorCategory: classifyModelError(errBody, orRes.status).code,
-                  retryAfterMs,
+                  errorCategory: orNsProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(errBody, orRes.status).code,
+                  errorSource: orNsProv.errorSource,
+                  governorReason: orNsProv.governorReason,
+                  retryAfterMs: orNsProv.retryAfterMs ?? retryAfterMs,
                 });
                 nonStreamFallbackFrom = orModel;
-                nonStreamFallbackReason = `OpenRouter HTTP ${orRes.status}`;
+                nonStreamFallbackReason = orNsProv.errorSource === 'UPSTREAM_GOVERNOR'
+                  ? `Governor paused openrouter/${orModel} (${orNsProv.governorReason || 'rate_guard'})`
+                  : `OpenRouter HTTP ${orRes.status}`;
                 addProxyLog({
                   requestId,
                   provider: 'openrouter',
@@ -19386,7 +20392,7 @@ row1_val1,row1_val2,row1_val3
                   latencyMs: Date.now() - orNonStreamStart,
                   payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                   sanitizedHeaders: sanitizeHeaders(req.headers),
-                  error: `HTTP ${orRes.status}: ${errBody.slice(0, 120)}`,
+                  error: `HTTP ${orRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 120)}`,
                 });
               }
               break;
@@ -19394,11 +20400,34 @@ row1_val1,row1_val2,row1_val3
           }
         } catch (orErr: any) {
           const orErrCode = extractProviderErrorCode(orErr);
+          const numericOrNs = typeof orErrCode === 'number' ? orErrCode : 500;
           const isOrAuthErr = orErrCode === 401 || orErrCode === 403;
-          liteLLMRouter.recordFailure(orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500);
-          apiHealthManager.recordFailure('openrouter', orModel, orErr, typeof orErrCode === 'number' ? orErrCode : 500, { skipCircuitTrip: !isOrAuthErr });
+          const orNsCatchProv = classifyErrorProvenance({
+            err: orErr,
+            httpStatus: numericOrNs,
+            provider: 'openrouter',
+            model: orModel,
+          });
+          lastFailureProvenance = orNsCatchProv;
+          if (orNsCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+            liteLLMRouter.recordFailure(orModel, orErr, numericOrNs);
+            apiHealthManager.recordFailure('openrouter', orModel, orErr, numericOrNs, { skipCircuitTrip: !isOrAuthErr });
+          }
+          recordAttemptDiagnostic({
+            provider: 'openrouter',
+            model: orModel,
+            endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+            status: orNsCatchProv.httpStatus ?? numericOrNs,
+            durationMs: 0,
+            errorCategory: orNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(orErr, numericOrNs).code,
+            errorSource: orNsCatchProv.errorSource,
+            governorReason: orNsCatchProv.governorReason,
+            retryAfterMs: orNsCatchProv.retryAfterMs,
+          });
           nonStreamFallbackFrom = orModel;
-          nonStreamFallbackReason = formatProviderFailureReason(orErr, orErrCode);
+          nonStreamFallbackReason = orNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+            ? `Governor paused openrouter/${orModel} (${orNsCatchProv.governorReason || 'rate_guard'})`
+            : formatProviderFailureReason(orErr, orErrCode);
         }
       }
       if (attemptedOpenRouterCount > 0 && !nonStreamResponseText) {
@@ -19598,14 +20627,36 @@ row1_val1,row1_val2,row1_val3
               const errBody = await sarvamRes.text().catch(() => '');
               const retryAfterMs = parseRetryAfterHeaderMs(sarvamRes.headers);
               sarvamFatalStatus = sarvamRes.status;
-              if (cleanAttempt === 0 && isPayloadClassStatus(sarvamRes.status) && sarvamRes.status !== 404) {
+              const svNsProv = classifyErrorProvenance({
+                response: sarvamRes,
+                err: errBody || `HTTP ${sarvamRes.status}`,
+                httpStatus: sarvamRes.status,
+                provider: 'sarvam',
+                model: sarvamModel,
+                retryAfterMs,
+              });
+              lastFailureProvenance = svNsProv;
+              const compactSvNsPreview = buildCompactPlaygroundMessages(sarvamMessages, 6);
+              const hasSvNsMinimalDiff =
+                JSON.stringify(compactSvNsPreview) !== JSON.stringify(activeSarvamMsgs);
+              if (
+                cleanAttempt === 0 &&
+                svNsProv.errorSource !== 'UPSTREAM_GOVERNOR' &&
+                sarvamRes.status !== 401 &&
+                sarvamRes.status !== 403 &&
+                isPayloadClassStatus(sarvamRes.status) &&
+                sarvamRes.status !== 404 &&
+                ((sarvamRes.status !== 400 && sarvamRes.status !== 422) || hasSvNsMinimalDiff)
+              ) {
                 continue;
               }
               const isSarvamAuth = sarvamRes.status === 401 || sarvamRes.status === 403;
-              if (isExhaustedOrUnavailable(errBody, sarvamRes.status)) {
-                markModelExhausted(sarvamModel, calculateCooldown(errBody, sarvamRes.status, retryAfterMs), sarvamScopeKey);
+              if (svNsProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+                if (!isSarvamAuth && isExhaustedOrUnavailable(errBody, sarvamRes.status)) {
+                  markModelExhausted(sarvamModel, calculateCooldown(errBody, sarvamRes.status, retryAfterMs), sarvamScopeKey);
+                }
+                apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status, { skipCircuitTrip: !isSarvamAuth });
               }
-              apiHealthManager.recordFailure('sarvam', sarvamModel, errBody || `HTTP ${sarvamRes.status}`, sarvamRes.status, { skipCircuitTrip: !isSarvamAuth });
               recordAttemptDiagnostic({
                 provider: 'sarvam',
                 model: sarvamModel,
@@ -19614,11 +20665,15 @@ row1_val1,row1_val2,row1_val3
                 durationMs: Date.now() - sarvamStart,
                 contentType: sarvamRes.headers.get('content-type'),
                 responseSizeBytes: Buffer.byteLength(errBody, 'utf8'),
-                errorCategory: classifyModelError(errBody, sarvamRes.status).code,
-                retryAfterMs,
+                errorCategory: svNsProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(errBody, sarvamRes.status).code,
+                errorSource: svNsProv.errorSource,
+                governorReason: svNsProv.governorReason,
+                retryAfterMs: svNsProv.retryAfterMs ?? retryAfterMs,
               });
               nonStreamFallbackFrom = sarvamModel;
-              nonStreamFallbackReason = `Sarvam AI HTTP ${sarvamRes.status}`;
+              nonStreamFallbackReason = svNsProv.errorSource === 'UPSTREAM_GOVERNOR'
+                ? `Governor paused sarvam/${sarvamModel} (${svNsProv.governorReason || 'rate_guard'})`
+                : `Sarvam AI HTTP ${sarvamRes.status}`;
               addProxyLog({
                 requestId,
                 provider: 'sarvam',
@@ -19629,16 +20684,39 @@ row1_val1,row1_val2,row1_val3
                 latencyMs: Date.now() - sarvamStart,
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
-                error: `HTTP ${sarvamRes.status}: ${errBody.slice(0, 120)}`,
+                error: `HTTP ${sarvamRes.status}: ${redactSecretPatterns(sanitizeErrorMessage(errBody)).slice(0, 120)}`,
               });
             }
           }
         } catch (sarvamErr: any) {
           const sarvamErrCode = extractProviderErrorCode(sarvamErr);
+          const numericSvNs = typeof sarvamErrCode === 'number' ? sarvamErrCode : 500;
           const isSarvamAuth = sarvamErrCode === 401 || sarvamErrCode === 403;
-          apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, typeof sarvamErrCode === 'number' ? sarvamErrCode : 500, { skipCircuitTrip: !isSarvamAuth });
+          const svNsCatchProv = classifyErrorProvenance({
+            err: sarvamErr,
+            httpStatus: numericSvNs,
+            provider: 'sarvam',
+            model: sarvamModel,
+          });
+          lastFailureProvenance = svNsCatchProv;
+          if (svNsCatchProv.errorSource !== 'UPSTREAM_GOVERNOR') {
+            apiHealthManager.recordFailure('sarvam', sarvamModel, sarvamErr, numericSvNs, { skipCircuitTrip: !isSarvamAuth });
+          }
+          recordAttemptDiagnostic({
+            provider: 'sarvam',
+            model: sarvamModel,
+            endpoint: 'https://api.sarvam.ai/v1/chat/completions',
+            status: svNsCatchProv.httpStatus ?? numericSvNs,
+            durationMs: 0,
+            errorCategory: svNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR' ? 'UPSTREAM_GOVERNOR_BLOCK' : classifyModelError(sarvamErr, numericSvNs).code,
+            errorSource: svNsCatchProv.errorSource,
+            governorReason: svNsCatchProv.governorReason,
+            retryAfterMs: svNsCatchProv.retryAfterMs,
+          });
           nonStreamFallbackFrom = sarvamModel;
-          nonStreamFallbackReason = formatProviderFailureReason(sarvamErr, sarvamErrCode);
+          nonStreamFallbackReason = svNsCatchProv.errorSource === 'UPSTREAM_GOVERNOR'
+            ? `Governor paused sarvam/${sarvamModel} (${svNsCatchProv.governorReason || 'rate_guard'})`
+            : formatProviderFailureReason(sarvamErr, sarvamErrCode);
         }
       }
       if (attemptedSarvamCount > 0 && !nonStreamResponseText) {
@@ -19690,8 +20768,19 @@ row1_val1,row1_val2,row1_val3
     if (!nonStreamResponseText) {
       const failStatus = isDeadlineAborted ? 504 : 503;
       const failCat = isDeadlineAborted ? 'TIMEOUT' : 'PROVIDER_UNAVAILABLE';
+      const finalNsProv: ErrorProvenanceMeta = lastFailureProvenance || {
+        errorSource: isDeadlineAborted ? 'INTERNAL' : 'PROVIDER',
+        httpStatus: failStatus,
+      };
+      const isNsAuthFailure =
+        finalNsProv.errorSource === 'PROVIDER' &&
+        (finalNsProv.httpStatus === 401 || finalNsProv.httpStatus === 403);
       const failMsg = isDeadlineAborted
         ? 'अनुरोध की अधिकतम समय सीमा समाप्त हो गई। कृपया पुनः प्रयास करें।'
+        : finalNsProv.errorSource === 'UPSTREAM_GOVERNOR'
+        ? 'अपस्ट्रीम सुरक्षा सीमा (Governor Guard) ने अस्थायी रूप से अनुरोध रोका है। कृपया कुछ क्षणों बाद पुनः प्रयास करें।'
+        : isNsAuthFailure
+        ? 'API Key अमान्य या अनधिकृत (HTTP 401/403) है। कृपया सेटिंग्स में अपनी API Key जाँचें।'
         : 'सभी AI मॉडल वर्तमान में व्यस्त हैं। कृपया पुनः प्रयास करें।';
       if (chatIdemStorageKey) {
         await failRtIdempotencyKey(chatIdemStorageKey, chatIdemFingerprint, failMsg, undefined, chatIdemOwnerId);
@@ -19703,8 +20792,8 @@ row1_val1,row1_val2,row1_val3
           requestId,
           userId: traceUserId,
           workspaceId: traceWorkspaceId,
-          provider: 'System',
-          model: 'system-capacity',
+          provider: finalNsProv.provider || 'System',
+          model: finalNsProv.model || 'system-capacity',
           intentRoute: traceIntentRoute,
           toolsInvoked: Array.from(toolsInvokedSet),
           latencyMs,
@@ -19716,11 +20805,15 @@ row1_val1,row1_val2,row1_val3
         allProvidersFailed: true,
         statusCode: failStatus,
         errorCategory: failCat,
+        errorSource: finalNsProv.errorSource,
+        httpStatus: finalNsProv.httpStatus,
+        governorReason: finalNsProv.governorReason,
+        retryAfterMs: finalNsProv.retryAfterMs,
         error: failMsg,
         reply: failMsg,
         text: failMsg,
-        model: 'Capacity Notice',
-        provider: 'System',
+        model: finalNsProv.model || 'Capacity Notice',
+        provider: finalNsProv.provider || 'System',
         friendlyName: 'System Notice',
         latencyMs,
         sources: researchSources,
@@ -20051,14 +21144,21 @@ row1_val1,row1_val2,row1_val3
     const errMsg = redactSecretPatterns(sanitizeErrorMessage(error, 'Chat generation failed across cascade'));
     const errObj = error instanceof Error ? error : undefined;
     const isTimeoutErr = isDeadlineAborted || /deadline|timeout/i.test(String(errObj?.message || ''));
+    const catchCode = extractProviderErrorCode(error);
+    const catchProvenance = classifyErrorProvenance({
+      err: error,
+      httpStatus: typeof catchCode === 'number' ? catchCode : (isTimeoutErr ? 504 : 500),
+      provider: lastFailureProvenance?.provider || 'system',
+      model: lastFailureProvenance?.model || 'cascade',
+    });
     if (!traceEmitted) {
       traceEmitted = true;
       emitStructuredTraceSpan({
         requestId,
         userId: traceUserId,
         workspaceId: traceWorkspaceId,
-        provider: 'System',
-        model: 'cascade',
+        provider: catchProvenance.provider || 'System',
+        model: catchProvenance.model || 'cascade',
         intentRoute: traceIntentRoute,
         toolsInvoked: Array.from(toolsInvokedSet),
         latencyMs: Date.now() - startTime,
@@ -20070,7 +21170,22 @@ row1_val1,row1_val2,row1_val3
     if (res.headersSent) {
       if (!res.writableEnded) {
         try {
-          res.write(`data: ${JSON.stringify({ type: 'error', text: `⚠️ त्रुटि: ${errMsg}`, error: errMsg, errorCategory: isTimeoutErr ? 'TIMEOUT' : 'INTERNAL_ERROR', requestId, done: true, fullText: `⚠️ त्रुटि: ${errMsg}`, latencyMs: Date.now() - startTime })}\n\n`);
+          res.write(`data: ${JSON.stringify({
+            type: 'error',
+            text: `⚠️ त्रुटि: ${errMsg}`,
+            error: errMsg,
+            errorCategory: isTimeoutErr ? 'TIMEOUT' : 'INTERNAL_ERROR',
+            errorSource: catchProvenance.errorSource,
+            httpStatus: catchProvenance.httpStatus,
+            provider: catchProvenance.provider,
+            model: catchProvenance.model,
+            governorReason: catchProvenance.governorReason,
+            retryAfterMs: catchProvenance.retryAfterMs,
+            requestId,
+            done: true,
+            fullText: `⚠️ त्रुटि: ${errMsg}`,
+            latencyMs: Date.now() - startTime,
+          })}\n\n`);
           res.end();
         } catch {
           // stream already closed
@@ -20081,6 +21196,12 @@ row1_val1,row1_val2,row1_val3
     return res.status(isTimeoutErr ? 504 : 500).json({
       error: errMsg,
       errorCategory: isTimeoutErr ? 'TIMEOUT' : 'INTERNAL_ERROR',
+      errorSource: catchProvenance.errorSource,
+      httpStatus: catchProvenance.httpStatus,
+      provider: catchProvenance.provider,
+      model: catchProvenance.model,
+      governorReason: catchProvenance.governorReason,
+      retryAfterMs: catchProvenance.retryAfterMs,
       requestId,
       latencyMs: Date.now() - startTime,
     });
@@ -21640,6 +22761,7 @@ app.get('/api/health/manager', requireAdminMiddleware, async (req, res) => {
     router: routerReport,
     chromaDb: dbHealth,
     runtimeStore: runtimeStore.getStats(),
+    firecrawlTelemetry: getFirecrawlTelemetry(),
   });
 });
 

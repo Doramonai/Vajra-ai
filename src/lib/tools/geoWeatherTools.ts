@@ -406,9 +406,79 @@ export async function searchGlobalGeoLocations(
   return results;
 }
 
+export function buildBroadenedLocationCandidates(rawLocation: string): string[] {
+  const clean = String(rawLocation || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (parseCoordinateString(clean)) return [clean];
+
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  const push = (val: string) => {
+    const t = val.replace(/^[\s,/-]+|[\s,/-]+$/g, '').replace(/\s+/g, ' ').trim();
+    if (!t) return;
+    const baseChars = t.replace(/[\s\p{M}\p{P}]+/gu, '');
+    if (baseChars.length < 2 || !/[\p{L}]/u.test(baseChars)) return;
+    const key = t.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(t);
+  };
+
+  // 0. Exact location first
+  push(clean);
+
+  if (clean.includes(',')) {
+    const parts = clean.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      const parentCity = parts[parts.length - 1];
+      const subParts = parts.slice(0, -1).join(', ');
+      const subTokens = subParts.split(/\s+/).filter(Boolean);
+      const digitIdx = subTokens.findIndex((tok) => /\d/.test(tok));
+      if (digitIdx > 0) {
+        const trimmedSub = subTokens.slice(0, digitIdx).filter(Boolean);
+        const localityCore = trimmedSub.length >= 2 ? trimmedSub.slice(0, -1).join(' ') : trimmedSub.join(' ');
+        if (localityCore) push(`${localityCore}, ${parentCity}`);
+      } else if (subTokens.length >= 2) {
+        push(`${subTokens[0]}, ${parentCity}`);
+      }
+      push(parentCity);
+      const mappedCity = mapHindiCityName(parentCity);
+      if (mappedCity && mappedCity !== parentCity) push(mappedCity);
+    }
+  } else {
+    const tokens = clean.split(/\s+/).filter(Boolean);
+    const digitIdx = tokens.findIndex((tok) => /\d/.test(tok));
+    if (digitIdx >= 0) {
+      const afterDigit = tokens.slice(digitIdx + 1).filter((tok) => {
+        const base = tok.replace(/[\s\p{M}\p{P}]+/gu, '');
+        return base.length >= 2 && /[\p{L}]/u.test(base);
+      });
+      if (afterDigit.length >= 1) {
+        push(afterDigit.join(' '));
+      }
+      if (digitIdx > 0) {
+        const beforeTokens = tokens.slice(0, digitIdx);
+        const parentLocality = beforeTokens.length >= 2 ? beforeTokens.slice(0, -1).join(' ') : beforeTokens.join(' ');
+        if (parentLocality) push(parentLocality);
+      }
+    } else if (tokens.length >= 3) {
+      push(tokens.slice(-2).join(' '));
+    }
+  }
+
+  // Exact + up to 2 progressively broader fallbacks
+  return candidates.slice(0, 3);
+}
+
 export async function geocodeOpenMeteoLocation(location: string): Promise<GeoSearchCandidate | null> {
-  const candidates = await searchGlobalGeoLocations(location, 1);
-  return candidates[0] || null;
+  const candidatesToTry = buildBroadenedLocationCandidates(location);
+  for (const candidateQuery of candidatesToTry) {
+    const candidates = await searchGlobalGeoLocations(candidateQuery, 1);
+    if (candidates[0]) {
+      return candidates[0];
+    }
+  }
+  return null;
 }
 
 export function formatDateTimeJsFallback(tz: string, locationLabel: string): GlobalDateTimeResult {

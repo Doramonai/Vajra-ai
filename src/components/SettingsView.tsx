@@ -28,7 +28,7 @@ import {
 } from '../i18n';
 import { downloadFromApi, triggerBlobDownload } from '../utils/fileDownload';
 import { encryptVaultPayload, decryptVaultPayload } from '../utils/encryptedVault';
-import { BRAND_IDENTITIES, resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { BRAND_IDENTITIES, resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import {
   ArrowLeft,
   Key,
@@ -787,7 +787,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const fetchPublicAvailability = async (): Promise<ServerProviderAvailabilityMap | null> => {
       if (serverProviderAvailability) return serverProviderAvailability;
       try {
-        const healthRes = await fetch(apiUrl('/api/health'));
+        const healthRes = await fetch(apiUrl('/api/providers/availability'));
         if (healthRes.ok) {
           const healthJson = await healthRes.json();
           if (healthJson?.providerAvailability) {
@@ -2752,7 +2752,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {
                     id: 'firecrawl',
                     name: 'Firecrawl v2',
-                    creditNote: '1,000 credits/mo (auto-renews, OFF by default)',
+                    creditNote: '1,000 credits/mo · Default: OFF',
                     enabled: settings.firecrawlSearchEnabled === true,
                     ready: Boolean(serverProviderAvailability?.firecrawl),
                     onToggle: () => onUpdateSettings({ firecrawlSearchEnabled: !settings.firecrawlSearchEnabled }),
@@ -2760,7 +2760,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {
                     id: 'brightdata',
                     name: 'Bright Data SERP',
-                    creditNote: '5,000 free req/mo (renews 1st, OFF by default)',
+                    creditNote: '5,000 req/mo · Default: OFF',
                     enabled: settings.brightDataSearchEnabled === true,
                     ready: Boolean(serverProviderAvailability?.brightdata),
                     onToggle: () => onUpdateSettings({ brightDataSearchEnabled: !settings.brightDataSearchEnabled }),
@@ -2788,7 +2788,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {engine.ready ? 'Ready' : 'Secret Missing'}
                       </span>
                     </div>
-                    <p className="text-[10px] text-slate-400 font-mono truncate">{engine.creditNote}</p>
+                    <p className="text-[10px] text-slate-400 font-mono leading-snug break-words">{engine.creditNote}</p>
                   </div>
                   <button
                     type="button"
@@ -2916,6 +2916,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ? 'border-emerald-400'
                   : 'border-cyan-400';
               const isSelected = resolveActiveBrandIdentity(settings.appName).id === item.id;
+              const localizedItem = getLocalizedBrandNames(item, uiLanguage);
               const taglineText =
                 item.id === 'tattva'
                   ? t('settings.brandTagline_tattva')
@@ -2933,8 +2934,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-bold">{item.fullName}</span>
-                    <span className="text-[10px] text-slate-400 font-mono">{item.englishName}</span>
+                    <span className="text-xs font-bold">{localizedItem.fullName}</span>
+                    {localizedItem.isDevanagari && (
+                      <span className="text-[10px] text-slate-400 font-mono">{item.englishName}</span>
+                    )}
                   </div>
                   <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">
                     {taglineText}
@@ -2954,7 +2957,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>✍️ {t('settings.writingStyleTitle')}</span>
           </div>
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            {t('settings.writingStyleDesc', { brand: resolveActiveBrandIdentity(settings.appName).fullName })}
+            {t('settings.writingStyleDesc', { brand: getLocalizedBrandNames(settings.appName, uiLanguage).fullName })}
           </p>
           <textarea
             value={writingStyleDraft}

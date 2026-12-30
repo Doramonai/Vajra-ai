@@ -26,8 +26,11 @@ export interface ProviderSearchOptions {
   timeRange?: SemanticSearchTimeRange;
 }
 
+export type FirecrawlOperationType = 'search' | 'scrape';
+
 export interface ProviderSearchResult {
   provider: PaidSearchProviderId;
+  operation?: 'search';
   status: 'success' | 'error' | 'unconfigured';
   results: NewsArticleRecord[];
   latencyMs: number;
@@ -36,6 +39,8 @@ export interface ProviderSearchResult {
 }
 
 export interface FirecrawlScrapeResult {
+  provider?: 'firecrawl';
+  operation?: 'scrape';
   status: 'success' | 'error' | 'unconfigured' | 'blocked';
   url: string;
   title?: string;
@@ -44,6 +49,32 @@ export interface FirecrawlScrapeResult {
   httpStatus?: number;
   error?: string;
 }
+
+export interface FirecrawlTelemetrySnapshot {
+  search: {
+    attempts: number;
+    successes: number;
+    errors: number;
+    lastStatus: 'success' | 'error' | null;
+  };
+  scrape: {
+    attempts: number;
+    successes: number;
+    errors: number;
+    blocked: number;
+    activeSlots: number;
+    queuedWaiters: number;
+    lastStatus: 'success' | 'error' | 'blocked' | null;
+  };
+}
+
+const firecrawlTelemetryState: {
+  search: { attempts: number; successes: number; errors: number; lastStatus: 'success' | 'error' | null };
+  scrape: { attempts: number; successes: number; errors: number; blocked: number; lastStatus: 'success' | 'error' | 'blocked' | null };
+} = {
+  search: { attempts: 0, successes: 0, errors: 0, lastStatus: null },
+  scrape: { attempts: 0, successes: 0, errors: 0, blocked: 0, lastStatus: null },
+};
 
 export function isExaConfigured(): boolean {
   const key = process.env.EXA_API_KEY;
@@ -101,9 +132,69 @@ function toSafeHttpString(rawUrl: unknown): string | null {
   return check.url.toString();
 }
 
+const SEARCH_PROVIDER_TIMEOUT_MS = 4500;
+
+const ISO_COUNTRY_NAMES: ReadonlyMap<string, string> = new Map([
+  ['IN', 'India'],
+  ['US', 'United States'],
+  ['GB', 'United Kingdom'],
+  ['CA', 'Canada'],
+  ['AU', 'Australia'],
+  ['SG', 'Singapore'],
+  ['AE', 'United Arab Emirates'],
+  ['DE', 'Germany'],
+  ['FR', 'France'],
+  ['JP', 'Japan'],
+]);
+
+function scrubSecretTokens(raw: string): string {
+  return redactSecretPatterns(sanitizeErrorMessage(raw))
+    .replace(/\b(?:exa_sk_[A-Za-z0-9_-]+|fc-[A-Za-z0-9_-]{8,}|tvly-[A-Za-z0-9_-]{8,})\b/gi, '[REDACTED_KEY]')
+    .replace(/\b(?:x-api-key|authorization)[:= ]+Bearer\s+[^\s,;}"']+/gi, '[REDACTED_HEADER]')
+    .replace(/\b(?:x-api-key|authorization)[:= ]+[^\s,;}"']+/gi, '[REDACTED_HEADER]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED_KEY]')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[REDACTED_TOKEN]')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function extractSanitizedUpstreamError(res: Response, fallbackDetail?: string): Promise<string> {
+  const rawBody = await res.text().catch(() => '');
+  let detail = '';
+  if (rawBody && rawBody.trim()) {
+    try {
+      const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+      const candidate =
+        parsed?.error ??
+        parsed?.message ??
+        parsed?.detail ??
+        (parsed?.errors && Array.isArray(parsed.errors) ? parsed.errors[0] : undefined);
+      if (typeof candidate === 'string') {
+        detail = candidate;
+      } else if (candidate && typeof candidate === 'object') {
+        const nestedMsg = (candidate as Record<string, unknown>).message ?? (candidate as Record<string, unknown>).detail;
+        detail = typeof nestedMsg === 'string' ? nestedMsg : JSON.stringify(candidate);
+      } else {
+        detail = rawBody;
+      }
+    } catch {
+      detail = rawBody;
+    }
+  }
+  const combined = [fallbackDetail, detail].filter(Boolean).join(' — ');
+  return scrubSecretTokens(combined).slice(0, 160);
+}
+
 function sanitizeProviderError(providerLabel: string, status?: number, detail?: string): string {
+  const cleanDetail = detail ? scrubSecretTokens(detail).slice(0, 160) : '';
   if (status === 401 || status === 403 || status === 407) {
-    return `${providerLabel} authentication failed — check server secret`;
+    if (providerLabel === 'Exa AI' && (status === 401 || status === 403)) {
+      return `Exa AI HTTP ${status}: active EXA_API_KEY secret was rejected (revoked, invalid, or stale duplicate in Secrets)${cleanDetail ? ` — ${cleanDetail}` : ''}`;
+    }
+    if (cleanDetail && /zone|whitelist|allowlist|ip|permission|plan|not\s*found/i.test(cleanDetail)) {
+      return `${providerLabel} HTTP ${status} access/zone error: ${cleanDetail}`;
+    }
+    return `${providerLabel} authentication failed (HTTP ${status}) — check server secret`;
   }
   if (status === 402) {
     return `${providerLabel} monthly free credits exhausted — wait for monthly renewal`;
@@ -111,14 +202,13 @@ function sanitizeProviderError(providerLabel: string, status?: number, detail?: 
   if (status === 429) {
     return `${providerLabel} rate limit or credit quota reached — fallback active`;
   }
-  const cleanDetail = detail ? redactSecretPatterns(sanitizeErrorMessage(detail)) : '';
   if (cleanDetail && /timeout|timed\s*out|aborted/i.test(cleanDetail)) {
     return `${providerLabel} request timed out`;
   }
   if (typeof status === 'number' && status >= 400) {
-    return `${providerLabel} HTTP ${status}${cleanDetail ? `: ${cleanDetail.slice(0, 120)}` : ''}`;
+    return `${providerLabel} HTTP ${status}${cleanDetail ? `: ${cleanDetail}` : ''}`;
   }
-  return cleanDetail ? `${providerLabel} error: ${cleanDetail.slice(0, 120)}` : `${providerLabel} request failed`;
+  return cleanDetail ? `${providerLabel} error: ${cleanDetail}` : `${providerLabel} request failed`;
 }
 
 function isAbortOrTimeoutError(err: unknown): boolean {
@@ -166,7 +256,11 @@ export async function enrichExaLiveContents(
     });
 
     if (!res.ok) {
-      await res.text().catch(() => '');
+      const errDetail = await extractSanitizedUpstreamError(res);
+      console.warn(
+        '[Exa AI Contents Warning]:',
+        sanitizeProviderError('Exa AI', res.status, errDetail || undefined)
+      );
       return enriched;
     }
 
@@ -230,9 +324,10 @@ export async function enrichExaLiveContents(
 
 /**
  * Exa AI Search (POST https://api.exa.ai/search)
- * - Uses type: 'auto' (never 'lite' with maxAgeHours), userLocation ISO code, contents: { highlights: true, maxAgeHours }
- * - Optional startPublishedDate (ISO 8601) only when caller computed a recency window
- * - Strict 8000ms timeout
+ * - Uses canonical minimal shape: { query, type: 'auto', numResults: 5, contents: { highlights: true } }
+ * - Includes userLocation / startPublishedDate only when valid
+ * - Retries ONCE immediately with minimal safe body on HTTP 400
+ * - Strict 4500ms timeout
  */
 export async function searchWithExa(options: ProviderSearchOptions): Promise<ProviderSearchResult> {
   const startedAt = Date.now();
@@ -240,6 +335,7 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
   if (apiKey.length <= 5) {
     return {
       provider: 'exa',
+      operation: 'search',
       status: 'unconfigured',
       results: [],
       latencyMs: 0,
@@ -251,6 +347,7 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
   if (!cleanQuery) {
     return {
       provider: 'exa',
+      operation: 'search',
       status: 'error',
       results: [],
       latencyMs: 0,
@@ -260,40 +357,67 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
 
   const userLocation = resolveIsoCountry(options.userLocation);
   const startPublishedDate = computeStartPublishedDateIso(options.timeRange);
-  const requestBody: Record<string, unknown> = {
+  const minimalBody: Record<string, unknown> = {
     query: cleanQuery,
     type: 'auto',
-    numResults: 6,
-    userLocation,
+    numResults: 5,
     contents: {
       highlights: true,
-      maxAgeHours: options.strictLive60s ? 0 : 1,
     },
   };
-  if (startPublishedDate) {
-    requestBody.startPublishedDate = startPublishedDate;
+  const primaryBody: Record<string, unknown> = {
+    ...minimalBody,
+  };
+  if (/^[A-Z]{2}$/.test(userLocation)) {
+    primaryBody.userLocation = userLocation;
   }
+  if (startPublishedDate && !Number.isNaN(Date.parse(startPublishedDate))) {
+    primaryBody.startPublishedDate = startPublishedDate;
+  }
+  const hasOptionalFields =
+    'userLocation' in primaryBody || 'startPublishedDate' in primaryBody;
 
-  try {
-    const res = await fetch('https://api.exa.ai/search', {
+  const callExa = (body: Record<string, unknown>, timeoutMs: number) =>
+    fetch('https://api.exa.ai/search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
       },
-      body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(Math.max(1200, timeoutMs)),
     });
 
+  try {
+    let res = await callExa(primaryBody, SEARCH_PROVIDER_TIMEOUT_MS);
+    let consumedErrDetail: string | null = null;
+
+    if (res.status === 400 && hasOptionalFields) {
+      const firstErrDetail = await extractSanitizedUpstreamError(res);
+      consumedErrDetail = firstErrDetail;
+      console.warn(
+        '[Exa AI Search Warning]:',
+        sanitizeProviderError('Exa AI', 400, firstErrDetail || 'Retrying minimal body')
+      );
+      const remainingMs = SEARCH_PROVIDER_TIMEOUT_MS - (Date.now() - startedAt);
+      if (remainingMs > 800) {
+        res = await callExa(minimalBody, remainingMs);
+        consumedErrDetail = null;
+      }
+    }
+
     if (!res.ok) {
-      await res.text().catch(() => '');
+      const errDetail = consumedErrDetail !== null ? consumedErrDetail : await extractSanitizedUpstreamError(res);
+      const safeErr = sanitizeProviderError('Exa AI', res.status, errDetail || undefined);
+      console.warn('[Exa AI Search Warning]:', safeErr);
       return {
         provider: 'exa',
+        operation: 'search',
         status: 'error',
         results: [],
         latencyMs: Date.now() - startedAt,
         httpStatus: res.status,
-        error: sanitizeProviderError('Exa AI', res.status),
+        error: safeErr,
       };
     }
 
@@ -361,6 +485,7 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
 
     return {
       provider: 'exa',
+      operation: 'search',
       status: 'success',
       results,
       latencyMs: Date.now() - startedAt,
@@ -369,6 +494,7 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
   } catch (err: unknown) {
     return {
       provider: 'exa',
+      operation: 'search',
       status: 'error',
       results: [],
       latencyMs: Date.now() - startedAt,
@@ -385,7 +511,7 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
  * - Omits scrapeOptions by default to preserve monthly credits (2 credits per 10 results; limit applies per source type)
  * - Optional date: { from, to } ONLY when caller computed timeRange (never combined with tbs)
  * - Parses both json.data array and json.data.web / json.data.news objects
- * - Strict 8000ms timeout
+ * - Strict 4500ms timeout
  */
 export async function searchWithFirecrawl(options: ProviderSearchOptions): Promise<ProviderSearchResult> {
   const startedAt = Date.now();
@@ -393,6 +519,7 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
   if (apiKey.length <= 5) {
     return {
       provider: 'firecrawl',
+      operation: 'search',
       status: 'unconfigured',
       results: [],
       latencyMs: 0,
@@ -404,6 +531,7 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
   if (!cleanQuery) {
     return {
       provider: 'firecrawl',
+      operation: 'search',
       status: 'error',
       results: [],
       latencyMs: 0,
@@ -411,16 +539,25 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
     };
   }
 
+  const countryIso = resolveIsoCountry(options.userLocation);
+  const locationName = ISO_COUNTRY_NAMES.get(countryIso);
   const dateWindow = computeFirecrawlDateWindow(options.timeRange);
   const requestBody: Record<string, unknown> = {
     query: cleanQuery,
     limit: 5,
     sources: options.isNews ? ['web', 'news'] : ['web'],
   };
+  if (/^[A-Z]{2}$/.test(countryIso)) {
+    requestBody.country = countryIso;
+  }
+  if (locationName) {
+    requestBody.location = locationName;
+  }
   if (dateWindow) {
     requestBody.date = dateWindow;
   }
 
+  firecrawlTelemetryState.search.attempts += 1;
   try {
     const res = await fetch('https://api.firecrawl.dev/v2/search', {
       method: 'POST',
@@ -429,18 +566,23 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(SEARCH_PROVIDER_TIMEOUT_MS),
     });
 
     if (!res.ok) {
-      await res.text().catch(() => '');
+      const errDetail = await extractSanitizedUpstreamError(res);
+      const safeErr = sanitizeProviderError('Firecrawl v2', res.status, errDetail || undefined);
+      console.warn('[Firecrawl v2 Search Warning]:', safeErr);
+      firecrawlTelemetryState.search.errors += 1;
+      firecrawlTelemetryState.search.lastStatus = 'error';
       return {
         provider: 'firecrawl',
+        operation: 'search',
         status: 'error',
         results: [],
         latencyMs: Date.now() - startedAt,
         httpStatus: res.status,
-        error: sanitizeProviderError('Firecrawl v2', res.status),
+        error: safeErr,
       };
     }
 
@@ -466,7 +608,9 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
       const safeUrl = toSafeHttpString(item?.url ?? item?.link);
       if (!safeUrl) continue;
 
-      const title = String(item?.title || '').trim() || extractCleanHostname(safeUrl);
+      const rawTitle = typeof item?.title === 'string' ? item.title.replace(/\s+/g, ' ').trim() : '';
+      if (!rawTitle || rawTitle.length < 3) continue;
+
       const rawSnippet =
         typeof item?.description === 'string' && item.description.trim()
           ? item.description
@@ -474,8 +618,11 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
           ? item.snippet
           : typeof item?.markdown === 'string' && item.markdown.trim()
           ? item.markdown
-          : title;
-      const snippet = rawSnippet.replace(/\s+/g, ' ').trim().slice(0, 420);
+          : '';
+      const cleanedSnippet = rawSnippet.replace(/\s+/g, ' ').trim().slice(0, 420);
+      if (!cleanedSnippet && rawTitle.length < 8) continue;
+      const title = rawTitle;
+      const snippet = cleanedSnippet || title;
       const rawPubDate =
         item?.publishedTime ??
         item?.publishedDate ??
@@ -498,16 +645,22 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
       });
     }
 
+    firecrawlTelemetryState.search.successes += 1;
+    firecrawlTelemetryState.search.lastStatus = 'success';
     return {
       provider: 'firecrawl',
+      operation: 'search',
       status: 'success',
       results,
       latencyMs: Date.now() - startedAt,
       httpStatus: res.status,
     };
   } catch (err: unknown) {
+    firecrawlTelemetryState.search.errors += 1;
+    firecrawlTelemetryState.search.lastStatus = 'error';
     return {
       provider: 'firecrawl',
+      operation: 'search',
       status: 'error',
       results: [],
       latencyMs: Date.now() - startedAt,
@@ -522,36 +675,76 @@ export async function searchWithFirecrawl(options: ProviderSearchOptions): Promi
 let activeFirecrawlScrapes = 0;
 const firecrawlScrapeWaiters: Array<() => void> = [];
 
-async function acquireFirecrawlScrapeSlot(): Promise<void> {
+export function getFirecrawlTelemetry(): FirecrawlTelemetrySnapshot {
+  return {
+    search: { ...firecrawlTelemetryState.search },
+    scrape: {
+      ...firecrawlTelemetryState.scrape,
+      activeSlots: activeFirecrawlScrapes,
+      queuedWaiters: firecrawlScrapeWaiters.length,
+    },
+  };
+}
+
+export function resetFirecrawlTelemetryForTests(): void {
+  firecrawlTelemetryState.search = { attempts: 0, successes: 0, errors: 0, lastStatus: null };
+  firecrawlTelemetryState.scrape = { attempts: 0, successes: 0, errors: 0, blocked: 0, lastStatus: null };
+}
+
+async function acquireFirecrawlScrapeSlot(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Aborted before acquiring Firecrawl scrape slot');
+  }
   if (activeFirecrawlScrapes < 2) {
     activeFirecrawlScrapes += 1;
     return;
   }
-  await new Promise<void>((resolve) => {
-    firecrawlScrapeWaiters.push(() => {
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const grantSlot = () => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
       activeFirecrawlScrapes += 1;
       resolve();
-    });
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      const idx = firecrawlScrapeWaiters.indexOf(grantSlot);
+      if (idx >= 0) firecrawlScrapeWaiters.splice(idx, 1);
+      reject(signal?.reason instanceof Error ? signal.reason : new Error('Firecrawl scrape slot wait aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    firecrawlScrapeWaiters.push(grantSlot);
   });
 }
 
 function releaseFirecrawlScrapeSlot(): void {
   activeFirecrawlScrapes = Math.max(0, activeFirecrawlScrapes - 1);
-  const next = firecrawlScrapeWaiters.shift();
-  if (next) next();
+  if (activeFirecrawlScrapes < 2) {
+    const next = firecrawlScrapeWaiters.shift();
+    if (next) next();
+  }
 }
 
 /**
  * Selective Firecrawl v2 Single-URL Markdown Scrape (POST https://api.firecrawl.dev/v2/scrape)
  * - Bounded concurrency max 2
- * - Strict 5500ms timeout
+ * - Strict 5500ms timeout (combined with optional caller AbortSignal)
+ * - Guaranteed concurrency slot release in finally on timeout, abort, or error
  * - SSRF-validated public http(s) URL only
  */
-export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlScrapeResult> {
+export async function scrapeUrlWithFirecrawl(
+  rawUrl: string,
+  options?: { signal?: AbortSignal }
+): Promise<FirecrawlScrapeResult> {
   const startedAt = Date.now();
   const apiKey = (process.env.FIRECRAWL_API_KEY || '').trim();
   if (apiKey.length <= 5) {
     return {
+      provider: 'firecrawl',
+      operation: 'scrape',
       status: 'unconfigured',
       url: String(rawUrl || ''),
       latencyMs: 0,
@@ -561,7 +754,11 @@ export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlS
 
   const urlCheck = isSafePublicHttpUrl(rawUrl);
   if (!urlCheck.safe || !urlCheck.url) {
+    firecrawlTelemetryState.scrape.blocked += 1;
+    firecrawlTelemetryState.scrape.lastStatus = 'blocked';
     return {
+      provider: 'firecrawl',
+      operation: 'scrape',
       status: 'blocked',
       url: String(rawUrl || ''),
       latencyMs: 0,
@@ -570,8 +767,19 @@ export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlS
   }
   const safeTargetUrl = urlCheck.url.toString();
 
-  await acquireFirecrawlScrapeSlot();
+  let slotAcquired = false;
   try {
+    await acquireFirecrawlScrapeSlot(options?.signal);
+    slotAcquired = true;
+    firecrawlTelemetryState.scrape.attempts += 1;
+
+    const timeoutSignal = AbortSignal.timeout(5500);
+    const abortAny = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+    const reqSignal =
+      options?.signal && typeof abortAny === 'function'
+        ? abortAny([options.signal, timeoutSignal])
+        : options?.signal ?? timeoutSignal;
+
     const res = await fetch('https://api.firecrawl.dev/v2/scrape', {
       method: 'POST',
       headers: {
@@ -582,17 +790,23 @@ export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlS
         url: safeTargetUrl,
         formats: ['markdown'],
       }),
-      signal: AbortSignal.timeout(5500),
+      signal: reqSignal,
     });
 
     if (!res.ok) {
-      await res.text().catch(() => '');
+      const errDetail = await extractSanitizedUpstreamError(res);
+      const safeErr = sanitizeProviderError('Firecrawl scrape', res.status, errDetail || undefined);
+      console.warn('[Firecrawl Scrape Warning]:', safeErr);
+      firecrawlTelemetryState.scrape.errors += 1;
+      firecrawlTelemetryState.scrape.lastStatus = 'error';
       return {
+        provider: 'firecrawl',
+        operation: 'scrape',
         status: 'error',
         url: safeTargetUrl,
         latencyMs: Date.now() - startedAt,
         httpStatus: res.status,
-        error: sanitizeProviderError('Firecrawl scrape', res.status),
+        error: safeErr,
       };
     }
 
@@ -607,7 +821,17 @@ export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlS
     const title =
       typeof json?.data?.metadata?.title === 'string' ? json.data.metadata.title.trim() : undefined;
 
+    if (markdown) {
+      firecrawlTelemetryState.scrape.successes += 1;
+      firecrawlTelemetryState.scrape.lastStatus = 'success';
+    } else {
+      firecrawlTelemetryState.scrape.errors += 1;
+      firecrawlTelemetryState.scrape.lastStatus = 'error';
+    }
+
     return {
+      provider: 'firecrawl',
+      operation: 'scrape',
       status: markdown ? 'success' : 'error',
       url: safeTargetUrl,
       title,
@@ -617,7 +841,11 @@ export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlS
       ...(markdown ? {} : { error: 'Firecrawl scrape returned empty markdown' }),
     };
   } catch (err: unknown) {
+    firecrawlTelemetryState.scrape.errors += 1;
+    firecrawlTelemetryState.scrape.lastStatus = 'error';
     return {
+      provider: 'firecrawl',
+      operation: 'scrape',
       status: 'error',
       url: safeTargetUrl,
       latencyMs: Date.now() - startedAt,
@@ -626,7 +854,9 @@ export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlS
         : sanitizeProviderError('Firecrawl scrape', undefined, err instanceof Error ? err.message : 'Network error'),
     };
   } finally {
-    releaseFirecrawlScrapeSlot();
+    if (slotAcquired) {
+      releaseFirecrawlScrapeSlot();
+    }
   }
 }
 
@@ -635,7 +865,7 @@ export async function scrapeUrlWithFirecrawl(rawUrl: string): Promise<FirecrawlS
  * - Free tier: 5,000 free SERP credits/month (renewed on the 1st, no rollover, failed requests not billed)
  * - Checks BOTH !res.ok AND x-brd-error response header
  * - Parses organic, news, news_results defensively
- * - Strict 9000ms timeout
+ * - Strict 4500ms timeout
  */
 export async function searchWithBrightDataSerp(options: ProviderSearchOptions): Promise<ProviderSearchResult> {
   const startedAt = Date.now();
@@ -644,6 +874,7 @@ export async function searchWithBrightDataSerp(options: ProviderSearchOptions): 
   if (apiKey.length <= 5 || !zone) {
     return {
       provider: 'brightdata',
+      operation: 'search',
       status: 'unconfigured',
       results: [],
       latencyMs: 0,
@@ -655,6 +886,7 @@ export async function searchWithBrightDataSerp(options: ProviderSearchOptions): 
   if (!cleanQuery) {
     return {
       provider: 'brightdata',
+      operation: 'search',
       status: 'error',
       results: [],
       latencyMs: 0,
@@ -676,6 +908,7 @@ export async function searchWithBrightDataSerp(options: ProviderSearchOptions): 
   const targetUrl = `https://www.google.com/search?${searchParams.toString()}`;
 
   try {
+    // Use brd_json=1 in URL only — omit conflicting data_format from JSON body
     const res = await fetch('https://api.brightdata.com/request', {
       method: 'POST',
       headers: {
@@ -686,21 +919,23 @@ export async function searchWithBrightDataSerp(options: ProviderSearchOptions): 
         zone,
         url: targetUrl,
         format: 'raw',
-        data_format: 'parsed_light',
       }),
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(SEARCH_PROVIDER_TIMEOUT_MS),
     });
 
     const brdError = res.headers?.get?.('x-brd-error')?.trim() || '';
     if (!res.ok || brdError) {
-      await res.text().catch(() => '');
+      const errDetail = await extractSanitizedUpstreamError(res, brdError || undefined);
+      const safeErr = sanitizeProviderError('Bright Data SERP', res.status, errDetail || undefined);
+      console.warn('[Bright Data SERP Search Warning]:', safeErr);
       return {
         provider: 'brightdata',
+        operation: 'search',
         status: 'error',
         results: [],
         latencyMs: Date.now() - startedAt,
         httpStatus: res.status,
-        error: sanitizeProviderError('Bright Data SERP', res.status, brdError || undefined),
+        error: safeErr,
       };
     }
 
@@ -764,6 +999,7 @@ export async function searchWithBrightDataSerp(options: ProviderSearchOptions): 
 
     return {
       provider: 'brightdata',
+      operation: 'search',
       status: 'success',
       results: results.slice(0, 8),
       latencyMs: Date.now() - startedAt,
@@ -772,6 +1008,7 @@ export async function searchWithBrightDataSerp(options: ProviderSearchOptions): 
   } catch (err: unknown) {
     return {
       provider: 'brightdata',
+      operation: 'search',
       status: 'error',
       results: [],
       latencyMs: Date.now() - startedAt,

@@ -679,7 +679,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
       `}</style>
 
       {/* Top Header */}
-      <header className="px-4 py-3 flex items-center justify-between border-b border-[#262935] bg-[#08090C]/90 backdrop-blur-md sticky top-0 z-30 safe-top relative overflow-hidden">
+      <header className="px-2.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 border-b border-[#262935] bg-[#08090C]/90 backdrop-blur-md sticky top-0 z-30 safe-top relative overflow-hidden">
         {/* Subtle Sync Progress Bar */}
         <div className="absolute top-0 left-0 right-0 h-[2.5px] bg-[#10141f] overflow-hidden pointer-events-none">
           {isSyncing ? (
@@ -695,33 +695,35 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
           <button
+            type="button"
             onClick={onBack}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+            aria-label={t('ws.common.back')}
+            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer shrink-0 whitespace-nowrap"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">{t('ws.common.back')}</span>
           </button>
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-400">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="p-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-400 shrink-0 hidden xs:flex">
               <CheckSquare className="w-4 h-4" />
             </div>
-            <div>
-              <div className="font-display font-bold text-sm sm:text-base text-white tracking-tight flex items-center gap-1.5">
-                <span>{t('ws.tasks.title')}</span>
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-500/30">
+            <div className="min-w-0">
+              <div className="font-display font-bold text-xs sm:text-base text-white tracking-tight flex items-center gap-1.5 min-w-0">
+                <span className="whitespace-nowrap truncate">{t('ws.tasks.title')}</span>
+                <span className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-500/30 whitespace-nowrap shrink-0">
                   {t('ws.tasks.badge')}
                 </span>
               </div>
               {isSyncing ? (
-                <div className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-mono animate-pulse">
-                  <RefreshCw className="w-2.5 h-2.5 animate-spin text-emerald-400" />
+                <div className="flex items-center gap-1 text-[10px] text-emerald-400 font-mono animate-pulse whitespace-nowrap">
+                  <RefreshCw className="w-2.5 h-2.5 animate-spin text-emerald-400 shrink-0" />
                   <span>{t('ws.tasks.syncingLabel')}</span>
                 </div>
               ) : (
-                <span className="text-[10px] text-slate-400 hidden sm:flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
+                <span className="text-[10px] text-slate-400 hidden sm:flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)] shrink-0" />
                   <span>{t('ws.tasks.liveSyncSubtitle')}</span>
                 </span>
               )}
@@ -730,11 +732,13 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
         </div>
 
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {/* Real-time Deadline Alert Bell */}
           <button
+            type="button"
             onClick={() => setShowDeadlinesModal(true)}
-            className="relative p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label={t('ws.tasks.deadlineAlertsTitle')}
+            className="relative p-1.5 sm:p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             title={t('ws.tasks.deadlineAlertsTitle')}
           >
             {deadlineAlerts.some((a) => a.urgency === 'imminent' || a.urgency === 'overdue') ? (
@@ -754,7 +758,7 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
             type="button"
             onClick={handleToggleSound}
             aria-label={soundEnabled ? t('ws.tasks.muteAlarm') : t('ws.tasks.unmuteAlarm')}
-            className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+            className={`p-1.5 sm:p-2 rounded-xl border transition-colors cursor-pointer shrink-0 ${
               soundEnabled
                 ? 'bg-[#111318] border-[#262935] text-emerald-400 hover:text-emerald-300'
                 : 'bg-[#111318] border-[#262935] text-slate-500 hover:text-slate-400'
@@ -770,18 +774,19 @@ export const GoogleTasksManager: React.FC<GoogleTasksManagerProps> = ({
               onClick={loadTaskLists}
               disabled={isLoadingLists || isLoadingTasks}
               aria-label={t('ws.common.refresh')}
-              className="p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-1.5 sm:p-2 rounded-xl bg-[#111318] border border-[#262935] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
               title={t('ws.common.refresh')}
             >
               <RefreshCw className={`w-4 h-4 ${isLoadingLists || isLoadingTasks ? 'animate-spin text-emerald-400' : ''}`} aria-hidden="true" />
             </button>
           ) : (
             <button
+              type="button"
               onClick={handleGoogleLogin}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-md cursor-pointer ${accentStyles.btn}`}
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-all flex items-center gap-1 sm:gap-1.5 shadow-md cursor-pointer whitespace-nowrap shrink-0 ${accentStyles.btn}`}
             >
-              <CheckSquare className="w-3.5 h-3.5" />
-              <span>{t('ws.common.connectBtn')}</span>
+              <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+              <span className="whitespace-nowrap">{t('ws.common.connectBtn')}</span>
             </button>
           )}
         </div>

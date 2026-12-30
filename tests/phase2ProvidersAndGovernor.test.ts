@@ -23,6 +23,8 @@ import {
   orderCandidatesByHealth,
   deriveAccountKey,
   resetGovernorForTests,
+  GOVERNOR_MAX_DISTINCT_MODELS,
+  GOVERNOR_EXTRA_FAST_FAIL_SLOTS,
   GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST,
 } from '../src/lib/upstreamGovernor.ts';
 import { buildLiveSessionConfig, supportsAffectiveDialogModel } from '../src/lib/liveConfigBuilder.ts';
@@ -53,9 +55,10 @@ async function startFakeUpstream(
   };
 }
 
-test('Phase 2.2: When only model #5 is healthy across two consecutive requests, Request 2 is answered and worst case stays <= 9 calls', async () => {
+test('Phase 2.2: When only model #10 is healthy across two consecutive requests, Request 2 is answered and worst case stays <= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST', async () => {
   resetGovernorForTests();
-  const candidates = ['m1', 'm2', 'm3', 'm4', 'm5'];
+  const candidates = Array.from({ length: GOVERNOR_MAX_DISTINCT_MODELS + 2 }, (_, i) => `m${i + 1}`);
+  const healthyModel = `m${GOVERNOR_MAX_DISTINCT_MODELS + 2}`;
   const authHeader = 'Bearer test-key-phase2';
   const accountKey = deriveAccountKey(authHeader);
   const attemptsLog: string[] = [];
@@ -63,9 +66,9 @@ test('Phase 2.2: When only model #5 is healthy across two consecutive requests, 
   const fake = await startFakeUpstream((_req, body, res) => {
     const parsed = JSON.parse(body) as { model: string };
     attemptsLog.push(parsed.model);
-    if (parsed.model === 'm5') {
+    if (parsed.model === healthyModel) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { content: 'healthy-m5-reply' } }] }));
+      res.end(JSON.stringify({ choices: [{ message: { content: 'healthy-m10-reply' } }] }));
       return;
     }
     res.writeHead(503, { 'Content-Type': 'application/json' });
@@ -73,7 +76,7 @@ test('Phase 2.2: When only model #5 is healthy across two consecutive requests, 
   });
 
   try {
-    // Request 1: m1..m3 fail 503; opt-in fast-fail extra slot tries m4 (also 503); stops at 4 real calls (<= 9)
+    // Request 1: m1..m8 fail 503; opt-in fast-fail extra slot tries m9 (also 503); stops at 8 + 1 = 9 real calls (<= 12)
     const req1 = await enterUpstreamContext('req-phase2-1', async () => {
       const ordered = orderCandidatesByHealth('nvidia', candidates, accountKey);
       let answer = '';
@@ -97,14 +100,15 @@ test('Phase 2.2: When only model #5 is healthy across two consecutive requests, 
     });
     assert.equal(req1, '');
     const req1Calls = fake.getCount();
-    assert.equal(req1Calls, 4, `Expected 3 + 1 fast-fail extra slot on Request 1, got ${req1Calls}`);
-    assert.ok(req1Calls <= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST && req1Calls <= 9);
+    const expectedReq1Calls = GOVERNOR_MAX_DISTINCT_MODELS + GOVERNOR_EXTRA_FAST_FAIL_SLOTS;
+    assert.equal(req1Calls, expectedReq1Calls, `Expected ${GOVERNOR_MAX_DISTINCT_MODELS} + ${GOVERNOR_EXTRA_FAST_FAIL_SLOTS} fast-fail extra slot on Request 1, got ${req1Calls}`);
+    assert.ok(req1Calls <= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST);
 
-    // Request 2: orderCandidatesByHealth puts non-cooled-down m5 FIRST -> answered immediately with 200 OK
+    // Request 2: orderCandidatesByHealth puts non-cooled-down healthyModel FIRST -> answered immediately with 200 OK
     fake.resetCount();
     const req2 = await enterUpstreamContext('req-phase2-2', async () => {
       const ordered = orderCandidatesByHealth('nvidia', candidates, accountKey);
-      assert.equal(ordered[0], 'm5', `Expected healthy m5 ordered first, got ${JSON.stringify(ordered)}`);
+      assert.equal(ordered[0], healthyModel, `Expected healthy ${healthyModel} ordered first, got ${JSON.stringify(ordered)}`);
       let answer = '';
       for (const model of ordered) {
         const res = await governedFetch(
@@ -124,26 +128,49 @@ test('Phase 2.2: When only model #5 is healthy across two consecutive requests, 
       }
       return answer;
     });
-    assert.equal(req2, 'healthy-m5-reply');
-    assert.equal(fake.getCount(), 1, 'Expected Request 2 to hit healthy m5 on the first call');
+    assert.equal(req2, 'healthy-m10-reply');
+    assert.equal(fake.getCount(), 1, `Expected Request 2 to hit healthy ${healthyModel} on the first call`);
 
-    // Request 3: m5 remains prioritized first due to lastSuccessAt
+    // Request 3: healthyModel remains prioritized first due to lastSuccessAt
     const ordered3 = orderCandidatesByHealth('nvidia', candidates, accountKey);
-    assert.equal(ordered3[0], 'm5');
+    assert.equal(ordered3[0], healthyModel);
   } finally {
     await fake.close();
   }
 });
 
-test('Phase 2.2: Default governedFetch (without opt-in extra slot) respects cap of 3 and fast-fail extra slot caps total calls <= 9', async () => {
+test('Phase 2.2: Default governedFetch (without opt-in extra slot) respects GOVERNOR_MAX_DISTINCT_MODELS and fast-fail extra slot caps total calls <= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST', async () => {
   resetGovernorForTests();
-  const candidates = Array.from({ length: 10 }, (_, i) => `m${i + 1}`);
+  const candidates = Array.from({ length: GOVERNOR_MAX_DISTINCT_MODELS + 4 }, (_, i) => `m${i + 1}`);
   const fake = await startFakeUpstream((_req, _body, res) => {
     res.writeHead(503, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'Service Unavailable' } }));
   });
 
   try {
+    await enterUpstreamContext('req-phase2-cap-default', async () => {
+      for (const model of candidates) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await governedFetch(
+            fake.url,
+            {
+              method: 'POST',
+              headers: { Authorization: 'Bearer cap-key-default', 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model }),
+            },
+            { provider: 'openrouter', model }
+          );
+        }
+      }
+    });
+    assert.equal(
+      fake.getCount(),
+      GOVERNOR_MAX_DISTINCT_MODELS,
+      `Expected ${GOVERNOR_MAX_DISTINCT_MODELS} real upstream calls without opt-in extra slot, got ${fake.getCount()}`
+    );
+
+    resetGovernorForTests();
+    fake.resetCount();
     await enterUpstreamContext('req-phase2-cap-optin', async () => {
       for (const model of candidates) {
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -159,8 +186,9 @@ test('Phase 2.2: Default governedFetch (without opt-in extra slot) respects cap 
         }
       }
     });
-    assert.ok(fake.getCount() <= 9, `Expected <= 9 real upstream calls, got ${fake.getCount()}`);
-    assert.equal(fake.getCount(), 4, `Expected 3 + 1 extra slot = 4 real upstream calls on instant 503, got ${fake.getCount()}`);
+    const expectedFastFailCalls = GOVERNOR_MAX_DISTINCT_MODELS + GOVERNOR_EXTRA_FAST_FAIL_SLOTS;
+    assert.ok(fake.getCount() <= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST, `Expected <= ${GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST} real upstream calls, got ${fake.getCount()}`);
+    assert.equal(fake.getCount(), expectedFastFailCalls, `Expected ${GOVERNOR_MAX_DISTINCT_MODELS} + ${GOVERNOR_EXTRA_FAST_FAIL_SLOTS} extra slot = ${expectedFastFailCalls} real upstream calls on instant 503, got ${fake.getCount()}`);
   } finally {
     await fake.close();
   }
