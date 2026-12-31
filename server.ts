@@ -230,6 +230,9 @@ import {
   validateEntityLockedQueryAngles,
   type EntityMatchEvaluation,
   type SemanticQueryPlan,
+  clearTurnSearchCache,
+  recordTurnSearchResult,
+  getTurnSearchResult,
 } from './src/lib/tools/webMarketSearchTools.ts';
 import {
   evaluateSemanticRouteForSearchGate,
@@ -370,6 +373,10 @@ import {
   isUpstreamGovernorResponse,
   type ErrorSource,
   type ErrorProvenanceMeta,
+  isProviderCongestedInContext,
+  recordProviderAttemptOutcome,
+  isDistinctModelsCapReached,
+  GOVERNOR_MAX_CONSECUTIVE_PROVIDER_FAILURES_PER_TURN,
 } from './src/lib/upstreamGovernor.ts';
 import {
   bindCapabilityStore,
@@ -6917,9 +6924,9 @@ export function resolveProviderCodingTuning(options: {
         retryMaxTokens: Math.max(2048, retryMaxTokens),
         // Never pass legacy temperature/topP overrides for Gemini 3/4/Helium/latest models
         temperature: isHeliumModel ? undefined : (isCoding ? 0.25 : undefined),
-        timeoutMs: 360_000,
-        connectTimeoutMs: 200_000,
-        firstChunkTimeoutMs: 200_000,
+        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
+        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6930,9 +6937,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 12288,
         retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 8192,
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
-        timeoutMs: 360_000,
-        connectTimeoutMs: 200_000,
-        firstChunkTimeoutMs: 200_000,
+        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
+        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6944,9 +6951,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 8192,
         retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 6144,
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
-        timeoutMs: 360_000,
-        connectTimeoutMs: 200_000,
-        firstChunkTimeoutMs: 200_000,
+        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
+        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6957,9 +6964,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 8192,
         retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 6144,
         temperature: isCoding ? 0.25 : 0.65,
-        timeoutMs: 240_000,
-        connectTimeoutMs: 200_000,
-        firstChunkTimeoutMs: 200_000,
+        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
+        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6970,9 +6977,9 @@ export function resolveProviderCodingTuning(options: {
           maxTokens: leanBudget.maxTokens,
           retryMaxTokens: leanBudget.retryMaxTokens,
           temperature: 0.7,
-          timeoutMs: 240_000,
-          connectTimeoutMs: 200_000,
-          firstChunkTimeoutMs: 200_000,
+          timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
+          connectTimeoutMs: isLargeCodeTask ? 20_000 : 15_000,
+          firstChunkTimeoutMs: isLargeCodeTask ? 25_000 : 18_000,
           idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
         };
       }
@@ -6981,9 +6988,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: cap,
         retryMaxTokens: isLargeCodeTask ? Math.min(cap, 16384) : Math.max(4096, Math.min(cap, 6144)),
         temperature: isCoding ? 0.25 : 0.7,
-        timeoutMs: 240_000,
-        connectTimeoutMs: 200_000,
-        firstChunkTimeoutMs: 200_000,
+        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
+        connectTimeoutMs: isLargeCodeTask ? 20_000 : 15_000,
+        firstChunkTimeoutMs: isLargeCodeTask ? 25_000 : 18_000,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }

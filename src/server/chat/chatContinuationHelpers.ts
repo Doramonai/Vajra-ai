@@ -551,11 +551,61 @@ export function isOpenRouterNonRecoverableError(status: number, errText: string 
 }
 
 /**
+ * Structural guard: checks if continuation text repeats any leading paragraph from accumulatedText.
+ * Strips verbatim duplicated opening paragraph(s) (e.g., repeated apology/preamble).
+ */
+export function stripDuplicateLeadingParagraphs(accumulatedText: string, continuationChunk: string): string {
+  if (!accumulatedText || !continuationChunk) return continuationChunk;
+  const accParas = accumulatedText
+    .split(/\r?\n\s*\r?\n/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 10);
+  if (accParas.length === 0) return continuationChunk;
+
+  let clean = continuationChunk;
+  while (clean.trim().length > 0) {
+    const contParas = clean.split(/\r?\n\s*\r?\n/);
+    if (contParas.length <= 1) {
+      if (accParas.slice(0, 2).some((p) => p === contParas[0].trim())) {
+        return '';
+      }
+      break;
+    }
+    const firstContPara = contParas[0].trim();
+    const matchesLeadingAcc = accParas.slice(0, 2).some((p) => p === firstContPara);
+    if (matchesLeadingAcc) {
+      contParas.shift();
+      clean = contParas.join('\n\n').trimStart();
+    } else {
+      break;
+    }
+  }
+  return clean;
+}
+
+/**
+ * Structural guard: deduplicates verbatim duplicate consecutive leading paragraphs in merged text.
+ */
+export function deduplicateVerbatimLeadingParagraphs(text: string): string {
+  if (!text) return '';
+  const paras = text.split(/\r?\n\s*\r?\n/);
+  if (paras.length >= 2 && paras[0].trim().length >= 10 && paras[0].trim() === paras[1].trim()) {
+    paras.shift();
+    return paras.join('\n\n');
+  }
+  return text;
+}
+
+/**
  * Strips duplicate overlap when a model restarts slightly earlier or even restarts
  * from line 1 (`<!DOCTYPE html>` / `<html`) on a long truncated code artifact.
  */
 export function stripLeadingContinuationOverlap(accumulatedText: string, continuationChunk: string): string {
   let clean = String(continuationChunk || '');
+  if (!clean) return '';
+
+  // Strip verbatim duplicated opening paragraph(s) (e.g. repeated apology preamble)
+  clean = stripDuplicateLeadingParagraphs(accumulatedText, clean);
   if (!clean) return '';
 
   // Strip accidental conversational continuation preambles if present at start
@@ -654,10 +704,11 @@ export function mergeCodeContinuationText(accumulatedText: string, continuationC
       deduped
     ) &&
       /[>};`]$/.test(accumulatedText.trimEnd()));
-  if (needsNewline) return `${accumulatedText}\n${deduped}`;
+  if (needsNewline) return deduplicateVerbatimLeadingParagraphs(`${accumulatedText}\n${deduped}`);
   const needsSpaceAfterPunct =
     accumulatedText.length > 0 &&
     /[,;:]$/.test(accumulatedText) &&
     /^[\p{L}\p{N}]/u.test(deduped);
-  return needsSpaceAfterPunct ? `${accumulatedText} ${deduped}` : `${accumulatedText}${deduped}`;
+  const merged = needsSpaceAfterPunct ? `${accumulatedText} ${deduped}` : `${accumulatedText}${deduped}`;
+  return deduplicateVerbatimLeadingParagraphs(merged);
 }

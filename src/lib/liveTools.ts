@@ -298,6 +298,7 @@ export async function executeChatToolCall(
     userId?: string;
     requireConfirmation?: boolean;
     confirmationToken?: string;
+    requestId?: string;
   } = {}
 ): Promise<Record<string, unknown>> {
   let args: Record<string, unknown> = {};
@@ -402,6 +403,7 @@ export async function executeChatToolCall(
         const searchOut = await executeDuckDuckGoSearchTool({
           query: typeof args.query === 'string' ? args.query : '',
           allowTavily: options.allowTavily === true,
+          requestId: options.requestId,
         });
         const wrappedResults = Array.isArray(searchOut.results)
           ? searchOut.results.map((item) => ({

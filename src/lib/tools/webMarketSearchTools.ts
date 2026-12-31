@@ -1157,6 +1157,37 @@ interface DuckDuckGoInstantAnswerResponse {
   AbstractSource?: string;
 }
 
+export interface ScopedTurnSearchResult {
+  timestamp: number;
+  result: any;
+}
+const requestTurnSearchCache = new Map<string, Map<string, ScopedTurnSearchResult>>();
+
+export function recordTurnSearchResult(requestId: string, query: string, result: any): void {
+  const rId = String(requestId || '').trim();
+  const q = String(query || '').trim().toLowerCase();
+  if (!rId || !q) return;
+  let map = requestTurnSearchCache.get(rId);
+  if (!map) {
+    map = new Map();
+    requestTurnSearchCache.set(rId, map);
+  }
+  map.set(q, { timestamp: Date.now(), result });
+}
+
+export function getTurnSearchResult<T = any>(requestId: string, query: string): T | null {
+  const rId = String(requestId || '').trim();
+  const q = String(query || '').trim().toLowerCase();
+  if (!rId || !q) return null;
+  const entry = requestTurnSearchCache.get(rId)?.get(q);
+  return entry ? (entry.result as T) : null;
+}
+
+export function clearTurnSearchCache(requestId: string): void {
+  const rId = String(requestId || '').trim();
+  if (rId) requestTurnSearchCache.delete(rId);
+}
+
 /**
  * Fetch real-time live web search & breaking news results
  */
@@ -1174,6 +1205,7 @@ export async function executeDuckDuckGoSearchTool(params: {
   timeRange?: SemanticSearchTimeRange;
   searchType?: SemanticSearchType;
   queryLanguages?: string[];
+  requestId?: string;
 }): Promise<
   WebSearchResult & {
     freeNewsFeedsActive?: boolean;
@@ -1191,6 +1223,7 @@ export async function executeDuckDuckGoSearchTool(params: {
     timeRangeUsed?: SemanticSearchTimeRange;
     usedRelaxedFallback?: boolean;
     expandedQueriesUsed?: string[];
+    reusedFromTurnCache?: boolean;
   }
 > {
   const query = (params.query || '').trim();
@@ -1199,6 +1232,16 @@ export async function executeDuckDuckGoSearchTool(params: {
   const allowFirecrawl = params.allowFirecrawl === true;
   const allowBrightData = params.allowBrightData === true;
   const currentDate = getRuntimeCurrentDateString();
+
+  if (params.requestId && query) {
+    const cached = getTurnSearchResult<any>(params.requestId, query);
+    if (cached && cached.status === 'success') {
+      return {
+        ...cached,
+        reusedFromTurnCache: true,
+      };
+    }
+  }
 
   if (!query) {
     return {
@@ -1682,8 +1725,8 @@ export async function executeDuckDuckGoSearchTool(params: {
       ? `Google News RSS (${hasHindiLang ? 'HI+' : ''}EN-IN) + Bing News RSS (Free Keyless)`
       : `DuckDuckGo + Google News RSS (${hasHindiLang ? 'HI+' : ''}EN-IN) + Bing News RSS (Free Keyless)`;
 
-    return {
-      status: 'success',
+    const finalResult = {
+      status: 'success' as const,
       query,
       results: finalArticles.slice(0, 8).map((a) => ({
         title: a.title,
@@ -1712,6 +1755,10 @@ export async function executeDuckDuckGoSearchTool(params: {
       usedRelaxedFallback,
       expandedQueriesUsed: distinctQueries,
     };
+    if (params.requestId) {
+      recordTurnSearchResult(params.requestId, query, finalResult);
+    }
+    return finalResult;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Web search failed';
     return {

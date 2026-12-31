@@ -23,11 +23,12 @@ export type GovernorBlockReason =
   | 'provider_cooldown'
   | 'rpm_budget';
 
-export const GOVERNOR_MAX_DISTINCT_MODELS = 8;
+export const GOVERNOR_MAX_DISTINCT_MODELS = 20;
 export const GOVERNOR_EXTRA_FAST_FAIL_SLOTS = 1;
-export const GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST = 12;
+export const GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST = 30;
 export const GOVERNOR_FAST_FAIL_THRESHOLD_MS = 2_000;
 export const GOVERNOR_MAX_ATTEMPTS_PER_MODEL = 3;
+export const GOVERNOR_MAX_CONSECUTIVE_PROVIDER_FAILURES_PER_TURN = 2;
 export const GOVERNOR_DEFAULT_429_COOLDOWN_MS = 15_000;
 export const GOVERNOR_DEFAULT_5XX_TIMEOUT_COOLDOWN_MS = 8_000;
 export const GOVERNOR_MAX_COOLDOWN_MS = 45_000;
@@ -135,6 +136,7 @@ interface UpstreamRequestContext {
   fastFailedModelsByAccount: Map<string, Set<string>>;
   blockedModelsByAccount: Map<string, Set<string>>;
   extraSlotUsedByAccount: Set<string>;
+  consecutiveFailuresByProvider: Map<string, number>;
   onBlock?: UpstreamGovernorBlockListener;
 }
 
@@ -149,6 +151,7 @@ export function enterUpstreamContext<T>(requestId: string, fn: () => T): T {
     fastFailedModelsByAccount: new Map(),
     blockedModelsByAccount: new Map(),
     extraSlotUsedByAccount: new Set(),
+    consecutiveFailuresByProvider: new Map(),
   };
   return requestStorage.run(ctx, fn);
 }
@@ -172,6 +175,42 @@ function notifyGovernorBlock(event: UpstreamGovernorBlockEvent): void {
 
 export function getUpstreamContext(): UpstreamRequestContext | undefined {
   return requestStorage.getStore();
+}
+
+export function recordProviderAttemptOutcome(provider: string, success: boolean): void {
+  const ctx = requestStorage.getStore();
+  if (!ctx) return;
+  const p = String(provider || '').trim().toLowerCase();
+  if (success) {
+    ctx.consecutiveFailuresByProvider.set(p, 0);
+  } else {
+    const cur = ctx.consecutiveFailuresByProvider.get(p) || 0;
+    ctx.consecutiveFailuresByProvider.set(p, cur + 1);
+  }
+}
+
+export function isProviderCongestedInContext(
+  provider: string,
+  maxConsecutiveFailures: number = GOVERNOR_MAX_CONSECUTIVE_PROVIDER_FAILURES_PER_TURN
+): boolean {
+  const ctx = requestStorage.getStore();
+  if (!ctx) return false;
+  const p = String(provider || '').trim().toLowerCase();
+  const failures = ctx.consecutiveFailuresByProvider.get(p) || 0;
+  return failures >= maxConsecutiveFailures;
+}
+
+export function isDistinctModelsCapReached(
+  provider: 'openrouter' | 'nvidia' | 'cloudflare' | 'gemini',
+  accountKey: string
+): boolean {
+  const ctx = requestStorage.getStore();
+  if (!ctx) return false;
+  const providerAcctKey = `${provider}::${accountKey}`;
+  const totalCalls = ctx.totalCallsByAccount.get(providerAcctKey) || 0;
+  if (totalCalls >= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST) return true;
+  const distinctSet = ctx.distinctModelsByAccount.get(providerAcctKey);
+  return Boolean(distinctSet && distinctSet.size >= GOVERNOR_MAX_DISTINCT_MODELS);
 }
 
 interface CooldownEntry {

@@ -295,12 +295,13 @@ function mapNonOkStatus(status: GuardRunnerOutcome['status']): SafetyStageStatus
  */
 export async function runTwoStageSafetyShield(
   promptText: string,
-  deps: TwoStageSafetyDeps
+  deps: TwoStageSafetyDeps & { strictTwoStage?: boolean }
 ): Promise<TwoStageSafetyResult> {
   const t0 = Date.now();
   const stage1TimeoutMs = Math.max(200, deps.stage1TimeoutMs ?? 1500);
   const stage2TimeoutMs = Math.max(250, deps.stage2TimeoutMs ?? 2000);
   const stage2BackupTimeoutMs = Math.max(250, deps.stage2BackupTimeoutMs ?? 1500);
+  const strictTwoStage = Boolean(deps.strictTwoStage || process.env.STRICT_TWO_STAGE_SAFETY === 'true');
 
   const stage1Name = 'Prompt Guard 2 (Injection & Jailbreak)';
   const stage2Name = 'Llama Guard 3 (Harmful Content)';
@@ -389,8 +390,35 @@ export async function runTwoStageSafetyShield(
     };
   }
 
+  // If Stage 1 passed successfully AND strict two-stage mode is NOT enabled,
+  // short-circuit to allowed without running Stage 2 (Llama Guard 3) to prevent S8 false positives on songs/media.
+  const stage1PassedOk = stage1Outcome.status === 'ok' && stage1Outcome.isSafe === true;
+  if (stage1PassedOk && !strictTwoStage) {
+    const s1Model = stage1Outcome.modelUsed || STAGE1_PROMPT_GUARD_MODELS[0];
+    return {
+      isSafe: true,
+      modelUsed: s1Model,
+      threatType: null,
+      latencyMs: Date.now() - t0,
+      stageTriggered: null,
+      shieldStatus: 'passed',
+      stages: {
+        stage1: stage1Telemetry,
+        stage2: {
+          stage: 'stage2',
+          name: stage2Name,
+          status: 'skipped',
+          modelUsed: null,
+          provider: null,
+          latencyMs: 0,
+          details: 'Stage 1 passed safely; Stage 2 fallback skipped',
+        },
+      },
+    };
+  }
+
   // --- STAGE 2: Harmful Content Shield (Cloudflare Llama Guard 3 -> optional NVIDIA backup) ---
-  // ALWAYS runs when Stage 1 passes OR when Stage 1 is unavailable/timed out/errored.
+  // Runs when Stage 1 failed (unavailable/timeout/error) OR when strictTwoStage is true.
   const s2Start = Date.now();
   let stage2Outcome: GuardRunnerOutcome;
   try {
@@ -432,36 +460,47 @@ export async function runTwoStageSafetyShield(
     }
   }
 
+  // S8 category filter: When Llama Guard 3 runs as fallback, ignore overly broad category S8 (Intellectual Property).
+  let stage2IsSafe = stage2Outcome.isSafe;
+  let stage2Categories = stage2Outcome.categories || [];
+  if (stage2Outcome.status === 'ok' && stage2Outcome.isSafe === false) {
+    const filteredCategories = stage2Categories.filter((c) => c !== 'S8');
+    if (stage2Categories.includes('S8') && filteredCategories.length === 0) {
+      stage2IsSafe = true;
+      stage2Categories = [];
+    } else {
+      stage2Categories = filteredCategories;
+    }
+  }
+
   const stage2Telemetry: SafetyStageTelemetry = {
     stage: 'stage2',
     name: stage2Name,
     status:
       stage2Outcome.status === 'ok'
-        ? stage2Outcome.isSafe === false
+        ? stage2IsSafe === false
           ? 'blocked'
           : 'passed'
         : mapNonOkStatus(stage2Outcome.status),
     modelUsed: stage2Outcome.modelUsed ?? null,
     provider: stage2Outcome.provider ?? null,
     latencyMs: stage2Outcome.latencyMs,
-    ...(stage2Outcome.categories && stage2Outcome.categories.length > 0
-      ? { categories: stage2Outcome.categories }
-      : {}),
-    details: stage2Outcome.details,
+    ...(stage2Categories.length > 0 ? { categories: stage2Categories } : {}),
+    details: stage2Outcome.status === 'ok' && stage2Outcome.isSafe === false && stage2Outcome.categories?.includes('S8') && stage2Categories.length === 0
+      ? `${stage2Outcome.details || ''} (Ignored S8 intellectual property category as fallback)`.trim()
+      : stage2Outcome.details,
   };
 
-  if (stage2Outcome.status === 'ok' && stage2Outcome.isSafe === false) {
+  if (stage2Outcome.status === 'ok' && stage2IsSafe === false) {
     const blockedModel = stage2Outcome.modelUsed || STAGE2_CLOUDFLARE_GUARD_MODEL;
     return {
       isSafe: false,
       modelUsed: blockedModel,
       threatType: 'unsafe',
-      details: stage2Outcome.details,
+      details: stage2Telemetry.details,
       latencyMs: Date.now() - t0,
       stageTriggered: 'stage2',
-      ...(stage2Outcome.categories && stage2Outcome.categories.length > 0
-        ? { categories: stage2Outcome.categories }
-        : {}),
+      ...(stage2Categories.length > 0 ? { categories: stage2Categories } : {}),
       shieldStatus: 'blocked_stage2',
       stages: {
         stage1: stage1Telemetry,

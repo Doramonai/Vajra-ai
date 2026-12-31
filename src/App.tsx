@@ -1511,6 +1511,7 @@ function AppContent() {
         fullText?: string;
         reply?: string;
         partial?: boolean;
+        reset?: boolean;
         done?: boolean;
         sources?: Array<{ title: string; url: string }>;
         urlPreviews?: NonNullable<MobileChatMessage['urlPreviews']>;
@@ -1576,6 +1577,13 @@ function AppContent() {
         if (parsed.modelId) detectedModelId = parsed.modelId;
         if (parsed.friendlyName) detectedFriendlyName = parsed.friendlyName;
         if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
+
+        if (parsed.type === 'stream_reset' || parsed.reset === true) {
+          fullAccumulated = '';
+          fullThought = '';
+          scheduleStreamUiFlush();
+          return;
+        }
 
         if (parsed.type === 'process_step' && parsed.step) {
           const incomingStep = parsed.step as ChatProcessStep;

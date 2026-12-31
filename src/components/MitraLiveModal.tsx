@@ -276,8 +276,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const [activeModel, setActiveModel] = useState<string>(PRIMARY_LIVE_MODEL);
   const [duplexModeEnabled, setDuplexModeEnabled] = useState<boolean>(false);
   const [duplexInteractionsAvailable, setDuplexInteractionsAvailable] = useState<boolean>(false);
-  const [duplexUnavailableNote, setDuplexUnavailableNote] = useState<string>(
-    'Duplex Mode (gemini-live-duplex-1) is disabled unless DUPLEX_INTERACTIONS_ENABLED=true and Live Interactions transport is supported; using Gemini Live 1.'
+  const [duplexUnavailableNote, setDuplexUnavailableNote] = useState<string>(() =>
+    t('mitraLive.standardLiveNote')
   );
   const [liveTranslateEnabled, setLiveTranslateEnabled] = useState<boolean>(false);
   const [selectedVoice, setSelectedVoice] = useState<GeminiLiveVoice>(() =>
@@ -2655,7 +2655,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const canScreenShare = visionCapabilities.hasScreenCaptureApi && visionCapabilities.isSecureContext;
   const screenShareUnavailableText =
     visionCapabilities.screenCaptureUnsupportedReason ||
-    'Screen share is unavailable in mobile browsers (getDisplayMedia requires desktop Chrome/Edge/Firefox). Use Live Camera Vision instead.';
+    t('mitraLive.screenShareDesktopNote');
 
   const orbDynamicScale = prefersReducedMotion
     ? 1
@@ -3065,8 +3065,8 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         open={isMoreSheetOpen}
         onOpenChange={setIsMoreSheetOpen}
         testId="mitra-live-more-sheet"
-        title="More Live Controls"
-        subtitle={`${brand.liveName} • Screen Share, HD Voices, Acoustic Mode & Transcript`}
+        title={t('mitraLive.moreControlsTitle')}
+        subtitle={`${brand.liveName} • ${t('mitraLive.moreControlsSubtitle')}`}
         closeLabel={t('mitraLive.moreCloseLabel')}
       >
         <div className="space-y-4">
@@ -3108,9 +3108,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                     {!duplexInteractionsAvailable && (
                       <span
                         data-testid="duplex-unavailable-status"
-                        className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                        className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
                       >
-                        Unavailable in current SDK
+                        {t('mitraLive.standardLiveActive')}
                       </span>
                     )}
                   </div>
@@ -3123,7 +3123,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 <AppSwitch
                   checked={duplexInteractionsAvailable && duplexModeEnabled}
                   disabled={!duplexInteractionsAvailable}
-                  title={!duplexInteractionsAvailable ? duplexUnavailableNote : `${DUPLEX_LIVE_MODEL} (DUPLEX_INTERACTIONS_ENABLED)`}
+                  title={!duplexInteractionsAvailable ? duplexUnavailableNote : DUPLEX_LIVE_MODEL}
                   onCheckedChange={(checked) => {
                     if (!duplexInteractionsAvailable) {
                       setDuplexModeEnabled(false);
@@ -3192,7 +3192,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                   </span>
                 </span>
                 <span className="text-[11px] font-mono">
-                  {visionSource === 'screen' ? 'Active' : canScreenShare ? 'Ready' : 'Unavailable'}
+                  {visionSource === 'screen' ? 'Active' : canScreenShare ? 'Ready' : t('mitraLive.screenShareUnavailableBadge')}
                 </span>
               </button>
 
@@ -3201,7 +3201,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 className="text-caption leading-relaxed text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-500/30 rounded-[10px] px-2.5 py-2"
               >
                 {canScreenShare
-                  ? 'Note: Screen share is unavailable in mobile browsers (Android/iOS WebView do not expose getDisplayMedia). On mobile devices, use Live Camera instead.'
+                  ? t('mitraLive.screenShareDesktopNote')
                   : screenShareUnavailableText}
               </p>
             </div>

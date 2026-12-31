@@ -150,8 +150,8 @@ test('Guardrails: zero keyword lists in semanticSearchGate.ts, all 4 credit togg
   assert.ok(!/stopWords|keywords|greetingRegex|HELLO|TICK_TAC_TOE/i.test(gateSrc));
 
   assert.equal(isGovernorDisabled(), false);
-  assert.equal(GOVERNOR_MAX_DISTINCT_MODELS, 8);
-  assert.equal(GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST, 12);
+  assert.equal(GOVERNOR_MAX_DISTINCT_MODELS, 20);
+  assert.equal(GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST, 30);
   assert.equal(GOVERNOR_MAX_ATTEMPTS_PER_MODEL, 3);
 
   const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
