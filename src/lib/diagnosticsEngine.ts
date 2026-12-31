@@ -423,8 +423,11 @@ export async function runTypeScriptSyntaxScan(
     const batch = tsFiles.slice(i, i + batchSize);
     await Promise.all(
       batch.map(async (relPath) => {
-        const fullPath = path.join(rootDir, relPath);
+        const resolvedRoot = path.resolve(rootDir);
+        const fullPath = path.resolve(resolvedRoot, relPath);
+        if (!fullPath.startsWith(resolvedRoot + path.sep)) return;
         try {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- relPath verified within resolvedRoot
           const source = await fs.readFile(fullPath, 'utf-8');
           const ext = path.extname(relPath).toLowerCase();
           const loader =

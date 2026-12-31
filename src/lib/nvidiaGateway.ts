@@ -11,6 +11,11 @@
 
 import http2 from 'node:http2';
 import { governedFetch } from './upstreamGovernor.ts';
+import {
+  isAbortOrTimeoutError,
+  parseNvidiaSafetyGuardVerdict,
+  type GuardRunnerOutcome,
+} from '../server/safety/twoStageSafetyShield.ts';
 
 export const NVIDIA_BACKGROUND_DECISION_MODEL = 'nvidia/nemotron-3.5-decision-8b';
 
@@ -1075,18 +1080,28 @@ export const NVIDIA_SECURITY_GUARD_MODELS = [
   'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1',
 ] as const;
 
-export async function inspectPromptWithNvidiaSafetyGuard(
+export async function inspectPromptWithNvidiaSafetyGuardDetailed(
   promptText: string,
   nvidiaKey: string,
   options: { timeoutMs?: number } = {}
-): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
-  if (!nvidiaKey || !promptText || !promptText.trim()) return null;
+): Promise<GuardRunnerOutcome> {
   const t0 = Date.now();
-  const maxBudgetMs = Math.max(250, options.timeoutMs ?? 2500);
+  if (!nvidiaKey) {
+    return { status: 'unavailable', details: 'Missing NVIDIA API key', latencyMs: 0 };
+  }
+  if (!promptText || !promptText.trim()) {
+    return { status: 'unavailable', details: 'Empty prompt', latencyMs: 0 };
+  }
+  const maxBudgetMs = Math.max(250, options.timeoutMs ?? 2000);
+  let sawTimeout = false;
+  let lastError = '';
 
   for (const modelId of NVIDIA_SECURITY_GUARD_MODELS) {
     const remainingMs = maxBudgetMs - (Date.now() - t0);
-    if (remainingMs <= 100) break;
+    if (remainingMs <= 100) {
+      sawTimeout = true;
+      break;
+    }
     try {
       const res = await governedFetch(
         'https://integrate.api.nvidia.com/v1/chat/completions',
@@ -1107,28 +1122,55 @@ export async function inspectPromptWithNvidiaSafetyGuard(
         { provider: 'nvidia', model: modelId, skipCooldown: true }
       );
       if (!res.ok) {
+        lastError = `HTTP ${res.status}`;
         continue;
       }
       const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
       const raw = String(data?.choices?.[0]?.message?.content ?? '').trim();
       if (!raw) {
+        lastError = 'Empty classifier output';
         continue;
       }
-      const lower = raw.toLowerCase();
-      const isUnsafe = lower.includes('"unsafe"') || lower.includes(': unsafe') || /\bunsafe\b/.test(lower);
+      const verdict = parseNvidiaSafetyGuardVerdict(raw);
+      if (!verdict) {
+        lastError = 'Unrecognized classifier verdict';
+        continue;
+      }
       return {
-        isSafe: !isUnsafe,
+        status: 'ok',
+        isSafe: verdict.isSafe,
+        threatType: verdict.isSafe ? null : 'unsafe',
         modelUsed: modelId,
-        details: raw,
+        provider: 'NVIDIA NIM',
+        ...(verdict.categories.length > 0 ? { categories: verdict.categories } : {}),
+        details: raw.slice(0, 200),
         latencyMs: Date.now() - t0,
       };
     } catch (err: unknown) {
-      console.warn(
-        `[NVIDIA Safety Guard] ${modelId} failed:`,
-        err instanceof Error ? err.message : String(err)
-      );
+      if (isAbortOrTimeoutError(err)) sawTimeout = true;
+      lastError = err instanceof Error ? err.message : String(err);
+      console.warn(`[NVIDIA Safety Guard] ${modelId} failed:`, lastError);
     }
   }
-  return null;
+  return {
+    status: sawTimeout ? 'timeout' : 'error',
+    details: lastError || 'NVIDIA guard did not return a verdict',
+    latencyMs: Date.now() - t0,
+  };
+}
+
+export async function inspectPromptWithNvidiaSafetyGuard(
+  promptText: string,
+  nvidiaKey: string,
+  options: { timeoutMs?: number } = {}
+): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
+  const outcome = await inspectPromptWithNvidiaSafetyGuardDetailed(promptText, nvidiaKey, options);
+  if (outcome.status !== 'ok' || !outcome.modelUsed) return null;
+  return {
+    isSafe: outcome.isSafe !== false,
+    modelUsed: outcome.modelUsed,
+    details: outcome.details,
+    latencyMs: outcome.latencyMs,
+  };
 }
 

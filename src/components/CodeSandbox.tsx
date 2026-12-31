@@ -37,6 +37,8 @@ interface CodeSandboxProps {
   code: string;
   language: Language;
   codeLanguage?: string;
+  onCodeFixed?: (fixedCode: string, previousCode: string) => void;
+  onCodeChange?: (nextCode: string, previousCode: string) => void;
 }
 
 function readCustomKeyHeaders(): Record<string, string> {
@@ -66,7 +68,13 @@ function readCustomKeyHeaders(): Record<string, string> {
   return headers;
 }
 
-export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLanguage }) => {
+export const CodeSandbox: React.FC<CodeSandboxProps> = ({
+  code,
+  language,
+  codeLanguage,
+  onCodeFixed,
+  onCodeChange,
+}) => {
   const [editableCode, setEditableCode] = useState(code);
   const [isRunning, setIsRunning] = useState(false);
   const [isAutoFixing, setIsAutoFixing] = useState(false);
@@ -263,7 +271,10 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
           data.project.previewHtml;
 
         if (fixedCode && fixedCode.trim()) {
+          const previousCode = editableCode;
           setEditableCode(fixedCode);
+          onCodeFixed?.(fixedCode, previousCode);
+          onCodeChange?.(fixedCode, previousCode);
           setRuntimeError(null);
           setIframeKey((k) => k + 1);
           setFixBannerMsg(ti('codeSandbox.autoFixed'));
@@ -276,7 +287,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({ code, language, codeLa
         setIsAutoFixing(false);
       }
     },
-    [editableCode, isHtml, codeLanguage, isAutoFixing, sandpackConfig.template, ti]
+    [editableCode, isHtml, codeLanguage, isAutoFixing, sandpackConfig.template, ti, onCodeFixed, onCodeChange]
   );
 
   return (

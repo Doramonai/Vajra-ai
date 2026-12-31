@@ -15,10 +15,19 @@ import {
   Clock,
   Send,
   RefreshCw,
+  RotateCw,
 } from 'lucide-react';
 import { ThemeAccent } from '../types';
 import { authenticatedFetch, toSafeIsoHeader } from '../lib/firebase';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
+import { ResilientYouTubeEmbed } from './ResilientYouTubeEmbed';
+import {
+  buildYouTubeEmbedUrl,
+  buildYouTubeThumbnailUrl,
+  buildYouTubeWatchUrl,
+  extractYouTubeVideoId,
+  getYouTubeEmbedLabels,
+} from '../utils/youtubeEmbed';
 
 import { apiUrl } from '../lib/apiBase';
 import { useI18n } from '../i18n';
@@ -90,19 +99,8 @@ const FALLBACK_THUMBNAIL_SVG =
   );
 
 function extractDirectVideoId(input: string): string | null {
-  const raw = (input || '').trim();
-  if (!raw) return null;
-  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
-  const match = raw.match(
-    /(?:youtube\.com\/(?:embed\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
-  );
-  if (match?.[1]) return match[1];
-  const watchMatch = raw.match(/youtube\.com\/watch\?([^\s"'<>]+)/i);
-  if (watchMatch?.[1]) {
-    const vMatch = watchMatch[1].match(/(?:^|&)v=([a-zA-Z0-9_-]{11})(?:&|$)/);
-    if (vMatch?.[1]) return vMatch[1];
-  }
-  return null;
+  const id = extractYouTubeVideoId(input);
+  return id || null;
 }
 
 function readSettingsContext(): { headers: Record<string, string>; primaryModel: string; preferredLanguage: string; appName: string } {
@@ -141,7 +139,8 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
   initialQuery,
   appName,
 }) => {
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
+  const embedLabels = getYouTubeEmbedLabels(uiLanguage);
   const defaultBrandName = t('brand.defaultAppName');
   const brand = resolveActiveBrandIdentity(appName || readSettingsContext().appName || defaultBrandName);
   const [query, setQuery] = useState('');
@@ -163,6 +162,7 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
   const [loadingTab, setLoadingTab] = useState<'summary' | 'transcript' | 'ask' | null>(null);
   const [tabError, setTabError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'summary' | 'transcript' | null>(null);
+  const [playerReloadSignal, setPlayerReloadSignal] = useState(0);
 
   const hasAutoLoadedRef = useRef(false);
   const askEndRef = useRef<HTMLDivElement | null>(null);
@@ -179,7 +179,10 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
   }, [activeTranscript, transcriptFilter]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setPlayerReloadSignal(0);
+      return;
+    }
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -200,9 +203,9 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
         title: `YouTube Video (${directId})`,
         channel: 'YouTube',
         duration: 'Video',
-        thumbnail: `https://i.ytimg.com/vi/${directId}/hqdefault.jpg`,
-        watchUrl: `https://www.youtube.com/watch?v=${directId}`,
-        embedUrl: `https://www.youtube.com/embed/${directId}`,
+        thumbnail: buildYouTubeThumbnailUrl(directId),
+        watchUrl: buildYouTubeWatchUrl(target),
+        embedUrl: buildYouTubeEmbedUrl(target),
       };
       setSelectedVideo(directItem);
       setVideos((prev) => (prev.some((v) => v.videoId === directId) ? prev : [directItem, ...prev]));
@@ -536,17 +539,17 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
             {selectedVideo ? (
               <>
                 <div className="rounded-2xl bg-[#111318] border border-[#222634] overflow-hidden">
-                  <div className="relative w-full aspect-video bg-black">
-                    <iframe
-                      key={selectedVideo.videoId}
-                      src={`https://www.youtube.com/embed/${selectedVideo.videoId}?rel=0`}
-                      title={selectedVideo.title}
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      allowFullScreen
-                      referrerPolicy="strict-origin-when-cross-origin"
-                      className="w-full h-full border-0"
-                    />
-                  </div>
+                  <ResilientYouTubeEmbed
+                    key={selectedVideo.videoId}
+                    videoId={selectedVideo.videoId}
+                    title={selectedVideo.title}
+                    sourceUrl={selectedVideo.watchUrl || selectedVideo.embedUrl}
+                    watchUrl={selectedVideo.watchUrl || buildYouTubeWatchUrl(selectedVideo.videoId)}
+                    thumbnailUrl={selectedVideo.thumbnail}
+                    openOnYouTubeLabel={t('yt.openOnYouTube')}
+                    uiLanguage={uiLanguage}
+                    reloadSignal={playerReloadSignal}
+                  />
 
                   <div className="p-3.5 flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
@@ -564,15 +567,27 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                       </div>
                     </div>
 
-                    <a
-                      href={selectedVideo.watchUrl || `https://www.youtube.com/watch?v=${selectedVideo.videoId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-xl bg-[#181c28] hover:bg-[#222838] border border-[#2e3548] text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 text-rose-400" />
-                      <span>{t('yt.openOnYouTube')}</span>
-                    </a>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPlayerReloadSignal((prev) => prev + 1)}
+                        title={embedLabels.reloadTitle}
+                        aria-label={embedLabels.reloadTitle}
+                        className="px-2.5 py-1.5 rounded-xl bg-[#181c28] hover:bg-[#222838] border border-[#2e3548] text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <RotateCw className="w-3.5 h-3.5 text-slate-300" />
+                        <span>{embedLabels.reloadLabel}</span>
+                      </button>
+                      <a
+                        href={selectedVideo.watchUrl || buildYouTubeWatchUrl(selectedVideo.videoId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-xl bg-[#181c28] hover:bg-[#222838] border border-[#2e3548] text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-rose-400" />
+                        <span>{t('yt.openOnYouTube')}</span>
+                      </a>
+                    </div>
                   </div>
                 </div>
 

@@ -136,29 +136,93 @@ export function extractDevLabProjectFromOutput(
       previewHtml = unescapeJsonStr(previewM[1]);
     }
 
-    const fileObjRegex =
-      /\{\s*"path"\s*:\s*"([^"]+)"\s*,\s*(?:"language"\s*:\s*"([^"]*)"\s*,\s*)?"content"\s*:\s*"((?:\\.|[^"\\])*)"\s*\}/g;
-    let fm: RegExpExecArray | null;
-    while ((fm = fileObjRegex.exec(cleaned)) !== null && files.length < 12) {
-      const pathVal = fm[1].trim().replace(/^\/+/, '');
-      const langVal = fm[2] || inferLanguageFromPath(pathVal);
-      const contentVal = unescapeJsonStr(fm[3]);
+    const readJsonStringLiteral = (src: string, openQuoteIdx: number): { value: string; nextIdx: number } | null => {
+      if (src.charAt(openQuoteIdx) !== '"') return null;
+      let i = openQuoteIdx + 1;
+      while (i < src.length) {
+        const ch = src.charAt(i);
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          return { value: src.slice(openQuoteIdx + 1, i), nextIdx: i + 1 };
+        }
+        i += 1;
+      }
+      return null;
+    };
+
+    let searchPos = 0;
+    while (files.length < 12) {
+      const keyIdx = cleaned.indexOf('"path"', searchPos);
+      if (keyIdx < 0) break;
+      const blockStart = cleaned.lastIndexOf('{', keyIdx);
+      const between = blockStart >= 0 ? cleaned.slice(blockStart + 1, keyIdx).trim() : 'x';
+      if (blockStart < 0 || between !== '') {
+        searchPos = keyIdx + 6;
+        continue;
+      }
+      const colon1 = cleaned.indexOf(':', keyIdx + 6);
+      const q1 = colon1 >= 0 ? cleaned.indexOf('"', colon1 + 1) : -1;
+      const scannedPath = q1 >= 0 ? readJsonStringLiteral(cleaned, q1) : null;
+      if (!scannedPath) {
+        searchPos = keyIdx + 6;
+        continue;
+      }
+      let cursor = scannedPath.nextIdx;
+      let langRaw = '';
+      const langKeyIdx = cleaned.indexOf('"language"', cursor);
+      const contentKeyIdx = cleaned.indexOf('"content"', cursor);
+      if (contentKeyIdx < 0) break;
+      if (langKeyIdx >= 0 && langKeyIdx < contentKeyIdx) {
+        const colonL = cleaned.indexOf(':', langKeyIdx + 10);
+        const qL = colonL >= 0 ? cleaned.indexOf('"', colonL + 1) : -1;
+        const scannedLang = qL >= 0 ? readJsonStringLiteral(cleaned, qL) : null;
+        if (scannedLang) {
+          langRaw = scannedLang.value;
+          cursor = scannedLang.nextIdx;
+        }
+      }
+      const cKey = cleaned.indexOf('"content"', cursor);
+      if (cKey < 0) break;
+      const colonC = cleaned.indexOf(':', cKey + 9);
+      const qC = colonC >= 0 ? cleaned.indexOf('"', colonC + 1) : -1;
+      const scannedContent = qC >= 0 ? readJsonStringLiteral(cleaned, qC) : null;
+      if (!scannedContent) {
+        searchPos = cKey + 9;
+        continue;
+      }
+      const pathVal = scannedPath.value.trim().replace(/^\/+/, '');
+      const langVal = langRaw || inferLanguageFromPath(pathVal);
+      const contentVal = unescapeJsonStr(scannedContent.value);
       if (pathVal && contentVal) {
         files.push({ path: pathVal, language: langVal, content: contentVal });
       }
+      searchPos = scannedContent.nextIdx;
     }
   }
 
   // Fenced code block recovery (e.g. when model emits markdown files instead of JSON)
   if (files.length === 0 && !previewHtml) {
-    const fenceRegex = /```([a-zA-Z0-9_+-]*)(?:\s+([^\n`]+))?\n([\s\S]*?)```/g;
-    let match: RegExpExecArray | null;
+    let searchFrom = 0;
     let autoIdx = 1;
-    while ((match = fenceRegex.exec(cleaned)) !== null && files.length < 12) {
-      const langTag = (match[1] || '').toLowerCase();
+    while (files.length < 12) {
+      const openTick = cleaned.indexOf('```', searchFrom);
+      if (openTick < 0) break;
+      const lineEnd = cleaned.indexOf('\n', openTick + 3);
+      if (lineEnd < 0) break;
+      const header = cleaned.slice(openTick + 3, lineEnd).trim();
+      const closeTick = cleaned.indexOf('```', lineEnd + 1);
+      if (closeTick < 0) break;
+      searchFrom = closeTick + 3;
+
+      const firstSpaceIdx = header.search(/\s/);
+      const rawLang = firstSpaceIdx >= 0 ? header.slice(0, firstSpaceIdx) : header;
+      const langTag = /^[a-zA-Z0-9_+-]+$/.test(rawLang) ? rawLang.toLowerCase() : '';
       if (langTag === 'json') continue;
-      const hintLine = (match[2] || '').trim();
-      const body = (match[3] || '').trim();
+      const hintLine = firstSpaceIdx >= 0 ? header.slice(firstSpaceIdx + 1).trim() : '';
+      const body = cleaned.slice(lineEnd + 1, closeTick).trim();
       if (!body || body.length < 20) continue;
 
       let filePath = '';

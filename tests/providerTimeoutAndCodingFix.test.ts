@@ -541,6 +541,14 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
 
       if (url.includes('integrate.api.nvidia.com')) {
         const body = JSON.parse(String(init?.body || '{}'));
+        if (String(body.model || '').includes('safety-guard')) {
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: '{"User Safety": "safe"}' }, finish_reason: 'stop' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         capturedNvidiaPayloads.push(body);
         if (capturedNvidiaPayloads.length === 1) {
           // Simulate HTTP 400 from upstream on attempt 0
@@ -592,9 +600,9 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
     assert.ok(debug400Logs[0].includes('status=400'));
 
     // Check captured payloads:
-    // Attempt 0: max_tokens = 12288 (for normal NVIDIA chat per P3)
+    // Attempt 0: max_tokens = 4096 (lean casual chat budget for 'Hi')
     assert.equal(capturedNvidiaPayloads.length, 2);
-    assert.equal(capturedNvidiaPayloads[0].max_tokens, 12288);
+    assert.equal(capturedNvidiaPayloads[0].max_tokens, 4096);
 
     // Attempt 1 (clean retry): pure minimal payload (no tools, no tool_choice, no chat_template_kwargs, max_tokens <= 8192)
     const retryPayload = capturedNvidiaPayloads[1];

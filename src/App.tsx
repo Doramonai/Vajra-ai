@@ -48,6 +48,11 @@ import {
   buildUnifiedProviderStatusContext,
   type ServerProviderAvailabilityMap,
 } from './lib/modelSelectorStatus';
+import {
+  buildRetrySubmission,
+  isRetryAllowedForMessageIndex,
+} from './lib/retryHelpers';
+import { persistArtifactFixToSessionList } from './lib/artifactPersistence';
 
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const PrivacyPolicyView = lazy(() => import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView })));
@@ -416,19 +421,30 @@ function AppContent() {
             } else {
               const legacySessions = localStorage.getItem('tatva_ai_sessions');
               if (legacySessions) {
-                savedSessions = JSON.parse(legacySessions);
-                await storage.setItem(scopedSessionsKey, savedSessions);
-                localStorage.removeItem('tatva_ai_sessions');
-                const legacyId = localStorage.getItem('tatva_ai_current_session_id');
-                if (legacyId) {
-                  savedId = legacyId;
-                  await storage.setItem(scopedCurrentSessionKey, savedId);
-                  localStorage.removeItem('tatva_ai_current_session_id');
-                }
                 try {
-                  localStorage.setItem('tatva_ai_sessions_owner', sessionStorageScope);
+                  const parsedLegacy = JSON.parse(legacySessions);
+                  if (Array.isArray(parsedLegacy)) {
+                    savedSessions = parsedLegacy;
+                    await storage.setItem(scopedSessionsKey, savedSessions);
+                    const legacyId = localStorage.getItem('tatva_ai_current_session_id');
+                    if (legacyId) {
+                      savedId = legacyId;
+                      await storage.setItem(scopedCurrentSessionKey, savedId);
+                      localStorage.removeItem('tatva_ai_current_session_id');
+                    }
+                    try {
+                      localStorage.setItem('tatva_ai_sessions_owner', sessionStorageScope);
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  localStorage.removeItem('tatva_ai_sessions');
                 } catch {
-                  // ignore
+                  try {
+                    localStorage.removeItem('tatva_ai_sessions');
+                  } catch {
+                    // ignore
+                  }
                 }
               }
             }
@@ -811,19 +827,33 @@ function AppContent() {
           : undefined,
       attachments:
         rawAttachments.length > 0
-          ? rawAttachments.map((a) => ({
-              name: a.name,
-              mimeType: a.mimeType,
-              ...(a.fileUri ? { fileUri: a.fileUri } : {}),
-              ...(a.size ? { size: a.size } : {}),
-              previewUrl:
+          ? rawAttachments.map((a) => {
+              const computedPreviewUrl =
                 a.previewUrl ||
                 (a.mimeType.startsWith('image/') && a.data
                   ? a.data.startsWith('data:')
                     ? a.data
-                    : `data:${a.mimeType || 'image/jpeg'};base64,${a.data}`
-                  : undefined),
-            }))
+                    : `data:${a.mimeType};base64,${a.data}`
+                  : undefined);
+              // Keep original inline `data` whenever it isn't already identical to `previewUrl`
+              // so audio, PDFs, documents, and HD images survive Retry intact.
+              const shouldKeepData = Boolean(a.data && a.data !== computedPreviewUrl);
+              return {
+                name: a.name,
+                mimeType: a.mimeType,
+                ...(shouldKeepData ? { data: a.data } : {}),
+                ...(a.fileUri ? { fileUri: a.fileUri } : {}),
+                ...(a.size ? { size: a.size } : {}),
+                ...(computedPreviewUrl ? { previewUrl: computedPreviewUrl } : {}),
+              };
+            })
+          : undefined,
+      requestOptions:
+        options?.councilMode || options?.crossVerify
+          ? {
+              ...(typeof options?.councilMode === 'boolean' ? { councilMode: options.councilMode } : {}),
+              ...(typeof options?.crossVerify === 'boolean' ? { crossVerify: options.crossVerify } : {}),
+            }
           : undefined,
     };
 
@@ -2290,43 +2320,55 @@ function AppContent() {
   }, [loaded, offlineQueue.length, sessionStorageScope, currentSessionId]);
 
   const handleRetryMessage = (messageId: string) => {
+    if (isSendingRef.current) return;
     const currentMsgs = messages;
     const msgIndex = currentMsgs.findIndex((m) => m.id === messageId);
-    if (msgIndex === -1) return;
-    const targetMsg = currentMsgs[msgIndex];
-
-    if (targetMsg.role === 'user') {
-      // User clicked retry on their own message bubble:
-      // Remove any subsequent AI response for this turn, and re-trigger handleSendMessage
-      // BUT do NOT push a duplicate user message into state!
-      const userText = targetMsg.content;
-      const attachment = targetMsg.imageUri
-        ? { data: targetMsg.imageUri, mimeType: 'image/jpeg', name: targetMsg.documentName || 'uploaded-image.jpg' }
-        : undefined;
-
-      // Remove this user message and any following AI response from state temporarily
-      setMessages((prev) => prev.filter((m, idx) => idx < msgIndex));
-
-      // Re-send cleanly
-      handleSendMessage(userText, attachment);
-    } else {
-      // User clicked retry on an AI response bubble:
-      // Find the corresponding preceding user message, remove both this AI response and that user message, then re-send
-      const prevUserMsgIndex = msgIndex - 1;
-      if (prevUserMsgIndex >= 0 && currentMsgs[prevUserMsgIndex].role === 'user') {
-        const userMsg = currentMsgs[prevUserMsgIndex];
-        const userText = userMsg.content;
-        const attachment = userMsg.imageUri
-          ? { data: userMsg.imageUri, mimeType: 'image/jpeg', name: userMsg.documentName || 'uploaded-image.jpg' }
-          : undefined;
-
-        // Remove from the preceding user message onwards
-        setMessages((prev) => prev.filter((_, idx) => idx < prevUserMsgIndex));
-
-        // Re-send cleanly
-        handleSendMessage(userText, attachment);
-      }
+    if (msgIndex === -1 || !isRetryAllowedForMessageIndex(currentMsgs, msgIndex)) {
+      // Defensive guard: never wipe subsequent chat history for non-latest turns
+      return;
     }
+
+    const submission = buildRetrySubmission(currentMsgs, messageId);
+    if (!submission) return;
+
+    // Double-check against latest state inside updater before truncating
+    setMessages((prev) => {
+      const liveIdx = prev.findIndex((m) => m.id === messageId);
+      if (liveIdx === -1 || !isRetryAllowedForMessageIndex(prev, liveIdx)) {
+        return prev;
+      }
+      const liveSubmission = buildRetrySubmission(prev, messageId);
+      if (!liveSubmission) return prev;
+      return prev.filter((_, idx) => idx < liveSubmission.truncateToIndex);
+    });
+
+    // Re-send preserving ALL attachments, exact MIME types, file metadata, and prompt flags
+    void handleSendMessage(submission.text, submission.attachments, submission.options);
+  };
+
+  const handlePersistArtifactFix = (
+    messageId: string,
+    artifact: InChatArtifact,
+    fixedRawContent: string,
+    previousRawContent: string
+  ) => {
+    const targetSessionId = currentSessionId;
+    const targetSessionsKey = scopedSessionsKey;
+    setSessions((prevSessions) => {
+      const result = persistArtifactFixToSessionList(prevSessions, targetSessionId, {
+        messageId,
+        artifactId: artifact.id,
+        previousRawContent,
+        fixedRawContent,
+        title: artifact.title,
+        language: artifact.language,
+      });
+      if (result.updated) {
+        // Flush immediately to IndexedDB so refreshing right after Auto-Fix keeps the repaired code
+        void storage.setItem(targetSessionsKey, result.sessions);
+      }
+      return result.sessions;
+    });
   };
 
   const handleOpenArtifactInDevLab = (artifact: InChatArtifact) => {
@@ -2475,6 +2517,7 @@ function AppContent() {
             setCurrentScreen('dev_lab');
           }}
           onOpenInDevLab={handleOpenArtifactInDevLab}
+          onPersistArtifactFix={handlePersistArtifactFix}
           pendingDraft={chatPendingDraft}
           onConsumePendingDraft={() => setChatPendingDraft(null)}
           autoOpenMitraLive={pendingLiveModeLaunch}

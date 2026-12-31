@@ -33,6 +33,230 @@ export interface WebSearchResult {
   error?: string;
 }
 
+export interface SemanticQueryPlan {
+  primaryEntity: string;
+  primaryEntityLatin: string;
+  queries: string[];
+}
+
+export interface EntityMatchEvaluation {
+  primaryEntity: string;
+  primaryEntityLatin: string;
+  matchedArticles: NewsArticleRecord[];
+  unrelatedArticles: NewsArticleRecord[];
+  orderedArticles: NewsArticleRecord[];
+  hasExactEntityMatch: boolean;
+  usedSemanticAiCheck: boolean;
+}
+
+function normalizeForEntityCheck(value: string): string {
+  return String(value || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}\s]+/gu, ' ')
+    .trim();
+}
+
+function matchesEntityTextStructurally(haystackNorm: string, entityNorm: string): boolean {
+  if (!haystackNorm || !entityNorm) return false;
+  if (haystackNorm.includes(entityNorm)) return true;
+  const parts = entityNorm.split(' ').filter((p) => p.length >= 2);
+  if (parts.length >= 2) {
+    return parts.every((p) => haystackNorm.includes(p));
+  }
+  return false;
+}
+
+/**
+ * Structural entity-match partitioner (zero keyword/stop-word lists).
+ * Used as a deterministic fallback when semantic LLM verification is unavailable,
+ * and to keep exact-entity results cleanly separated from same-area drift.
+ */
+export function partitionArticlesByEntityMatch(
+  articles: NewsArticleRecord[],
+  primaryEntity?: string,
+  primaryEntityLatin?: string
+): EntityMatchEvaluation {
+  const cleanPrimary = String(primaryEntity || '').trim();
+  const cleanLatin = String(primaryEntityLatin || '').trim();
+  const primaryNorm = normalizeForEntityCheck(cleanPrimary);
+  const latinNorm = normalizeForEntityCheck(cleanLatin);
+
+  if (!primaryNorm && !latinNorm) {
+    return {
+      primaryEntity: '',
+      primaryEntityLatin: '',
+      matchedArticles: [...articles],
+      unrelatedArticles: [],
+      orderedArticles: [...articles],
+      hasExactEntityMatch: articles.length > 0,
+      usedSemanticAiCheck: false,
+    };
+  }
+
+  const matchedArticles: NewsArticleRecord[] = [];
+  const unrelatedArticles: NewsArticleRecord[] = [];
+  for (const article of articles) {
+    const haystackNorm = normalizeForEntityCheck(`${article.title || ''} ${article.snippet || ''}`);
+    const isMatch =
+      (primaryNorm.length >= 2 && matchesEntityTextStructurally(haystackNorm, primaryNorm)) ||
+      (latinNorm.length >= 2 && matchesEntityTextStructurally(haystackNorm, latinNorm));
+    if (isMatch) {
+      matchedArticles.push(article);
+    } else {
+      unrelatedArticles.push(article);
+    }
+  }
+
+  return {
+    primaryEntity: cleanPrimary,
+    primaryEntityLatin: cleanLatin,
+    matchedArticles,
+    unrelatedArticles,
+    orderedArticles: [...matchedArticles, ...unrelatedArticles],
+    hasExactEntityMatch: matchedArticles.length > 0,
+    usedSemanticAiCheck: false,
+  };
+}
+
+/**
+ * Builds an explicit grounding directive telling the synthesis model whether
+ * retrieved sources actually cover the user's primary target entity.
+ */
+export function buildEntityVerificationDirective(
+  evaluation: Pick<EntityMatchEvaluation, 'primaryEntity' | 'primaryEntityLatin' | 'hasExactEntityMatch'>
+): string {
+  const entityLabel = [evaluation.primaryEntity, evaluation.primaryEntityLatin]
+    .map((s) => String(s || '').trim())
+    .filter((s, idx, arr) => s.length > 0 && arr.findIndex((x) => x.toLowerCase() === s.toLowerCase()) === idx)
+    .join(' / ');
+  if (!entityLabel) return '';
+
+  if (evaluation.hasExactEntityMatch) {
+    return (
+      `\n🎯 STRICT ENTITY LOCK (${entityLabel}):\n` +
+      `Only use the verified sources above that actually cover "${entityLabel}". Do NOT blend details from unrelated incidents that only share the same city, district, or date.`
+    );
+  }
+
+  return (
+    `\n🚫 ENTITY NOT FOUND IN VERIFIED SOURCES (${entityLabel}):\n` +
+    `NONE of the retrieved verified sources confirm information or news about "${entityLabel}".\n` +
+    `You MUST explicitly state in the user's language that no verified live source confirms news or details about "${entityLabel}".\n` +
+    `NEVER substitute, merge, or present a different person's or unrelated same-city/same-date incident as the answer to "${entityLabel}".`
+  );
+}
+
+export interface EntityLockedAnglesValidationResult {
+  queries: string[];
+  droppedCount: number;
+  usedFallback: boolean;
+}
+
+function normalizeQueryAngleKey(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Post-generation validation guard for generate3AngleSearchQueries().
+ * Ensures returned query angles are non-empty, deduplicated, and preserve the
+ * primary target entity verbatim (both original script and Latin transliteration
+ * when present). Falls back cleanly to exact entity-anchored angles if the planner
+ * drops the entity or emits empty/malformed angles.
+ */
+export function validateEntityLockedQueryAngles(params: {
+  originalQuery: string;
+  primaryEntity?: string;
+  primaryEntityLatin?: string;
+  candidateAngles: ReadonlyArray<unknown>;
+  maxAngles?: number;
+}): EntityLockedAnglesValidationResult {
+  const cleanOriginal = String(params.originalQuery || '').trim().replace(/\s+/g, ' ');
+  const cleanEntity = String(params.primaryEntity || '').trim().replace(/\s+/g, ' ');
+  const cleanLatin = String(params.primaryEntityLatin || '').trim().replace(/\s+/g, ' ');
+  const maxAngles = Math.max(1, Math.min(5, Math.floor(params.maxAngles ?? 3)));
+
+  if (!cleanOriginal) {
+    return { queries: [], droppedCount: params.candidateAngles.length, usedFallback: true };
+  }
+
+  const originalKey = normalizeQueryAngleKey(cleanOriginal);
+  const entityKey = normalizeQueryAngleKey(cleanEntity);
+  const latinKey = normalizeQueryAngleKey(cleanLatin);
+  const entityHasNonLatin = Boolean(
+    cleanEntity && /[^\u0000-\u024F\s\d\p{P}\p{S}]/u.test(cleanEntity)
+  );
+
+  const seen = new Set<string>([originalKey]);
+  const kept: string[] = [];
+  let droppedCount = 0;
+
+  for (const raw of params.candidateAngles) {
+    if (typeof raw !== 'string') {
+      droppedCount++;
+      continue;
+    }
+    const candidate = raw.trim().replace(/\s+/g, ' ');
+    if (!candidate || candidate.length < 2) {
+      droppedCount++;
+      continue;
+    }
+    const candKey = normalizeQueryAngleKey(candidate);
+    if (!candKey || seen.has(candKey)) {
+      droppedCount++;
+      continue;
+    }
+
+    if (entityKey) {
+      const hasOriginalEntity = candKey.includes(entityKey);
+      const hasLatinEntity = Boolean(latinKey && candKey.includes(latinKey));
+      if (!hasOriginalEntity && !hasLatinEntity) {
+        droppedCount++;
+        continue;
+      }
+    }
+
+    seen.add(candKey);
+    kept.push(candidate);
+    if (kept.length >= maxAngles - 1) break;
+  }
+
+  const result = [cleanOriginal, ...kept];
+  let usedFallback = kept.length === 0;
+
+  // Guarantee original-script entity appears in at least one angle
+  if (cleanEntity && entityKey) {
+    const hasOrig = result.some((q) => normalizeQueryAngleKey(q).includes(entityKey));
+    if (!hasOrig && !seen.has(entityKey)) {
+      if (result.length >= maxAngles) result[result.length - 1] = cleanEntity;
+      else result.push(cleanEntity);
+      seen.add(entityKey);
+      usedFallback = true;
+    }
+  }
+
+  // Guarantee Latin transliteration appears when target entity uses non-Latin script
+  if (entityHasNonLatin && cleanLatin && latinKey) {
+    const hasLat = result.some((q) => normalizeQueryAngleKey(q).includes(latinKey));
+    if (!hasLat && !seen.has(latinKey)) {
+      if (result.length >= maxAngles) result[result.length - 1] = cleanLatin;
+      else result.push(cleanLatin);
+      seen.add(latinKey);
+      usedFallback = true;
+    }
+  }
+
+  return {
+    queries: result.slice(0, maxAngles),
+    droppedCount,
+    usedFallback,
+  };
+}
+
 export function getRuntimeCurrentDateString(now: Date = new Date()): string {
   return now.toLocaleDateString('en-GB', {
     day: '2-digit',
@@ -98,7 +322,9 @@ export function canonicalizeSearchUrl(rawUrl: string): string {
 function scoreArticleRelevanceAndRecency(
   article: NewsArticleRecord,
   queryTokens: string[],
-  nowMs: number
+  nowMs: number,
+  targetEntity?: string,
+  targetEntityLatin?: string
 ): number {
   const titleLower = String(article.title || '').toLowerCase();
   const snippetLower = String(article.snippet || '').toLowerCase();
@@ -106,6 +332,20 @@ function scoreArticleRelevanceAndRecency(
   for (const tok of queryTokens) {
     if (titleLower.includes(tok)) matchScore += 3;
     else if (snippetLower.includes(tok)) matchScore += 1;
+  }
+  const primaryNorm = normalizeForEntityCheck(targetEntity || '');
+  const latinNorm = normalizeForEntityCheck(targetEntityLatin || '');
+  if (primaryNorm.length >= 2 || latinNorm.length >= 2) {
+    const titleNorm = normalizeForEntityCheck(article.title || '');
+    const snippetNorm = normalizeForEntityCheck(article.snippet || '');
+    const entityInTitle =
+      (primaryNorm.length >= 2 && matchesEntityTextStructurally(titleNorm, primaryNorm)) ||
+      (latinNorm.length >= 2 && matchesEntityTextStructurally(titleNorm, latinNorm));
+    const entityInSnippet =
+      (primaryNorm.length >= 2 && matchesEntityTextStructurally(snippetNorm, primaryNorm)) ||
+      (latinNorm.length >= 2 && matchesEntityTextStructurally(snippetNorm, latinNorm));
+    if (entityInTitle) matchScore += 25;
+    else if (entityInSnippet) matchScore += 15;
   }
   const parsedMs = article.pubDate ? Date.parse(article.pubDate) : NaN;
   const recencyBonus = Number.isNaN(parsedMs)
@@ -924,6 +1164,8 @@ export async function executeDuckDuckGoSearchTool(params: {
   query: string;
   cleanQuery?: string;
   expandedQueries?: string[];
+  targetEntity?: string;
+  targetEntityLatin?: string;
   allowTavily?: boolean;
   allowExa?: boolean;
   allowFirecrawl?: boolean;
@@ -1376,7 +1618,7 @@ export async function executeDuckDuckGoSearchTool(params: {
     );
 
     verifiedArticles.sort((a, b) => {
-      if (usedRelaxedFallback) {
+      if (usedRelaxedFallback && !params.targetEntity && !params.targetEntityLatin) {
         const ta = a.pubDate ? Date.parse(a.pubDate) : 0;
         const tb = b.pubDate ? Date.parse(b.pubDate) : 0;
         const validA = Number.isNaN(ta) ? 0 : ta;
@@ -1384,8 +1626,8 @@ export async function executeDuckDuckGoSearchTool(params: {
         if (validB !== validA) return validB - validA;
       }
       return (
-        scoreArticleRelevanceAndRecency(b, queryTokens, nowMs) -
-        scoreArticleRelevanceAndRecency(a, queryTokens, nowMs)
+        scoreArticleRelevanceAndRecency(b, queryTokens, nowMs, params.targetEntity, params.targetEntityLatin) -
+        scoreArticleRelevanceAndRecency(a, queryTokens, nowMs, params.targetEntity, params.targetEntityLatin)
       );
     });
 

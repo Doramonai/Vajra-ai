@@ -43,7 +43,11 @@ export interface Announcement {
 }
 
 async function parseClassroomError(res: Response, fallbackMsg: string): Promise<Error> {
-  const errData = await res.json().catch(() => ({} as any));
+  const errData = (await res.json().catch(() => ({}))) as {
+    errorCategory?: string;
+    requiresGoogleReauth?: boolean;
+    error?: string | { message?: string };
+  };
   if (errData?.errorCategory === 'FIREBASE_AUTH_ERROR') {
     return new Error('Firebase सत्र सत्यापित नहीं है। कृपया पहले ऐप में साइन इन करें या पेज रीफ्रेश करें।');
   }
@@ -58,7 +62,7 @@ async function parseClassroomError(res: Response, fallbackMsg: string): Promise<
   return new Error(msg);
 }
 
-async function fetchClassroomProxy(path: string, googleOAuthToken: string, fallbackMsg: string): Promise<any> {
+async function fetchClassroomProxy<T>(path: string, googleOAuthToken: string, fallbackMsg: string): Promise<T> {
   const safeOAuth = toSafeIsoHeader(googleOAuthToken);
   if (!safeOAuth) {
     setInMemoryAccessToken(null);
@@ -77,7 +81,7 @@ async function fetchClassroomProxy(path: string, googleOAuthToken: string, fallb
 
   let res = await doRequest(false);
   if (res.status === 401) {
-    const cloned = await res.clone().json().catch(() => ({} as any));
+    const cloned = (await res.clone().json().catch(() => ({}))) as { errorCategory?: string };
     if (cloned?.errorCategory === 'FIREBASE_AUTH_ERROR') {
       res = await doRequest(true);
     }
@@ -86,16 +90,20 @@ async function fetchClassroomProxy(path: string, googleOAuthToken: string, fallb
   if (!res.ok) {
     throw await parseClassroomError(res, fallbackMsg);
   }
-  return await res.json();
+  return (await res.json()) as T;
 }
 
 export async function listCourses(token: string): Promise<ClassroomCourse[]> {
-  const data = await fetchClassroomProxy('/api/classroom/courses', token, 'Courses लोड करने में त्रुटि');
+  const data = await fetchClassroomProxy<{ courses?: ClassroomCourse[] }>(
+    '/api/classroom/courses',
+    token,
+    'Courses लोड करने में त्रुटि'
+  );
   return data.courses || [];
 }
 
 export async function listCoursework(token: string, courseId: string): Promise<CourseWork[]> {
-  const data = await fetchClassroomProxy(
+  const data = await fetchClassroomProxy<{ courseWork?: CourseWork[] }>(
     `/api/classroom/courses/${encodeURIComponent(courseId)}/courseWork`,
     token,
     'Coursework लोड करने में त्रुटि'
@@ -104,7 +112,7 @@ export async function listCoursework(token: string, courseId: string): Promise<C
 }
 
 export async function listAnnouncements(token: string, courseId: string): Promise<Announcement[]> {
-  const data = await fetchClassroomProxy(
+  const data = await fetchClassroomProxy<{ announcements?: Announcement[] }>(
     `/api/classroom/courses/${encodeURIComponent(courseId)}/announcements`,
     token,
     'Announcements लोड करने में त्रुटि'

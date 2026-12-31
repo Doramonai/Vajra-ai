@@ -184,11 +184,19 @@ export function parseNonSseChatResponse(
 
     const baseStr = String(meta.apiBaseUrl || '').trim();
     const isMissingApkBase = Boolean(meta.isNativeApk && !baseStr);
+    let parsedBaseHost = '';
+    if (baseStr) {
+      try {
+        parsedBaseHost = new URL(baseStr).hostname.toLowerCase();
+      } catch {
+        parsedBaseHost = '';
+      }
+    }
     const isLoopbackApkBase = Boolean(
-      meta.isNativeApk && /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(baseStr)
+      meta.isNativeApk && (parsedBaseHost === 'localhost' || parsedBaseHost === '127.0.0.1' || parsedBaseHost === '0.0.0.0')
     );
     const isPrivateDevProxyApkBase = Boolean(
-      meta.isNativeApk && /^https?:\/\/ais-dev-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app(?:\/|$)/i.test(baseStr)
+      meta.isNativeApk && parsedBaseHost.startsWith('ais-dev-') && parsedBaseHost.endsWith('.run.app')
     );
     const apkHint = isMissingApkBase
       ? ' APK build में VITE_API_BASE_URL सेट नहीं है — इसे deployed public HTTPS backend URL पर सेट करें (Settings → APK Backend Server URL में भी बदल सकते हैं)।'

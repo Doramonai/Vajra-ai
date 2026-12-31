@@ -75,16 +75,16 @@ function stripStringsAndComments(code: string): string {
   let i = 0;
   const n = code.length;
   while (i < n) {
-    const ch = code[i];
-    const next = code[i + 1];
+    const ch = code.charAt(i);
+    const next = code.charAt(i + 1);
     if (ch === '/' && next === '/') {
-      while (i < n && code[i] !== '\n') i++;
+      while (i < n && code.charAt(i) !== '\n') i++;
       continue;
     }
     if (ch === '/' && next === '*') {
       i += 2;
-      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) {
-        if (code[i] === '\n') out += '\n';
+      while (i < n && !(code.charAt(i) === '*' && code.charAt(i + 1) === '/')) {
+        if (code.charAt(i) === '\n') out += '\n';
         i++;
       }
       i += 2;
@@ -94,12 +94,13 @@ function stripStringsAndComments(code: string): string {
       const quote = ch;
       i++;
       while (i < n) {
-        if (code[i] === '\\') {
+        const cur = code.charAt(i);
+        if (cur === '\\') {
           i += 2;
           continue;
         }
-        if (code[i] === '\n') out += '\n';
-        if (code[i] === quote) {
+        if (cur === '\n') out += '\n';
+        if (cur === quote) {
           i++;
           break;
         }
@@ -123,7 +124,7 @@ function checkDelimiters(code: string, file: string, errors: GameQualityIssue[])
   let bracketLine = 1;
 
   for (let i = 0; i < cleaned.length; i++) {
-    const ch = cleaned[i];
+    const ch = cleaned.charAt(i);
     if (ch === '{') {
       if (braces === 0) braceLine = lineAt(cleaned, i);
       braces++;
@@ -202,7 +203,7 @@ function checkDelimiters(code: string, file: string, errors: GameQualityIssue[])
 }
 
 const TRUNCATED_STUB_PATTERN =
-  /\/\/\s*(?:TODO|FIXME|PLACEHOLDER|\.\.\.\s*rest\s+of(?:\s+the)?\s+code|implement\s+here|add\s+remaining)|\/\*\s*(?:TODO|FIXME|\.\.\.)\s*\*\//i;
+  /\/\/\s*(?:TODO|FIXME|PLACEHOLDER|\.\.\.\s*rest\s+of\s+code|\.\.\.\s*rest\s+of\s+the\s+code|implement\s+here|add\s+remaining)|\/\*\s*(?:TODO|FIXME|\.\.\.)\s*\*\//i;
 
 const ENTRY_PRIORITY_REGEX = [
   /^index\.html$/i,
@@ -283,12 +284,13 @@ export function validateGameOrAppProject(
             message: 'package.json must be a JSON object.',
           });
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
         errors.push({
           code: 'INVALID_JSON',
           severity: 'error',
           file: p,
-          message: `Invalid JSON: ${String(err?.message || err).slice(0, 140)}`,
+          message: `Invalid JSON: ${msg.slice(0, 140)}`,
         });
       }
       continue;
@@ -330,10 +332,15 @@ export function validateGameOrAppProject(
       checkDelimiters(content, p, errors);
 
       const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
-      const relImportRegex = /\bimport\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
-      let im: RegExpExecArray | null;
-      while ((im = relImportRegex.exec(content)) !== null) {
-        const spec = im[1];
+      const lines = content.split('\n');
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+        const lineText = lines.at(lineIdx) ?? '';
+        const importPos = lineText.search(/\bimport\b/);
+        if (importPos === -1) continue;
+        const afterImport = lineText.slice(importPos);
+        const quoteMatch = /['"](\.[^'"\r\n]+)['"]/.exec(afterImport);
+        if (!quoteMatch || !quoteMatch[1]) continue;
+        const spec = quoteMatch[1];
         const parts = (dir ? `${dir}/${spec}` : spec).split('/');
         const stack: string[] = [];
         for (const seg of parts) {
@@ -358,7 +365,7 @@ export function validateGameOrAppProject(
             code: 'MISSING_IMPORT',
             severity: options.strictImports ? 'error' : 'warning',
             file: p,
-            line: lineAt(content, im.index),
+            line: lineIdx + 1,
             message: `Relative import "${spec}" does not match any generated file.`,
           };
           if (options.strictImports) errors.push(issue);

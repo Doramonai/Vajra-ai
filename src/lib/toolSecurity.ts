@@ -97,12 +97,11 @@ export function stableArgsHash(args: Record<string, unknown> | undefined): strin
     if (Array.isArray(val)) return val.map(sortKeys);
     if (val && typeof val === 'object') {
       const obj = val as Record<string, unknown>;
-      return Object.keys(obj)
-        .sort()
-        .reduce<Record<string, unknown>>((acc, k) => {
-          acc[k] = sortKeys(obj[k]);
-          return acc;
-        }, {});
+      return Object.fromEntries(
+        Object.entries(obj)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => [k, sortKeys(v)])
+      );
     }
     return val;
   };
@@ -363,7 +362,9 @@ export const TOOL_POLICY_MANIFEST: Readonly<Record<string, Omit<ToolPolicyDescri
 
 export function getToolPolicy(toolName: string, args?: Record<string, unknown>): ToolPolicyDescriptor {
   const name = String(toolName || '').trim();
-  const base = TOOL_POLICY_MANIFEST[name];
+  const base = Object.prototype.hasOwnProperty.call(TOOL_POLICY_MANIFEST, name)
+    ? (Object.getOwnPropertyDescriptor(TOOL_POLICY_MANIFEST, name)?.value as Omit<ToolPolicyDescriptor, 'toolName' | 'hasSchema'> | undefined)
+    : undefined;
   if (base) {
     // Respect dynamic action risk tier for phone_quick_action
     const dynamicRisk = name === 'phone_quick_action' ? classifyChatToolRisk(name, args) : base.riskTier;
@@ -379,7 +380,11 @@ export function getToolPolicy(toolName: string, args?: Record<string, unknown>):
           : name === 'phone_quick_action' && dynamicRisk === 'external_network'
           ? 'network_read'
           : base.sideEffect,
-      hasSchema: Boolean(CHAT_TOOL_SCHEMAS[name]),
+      hasSchema: Boolean(
+        Object.prototype.hasOwnProperty.call(CHAT_TOOL_SCHEMAS, name)
+          ? Object.getOwnPropertyDescriptor(CHAT_TOOL_SCHEMAS, name)?.value
+          : undefined
+      ),
     };
   }
   // Fail-safe least-privilege policy for unknown/MCP tools
@@ -548,7 +553,9 @@ export function validateChatToolArgs(toolName: string, parsedArgs: unknown): Too
     : {};
   const riskTier = classifyChatToolRisk(toolName, baseObj);
 
-  const schema = CHAT_TOOL_SCHEMAS[toolName];
+  const schema = Object.prototype.hasOwnProperty.call(CHAT_TOOL_SCHEMAS, toolName)
+    ? (Object.getOwnPropertyDescriptor(CHAT_TOOL_SCHEMAS, toolName)?.value as z.ZodTypeAny | undefined)
+    : undefined;
   if (!schema) {
     return {
       valid: false,

@@ -61,22 +61,23 @@ class ServiceRegistryManager {
   // Centralized non-blocking sequential startup orchestrator
   async initializeAll(): Promise<Record<string, boolean>> {
     if (this.isInitialized) {
-      const results: Record<string, boolean> = {};
+      const resultsMap = new Map<string, boolean>();
       this.services.forEach((svc, name) => {
-        results[name] = svc.status === 'ready';
+        resultsMap.set(name, svc.status === 'ready');
       });
-      return results;
+      return Object.fromEntries(resultsMap.entries());
     }
 
     console.info('[ServiceRegistry] Starting non-blocking sequential startup orchestrator...');
-    const results: Record<string, boolean> = {};
+    const resultsMap = new Map<string, boolean>();
 
-    for (const [name, svc] of this.services.entries()) {
-      results[name] = await this.initializeService(name);
+    for (const [name] of this.services.entries()) {
+      resultsMap.set(name, await this.initializeService(name));
       // Small non-blocking yield between service startups to prevent main-thread locks
       await new Promise((r) => setTimeout(r, 50));
     }
 
+    const results = Object.fromEntries(resultsMap.entries());
     this.isInitialized = true;
     console.info('[ServiceRegistry] All services sequence completed.', results);
     return results;

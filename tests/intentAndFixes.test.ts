@@ -2138,7 +2138,7 @@ test('/api/chat portfolio & coding optimization: enforces 16384 budget + 0.25 te
     assert.equal(orSseRes.status, 200);
     const sseRaw = await orSseRes.text();
     assert.ok(orRequests.length >= 2, 'Expected initial SSE stream plus auto-continuation stream');
-    assert.equal(orRequests[0].max_tokens, 16384);
+    assert.equal(orRequests[0].max_tokens, 32768);
     assert.equal(orRequests[0].temperature, 0.25);
     const doneMatch = sseRaw
       .split('\n\n')

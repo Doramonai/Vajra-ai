@@ -301,9 +301,10 @@ export async function verifyFirebaseIdToken(
   try {
     const decoded = await invokeVerifyIdToken(checkRevoked);
     return mapDecodedToken(decoded);
-  } catch (err: any) {
-    const code = String(err?.code || '');
-    const msg = String(err?.message || '');
+  } catch (err: unknown) {
+    const errObj = err && typeof err === 'object' ? (err as { code?: unknown; message?: unknown }) : null;
+    const code = String(errObj?.code || '');
+    const msg = String(errObj?.message || '');
 
     // Always fail closed for revoked, disabled, expired, invalid, or malformed tokens
     if (

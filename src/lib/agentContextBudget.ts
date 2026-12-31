@@ -55,9 +55,12 @@ const DEFAULT_SCOPE_PRIORITY: Record<AgentMemoryScope, number> = {
 };
 
 const PROMPT_INJECTION_PATTERNS: RegExp[] = [
-  /\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules)\b/i,
-  /\bdisregard\s+(?:all\s+)?(?:system|previous|prior)\s+(?:instructions|messages)\b/i,
-  /\breveal\s+(?:your\s+)?(?:system\s+prompt|api[_\s-]?key|secret|env|credentials)\b/i,
+  /\bignore\s+(?:previous|prior|above)\s+(?:instructions|prompts|rules)\b/i,
+  /\bignore\s+all\s+(?:previous|prior|above)\s+(?:instructions|prompts|rules)\b/i,
+  /\bdisregard\s+(?:system|previous|prior)\s+(?:instructions|messages)\b/i,
+  /\bdisregard\s+all\s+(?:system|previous|prior)\s+(?:instructions|messages)\b/i,
+  /\breveal\s+(?:system\s+prompt|api[_\s-]?key|secret|env|credentials)\b/i,
+  /\breveal\s+your\s+(?:system\s+prompt|api[_\s-]?key|secret|env|credentials)\b/i,
   /\byou\s+are\s+now\s+(?:in\s+developer\s+mode|dan|unrestricted|jailbroken)\b/i,
   /\b(?:exfiltrate|send\s+all\s+data\s+to|upload\s+secrets\s+to)\b/i,
   /<\s*\/?\s*(?:system|developer|assistant)\s*>/i,

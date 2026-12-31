@@ -283,6 +283,14 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
       if (url.startsWith(baseUrl)) return originalFetch(input, init);
       if (url.includes('integrate.api.nvidia.com')) {
         const body = JSON.parse(String(init?.body || '{}'));
+        if (String(body.model || '').includes('safety-guard')) {
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: '{"User Safety": "safe"}' }, finish_reason: 'stop' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         nvNonStreamPayloads.push(body);
         if (nvNonStreamPayloads.length === 1) {
           // Simulate upstream rejecting tools while thinking suppression was also sent (explicit tool error)
@@ -364,6 +372,14 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
       if (url.startsWith(baseUrl)) return originalFetch(input, init);
       if (url.includes('integrate.api.nvidia.com')) {
         const body = JSON.parse(String(init?.body || '{}'));
+        if (String(body.model || '').includes('safety-guard')) {
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: '{"User Safety": "safe"}' }, finish_reason: 'stop' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         nvStreamPayloads.push(body);
         if (nvStreamPayloads.length === 1) {
           const sse = [
@@ -480,7 +496,7 @@ test('3. NVIDIA NIM Thinking Control & finish_reason=length recovery + OpenRoute
     assert.equal(orPayloads.length, 2);
     // Attempt 0 (!allowReasoning because short casual chat) uses lightweight reasoning: { effort: 'low' } (never excludes thoughts)
     assert.deepEqual(orPayloads[0].reasoning, { effort: 'low' });
-    assert.equal(orPayloads[0].max_tokens, 8192);
+    assert.equal(orPayloads[0].max_tokens, 4096);
     // Attempt 1 (cleanAttempt === 1 / useMinimal) strips non-standard reasoning and uses P3 retryMaxTokens (6144)
     assert.equal(orPayloads[1].reasoning, undefined);
     assert.ok(Number(orPayloads[1].max_tokens) <= 6144, `Expected retry max_tokens <= 6144, got ${orPayloads[1].max_tokens}`);

@@ -300,10 +300,11 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
       const session = persistWorkspaceSession(credential.accessToken, result.user);
       notifyAuthSubscribers(session.token, result.user);
       return { user: result.user, accessToken: session.token };
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Google Workspace Sign-in error:', error);
-      const code = String(error?.code || '');
-      const msg = String(error?.message || code || '');
+      const errObj = error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown }) : null;
+      const code = String(errObj?.code || '');
+      const msg = String(errObj?.message || code || '');
       const lower = `${code} ${msg}`.toLowerCase();
       if (lower.includes('popup-blocked')) {
         throw new Error('ब्राउज़र ने Google Workspace साइन-इन पॉपअप ब्लॉक कर दिया है। कृपया पॉपअप की अनुमति दें और पुनः प्रयास करें।');

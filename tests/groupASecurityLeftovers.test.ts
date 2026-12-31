@@ -271,6 +271,38 @@ describe('Group A — Security Leftovers (A1, A2, A3)', () => {
         `Expected verified signed-in media route 11MB to bypass 10MB cap, got ${signedInMediaOver10Mb.status}`
       );
       assert.notEqual(signedInMediaOver10Mb.status, 401);
+
+      // 6. Compact governance/MCP/workspace routes reject >1 MB even when verified signed in
+      for (const compactPath of ['/api/enterprise/inspect', '/api/mcp/servers', '/api/workspaces']) {
+        const compactOver1Mb = await sendRawChunkedRequest(port, {
+          method: 'POST',
+          path: compactPath,
+          headers: { 'x-internal-token': adminSecret },
+          bodyBytes: 1200 * 1024,
+        });
+        assert.equal(
+          compactOver1Mb.status,
+          413,
+          `Expected 413 for compact control route ${compactPath} >1MB, got ${compactOver1Mb.status}: ${compactOver1Mb.body}`
+        );
+      }
+
+      // 7. Admin/diagnostics/self-healing routes reject spoofed client identity headers and isAdmin flags
+      for (const adminPath of ['/api/diagnostics/scan', '/api/self-healing/execute-app-heal']) {
+        const spoofedAdminRes = await fetch(`http://127.0.0.1:${port}${adminPath}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': 'spoofed-admin-uid',
+            'x-user-email': 'admin@example.com',
+          },
+          body: JSON.stringify({ userId: 'spoofed-admin-uid', isAdmin: true }),
+        });
+        assert.ok(
+          spoofedAdminRes.status === 401 || spoofedAdminRes.status === 403,
+          `Expected 401/403 on ${adminPath} for spoofed client headers, got ${spoofedAdminRes.status}`
+        );
+      }
     });
 
     it('runs the per-IP global rate limiter BEFORE body parsers', async () => {

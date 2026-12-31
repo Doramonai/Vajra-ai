@@ -278,7 +278,7 @@ export function normalizeSarvamSpeaker(value: unknown): SarvamSpeaker | null {
   if (!cleaned) return null;
   if (SARVAM_SPEAKER_SET.has(cleaned)) return cleaned as SarvamSpeaker;
   if (Object.prototype.hasOwnProperty.call(SARVAM_LEGACY_SPEAKER_ALIASES, cleaned)) {
-    return SARVAM_LEGACY_SPEAKER_ALIASES[cleaned];
+    return (Object.getOwnPropertyDescriptor(SARVAM_LEGACY_SPEAKER_ALIASES, cleaned)?.value as SarvamSpeaker) ?? null;
   }
   return null;
 }
@@ -405,9 +405,11 @@ export function isIndianRegionalLanguageHint(text: string = '', preferredLanguag
 export function normalizeSarvamSttLanguageCode(language?: string): string {
   const raw = String(language || '').trim().toLowerCase();
   if (!raw || raw === 'auto' || raw === 'unknown') return 'unknown';
-  if (SARVAM_STT_LANGUAGE_MAP[raw]) return SARVAM_STT_LANGUAGE_MAP[raw];
+  const direct = Object.getOwnPropertyDescriptor(SARVAM_STT_LANGUAGE_MAP, raw)?.value;
+  if (typeof direct === 'string') return direct;
   const base = raw.split(/[-_]/)[0];
-  return SARVAM_STT_LANGUAGE_MAP[base] || 'unknown';
+  const mappedBase = Object.getOwnPropertyDescriptor(SARVAM_STT_LANGUAGE_MAP, base)?.value;
+  return typeof mappedBase === 'string' ? mappedBase : 'unknown';
 }
 
 export function resolveSarvamTtsParams(

@@ -155,7 +155,7 @@ export class SemanticCacheManager {
     const now = Date.now();
     if (now - this.lastRedisRetryAt < 15_000) return;
     this.lastRedisRetryAt = now;
-    const status = (this.redis as any).status;
+    const status = (this.redis as { status?: string }).status;
     if (status === 'end' || status === 'wait' || status === 'close') {
       void this.redis.connect().catch(() => {
         this.redisReady = false;

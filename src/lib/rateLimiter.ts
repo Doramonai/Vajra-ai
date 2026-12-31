@@ -284,7 +284,7 @@ export class RateLimiterManager {
       }
     });
 
-    client.on?.('error', (err: any) => {
+    client.on?.('error', (err: unknown) => {
       this.handleFallbackTransition(`Redis error: ${sanitizeRedisReason(err)}`);
     });
 
@@ -415,7 +415,7 @@ export class RateLimiterManager {
 
     const redisLimiter = this.redisClient
       ? new RateLimiterRedis({
-          storeClient: this.redisClient as any,
+          storeClient: this.redisClient as unknown as ConstructorParameters<typeof RateLimiterRedis>[0]['storeClient'],
           points,
           duration: cfg.duration,
           keyPrefix: memoryKeyPrefix,

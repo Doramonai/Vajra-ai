@@ -58,8 +58,20 @@ export interface CascadeRoutingDecision {
 const ANALYSIS_EXCLUSION_REGEX =
   /^(?:what|who|where|when|why|how|tell|describe|explain|read|extract|ocr|analyze|analyse|identify|count|check|verify|translate|solve|is\s+this|are\s+these|can\s+you\s+(?:read|explain|tell|describe|solve|check))\b|^(?:इस|यह|ये|इसमें|फोटो\s*में|इमेज\s*में|तस्वीर\s*में)\s*(?:क्या|कौन|कहाँ|कब|कैसे|बताओ|बताइए|समझाओ|पढ़ो|लिखा|दिख)|(?:क्या\s+लिखा\s+है|क्या\s+दिख\s+रहा|पहचानो|समझाओ|हल\s*करो|पढ़कर\s+बताओ|kya\s+(?:hai|likha\s+hai|dikh\s+raha)|batao\s+kya|explain\s+karo|read\s+karo)/i;
 
-const EXPLICIT_IMAGE_EDIT_REGEX =
-  /\b(?:edit(?:\s+(?:this|the|my|it))?|modify(?:\s+(?:this|the|my|it))?|restyle|repaint|recolor|recolour|colorize|retouch|inpaint|upscale|enhance\s+(?:this|the)\s*(?:image|photo|pic)|swap|replace(?:\s+(?:the|this))?|remove(?:\s+(?:the|this))?|erase|delete(?:\s+(?:the|this))?|change\s+(?:the\s+|this\s+|its\s+)?(?:background|bg|sky|color|colour|shirt|dress|clothes|outfit|hair|lighting|weather|season|face|style)|add\s+(?:a|an|some|more)?\s*\w+|put\s+(?:a|an|some)\s+|make\s+(?:this|it|the\s+(?:sky|background|photo|image|apple|person|car|scene))\s+(?:look\s+like\s+|into\s+|green|red|blue|golden|dark|night|sunny|anime|cartoon|3d|vintage|cyberpunk|black\s+and\s+white|bw|blurry|clear)|turn\s+(?:this\s+(?:image|photo|pic|picture)|this|it|me)\s+into|convert\s+(?:this\s+(?:image|photo|pic|picture)|this|it)\s+(?:to|into)\s+(?:anime|cartoon|sketch|pencil\s+sketch|oil\s+painting|3d|cyberpunk|watercolor|ghibli|black\s+and\s+white))\b|(?:एडिट\s*(?:करो|करें|कर|दो|कीजिए)|बदलो|बदलकर|बदल\s*कर|बदल\s*दो|हटाओ|हटा\s*दो|जोड़ो|जोड़\s*दो|सुधारो|रंग\s*(?:बदलो|करो)|बैकग्राउंड\s*(?:बदलो|बदलकर|बदल\s*कर|हटाओ|बदल\s*दो|हटा\s*दो|चेंज)|edit\s*karo|change\s*karo|hatao|badlo|laga\s*do|bana\s*do)/i;
+const EXPLICIT_IMAGE_EDIT_VERBS_REGEX =
+  /\b(?:edit|modify|restyle|repaint|recolor|recolour|colorize|retouch|inpaint|upscale|swap|replace|remove|erase|delete)\b/i;
+
+const EXPLICIT_IMAGE_EDIT_PHRASES: RegExp[] = [
+  /\benhance\s+(?:this|the)\s+(?:image|photo|pic)\b/i,
+  /\bchange\s+(?:background|bg|sky|color|colour|shirt|dress|clothes|outfit|hair|lighting|weather|season|face|style)\b/i,
+  /\bchange\s+(?:the|this|its)\s+(?:background|bg|sky|color|colour|shirt|dress|clothes|outfit|hair|lighting|weather|season|face|style)\b/i,
+  /\badd\s+(?:a|an|some|more)?\s*\w+/i,
+  /\bput\s+(?:a|an|some)\s+/i,
+  /\bmake\s+(?:this|it|the\s+(?:sky|background|photo|image|apple|person|car|scene))\s+(?:look\s+like\s+|into\s+|green|red|blue|golden|dark|night|sunny|anime|cartoon|3d|vintage|cyberpunk|black\s+and\s+white|bw|blurry|clear)/i,
+  /\bturn\s+(?:this|it|me|this\s+image|this\s+photo|this\s+pic|this\s+picture)\s+into\b/i,
+  /\bconvert\s+(?:this|it|this\s+image|this\s+photo|this\s+pic|this\s+picture)\s+(?:to|into)\s+(?:anime|cartoon|sketch|pencil\s+sketch|oil\s+painting|3d|cyberpunk|watercolor|ghibli|black\s+and\s+white)\b/i,
+  /(?:एडिट|बदलो|बदलकर|बदल\s*कर|बदल\s*दो|हटाओ|हटा\s*दो|जोड़ो|जोड़\s*दो|सुधारो|रंग\s*बदलो|रंग\s*करो|बैकग्राउंड\s*बदलो|बैकग्राउंड\s*हटाओ|बैकग्राउंड\s*चेंज|edit\s*karo|change\s*karo|hatao|badlo|laga\s*do|bana\s*do)/i,
+];
 
 /**
  * Matches explicit image-modification / image-to-image editing intent ONLY when an image is attached.
@@ -68,13 +80,13 @@ export function isImageEditingIntent(prompt: string, hasImageAttachment: boolean
   if (!hasImageAttachment) return false;
   const text = (prompt || '').trim();
   if (!text) return false;
-  if (
-    ANALYSIS_EXCLUSION_REGEX.test(text) &&
-    !/\b(?:edit|remove|replace|change\s+(?:the\s+)?background|turn\s+into|restyle)\b|(?:एडिट|बैकग्राउंड\s*(?:बदलो|हटाओ)|रंग\s*बदलो)/i.test(text)
-  ) {
+  const hasStrongEditOverride =
+    /\b(?:edit|remove|replace|change\s+background|change\s+the\s+background|turn\s+into|restyle)\b/i.test(text) ||
+    /(?:एडिट|बैकग्राउंड\s*बदलो|बैकग्राउंड\s*हटाओ|रंग\s*बदलो)/i.test(text);
+  if (ANALYSIS_EXCLUSION_REGEX.test(text) && !hasStrongEditOverride) {
     return false;
   }
-  return EXPLICIT_IMAGE_EDIT_REGEX.test(text);
+  return EXPLICIT_IMAGE_EDIT_VERBS_REGEX.test(text) || EXPLICIT_IMAGE_EDIT_PHRASES.some((re) => re.test(text));
 }
 
 /**
@@ -130,7 +142,15 @@ export async function routeAutoHybridCascadeAsync(
       }).finally(() => clearTimeout(timer));
 
       if (res.ok) {
-        const data: any = await res.json();
+        const data = (await res.json()) as {
+          confidence?: number;
+          reason?: string;
+          route?: SemanticImageRoute;
+          intent?: string;
+          requestedOutput?: 'image' | 'text';
+          translatedPrompt?: string;
+          englishEditInstruction?: string;
+        };
         const confidence = typeof data.confidence === 'number' ? data.confidence : 0.94;
         const reason = data.reason || 'Semantic AI Router decision (zero-keyword mode).';
 

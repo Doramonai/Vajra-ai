@@ -62,7 +62,13 @@ function decodeBase64Url(base64UrlStr: string): string {
 /**
  * Extract body content from Gmail payload hierarchy
  */
-function extractBodyParts(payload: any): { text: string; html: string } {
+interface GmailPayloadNode {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: GmailPayloadNode[];
+}
+
+function extractBodyParts(payload?: GmailPayloadNode | null): { text: string; html: string } {
   let text = '';
   let html = '';
 

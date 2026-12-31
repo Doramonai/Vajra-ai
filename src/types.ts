@@ -10,7 +10,7 @@ export type Language = 'hi' | 'en';
 declare global {
   interface Window {
     ENV?: {
-      [key: string]: any;
+      [key: string]: unknown;
     };
   }
 }
@@ -288,13 +288,25 @@ export interface ChatProcessStep {
   detail?: string;
   status: 'running' | 'done' | 'fallback';
   latencyMs?: number;
-  errorSource?: 'UPSTREAM_GOVERNOR' | 'PROVIDER' | 'INTERNAL';
+  errorSource?:
+    | 'UPSTREAM_GOVERNOR'
+    | 'PROVIDER'
+    | 'INTERNAL'
+    | 'provider'
+    | 'search'
+    | 'scrape'
+    | 'governor'
+    | 'safety'
+    | 'network'
+    | 'client';
   httpStatus?: number;
   provider?: string;
   model?: string;
   governorReason?: string;
   retryAfterMs?: number;
   operation?: 'search' | 'scrape';
+  engine?: string;
+  billingTier?: 'free' | 'opt-in';
 }
 
 export interface CrossVerifyConsensus {
@@ -333,10 +345,15 @@ export interface MobileChatMessage {
   attachments?: Array<{
     name: string;
     mimeType: string;
+    data?: string;
     previewUrl?: string;
     fileUri?: string;
     size?: number;
   }>;
+  requestOptions?: {
+    councilMode?: boolean;
+    crossVerify?: boolean;
+  };
   generatedImageUrl?: string;
   sources?: Array<{ title: string; url: string }>;
   urlPreviews?: UrlPreviewMeta[];
@@ -397,7 +414,7 @@ export interface ImageDebugInfo {
   responseSizeBytes?: number;
   engine?: string;
   imageUrl?: string;
-  rawResponse?: any;
+  rawResponse?: unknown;
   rawError?: string;
   latencyMs?: number;
   diagnosticNote?: string;

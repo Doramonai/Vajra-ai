@@ -73,8 +73,9 @@ export async function saveLibraryItem(input: SaveLibraryItemInput): Promise<Libr
         input.type === 'code_app')
   );
 
+  const matchedExisting = matchIdx >= 0 ? existing.at(matchIdx) : undefined;
   const newItem: LibraryItem = {
-    id: input.id || (matchIdx >= 0 ? existing[matchIdx].id : `lib-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
+    id: input.id || matchedExisting?.id || `lib-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     type: input.type,
     title: safeTitle,
     prompt: safePrompt,
@@ -94,7 +95,7 @@ export async function saveLibraryItem(input: SaveLibraryItemInput): Promise<Libr
     provider: input.provider,
     sessionId: input.sessionId,
     isEditedImage: input.isEditedImage,
-    createdAt: matchIdx >= 0 ? existing[matchIdx].createdAt : now,
+    createdAt: matchedExisting?.createdAt || now,
   };
 
   let nextList: LibraryItem[];

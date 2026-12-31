@@ -82,34 +82,50 @@ export const FALLBACK_STORE_PATH = '/tmp/mitra-chroma-vector-store.json';
 
 let globalWriteSeq = 0;
 
+function assertContainedStorePath(targetPath: string): string {
+  const check = resolveContainedPath(targetPath, getAllowedStoreRoots());
+  if (!check.safe || !check.resolvedPath) {
+    throw new Error(check.reason || 'Blocked unsafe ChromaDB persistence path.');
+  }
+  return check.resolvedPath;
+}
+
 export function atomicWriteFileSync(targetPath: string, payload: string, createBackup = true): boolean {
-  const dir = path.dirname(targetPath);
+  const safeTargetPath = assertContainedStorePath(targetPath);
+  const dir = path.dirname(safeTargetPath);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
   if (!fs.existsSync(dir)) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
     fs.mkdirSync(dir, { recursive: true });
   }
   const seq = ++globalWriteSeq;
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${seq}`;
-  const bakPath = `${targetPath}.bak`;
+  const tmpPath = assertContainedStorePath(`${safeTargetPath}.tmp-${process.pid}-${Date.now()}-${seq}`);
+  const bakPath = assertContainedStorePath(`${safeTargetPath}.bak`);
 
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
     const fd = fs.openSync(tmpPath, 'w', 0o600);
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- numeric fd already opened safely
       fs.writeFileSync(fd, payload, 'utf8');
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
-    if (createBackup && fs.existsSync(targetPath)) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
+    if (createBackup && fs.existsSync(safeTargetPath)) {
       try {
-        fs.copyFileSync(targetPath, bakPath);
+        fs.copyFileSync(safeTargetPath, bakPath);
       } catch {
         // backup copy best-effort
       }
     }
-    fs.renameSync(tmpPath, targetPath);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths validated by assertContainedStorePath
+    fs.renameSync(tmpPath, safeTargetPath);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
     if (createBackup && !fs.existsSync(bakPath)) {
       try {
-        fs.copyFileSync(targetPath, bakPath);
+        fs.copyFileSync(safeTargetPath, bakPath);
       } catch {
         // initial backup seed best-effort
       }
@@ -117,6 +133,7 @@ export function atomicWriteFileSync(targetPath: string, payload: string, createB
     return true;
   } finally {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {
       // ignore temp cleanup failure
@@ -125,13 +142,16 @@ export function atomicWriteFileSync(targetPath: string, payload: string, createB
 }
 
 export async function atomicWriteFileAsync(targetPath: string, payload: string): Promise<boolean> {
-  const dir = path.dirname(targetPath);
+  const safeTargetPath = assertContainedStorePath(targetPath);
+  const dir = path.dirname(safeTargetPath);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
   await fs.promises.mkdir(dir, { recursive: true });
   const seq = ++globalWriteSeq;
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${seq}`;
-  const bakPath = `${targetPath}.bak`;
+  const tmpPath = assertContainedStorePath(`${safeTargetPath}.tmp-${process.pid}-${Date.now()}-${seq}`);
+  const bakPath = assertContainedStorePath(`${safeTargetPath}.bak`);
 
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
     const fh = await fs.promises.open(tmpPath, 'w', 0o600);
     try {
       await fh.writeFile(payload, 'utf8');
@@ -139,16 +159,21 @@ export async function atomicWriteFileAsync(targetPath: string, payload: string):
     } finally {
       await fh.close();
     }
-    if (fs.existsSync(targetPath)) {
-      await fs.promises.copyFile(targetPath, bakPath).catch(() => {});
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
+    if (fs.existsSync(safeTargetPath)) {
+      await fs.promises.copyFile(safeTargetPath, bakPath).catch(() => {});
     }
-    await fs.promises.rename(tmpPath, targetPath);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths validated by assertContainedStorePath
+    await fs.promises.rename(tmpPath, safeTargetPath);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
     if (!fs.existsSync(bakPath)) {
-      await fs.promises.copyFile(targetPath, bakPath).catch(() => {});
+      await fs.promises.copyFile(safeTargetPath, bakPath).catch(() => {});
     }
     return true;
   } finally {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
     if (fs.existsSync(tmpPath)) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated by assertContainedStorePath
       await fs.promises.unlink(tmpPath).catch(() => {});
     }
   }
@@ -157,19 +182,25 @@ export async function atomicWriteFileAsync(targetPath: string, payload: string):
 export function buildCollectionsSnapshot(
   collections: Map<string, ChromaCollection<Record<string, unknown>>>
 ): ChromaBackupSnapshot {
-  const colMap: Record<string, ChromaVectorDocument<Record<string, unknown>>[]> = {};
-  const collectionMeta: ChromaBackupSnapshot['collectionMeta'] = {};
+  const colEntries = new Map<string, ChromaVectorDocument<Record<string, unknown>>[]>();
+  const metaEntries = new Map<string, NonNullable<ChromaBackupSnapshot['collectionMeta']>[string]>();
   let totalVectors = 0;
 
   collections.forEach((col, name) => {
-    colMap[name] = col.getAll().map((d) => ({
-      ...d,
-      embedding: Array.isArray(d.embedding) ? [...d.embedding] : d.embedding,
-      metadata: d.metadata && typeof d.metadata === 'object' ? { ...d.metadata } : {},
-    }));
-    collectionMeta[name] = { ...col.getMeta() };
+    colEntries.set(
+      name,
+      col.getAll().map((d) => ({
+        ...d,
+        embedding: Array.isArray(d.embedding) ? [...d.embedding] : d.embedding,
+        metadata: d.metadata && typeof d.metadata === 'object' ? { ...d.metadata } : {},
+      }))
+    );
+    metaEntries.set(name, { ...col.getMeta() });
     totalVectors += col.count();
   });
+
+  const colMap = Object.fromEntries(colEntries);
+  const collectionMeta = Object.fromEntries(metaEntries);
 
   const checksum = computeSnapshotChecksum({
     schemaVersion: CHROMA_SCHEMA_VERSION,
@@ -281,7 +312,11 @@ export function restoreCollectionsBackup(
         continue;
       }
 
-      const colMeta = snapshot?.collectionMeta?.[colName];
+      const colMeta = snapshot?.collectionMeta
+        ? (Object.getOwnPropertyDescriptor(snapshot.collectionMeta, colName)?.value as
+            | NonNullable<ChromaBackupSnapshot['collectionMeta']>[string]
+            | undefined)
+        : undefined;
       const col = colMeta ? helpers.getOrCreateCollection(colName, colMeta) : helpers.getOrCreateCollection(colName);
       if (mode === 'replace') {
         col.clear();
@@ -333,7 +368,11 @@ export function restoreCollectionsBackup(
       }
     }
     for (const [name, origDocs] of Object.entries(rollbackSnapshot.collections)) {
-      const meta = rollbackSnapshot.collectionMeta?.[name];
+      const meta = rollbackSnapshot.collectionMeta
+        ? (Object.getOwnPropertyDescriptor(rollbackSnapshot.collectionMeta, name)?.value as
+            | NonNullable<ChromaBackupSnapshot['collectionMeta']>[string]
+            | undefined)
+        : undefined;
       const col = helpers.getOrCreateCollection(name, meta);
       col._hydrate(origDocs);
     }
@@ -366,7 +405,9 @@ export function getStoreFilePayload(
     kind === 'backup' ? 'mitra-chroma-vector-store.bak.json' : 'mitra-chroma-vector-store.json';
 
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- safeTargetPath validated by resolveContainedPath
     if (fs.existsSync(safeTargetPath)) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- safeTargetPath validated by resolveContainedPath
       const raw = fs.readFileSync(safeTargetPath, 'utf8');
       JSON.parse(raw);
       return { filename, path: safeTargetPath, content: raw };

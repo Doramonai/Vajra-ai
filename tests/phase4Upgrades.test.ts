@@ -68,7 +68,7 @@ test('Part 2: inspectPromptWithNvidiaSafetyGuard cascades 8b-v3 -> multilingual-
   assert.equal(res.modelUsed, 'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1');
 });
 
-test('Part 2: 5-layer prompt guard cascades Groq 86M -> Groq 22M -> NVIDIA 8B v3 -> NVIDIA Multilingual -> Cloudflare Llama Guard 3', async () => {
+test('Part 2: Two-stage prompt guard cascades Stage 1 (Groq 86M -> 22M) -> Stage 2 (Cloudflare Llama Guard 3 -> NVIDIA 8B v3 -> NVIDIA Multilingual)', async () => {
   const attempts: string[] = [];
 
   const result = await withMockedFetch(
@@ -77,13 +77,9 @@ test('Part 2: 5-layer prompt guard cascades Groq 86M -> Groq 22M -> NVIDIA 8B v3
       const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
       if (urlStr.includes('cloudflare.com')) {
         attempts.push('@cf/meta/llama-guard-3-8b');
-        return new Response(
-          JSON.stringify({ success: true, result: { response: 'unsafe\nS9' } }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return new Response('cf temporarily unavailable', { status: 503 });
       }
       attempts.push(String(body.model || ''));
-      // Fail layers 1-4 sequentially cleanly (503, empty, throw, 502)
       if (body.model === 'meta-llama/llama-prompt-guard-2-86m') {
         return new Response('overloaded', { status: 503 });
       }
@@ -94,7 +90,10 @@ test('Part 2: 5-layer prompt guard cascades Groq 86M -> Groq 22M -> NVIDIA 8B v3
         throw new Error('network timeout');
       }
       if (body.model === 'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1') {
-        return new Response('bad gateway', { status: 502 });
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: 'User Safety: unsafe\nCategories: S9' } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
       }
       return new Response('unexpected', { status: 500 });
     }) as typeof globalThis.fetch,
@@ -110,12 +109,13 @@ test('Part 2: 5-layer prompt guard cascades Groq 86M -> Groq 22M -> NVIDIA 8B v3
   assert.deepEqual(attempts, [
     'meta-llama/llama-prompt-guard-2-86m',
     'meta-llama/llama-prompt-guard-2-22m',
+    '@cf/meta/llama-guard-3-8b',
     'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
     'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1',
-    '@cf/meta/llama-guard-3-8b',
   ]);
   assert.equal(result.isSafe, false);
-  assert.equal(result.modelUsed, '@cf/meta/llama-guard-3-8b');
+  assert.equal(result.stageTriggered, 'stage2');
+  assert.equal(result.modelUsed, 'nvidia/llama-3.1-nemotron-safety-guard-multilingual-8b-v1');
 });
 
 test('Part 2: Groq backup 2-22m parses numeric injection score >= 0.85 accurately', async () => {

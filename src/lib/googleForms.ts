@@ -199,7 +199,7 @@ export async function createGoogleForm(
   const formId = createdForm.formId;
 
   // Step 2: BatchUpdate to set description and questions
-  const requests: any[] = [];
+  const requests: Array<Record<string, unknown>> = [];
 
   if (description.trim()) {
     requests.push({
@@ -213,7 +213,7 @@ export async function createGoogleForm(
   }
 
   questions.forEach((q, index) => {
-    const questionObj: any = {
+    const questionObj: Record<string, unknown> = {
       required: Boolean(q.required),
     };
 

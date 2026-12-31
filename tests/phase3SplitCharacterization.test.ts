@@ -92,7 +92,7 @@ test('Phase 3 split: snapshot checksum, verification, RRF, and deduplication int
 });
 
 test('Phase 3 split: chatContinuationHelpers preserve exact continuation & OpenRouter behavior', () => {
-  assert.equal(getGroqCodingMaxTokensCap('qwen/qwen3.8-27b', false, true), 1536);
+  assert.equal(getGroqCodingMaxTokensCap('qwen/qwen3.8-27b', false, true), 2048);
   assert.equal(getGroqCodingMaxTokensCap('llama-3.3-70b-versatile', true, false), 16384);
   assert.equal(getGroqCodingMaxTokensCap('llama-3.1-8b-instant', true, false), 8192);
 

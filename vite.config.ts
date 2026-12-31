@@ -2,12 +2,24 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { defineConfig } from 'vite';
+import { defineConfig, type PluginOption } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
-export default defineConfig(() => {
+export default defineConfig(async () => {
+  const analyzePlugins: PluginOption[] =
+    process.env.ANALYZE === 'true'
+      ? [
+          (await import('rollup-plugin-visualizer')).visualizer({
+            open: false,
+            filename: 'dist/stats.html',
+            gzipSize: true,
+            brotliSize: true,
+          }) as unknown as PluginOption,
+        ]
+      : [];
+
   return {
     plugins: [
       {
@@ -95,6 +107,7 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      ...analyzePlugins,
     ],
     optimizeDeps: {
       exclude: ['ioredis', 'redis-errors', '@arcjet/node', 'sharp'],

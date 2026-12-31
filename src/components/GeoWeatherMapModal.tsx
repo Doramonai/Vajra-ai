@@ -125,7 +125,8 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
         attribution: '&copy; OpenStreetMap',
       });
 
-    if (!useDark) {
+    const cartoKey = (import.meta.env.VITE_CARTO_BASEMAPS_API_KEY || '').trim();
+    if (!useDark || !cartoKey) {
       const osmLayer = createOsmLayer().addTo(map);
       tileLayerRef.current = osmLayer;
       return;
@@ -133,11 +134,10 @@ export const GeoWeatherMapModal: React.FC<GeoWeatherMapModalProps> = ({
 
     let fellBackToOsm = false;
     const darkLayer = L.tileLayer(
-      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      `https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png?key=${encodeURIComponent(cartoKey)}`,
       {
-        subdomains: 'abcd',
         maxZoom: 19,
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
       }
     );
     darkLayer.on('tileerror', () => {

@@ -85,7 +85,15 @@ export async function listGoogleContacts(): Promise<GoogleContact[]> {
       return localList;
     }
 
-    const apiContacts: GoogleContact[] = data.connections.map((person: any) => {
+    const apiContacts: GoogleContact[] = data.connections.map((person: {
+      resourceName?: string;
+      etag?: string;
+      names?: Array<{ displayName?: string }>;
+      emailAddresses?: Array<{ value?: string }>;
+      phoneNumbers?: Array<{ value?: string }>;
+      organizations?: Array<{ name?: string; title?: string }>;
+      photos?: Array<{ url?: string }>;
+    }) => {
       const name = person.names?.[0]?.displayName || 'अज्ञात संपर्क (Unknown)';
       const email = person.emailAddresses?.[0]?.value || '';
       const phoneNumber = person.phoneNumbers?.[0]?.value || '';

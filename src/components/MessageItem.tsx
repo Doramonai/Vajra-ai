@@ -32,12 +32,14 @@ interface MessageItemProps {
   message: ChatMessage;
   language: Language;
   appName?: string;
+  onUpdateMessageCode?: (messageId: string, nextCode: string, previousCode: string) => void;
 }
 
 export const MessageItem: React.FC<MessageItemProps> = ({
   message,
   language,
   appName,
+  onUpdateMessageCode,
 }) => {
   const [copied, setCopied] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -205,7 +207,17 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         const langMatch = sec.match(/^```([a-zA-Z0-9_-]*)\n/);
         const codeLang = (langMatch?.[1] || '').toLowerCase();
         const rawCode = sec.replace(/^```[a-zA-Z0-9_-]*\n/, '').replace(/\n```$/, '');
-        return <CodeSandbox key={idx} code={rawCode} language={language} codeLanguage={codeLang} />;
+        return (
+          <CodeSandbox
+            key={idx}
+            code={rawCode}
+            language={language}
+            codeLanguage={codeLang}
+            onCodeFixed={(fixedCode, prevCode) =>
+              onUpdateMessageCode?.(message.id, fixedCode, prevCode)
+            }
+          />
+        );
       }
 
       // Regular paragraph
@@ -358,7 +370,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
         {/* Extracted Code Sandbox (if standalone block detected) */}
         {isAgent && meta?.extractedCode && !message.content.startsWith('```') && (
-          <CodeSandbox code={meta.extractedCode} language={language} />
+          <CodeSandbox
+            code={meta.extractedCode}
+            language={language}
+            onCodeFixed={(fixedCode, prevCode) =>
+              onUpdateMessageCode?.(message.id, fixedCode, prevCode)
+            }
+          />
         )}
 
         {/* Footer Actions (Voice readout + Export Actions) */}

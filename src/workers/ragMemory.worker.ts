@@ -41,12 +41,12 @@ self.onmessage = async (event: MessageEvent) => {
         success: true,
         memoryAnchorString: data.memoryAnchorString || '',
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       self.postMessage({
         type: 'RAG_MEMORY_RESULT',
         success: false,
         memoryAnchorString: '',
-        error: err?.message || 'RAG retrieval failed',
+        error: err instanceof Error ? err.message : 'RAG retrieval failed',
       });
     }
   }

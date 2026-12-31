@@ -130,11 +130,13 @@ function recordHttpObservation(routeGroup: string, statusCode: number, durationS
   entry.sumSec += Math.max(0, durationSec);
 
   for (let i = 0; i < LATENCY_BUCKETS_SEC.length; i++) {
-    if (durationSec <= LATENCY_BUCKETS_SEC[i]) {
-      entry.bucketCounts[i] += 1;
+    const threshold = LATENCY_BUCKETS_SEC.at(i);
+    if (threshold !== undefined && durationSec <= threshold) {
+      entry.bucketCounts.splice(i, 1, (entry.bucketCounts.at(i) ?? 0) + 1);
     }
   }
-  entry.bucketCounts[LATENCY_BUCKETS_SEC.length] += 1; // +Inf
+  const infIdx = LATENCY_BUCKETS_SEC.length;
+  entry.bucketCounts.splice(infIdx, 1, (entry.bucketCounts.at(infIdx) ?? 0) + 1); // +Inf
 }
 
 function exportOtlpSpanAsync(params: {
@@ -376,7 +378,7 @@ export function renderPrometheusMetrics(extra: {
   for (const [route, stats] of routeMetrics.entries()) {
     for (let i = 0; i < LATENCY_BUCKETS_SEC.length; i++) {
       lines.push(
-        `omniagent_http_request_duration_seconds_bucket{route="${route}",le="${LATENCY_BUCKETS_SEC[i]}"} ${stats.bucketCounts[i]}`
+        `omniagent_http_request_duration_seconds_bucket{route="${route}",le="${LATENCY_BUCKETS_SEC.at(i)}"} ${stats.bucketCounts.at(i) ?? 0}`
       );
     }
     lines.push(

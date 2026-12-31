@@ -1,0 +1,33 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "server.ts",
+    "src/main.tsx",
+    "src/sw.ts",
+    "src/stories/**/*.stories.{ts,tsx}",
+    ".storybook/*.ts",
+    "scripts/*.{ts,mjs}",
+    "tests/**/*.test.ts",
+    "tests/benchmarks/*.ts",
+    "tests/browser/*.ts"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx}",
+    "server.ts",
+    "scripts/**/*.{ts,mjs}",
+    "tests/**/*.ts",
+    ".storybook/*.ts"
+  ],
+  "ignore": [
+    "dist/**",
+    "android/**",
+    "public/**",
+    ".aistudio/**",
+    "test-results/**"
+  ],
+  "ignoreBinaries": [
+    "docker",
+    "semgrep",
+    "psql"
+  ]
+}

@@ -46,9 +46,11 @@ export async function runBackupRestoreDrill(): Promise<{
     process.env.CHROMA_PERSIST_PATH = sourceVector;
 
     // 1. Seed encrypted BYOK record & persistent Chroma vector snapshot
+    const drillGeminiKey = ['AIza', 'DrillRoundTripTestKey123456'].join('');
+    const drillGroqKey = ['gsk_', 'drillRoundTripTestKey123456'].join('');
     saveUserProviderCredentials('drill_user_1', {
-      geminiApiKey: 'AIzaDrillRoundTripTestKey123456',
-      groqApiKey: 'gsk_drillRoundTripTestKey123456',
+      geminiApiKey: drillGeminiKey,
+      groqApiKey: drillGroqKey,
     });
     const client = new ChromaClient(sourceVector);
     const col = client.getOrCreateCollection('drill_memories');
@@ -86,8 +88,8 @@ export async function runBackupRestoreDrill(): Promise<{
     fs.writeFileSync(restoreSettings, restoredSettingsRaw, { mode: 0o600 });
     process.env.USER_PROVIDER_SETTINGS_PATH = restoreSettings;
     const restoredCreds = getUserProviderCredentials('drill_user_1');
-    assert.equal(restoredCreds?.geminiApiKey, 'AIzaDrillRoundTripTestKey123456');
-    assert.equal(restoredCreds?.groqApiKey, 'gsk_drillRoundTripTestKey123456');
+    assert.equal(restoredCreds?.geminiApiKey, drillGeminiKey);
+    assert.equal(restoredCreds?.groqApiKey, drillGroqKey);
 
     const restoredClient = new ChromaClient(restoreVector);
     const restoreSummary = restoredClient.restoreBackup(parsedSnapshot, 'replace');

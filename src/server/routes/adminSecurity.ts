@@ -57,7 +57,7 @@ export function createAdminSecurityRouter(deps: AdminSecurityRouterDeps): expres
           claims: result.claims,
           note: 'Target user must refresh their Firebase ID token (getIdToken(true)) to receive updated claims.',
         });
-      } catch (err: any) {
+      } catch (err: unknown) {
         res.status(500).json({
           ok: false,
           error: sanitizeErrorMessage(err, 'Failed to update Firebase custom user claims'),
@@ -99,7 +99,7 @@ export function createAdminSecurityRouter(deps: AdminSecurityRouterDeps): expres
           path: req.originalUrl,
         });
         res.json({ ok: true, ...summary });
-      } catch (err: any) {
+      } catch (err: unknown) {
         res.status(500).json({
           ok: false,
           error: sanitizeErrorMessage(err, 'Settings encryption rotation failed'),

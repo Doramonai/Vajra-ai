@@ -112,7 +112,7 @@ export async function createTask(
   tasklistId: string,
   task: { title: string; notes?: string; due?: string }
 ): Promise<GoogleTaskItem> {
-  const body: any = {
+  const body: { title: string; notes?: string; due?: string } = {
     title: task.title.trim(),
   };
   if (task.notes?.trim()) body.notes = task.notes.trim();

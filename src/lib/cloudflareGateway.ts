@@ -13,6 +13,11 @@ import {
   markModelCapabilityUnsupported,
 } from './providerCapabilities.ts';
 import { stripReasoningTags } from './modelResponseValidator.ts';
+import {
+  isAbortOrTimeoutError,
+  parseLlamaGuard3Verdict,
+  type GuardRunnerOutcome,
+} from '../server/safety/twoStageSafetyShield.ts';
 
 export interface CloudflareCredentials {
   accountId: string;
@@ -1315,19 +1320,31 @@ export async function synthesizeCloudflareTts(
   return null;
 }
 
-export async function inspectPromptWithCloudflareGuard(
+export async function inspectPromptWithCloudflareGuardDetailed(
   promptText: string,
   creds: CloudflareCredentials,
   options: { timeoutMs?: number } = {}
-): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
-  if (!creds.accountId || !creds.apiToken || !promptText.trim()) return null;
-  if (isCloudflareDailyQuotaExhausted(creds.accountId)) return null;
+): Promise<GuardRunnerOutcome> {
   const t0 = Date.now();
-  const maxBudgetMs = Math.max(250, options.timeoutMs ?? 2500);
+  if (!creds.accountId || !creds.apiToken) {
+    return { status: 'unavailable', details: 'Missing Cloudflare credentials', latencyMs: 0 };
+  }
+  if (!promptText.trim()) {
+    return { status: 'unavailable', details: 'Empty prompt', latencyMs: 0 };
+  }
+  if (isCloudflareDailyQuotaExhausted(creds.accountId)) {
+    return { status: 'unavailable', details: 'Cloudflare daily quota exhausted', latencyMs: 0 };
+  }
+  const maxBudgetMs = Math.max(250, options.timeoutMs ?? 2000);
+  let sawTimeout = false;
+  let lastError = '';
 
   for (const modelId of CLOUDFLARE_SECURITY_MODELS) {
     const remainingMs = maxBudgetMs - (Date.now() - t0);
-    if (remainingMs <= 100) break;
+    if (remainingMs <= 100) {
+      sawTimeout = true;
+      break;
+    }
     try {
       const url = buildCloudflareAiUrl(creds.accountId, modelId);
       const res = await fetch(url, {
@@ -1345,24 +1362,55 @@ export async function inspectPromptWithCloudflareGuard(
         const errText = await res.text().catch(() => '');
         if (isCloudflareQuotaError(res.status, errText)) {
           markCloudflareDailyQuotaExhausted(creds.accountId);
+          lastError = `HTTP ${res.status} quota exhausted`;
           break;
         }
+        lastError = `HTTP ${res.status}`;
         continue;
       }
       const data = (await res.json().catch(() => null)) as CfResponseShape | null;
-      const raw = extractCloudflareTextFromJson(data) || String(data?.result?.response || '');
-      const upper = raw.toUpperCase();
-      const isUnsafe = upper.startsWith('UNSAFE') || /\bUNSAFE\b/.test(upper);
+      const raw = (extractCloudflareTextFromJson(data) || String(data?.result?.response || '')).trim();
+      const verdict = parseLlamaGuard3Verdict(raw);
+      if (!verdict) {
+        lastError = 'Unrecognized classifier verdict';
+        continue;
+      }
       return {
-        isSafe: !isUnsafe,
+        status: 'ok',
+        isSafe: verdict.isSafe,
+        threatType: verdict.isSafe ? null : 'unsafe',
         modelUsed: modelId,
-        details: raw.slice(0, 200) || 'SAFE',
+        provider: 'Cloudflare Workers AI',
+        ...(verdict.categories.length > 0 ? { categories: verdict.categories } : {}),
+        details: raw.slice(0, 200),
         latencyMs: Date.now() - t0,
       };
     } catch (err: unknown) {
-      console.warn(`[Cloudflare Guard] ${modelId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (isAbortOrTimeoutError(err)) sawTimeout = true;
+      lastError = err instanceof Error ? err.message : String(err);
+      console.warn(`[Cloudflare Guard] ${modelId} failed: ${lastError}`);
     }
   }
-  return null;
+
+  return {
+    status: sawTimeout ? 'timeout' : 'error',
+    details: lastError || 'Cloudflare guard did not return a verdict',
+    latencyMs: Date.now() - t0,
+  };
+}
+
+export async function inspectPromptWithCloudflareGuard(
+  promptText: string,
+  creds: CloudflareCredentials,
+  options: { timeoutMs?: number } = {}
+): Promise<{ isSafe: boolean; modelUsed: string; details?: string; latencyMs: number } | null> {
+  const outcome = await inspectPromptWithCloudflareGuardDetailed(promptText, creds, options);
+  if (outcome.status !== 'ok' || !outcome.modelUsed) return null;
+  return {
+    isSafe: outcome.isSafe !== false,
+    modelUsed: outcome.modelUsed,
+    details: outcome.details,
+    latencyMs: outcome.latencyMs,
+  };
 }
 

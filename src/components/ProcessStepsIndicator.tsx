@@ -18,6 +18,7 @@ import {
 import * as Tabs from '@radix-ui/react-tabs';
 import { ChatProcessStep } from '../types';
 import { AppCollapsible } from './ui/RadixPrimitives';
+import { normalizeErrorSourceBadge, resolveSearchEngineBillingMeta } from '../utils/diagnosticsMeta';
 
 export interface ProcessStepsIndicatorProps {
   steps?: ChatProcessStep[];
@@ -25,6 +26,7 @@ export interface ProcessStepsIndicatorProps {
   hasFinalText: boolean;
   thinkingLevel?: string;
   thought?: string;
+  uiLanguage?: string;
 }
 
 const getStepPhaseIcon = (phase: ChatProcessStep['phase']) => {
@@ -60,6 +62,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   isStreaming = false,
   hasFinalText,
   thought,
+  uiLanguage,
 }) => {
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const rawSteps = steps ?? [];
@@ -228,10 +231,23 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
                 step.errorSource === 'UPSTREAM_GOVERNOR' ||
                 (step.errorSource === undefined && step.id.startsWith('governor-block-'));
 
+              const errorBadge = normalizeErrorSourceBadge(step.errorSource, uiLanguage);
+              const searchMeta =
+                step.operation || step.billingTier
+                  ? {
+                      operation: step.operation || 'search',
+                      billingTier:
+                        step.billingTier ||
+                        resolveSearchEngineBillingMeta(step.engine || step.provider || '').billingTier,
+                    }
+                  : null;
+
               return (
                 <li
                   key={step.id || index}
                   data-error-source={step.errorSource || undefined}
+                  data-operation={step.operation || undefined}
+                  data-billing-tier={searchMeta?.billingTier || undefined}
                   className="relative flex items-start justify-between gap-3 pb-2.5 last:pb-0"
                 >
                   {!isLast && (
@@ -284,7 +300,12 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
                     </div>
                   </div>
 
-                  <div className="shrink-0 mt-0.5">
+                  <div className="shrink-0 mt-0.5 flex items-center gap-1.5">
+                    {searchMeta && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-[8px] text-xs font-mono font-medium bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/60">
+                        {searchMeta.operation} · {searchMeta.billingTier}
+                      </span>
+                    )}
                     {isRunning ? (
                       <span className="inline-flex items-center px-2 py-0.5 rounded-[8px] text-xs font-mono font-medium bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/50">
                         active
@@ -295,7 +316,12 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
                       </span>
                     ) : isFallback ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] text-xs font-mono font-medium bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
-                        fallback{typeof step.latencyMs === 'number' ? ` · ${formatStepDuration(step.latencyMs)}` : ''}
+                        {errorBadge ? errorBadge.label : 'fallback'}
+                        {typeof step.latencyMs === 'number' ? ` · ${formatStepDuration(step.latencyMs)}` : ''}
+                      </span>
+                    ) : errorBadge && errorBadge.code === 'safety' ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-[8px] text-xs font-mono font-medium bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/50">
+                        {errorBadge.label}
                       </span>
                     ) : typeof step.latencyMs === 'number' ? (
                       <span className="inline-flex items-center px-2 py-0.5 rounded-[8px] text-xs font-mono tabular-nums bg-slate-100 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700/60">

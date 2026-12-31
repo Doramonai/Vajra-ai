@@ -24,6 +24,8 @@ export interface ProviderSearchOptions {
   language?: string;
   userLocation?: string;
   timeRange?: SemanticSearchTimeRange;
+  targetEntity?: string;
+  targetEntityLatin?: string;
 }
 
 export type FirecrawlOperationType = 'search' | 'scrape';
@@ -31,6 +33,8 @@ export type FirecrawlOperationType = 'search' | 'scrape';
 export interface ProviderSearchResult {
   provider: PaidSearchProviderId;
   operation?: 'search';
+  billingTier?: 'free' | 'opt-in';
+  errorSource?: 'search' | 'scrape' | 'network';
   status: 'success' | 'error' | 'unconfigured';
   results: NewsArticleRecord[];
   latencyMs: number;
@@ -41,6 +45,8 @@ export interface ProviderSearchResult {
 export interface FirecrawlScrapeResult {
   provider?: 'firecrawl';
   operation?: 'scrape';
+  billingTier?: 'free' | 'opt-in';
+  errorSource?: 'search' | 'scrape' | 'network';
   status: 'success' | 'error' | 'unconfigured' | 'blocked';
   url: string;
   title?: string;
@@ -76,9 +82,13 @@ const firecrawlTelemetryState: {
   scrape: { attempts: 0, successes: 0, errors: 0, blocked: 0, lastStatus: null },
 };
 
+export function getExaApiKey(): string {
+  return (process.env.EXA_API_KEY_NEW || '').trim() || (process.env.EXA_API_KEY || '').trim();
+}
+
 export function isExaConfigured(): boolean {
-  const key = process.env.EXA_API_KEY;
-  return Boolean(key && key.trim().length > 5);
+  const key = getExaApiKey();
+  return key.length > 5;
 }
 
 export function isFirecrawlConfigured(): boolean {
@@ -95,8 +105,14 @@ export function isBrightDataConfigured(): boolean {
 function resolveIsoCountry(rawLocation?: string): string {
   const trimmed = String(rawLocation || '').trim();
   const regionMatch = /^[a-z]{2}-([A-Z]{2})$/i.exec(trimmed);
-  if (regionMatch?.[1]) return regionMatch[1].toUpperCase();
-  if (/^[A-Za-z]{2}$/.test(trimmed)) return trimmed.toUpperCase();
+  if (regionMatch?.[1]) {
+    const regionCode = regionMatch[1].toUpperCase();
+    if (ISO_COUNTRY_NAMES.has(regionCode)) return regionCode;
+  }
+  if (/^[A-Za-z]{2}$/.test(trimmed)) {
+    const candidate = trimmed.toUpperCase();
+    if (ISO_COUNTRY_NAMES.has(candidate)) return candidate;
+  }
   return 'IN';
 }
 
@@ -189,7 +205,7 @@ function sanitizeProviderError(providerLabel: string, status?: number, detail?: 
   const cleanDetail = detail ? scrubSecretTokens(detail).slice(0, 160) : '';
   if (status === 401 || status === 403 || status === 407) {
     if (providerLabel === 'Exa AI' && (status === 401 || status === 403)) {
-      return `Exa AI HTTP ${status}: active EXA_API_KEY secret was rejected (revoked, invalid, or stale duplicate in Secrets)${cleanDetail ? ` — ${cleanDetail}` : ''}`;
+      return `Exa AI HTTP ${status}: active EXA_API_KEY_NEW / EXA_API_KEY secret was rejected (revoked, invalid, or stale duplicate in Secrets)${cleanDetail ? ` — ${cleanDetail}` : ''}`;
     }
     if (cleanDetail && /zone|whitelist|allowlist|ip|permission|plan|not\s*found/i.test(cleanDetail)) {
       return `${providerLabel} HTTP ${status} access/zone error: ${cleanDetail}`;
@@ -230,7 +246,7 @@ export async function enrichExaLiveContents(
   rawUrls: string[]
 ): Promise<Map<string, { highlights?: string; publishedDate?: string }>> {
   const enriched = new Map<string, { highlights?: string; publishedDate?: string }>();
-  const apiKey = (process.env.EXA_API_KEY || '').trim();
+  const apiKey = getExaApiKey();
   if (apiKey.length <= 5) return enriched;
 
   const safeUrls = rawUrls
@@ -331,7 +347,7 @@ export async function enrichExaLiveContents(
  */
 export async function searchWithExa(options: ProviderSearchOptions): Promise<ProviderSearchResult> {
   const startedAt = Date.now();
-  const apiKey = (process.env.EXA_API_KEY || '').trim();
+  const apiKey = getExaApiKey();
   if (apiKey.length <= 5) {
     return {
       provider: 'exa',
@@ -355,10 +371,42 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
     };
   }
 
+  const targetEntity = String(options.targetEntity || '').trim();
+  const targetEntityLatin = String(options.targetEntityLatin || '').trim();
+  let effectiveExaQuery = cleanQuery;
+  let includeTextConstraint: string | undefined;
+
+  if (targetEntity.length >= 2) {
+    const cleanEntity = targetEntity.replace(/"+/g, '').replace(/\s+/g, ' ').trim();
+    if (cleanEntity.length >= 2) {
+      const quotedEntity = `"${cleanEntity}"`;
+      const queryWithoutEntity = cleanQuery
+        .split(cleanEntity)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      let composed = queryWithoutEntity ? `${quotedEntity} ${queryWithoutEntity}` : quotedEntity;
+      if (
+        targetEntityLatin.length >= 2 &&
+        targetEntityLatin.toLowerCase() !== cleanEntity.toLowerCase() &&
+        !composed.toLowerCase().includes(targetEntityLatin.toLowerCase())
+      ) {
+        const candidateWithLatin = `${composed} ${targetEntityLatin.replace(/"+/g, '').trim()}`;
+        if (candidateWithLatin.length <= 400) {
+          composed = candidateWithLatin;
+        }
+      }
+      effectiveExaQuery = composed.slice(0, 400);
+      if (cleanEntity.split(/\s+/).length <= 5) {
+        includeTextConstraint = cleanEntity;
+      }
+    }
+  }
+
   const userLocation = resolveIsoCountry(options.userLocation);
   const startPublishedDate = computeStartPublishedDateIso(options.timeRange);
   const minimalBody: Record<string, unknown> = {
-    query: cleanQuery,
+    query: effectiveExaQuery,
     type: 'auto',
     numResults: 5,
     contents: {
@@ -368,6 +416,9 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
   const primaryBody: Record<string, unknown> = {
     ...minimalBody,
   };
+  if (includeTextConstraint) {
+    primaryBody.includeText = [includeTextConstraint];
+  }
   if (/^[A-Z]{2}$/.test(userLocation)) {
     primaryBody.userLocation = userLocation;
   }
@@ -375,7 +426,9 @@ export async function searchWithExa(options: ProviderSearchOptions): Promise<Pro
     primaryBody.startPublishedDate = startPublishedDate;
   }
   const hasOptionalFields =
-    'userLocation' in primaryBody || 'startPublishedDate' in primaryBody;
+    'includeText' in primaryBody ||
+    'userLocation' in primaryBody ||
+    'startPublishedDate' in primaryBody;
 
   const callExa = (body: Record<string, unknown>, timeoutMs: number) =>
     fetch('https://api.exa.ai/search', {
@@ -745,6 +798,8 @@ export async function scrapeUrlWithFirecrawl(
     return {
       provider: 'firecrawl',
       operation: 'scrape',
+      billingTier: 'opt-in',
+      errorSource: 'scrape',
       status: 'unconfigured',
       url: String(rawUrl || ''),
       latencyMs: 0,
@@ -759,6 +814,8 @@ export async function scrapeUrlWithFirecrawl(
     return {
       provider: 'firecrawl',
       operation: 'scrape',
+      billingTier: 'opt-in',
+      errorSource: 'scrape',
       status: 'blocked',
       url: String(rawUrl || ''),
       latencyMs: 0,

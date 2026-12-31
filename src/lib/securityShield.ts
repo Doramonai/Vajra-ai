@@ -601,25 +601,26 @@ async function executePinnedNodeRequest(
     throw new Error('Node HTTP/HTTPS transport unavailable.');
   }
 
-  const headersObj: Record<string, string> = {};
+  const headersMap = new Map<string, string>();
   if (fetchInit.headers) {
     const hdrs = new Headers(fetchInit.headers);
     hdrs.forEach((value, key) => {
       if (key.toLowerCase() !== 'host') {
-        headersObj[key] = value;
+        headersMap.set(key, value);
       }
     });
   }
   // Explicitly preserve validated Host header & SNI hostname while pinning TCP socket to validated IP
-  headersObj['host'] = targetUrl.host;
-  if (!Object.keys(headersObj).some((k) => k.toLowerCase() === 'accept-encoding') && zlibMod) {
-    headersObj['accept-encoding'] = 'gzip, deflate, br';
+  headersMap.set('host', targetUrl.host);
+  if (!Array.from(headersMap.keys()).some((k) => k.toLowerCase() === 'accept-encoding') && zlibMod) {
+    headersMap.set('accept-encoding', 'gzip, deflate, br');
   }
 
   const bodyBuf = await normalizeRequestBody(fetchInit.body ?? null);
-  if (bodyBuf && !Object.keys(headersObj).some((k) => k.toLowerCase() === 'content-length')) {
-    headersObj['content-length'] = String(bodyBuf.byteLength);
+  if (bodyBuf && !Array.from(headersMap.keys()).some((k) => k.toLowerCase() === 'content-length')) {
+    headersMap.set('content-length', String(bodyBuf.byteLength));
   }
+  const headersObj: Record<string, string> = Object.fromEntries(headersMap);
 
   const pinnedLookup = createPinnedLookup(pinnedAddress, pinnedFamily);
 
@@ -892,7 +893,7 @@ export async function safeFetchPublicUrl(
 
       // Cross-origin redirect header stripping: prevent sensitive credential leakage
       if (nextUrl.origin !== check.url.origin && activeFetchInit.headers) {
-        const strippedHeaders: Record<string, string> = {};
+        const strippedHeadersMap = new Map<string, string>();
         const SENSITIVE_HEADERS = new Set([
           'authorization',
           'cookie',
@@ -917,12 +918,12 @@ export async function safeFetchPublicUrl(
         const hdrView = new Headers(activeFetchInit.headers);
         hdrView.forEach((value, key) => {
           if (!SENSITIVE_HEADERS.has(key.toLowerCase())) {
-            strippedHeaders[key] = value;
+            strippedHeadersMap.set(key, value);
           }
         });
         activeFetchInit = {
           ...activeFetchInit,
-          headers: strippedHeaders,
+          headers: Object.fromEntries(strippedHeadersMap),
         };
       }
 
@@ -1114,7 +1115,7 @@ export function stripPrototypePollutionKeys<T>(input: T, seen = new WeakSet<obje
     if (seen.has(input)) return input;
     seen.add(input);
     for (let i = 0; i < input.length; i++) {
-      input[i] = stripPrototypePollutionKeys(input[i], seen);
+      input.splice(i, 1, stripPrototypePollutionKeys(input.at(i), seen));
     }
     return input;
   }
@@ -1125,12 +1126,17 @@ export function stripPrototypePollutionKeys<T>(input: T, seen = new WeakSet<obje
 
   for (const key of Object.keys(obj)) {
     if (FORBIDDEN_PROTO_KEYS.has(key)) {
-      delete obj[key];
+      Reflect.deleteProperty(obj, key);
       continue;
     }
-    const val = obj[key];
+    const val = Object.getOwnPropertyDescriptor(obj, key)?.value;
     if (val && typeof val === 'object') {
-      obj[key] = stripPrototypePollutionKeys(val, seen);
+      Object.defineProperty(obj, key, {
+        value: stripPrototypePollutionKeys(val, seen),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
   }
   return input;

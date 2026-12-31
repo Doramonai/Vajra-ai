@@ -45,8 +45,9 @@ function getScopedCalendarKey(): string {
 /**
  * Detects if Google Calendar API is disabled or unconfigured in the Google Cloud Project
  */
-export function isCalendarApiDisabled(err: any): boolean {
-  const msg = String(err?.message || err || '').toLowerCase();
+export function isCalendarApiDisabled(err: unknown): boolean {
+  const errObj = err && typeof err === 'object' ? (err as { message?: unknown }) : null;
+  const msg = String(errObj?.message || err || '').toLowerCase();
   return (
     msg.includes('calendar-json.googleapis.com') ||
     msg.includes('has not been used in project') ||
@@ -171,12 +172,16 @@ export function updateLocalCalendarEvent(
   if (idx === -1) {
     throw new Error('इवेंट नहीं मिला');
   }
+  const existing = list.at(idx);
+  if (!existing) {
+    throw new Error('इवेंट नहीं मिला');
+  }
   const updatedEvent: GoogleCalendarEvent = {
-    ...list[idx],
+    ...existing,
     ...updates,
     updated: new Date().toISOString(),
   };
-  list[idx] = updatedEvent;
+  list.splice(idx, 1, updatedEvent);
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(getScopedCalendarKey(), JSON.stringify(list));

@@ -10,6 +10,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { normalizeSttLanguageCode } from '../../lib/sttLanguages.ts';
 
 export const MAX_SYNC_STT_AUDIO_BYTES = 10 * 1024 * 1024; // 10 MB (Google STT V2 sync limit)
@@ -219,10 +220,16 @@ export function resolveGoogleCloudSttConfig(
   }
 
   const adcPath = String(env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
-  if (adcPath) {
+  if (adcPath && !adcPath.includes('\0')) {
     try {
-      if (fs.existsSync(adcPath)) {
-        const sa = parseServiceAccountJson(fs.readFileSync(adcPath, 'utf8'));
+      const resolvedAdcPath = path.resolve(adcPath);
+      if (
+        resolvedAdcPath.toLowerCase().endsWith('.json') &&
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- GOOGLE_APPLICATION_CREDENTIALS resolved & checked for .json + no null bytes
+        fs.existsSync(resolvedAdcPath)
+      ) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- path validated above
+        const sa = parseServiceAccountJson(fs.readFileSync(resolvedAdcPath, 'utf8'));
         const projectId = envProjectId || sa?.project_id || '';
         if (sa && projectId) {
           return {
@@ -436,8 +443,9 @@ export async function transcribeWithGoogleCloudSttV2(
       body: JSON.stringify(requestBody),
       signal: combineSignals(timeoutMs, input.signal),
     });
-  } catch (err: any) {
-    const msg = String(err?.name || err?.message || '');
+  } catch (err: unknown) {
+    const errObj = err && typeof err === 'object' ? (err as { name?: unknown; message?: unknown }) : null;
+    const msg = String(errObj?.name || errObj?.message || '');
     if (msg.includes('Timeout') || msg.includes('Abort')) {
       throw new GoogleCloudSttError(
         'TIMEOUT',

@@ -46,6 +46,7 @@ import {
   Smartphone,
   Monitor,
   RotateCcw,
+  RotateCw,
   Rocket,
   Wrench,
   Play,
@@ -67,6 +68,12 @@ import { toSafeIsoHeader } from '../lib/firebase';
 import { prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
 import { buildSandpackConfigFromSnippet, ExecutionRuntimeMode } from '../utils/sandpackAdapter';
 import { SandpackRunner } from './SandpackRunner';
+import { ResilientYouTubeEmbed } from './ResilientYouTubeEmbed';
+import {
+  buildYouTubeWatchUrl,
+  extractYouTubeVideoId,
+  getYouTubeEmbedLabels,
+} from '../utils/youtubeEmbed';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { resolveActiveBrandIdentity } from '../lib/brandIdentity';
 import { useI18n } from '../i18n';
@@ -120,6 +127,11 @@ interface InChatArtifactWidgetProps {
   isStreaming?: boolean;
   onRefinePrompt?: (refinePrompt: string) => void;
   onOpenInDevLab?: (artifact: InChatArtifact) => void;
+  onPersistArtifactFix?: (
+    fixedRawContent: string,
+    previousRawContent: string,
+    artifact: InChatArtifact
+  ) => void;
 }
 
 export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
@@ -129,6 +141,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   isStreaming = false,
   onRefinePrompt,
   onOpenInDevLab,
+  onPersistArtifactFix,
 }) => {
   const brand = resolveActiveBrandIdentity(appName);
   const { t, uiLanguage } = useI18n();
@@ -235,6 +248,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     questions: NonNullable<InChatArtifact['quiz']>['questions'];
   } | null>(null);
   const [ytQuizAnswers, setYtQuizAnswers] = useState<Record<number, number>>({});
+  const [ytReloadSignal, setYtReloadSignal] = useState(0);
 
   // Study Quiz enhancements: Mode (MCQ vs Flashcards), Timer & Flashcard index
   const [quizMode, setQuizMode] = useState<'mcq' | 'cards'>('mcq');
@@ -624,7 +638,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           data.project.previewHtml ||
           data.project.files?.[0]?.content;
         if (fixedCode && String(fixedCode).trim()) {
-          setFixedRawContent(String(fixedCode));
+          const nextFixed = String(fixedCode);
+          const previousCode = effectiveRawContent;
+          setFixedRawContent(nextFixed);
+          onPersistArtifactFix?.(nextFixed, previousCode, artifact);
           setWidgetRuntimeError(null);
           setIframeKey((k) => k + 1);
           return;
@@ -665,7 +682,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       ? `tatva_interactive_widget_${Date.now()}.${ext}`
       : `tatva_script_${Date.now()}.${ext}`;
     triggerBlobDownload(
-      preparedWidgetHtml || artifact.rawContent,
+      preparedWidgetHtml || effectiveRawContent,
       filename,
       isWidget || ext === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'
     );
@@ -1086,10 +1103,11 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   // 3b. YOUTUBE EMBED PLAYER WIDGET (Direct Player + In-App Transcript, Summary & Quiz)
   // =========================================================================
   if (artifact.type === 'youtube') {
-    const rawVid = (artifact.youtubeVideoId || '').trim();
-    const safeVideoId = /^[a-zA-Z0-9_-]{11}$/.test(rawVid) ? rawVid : '';
-    const watchUrl = safeVideoId ? `https://www.youtube.com/watch?v=${safeVideoId}` : '';
-    const embedUrl = safeVideoId ? `https://www.youtube.com/embed/${safeVideoId}?rel=0` : '';
+    const safeVideoId = extractYouTubeVideoId(
+      artifact.youtubeVideoId || artifact.youtubeUrl || ''
+    );
+    const watchUrl = buildYouTubeWatchUrl(artifact.youtubeUrl || safeVideoId);
+    const ytEmbedLabels = getYouTubeEmbedLabels(uiLanguage);
 
     const handleYtInsight = async (action: 'transcript' | 'summary' | 'quiz', forceRefresh = false) => {
       if (!safeVideoId || ytLoading) return;
@@ -1219,6 +1237,16 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={() => setYtReloadSignal((prev) => prev + 1)}
+                className="p-1.5 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-slate-300 hover:text-white border border-[#262935] text-xs flex items-center gap-1 transition-colors cursor-pointer"
+                title={ytEmbedLabels.reloadTitle}
+                aria-label={ytEmbedLabels.reloadTitle}
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline text-[11px] font-medium">{ytEmbedLabels.reloadLabel}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleCopyText(watchUrl)}
                 className="p-1.5 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-slate-300 hover:text-white border border-[#262935] text-xs flex items-center gap-1 transition-colors cursor-pointer"
                 title={t('artifactWidget.ytCopyLinkTitle')}
@@ -1232,20 +1260,20 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-xs shadow-md shadow-rose-600/25 flex items-center gap-1.5 transition-all"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open on YouTube</span>
+                <span>{t('yt.openOnYouTube')}</span>
               </a>
             </div>
           </div>
 
-          <div className="w-full aspect-video rounded-xl overflow-hidden border border-[#262935] bg-black shadow-inner">
-            <iframe
-              src={embedUrl}
+          <div className="w-full rounded-xl overflow-hidden border border-[#262935] bg-black shadow-inner">
+            <ResilientYouTubeEmbed
+              videoId={safeVideoId}
               title={artifact.title || 'YouTube Video Player'}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              allowFullScreen
-              loading="lazy"
-              referrerPolicy="strict-origin-when-cross-origin"
-              className="w-full h-full border-0"
+              sourceUrl={artifact.youtubeUrl || artifact.rawContent}
+              watchUrl={watchUrl}
+              openOnYouTubeLabel={t('yt.openOnYouTube')}
+              uiLanguage={uiLanguage}
+              reloadSignal={ytReloadSignal}
             />
           </div>
 
@@ -2346,11 +2374,12 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     {onRefinePrompt && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const tailAnchor = (effectiveRawContent || '').trimEnd().slice(-800);
                           onRefinePrompt(
-                            `The previous HTML code for "${artifact.title || 'this app'}" was truncated before closing tags (</script></body></html>). Please output the complete, self-contained, runnable single-file HTML cleanly from start to finish.`
-                          )
-                        }
+                            `The previous HTML artifact for "${artifact.title || 'this app'}" was truncated before closing tags. Continue STRICTLY from this exact tail anchor — do NOT restart from line 1 or repeat already-written lines. Output ONLY the remaining code ending with all required closing tags (</script>, </body>, </html>).\n---END_ANCHOR---\n${tailAnchor}\n---CONTINUE_HERE---`
+                          );
+                        }}
                         className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />

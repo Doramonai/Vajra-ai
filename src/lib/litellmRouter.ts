@@ -1869,7 +1869,7 @@ export class LiteLLMSmartRouter {
   /**
    * Record failure and update circuit breaker state (honoring Retry-After when present)
    */
-  public recordFailure(modelId: string, error: any, statusCode?: number, retryAfterMs?: number) {
+  public recordFailure(modelId: string, error: unknown, statusCode?: number, retryAfterMs?: number) {
     this.halfOpenProbeInFlight.delete(modelId);
     const tel = this.telemetryMap.get(modelId);
     if (!tel) return;
@@ -1878,7 +1878,8 @@ export class LiteLLMSmartRouter {
     tel.failedRequests++;
     tel.consecutiveFailures++;
 
-    const errMsg = String(error?.message || error || '');
+    const errMsgVal = error && typeof error === 'object' ? (error as { message?: unknown }).message : undefined;
+    const errMsg = String(errMsgVal || error || '');
     tel.lastError = errMsg.slice(0, 200);
 
     const isDailyExhausted =

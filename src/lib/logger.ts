@@ -72,7 +72,7 @@ export function redactLogPayload(value: unknown, depth = 0): unknown {
         message: redactSecretPatterns(value.message || ''),
       };
     }
-    const out: Record<string, unknown> = {};
+    const outMap = new Map<string, unknown>();
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const lk = k.toLowerCase();
       if (
@@ -86,12 +86,12 @@ export function redactLogPayload(value: unknown, depth = 0): unknown {
         lk === 'token' ||
         lk === 'cookie'
       ) {
-        out[k] = '[REDACTED]';
+        outMap.set(k, '[REDACTED]');
       } else {
-        out[k] = redactLogPayload(v, depth + 1);
+        outMap.set(k, redactLogPayload(v, depth + 1));
       }
     }
-    return out;
+    return Object.fromEntries(outMap.entries());
   }
   return value;
 }

@@ -199,10 +199,18 @@ export function isProductionServerEnv(): boolean {
   );
 }
 
+function normalizeLocalSettingsPath(targetPath: string): string {
+  const cleaned = String(targetPath || '').trim();
+  if (!cleaned || cleaned.includes('\0')) {
+    throw new Error('Invalid local provider settings path');
+  }
+  return path.resolve(cleaned);
+}
+
 function getSettingsFilePath(): string {
   const overridePath = process.env.USER_PROVIDER_SETTINGS_PATH?.trim();
   if (overridePath) {
-    return path.resolve(overridePath);
+    return normalizeLocalSettingsPath(overridePath);
   }
   return path.resolve(process.cwd(), '.user-provider-settings.json');
 }
@@ -413,7 +421,8 @@ export function rotateLocalSettingsFileKeys(overridePath?: string): {
   alreadyPrimary: number;
   failed: number;
 } {
-  const filePath = overridePath ? path.resolve(overridePath) : getSettingsFilePath();
+  const filePath = normalizeLocalSettingsPath(overridePath ? overridePath : getSettingsFilePath());
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local settings path via normalizeLocalSettingsPath
   if (!fs.existsSync(filePath)) {
     return { filePath, total: 0, reencrypted: 0, alreadyPrimary: 0, failed: 0 };
   }
@@ -457,9 +466,10 @@ export function rotateLocalSettingsFileKeys(overridePath?: string): {
   }
 
   if (changed) {
-    const backupPath = `${filePath}.pre-rotation.${Date.now()}.bak`;
+    const backupPath = normalizeLocalSettingsPath(`${filePath}.pre-rotation.${Date.now()}.bak`);
     try {
       fs.copyFileSync(filePath, backupPath);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local backup path
       fs.chmodSync(backupPath, 0o600);
     } catch {
       // ignore backup chmod failure
@@ -535,12 +545,15 @@ function readSettingsFile(
   filePath: string,
   options: { throwOnCorrupt?: boolean } = {}
 ): PersistedSettingsFile {
-  if (!fs.existsSync(filePath)) {
+  const safePath = normalizeLocalSettingsPath(filePath);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local settings path
+  if (!fs.existsSync(safePath)) {
     return { schemaVersion: 1, records: Object.create(null) };
   }
 
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local settings path
+    const raw = fs.readFileSync(safePath, 'utf8');
     if (!raw.trim()) {
       return { schemaVersion: 1, records: Object.create(null) };
     }
@@ -587,7 +600,9 @@ function readSettingsFile(
 }
 
 function writeSettingsFileAtomic(filePath: string, store: PersistedSettingsFile): void {
-  const dir = path.dirname(filePath);
+  const safePath = normalizeLocalSettingsPath(filePath);
+  const dir = path.dirname(safePath);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local settings directory
   fs.mkdirSync(dir, { recursive: true });
 
   const safeRecordsMap = new Map<string, EncryptedRecordEnvelope>();
@@ -607,22 +622,29 @@ function writeSettingsFileAtomic(filePath: string, store: PersistedSettingsFile)
     2
   );
 
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+  const tmpPath = normalizeLocalSettingsPath(
+    `${safePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`
+  );
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated temp file next to local settings file
     fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated temp file path
       fs.chmodSync(tmpPath, 0o600);
     } catch {
       // ignore chmod errors on unsupported platforms
     }
-    fs.renameSync(tmpPath, filePath);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated atomic rename target
+    fs.renameSync(tmpPath, safePath);
     try {
-      fs.chmodSync(filePath, 0o600);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local settings path
+      fs.chmodSync(safePath, 0o600);
     } catch {
       // ignore chmod errors
     }
   } catch (err) {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated temp cleanup path
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {
       // ignore cleanup
@@ -1275,9 +1297,11 @@ export function saveUserProviderCredentials(
     } catch (err: unknown) {
       if (err instanceof ProviderSettingsConfigError) throw err;
       try {
-        const backupPath = `${filePath}.pre-rekey.${Date.now()}.bak`;
+        const backupPath = normalizeLocalSettingsPath(`${filePath}.pre-rekey.${Date.now()}.bak`);
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local settings path
         if (fs.existsSync(filePath)) {
           fs.copyFileSync(filePath, backupPath);
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated backup path
           try { fs.chmodSync(backupPath, 0o600); } catch { /* best-effort on non-POSIX */ }
         }
       } catch {
@@ -1352,9 +1376,11 @@ export function rotateUserProviderEncryptionKey(options: {
   const filePath = getSettingsFilePath();
   const store = readSettingsFile(filePath);
 
-  const backupPath = `${filePath}.pre-rotate.${Date.now()}.bak`;
+  const backupPath = normalizeLocalSettingsPath(`${filePath}.pre-rotate.${Date.now()}.bak`);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated local settings path
   if (fs.existsSync(filePath)) {
     fs.copyFileSync(filePath, backupPath);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated backup path
     try { fs.chmodSync(backupPath, 0o600); } catch { /* best-effort on non-POSIX */ }
   }
 

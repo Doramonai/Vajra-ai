@@ -521,7 +521,7 @@ export function resolvePostgresConnectionConfig(
   const skippedInvalidVars: string[] = [];
 
   for (const varName of POSTGRES_CANDIDATE_VARS) {
-    const rawVal = stripMatchingQuotes(String(env[varName] || ''));
+    const rawVal = stripMatchingQuotes(String(Object.getOwnPropertyDescriptor(env, varName)?.value || ''));
     if (!rawVal) continue;
     const res = validatePostgresUrl(rawVal, varName);
     if (res.valid) {

@@ -14,6 +14,7 @@ import {
 import { UserProfileMenu } from './UserProfileMenu';
 import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, ALL_TTS_VOICE_PROFILES, InChatArtifact, ChatAttachmentItem } from '../types';
 import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
+import { isRetryAllowedForMessageIndex } from '../lib/retryHelpers';
 import { useI18n } from '../i18n';
 import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
@@ -138,8 +139,16 @@ interface ChatMessageBubbleItemProps {
   onAttachImageForEdit: (imageUrl: string) => void;
   onPreviewImage: (imageUrl: string, modelName?: string) => void;
   onSetInputText: (text: string) => void;
+  canRetry?: boolean;
+  retryDisabled?: boolean;
   onRetryMessage?: (messageId: string) => void;
   onOpenInDevLab?: (artifact: InChatArtifact) => void;
+  onPersistArtifactFix?: (
+    messageId: string,
+    artifact: InChatArtifact,
+    fixedRawContent: string,
+    previousRawContent: string
+  ) => void;
   onSendQuickPrompt?: (prompt: string) => void;
 }
 
@@ -162,8 +171,11 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
   onAttachImageForEdit,
   onPreviewImage,
   onSetInputText,
+  canRetry = false,
+  retryDisabled = false,
   onRetryMessage,
   onOpenInDevLab,
+  onPersistArtifactFix,
   onSendQuickPrompt,
 }) => {
   const { t } = useI18n();
@@ -213,9 +225,15 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           onSetInputText(prompt);
         }}
         onOpenInDevLab={onOpenInDevLab}
+        onPersistArtifactFix={
+          onPersistArtifactFix
+            ? (fixedCode, prevCode, targetArtifact) =>
+                onPersistArtifactFix(msg.id, targetArtifact, fixedCode, prevCode)
+            : undefined
+        }
       />
     ),
-    [themeAccent, appName, msg.isStreaming, onSetInputText, onOpenInDevLab]
+    [themeAccent, appName, msg.id, msg.isStreaming, onSetInputText, onOpenInDevLab, onPersistArtifactFix]
   );
 
 
@@ -305,11 +323,14 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               )}
             </button>
 
-            {onRetryMessage && (
+            {canRetry && (onRetryMessage || retryDisabled) && (
               <button
                 type="button"
-                onClick={() => onRetryMessage(msg.id)}
-                className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
+                disabled={retryDisabled}
+                onClick={() => {
+                  if (!retryDisabled && onRetryMessage) onRetryMessage(msg.id);
+                }}
+                className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-slate-400 disabled:hover:bg-transparent"
                 title={t('chat.retryRegenerateTitle')}
                 aria-label="Retry message"
               >
@@ -343,14 +364,16 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   className="absolute right-0 bottom-full mb-1.5 z-40 min-w-[170px] glass-popover rounded-xl shadow-2xl py-1 animate-fadeIn"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {onRetryMessage && (
+                  {canRetry && (onRetryMessage || retryDisabled) && (
                     <button
                       type="button"
+                      disabled={retryDisabled}
                       onClick={() => {
+                        if (retryDisabled || !onRetryMessage) return;
                         setShowUserMenu(false);
                         onRetryMessage(msg.id);
                       }}
-                      className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:bg-indigo-50 dark:hover:bg-teal-950/50 flex items-center gap-2 cursor-pointer transition-colors"
+                      className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:bg-indigo-50 dark:hover:bg-teal-950/50 flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                     >
                       <RotateCcw className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
                       <span>{t('chat.retry')}</span>
@@ -658,11 +681,14 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 <span className="hidden sm:inline text-[10px] font-medium">{t('chat.pdfShort')}</span>
               </button>
 
-              {onRetryMessage && (
+              {canRetry && (onRetryMessage || retryDisabled) && (
                 <button
                   type="button"
-                  onClick={() => onRetryMessage(msg.id)}
-                  className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                  disabled={retryDisabled}
+                  onClick={() => {
+                    if (!retryDisabled && onRetryMessage) onRetryMessage(msg.id);
+                  }}
+                  className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-slate-700 dark:disabled:hover:text-slate-300 disabled:hover:bg-transparent"
                   title={t('chat.regenerateTitle')}
                   aria-label={`Regenerate response ${msg.id.slice(-4)}`}
                 >
@@ -811,6 +837,12 @@ interface ChatViewProps {
   onRetryMessage?: (messageId: string) => void;
   onOpenDevLab?: () => void;
   onOpenInDevLab?: (artifact: InChatArtifact) => void;
+  onPersistArtifactFix?: (
+    messageId: string,
+    artifact: InChatArtifact,
+    fixedRawContent: string,
+    previousRawContent: string
+  ) => void;
   pendingDraft?: { text?: string; imageUrl?: string; nonce: number } | null;
   onConsumePendingDraft?: () => void;
   autoOpenMitraLive?: boolean;
@@ -859,6 +891,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onRetryMessage,
   onOpenDevLab,
   onOpenInDevLab,
+  onPersistArtifactFix,
   pendingDraft,
   onConsumePendingDraft,
   autoOpenMitraLive = false,
@@ -2841,32 +2874,43 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {/* Historical Committed Messages (Memoized: NEVER re-render during active token streaming) */}
-        {messages.map((msg, msgIndex) => (
-          <ChatMessageBubbleItem
-            key={msg.id}
-            msg={msg}
-            msgIndex={msgIndex}
-            prevMsg={msgIndex > 0 ? messages[msgIndex - 1] : null}
-            accentStyles={accentStyles}
-            themeAccent={themeAccent}
-            appName={brand.fullName}
-            isSpeaking={currentlySpeakingId === msg.id}
-            isCopied={copiedId === msg.id}
-            isDownloadingPdf={downloadingPdfId === msg.id}
-            reaction={reactionsMap[msg.id] || ''}
-            onSpeak={handleSpeak}
-            onCopy={handleCopy}
-            onExportPdf={handleExportPdf}
-            onToggleReaction={toggleReaction}
-            onGenerateImage={onGenerateImage}
-            onAttachImageForEdit={handleAttachImageForEdit}
-            onPreviewImage={handlePreviewImage}
-            onSetInputText={handleSetInputText}
-            onRetryMessage={onRetryMessage}
-            onOpenInDevLab={onOpenInDevLab}
-            onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
-          />
-        ))}
+        {messages.map((msg, msgIndex) => {
+          const isTurnStreaming = isLoading || Boolean(smoothedStreamingMessage);
+          const isInLatestTurn = smoothedStreamingMessage
+            ? msgIndex === messages.length - 1 && msg.role === 'user'
+            : isRetryAllowedForMessageIndex(messages, msgIndex);
+          const canRetryBubble = Boolean(onRetryMessage) && isInLatestTurn;
+          const retryDisabledBubble = canRetryBubble && isTurnStreaming;
+          return (
+            <ChatMessageBubbleItem
+              key={msg.id}
+              msg={msg}
+              msgIndex={msgIndex}
+              prevMsg={msgIndex > 0 ? messages[msgIndex - 1] : null}
+              accentStyles={accentStyles}
+              themeAccent={themeAccent}
+              appName={brand.fullName}
+              isSpeaking={currentlySpeakingId === msg.id}
+              isCopied={copiedId === msg.id}
+              isDownloadingPdf={downloadingPdfId === msg.id}
+              reaction={reactionsMap[msg.id] || ''}
+              onSpeak={handleSpeak}
+              onCopy={handleCopy}
+              onExportPdf={handleExportPdf}
+              onToggleReaction={toggleReaction}
+              onGenerateImage={onGenerateImage}
+              onAttachImageForEdit={handleAttachImageForEdit}
+              onPreviewImage={handlePreviewImage}
+              onSetInputText={handleSetInputText}
+              canRetry={canRetryBubble}
+              retryDisabled={retryDisabledBubble}
+              onRetryMessage={canRetryBubble && !retryDisabledBubble ? onRetryMessage : undefined}
+              onOpenInDevLab={onOpenInDevLab}
+              onPersistArtifactFix={onPersistArtifactFix}
+              onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
+            />
+          );
+        })}
 
         {/* Isolated Active Streaming Assistant Bubble (60fps rAF reveal without touching history) */}
         {smoothedStreamingMessage && (
@@ -2890,7 +2934,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onAttachImageForEdit={handleAttachImageForEdit}
             onPreviewImage={handlePreviewImage}
             onSetInputText={handleSetInputText}
-            onRetryMessage={onRetryMessage}
+            canRetry={Boolean(onRetryMessage)}
+            retryDisabled={true}
+            onRetryMessage={undefined}
             onOpenInDevLab={onOpenInDevLab}
             onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
           />

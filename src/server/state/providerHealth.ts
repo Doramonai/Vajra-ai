@@ -43,7 +43,10 @@ export async function buildAndPersistProviderHealthSnapshot(input: {
   circuitSnapshots: ProviderCircuitSnapshot[];
   routerHealth?: Record<string, string>;
 }): Promise<Record<string, ProviderHealthEntry>> {
-  const out: Record<string, ProviderHealthEntry> = {};
+  const entriesMap = new Map<string, ProviderHealthEntry>();
+  const routerHealthMap = new Map<string, string>(
+    Object.entries(input.routerHealth || {}).map(([k, v]) => [k.toLowerCase().trim(), v])
+  );
   const nowIso = new Date().toISOString();
 
   for (const [provider, configured] of Object.entries(input.configuredProviders)) {
@@ -51,9 +54,8 @@ export async function buildAndPersistProviderHealthSnapshot(input: {
     const circuit = input.circuitSnapshots.find(
       (s) => s.provider === key || s.provider.startsWith(`${key}::`)
     );
-    const routerHealthy = input.routerHealth?.[key]
-      ? input.routerHealth[key] === 'healthy'
-      : undefined;
+    const routerStatus = routerHealthMap.get(key);
+    const routerHealthy = routerStatus ? routerStatus === 'healthy' : undefined;
 
     const entry: ProviderHealthEntry = {
       provider: key,
@@ -65,11 +67,11 @@ export async function buildAndPersistProviderHealthSnapshot(input: {
       updatedAt: nowIso,
     };
 
-    out[key] = entry;
+    entriesMap.set(key, entry);
     void runtimeStore
       .set(RUNTIME_KEYS.providerHealth(key), entry, PROVIDER_HEALTH_TTL_SECONDS)
       .catch(() => {});
   }
 
-  return out;
+  return Object.fromEntries(entriesMap.entries());
 }

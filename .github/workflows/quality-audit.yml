@@ -1,0 +1,59 @@
+name: Quality & Bundle Audit (Non-Blocking)
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+  workflow_dispatch:
+
+jobs:
+  quality-audit:
+    name: Non-Blocking Quality, Knip & Bundle Audit
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x (>=22.18.0)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+          cache: 'npm'
+
+      - name: Install Dependencies (strict npm ci)
+        run: npm ci
+
+      - name: TypeScript Typecheck
+        continue-on-error: true
+        run: |
+          npm run typecheck
+          npm run typecheck:strict-scripts
+
+      - name: Unit Test Suite
+        continue-on-error: true
+        run: npx tsx --test tests/*.test.ts
+
+      - name: Unused Code & Dependency Audit (Knip)
+        continue-on-error: true
+        run: |
+          echo "### Knip Unused Code & Dependency Report" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          npm run audit:unused | tee knip-report.txt | head -n 200 >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bundle Size Analysis (Visualizer)
+        continue-on-error: true
+        run: npm run analyze
+
+      - name: Upload Quality Audit Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-audit-reports
+          path: |
+            knip-report.txt
+            dist/stats.html
+          if-no-files-found: ignore

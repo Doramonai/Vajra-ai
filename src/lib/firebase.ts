@@ -61,7 +61,9 @@ export function validateFirebaseConfig(cfg: Partial<FirebaseOptions> | null | un
     };
   }
   const requiredFields: Array<keyof FirebaseOptions> = ['apiKey', 'authDomain', 'projectId', 'appId'];
-  const missingFields = requiredFields.filter((key) => isPlaceholderConfigValue(cfg[key]));
+  const missingFields = requiredFields.filter((key) =>
+    isPlaceholderConfigValue(Object.getOwnPropertyDescriptor(cfg, key)?.value)
+  );
   if (missingFields.length > 0) {
     return {
       valid: false,

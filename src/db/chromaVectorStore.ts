@@ -160,11 +160,11 @@ export class ChromaClient {
   }
 
   public getCollectionCounts(): Record<string, number> {
-    const out: Record<string, number> = {};
+    const out = new Map<string, number>();
     for (const [name, col] of this.collections.entries()) {
-      out[name] = col.count();
+      out.set(name, col.count());
     }
-    return out;
+    return Object.fromEntries(out);
   }
 
   public getActiveStoragePath(): string {
@@ -454,8 +454,13 @@ export class ChromaClient {
 
     for (const storePath of pathsToTry) {
       try {
-        if (!fs.existsSync(storePath)) continue;
-        const raw = fs.readFileSync(storePath, 'utf8');
+        const contained = resolveContainedPath(storePath, getAllowedStoreRoots());
+        if (!contained.safe || !contained.resolvedPath) continue;
+        const safeStorePath = contained.resolvedPath;
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated via resolveContainedPath against getAllowedStoreRoots()
+        if (!fs.existsSync(safeStorePath)) continue;
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated via resolveContainedPath against getAllowedStoreRoots()
+        const raw = fs.readFileSync(safeStorePath, 'utf8');
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') continue;
 
@@ -467,12 +472,16 @@ export class ChromaClient {
             ? parsed.collections
             : parsed;
         const metaMap =
-          parsed.collectionMeta && typeof parsed.collectionMeta === 'object' ? parsed.collectionMeta : {};
+          parsed.collectionMeta && typeof parsed.collectionMeta === 'object'
+            ? (parsed.collectionMeta as Record<string, ChromaCollectionOptions>)
+            : {};
 
         let loadedAny = false;
         for (const [name, docs] of Object.entries(collectionMap)) {
           if (Array.isArray(docs)) {
-            const colMeta = metaMap[name];
+            const colMeta = Object.getOwnPropertyDescriptor(metaMap, name)?.value as
+              | ChromaCollectionOptions
+              | undefined;
             const col = this.getOrCreateCollection(name, colMeta);
             const repairs = col._hydrate(docs);
             this.dimensionMismatchesFixed += repairs;

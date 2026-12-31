@@ -43,6 +43,7 @@ import {
   maskSecretHint,
   saveUserProviderCredentialsAsync,
 } from '../../lib/userProviderSettingsStore.ts';
+import { getExaApiKey } from '../searchProviders.ts';
 
 export interface ScopedRequestCredentials {
   customGeminiKey?: string;
@@ -135,7 +136,7 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
     deps.syncServerHealthManagerAuth(req, scoped);
 
     const tavilyConfigured = Boolean(process.env.TAVILY_API_KEY && process.env.TAVILY_API_KEY.trim().length > 5);
-    const exaConfigured = Boolean(process.env.EXA_API_KEY && process.env.EXA_API_KEY.trim().length > 5);
+    const exaConfigured = getExaApiKey().length > 5;
     const firecrawlConfigured = Boolean(process.env.FIRECRAWL_API_KEY && process.env.FIRECRAWL_API_KEY.trim().length > 5);
     const brightDataConfigured = Boolean(
       process.env.BRIGHTDATA_API_KEY &&
@@ -143,8 +144,13 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
       process.env.BRIGHTDATA_SERP_ZONE &&
       process.env.BRIGHTDATA_SERP_ZONE.trim().length > 0
     );
-    // Note: No api.x.ai / Grok chat client exists in this app; XAI_API_KEY / GROK_API_KEY
-    // is not an active provider and must never be aliased to EXA_API_KEY or GROQ_API_KEY.
+    const exaKeySource = (process.env.EXA_API_KEY_NEW || '').trim().length > 5
+      ? 'EXA_API_KEY_NEW'
+      : (process.env.EXA_API_KEY || '').trim().length > 5
+      ? 'EXA_API_KEY'
+      : 'none';
+    // Note: No api.x.ai / Grok chat client exists in this app; XAI_API_KEY is not integrated
+    // and must never be confused with Exa AI (EXA_API_KEY_NEW / EXA_API_KEY) or Groq (GROQ_API_KEY).
 
     res.json({
       geminiConfigured: Boolean(resolvedGemini),
@@ -167,8 +173,15 @@ export function createProviderPingRouter(deps: ProviderPingRouterDeps): express.
       sarvamSource: scoped.customSarvamKey ? 'Custom Key' : (envSarvam ? 'Server Environment' : 'None'),
       tavilyConfigured,
       exaConfigured,
+      exaKeySource,
       firecrawlConfigured,
       brightDataConfigured,
+      unintegratedProviders: {
+        xai: {
+          integrated: false,
+          note: 'Not integrated (api.x.ai is unused); active semantic search provider is Exa AI.',
+        },
+      },
     });
   });
 

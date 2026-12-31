@@ -1367,7 +1367,10 @@ export function validateModelRegistry(options: {
       continue;
     }
     seen.add(sm.id);
-    const credOk = providerTier === 'local' ? true : Boolean(configured[providerTier]);
+    const credOk =
+      providerTier === 'local'
+        ? true
+        : Boolean(Object.getOwnPropertyDescriptor(configured, providerTier)?.value);
     const live = options.healthLookup?.(providerTier, sm.id);
     let status: ModelHealth['status'] = live?.status || (credOk ? 'READY' : 'NOT_TESTED');
     if (status === 'PASS' && !live?.lastSuccessAt) {

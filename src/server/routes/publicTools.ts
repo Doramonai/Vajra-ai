@@ -71,7 +71,7 @@ export function createPublicToolsRouter(deps: PublicToolsRouterDeps): express.Ro
       }
       const results = await searchGlobalGeoLocations(q, 6);
       return res.json({ ok: true, results });
-    } catch (err: any) {
+    } catch (err: unknown) {
       return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Geo search failed') });
     }
   });
@@ -85,7 +85,7 @@ export function createPublicToolsRouter(deps: PublicToolsRouterDeps): express.Ro
       }
       const place = await reverseGeocodeCoordinates(lat, lon);
       return res.json({ ok: true, latitude: lat, longitude: lon, ...place });
-    } catch (err: any) {
+    } catch (err: unknown) {
       return res.status(500).json({ ok: false, error: sanitizeErrorMessage(err, 'Reverse geocode failed') });
     }
   });

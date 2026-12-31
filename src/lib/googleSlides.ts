@@ -26,7 +26,7 @@ export interface GooglePresentationInfo {
   title: string;
   slides?: Array<{
     objectId: string;
-    pageElements?: any[];
+    pageElements?: Array<Record<string, unknown>>;
   }>;
   revisionId?: string;
 }
@@ -124,7 +124,7 @@ export async function createPresentation(
   const presentationId = initialPres.presentationId;
 
   // Step 2: Build batchUpdate requests to create and populate slides
-  const requests: any[] = [];
+  const requests: Array<Record<string, unknown>> = [];
 
   slides.forEach((slide, idx) => {
     const slideId = `slide_custom_${Date.now()}_${idx}`;

@@ -79,7 +79,8 @@ export function parseFencedProjectFiles(output: string): ParsedProjectFile[] {
 
     let safePath = rawFile ? normalizeSafeProjectPath(rawFile) : null;
     if (!safePath) {
-      const fallback = LANG_EXT_MAP[langHint];
+      const fallbackDesc = Object.getOwnPropertyDescriptor(LANG_EXT_MAP, langHint);
+      const fallback = typeof fallbackDesc?.value === 'string' ? fallbackDesc.value : undefined;
       if (!fallback) continue;
       safePath = fallback;
     }

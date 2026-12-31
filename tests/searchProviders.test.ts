@@ -13,6 +13,14 @@ import {
   searchWithBrightDataSerp,
 } from '../src/server/searchProviders.ts';
 import { redactSecretPatterns } from '../src/lib/securityShield.ts';
+import {
+  buildEntityVerificationDirective,
+  type NewsArticleRecord,
+} from '../src/lib/tools/webMarketSearchTools.ts';
+import {
+  planEntityLockedSearchQueries,
+  verifyArticlesAgainstTargetEntity,
+} from '../server.ts';
 
 function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T> | T): Promise<T> {
   const prev: Record<string, string | undefined> = {};
@@ -556,4 +564,154 @@ test('Exa surfaces clean non-sensitive EXA_API_KEY rejection message on HTTP 401
     globalThis.fetch = origFetch;
   }
 });
+
+test('Bright Data SERP validates userLocation against ISO country codes so language codes fall back to gl=in', async () => {
+  const origFetch = globalThis.fetch;
+  const capturedGls: string[] = [];
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as { url?: string };
+    const target = new URL(String(body.url || ''));
+    capturedGls.push(target.searchParams.get('gl') || '');
+    return new Response(JSON.stringify({ organic: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    await withEnv(
+      { BRIGHTDATA_API_KEY: '00000000-0000-0000-0000-000000000001', BRIGHTDATA_SERP_ZONE: 'serp_zone_test' },
+      async () => {
+        await searchWithBrightDataSerp({ query: 'India news', userLocation: 'hi' });
+        await searchWithBrightDataSerp({ query: 'India news', userLocation: 'en' });
+        await searchWithBrightDataSerp({ query: 'US news', userLocation: 'en-US' });
+        await searchWithBrightDataSerp({ query: 'US news', userLocation: 'US' });
+        assert.deepEqual(capturedGls, ['in', 'in', 'us', 'us']);
+      }
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Entity lock preserves exact named entity across Devanagari/Latin angles, Exa phrasing with 400 fallback, and excludes unrelated same-area results', async () => {
+  const origFetch = globalThis.fetch;
+
+  try {
+    // 1. Query planner drops drifted city-only angle and preserves exact Devanagari + Latin entity angles
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  primaryEntity: 'राजेश शर्मा',
+                  primaryEntityLatin: 'Rajesh Sharma',
+                  queries: [
+                    'नोएडा सेक्टर 76 ताजा खबर', // drifted: dropped राजेश शर्मा -> must be rejected
+                    'राजेश शर्मा नोएडा सेक्टर 76 केस', // keeps Devanagari entity -> keep
+                    'Rajesh Sharma Noida Sector 76 case', // keeps Latin entity -> keep
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const plan = await planEntityLockedSearchQueries('नोएडा सेक्टर 76 में राजेश शर्मा केस की ताज़ा खबर', {
+      groqKey: 'gsk_test_fake_123456',
+    });
+    assert.equal(plan.primaryEntity, 'राजेश शर्मा');
+    assert.equal(plan.primaryEntityLatin, 'Rajesh Sharma');
+    assert.ok(plan.queries.length === 3);
+    assert.ok(plan.queries[0].includes('राजेश शर्मा'));
+    assert.ok(plan.queries[1].includes('राजेश शर्मा'));
+    assert.ok(plan.queries[2].includes('Rajesh Sharma'));
+    assert.equal(plan.queries.includes('नोएडा सेक्टर 76 ताजा खबर'), false);
+
+    // 2. Exa search sends exact-entity phrasing + includeText and drops includeText cleanly on HTTP 400 while keeping exact entity
+    const exaBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      exaBodies.push(JSON.parse(String(init?.body || '{}')));
+      if (exaBodies.length === 1) {
+        return new Response(JSON.stringify({ error: 'includeText is deprecated' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: 'Noida Sector 76 different person incident',
+              url: 'https://example.com/other-person',
+              highlights: ['Another unrelated story from Sector 76 Noida involving Amit Verma'],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    await withEnv({ EXA_API_KEY_NEW: 'exa_sk_unit_test_placeholder_0002' }, async () => {
+      const exaOut = await searchWithExa({
+        query: 'नोएडा सेक्टर 76 में राजेश शर्मा केस',
+        targetEntity: 'राजेश शर्मा',
+        targetEntityLatin: 'Rajesh Sharma',
+      });
+      assert.equal(exaOut.status, 'success');
+      assert.equal(exaBodies.length, 2);
+      assert.match(String(exaBodies[0].query), /"राजेश शर्मा"/);
+      assert.match(String(exaBodies[0].query), /Rajesh Sharma/);
+      assert.deepEqual(exaBodies[0].includeText, ['राजेश शर्मा']);
+      assert.equal('includeText' in exaBodies[1], false);
+      assert.match(String(exaBodies[1].query), /"राजेश शर्मा"/);
+    });
+
+    // 3. Semantic entity post-check rejects unrelated same-area story and emits explicit not-found directive
+    const candidateArticles: NewsArticleRecord[] = [
+      {
+        title: 'Noida Sector 76: Amit Verma incident update',
+        snippet: 'Police reported a different incident involving Amit Verma in Sector 76 Noida.',
+        url: 'https://example.com/other-person',
+        link: 'https://example.com/other-person',
+        source: 'example.com',
+        date: '2026-12-31',
+        pubDate: '2026-12-31',
+        engine: 'exa',
+      },
+    ];
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ matches: [] }) } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const evalRes = await verifyArticlesAgainstTargetEntity({
+      query: 'नोएडा सेक्टर 76 में राजेश शर्मा केस',
+      primaryEntity: 'राजेश शर्मा',
+      primaryEntityLatin: 'Rajesh Sharma',
+      articles: candidateArticles,
+      credentials: { groqKey: 'gsk_test_fake_123456' },
+    });
+    assert.equal(evalRes.hasExactEntityMatch, false);
+    assert.equal(evalRes.matchedArticles.length, 0);
+    assert.equal(evalRes.unrelatedArticles.length, 1);
+    assert.equal(evalRes.usedSemanticAiCheck, true);
+
+    const directive = buildEntityVerificationDirective(evalRes);
+    assert.match(directive, /ENTITY NOT FOUND IN VERIFIED SOURCES/i);
+    assert.match(directive, /राजेश शर्मा/);
+    assert.match(directive, /NEVER substitute/i);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 

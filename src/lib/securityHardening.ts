@@ -60,18 +60,21 @@ export function logSecurityEvent(
     siemEventRingBuffer.splice(0, siemEventRingBuffer.length - MAX_SIEM_BUFFER);
   }
 
-  const level = record.severity === 'high' || record.severity === 'critical' ? 'warn' : 'info';
-  logger[level](
-    {
-      securityEvent: record.event,
-      ip: record.ip,
-      uid: record.uid,
-      severity: record.severity,
-      reason: record.reason,
-      path: record.path,
-    },
-    `[SecurityAudit] ${record.event} - reason: ${record.reason}`
-  );
+  const isHighSeverity = record.severity === 'high' || record.severity === 'critical';
+  const logPayload = {
+    securityEvent: record.event,
+    ip: record.ip,
+    uid: record.uid,
+    severity: record.severity,
+    reason: record.reason,
+    path: record.path,
+  };
+  const logMessage = `[SecurityAudit] ${record.event} - reason: ${record.reason}`;
+  if (isHighSeverity) {
+    logger.warn(logPayload, logMessage);
+  } else {
+    logger.info(logPayload, logMessage);
+  }
 
   const siemUrl = process.env.SIEM_WEBHOOK_URL?.trim();
   if (siemUrl && /^https?:\/\//i.test(siemUrl) && !process.env.NODE_TEST_CONTEXT) {
@@ -105,7 +108,12 @@ export function sanitizeObjectDeep<T>(obj: T): T {
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       continue;
     }
-    result[key] = sanitizeObjectDeep(val);
+    Object.defineProperty(result, key, {
+      value: sanitizeObjectDeep(val),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return result as T;
 }
