@@ -32,6 +32,8 @@ import {
   ChevronRight,
   Sliders,
   Share2,
+  Swords,
+  Trash2,
 } from 'lucide-react';
 import { AVAILABLE_MODELS } from '../lib/models';
 import { authenticatedFetch } from '../lib/firebase';
@@ -39,6 +41,15 @@ import { apiUrl } from '../lib/apiBase';
 import { AppScreen, ThemeAccent, ProviderBenchmarkMetric } from '../types';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/types';
+import {
+  ARENA_BATTLES_UPDATED_EVENT,
+  ArenaBattleRecord,
+  BENCHMARK_STORAGE_KEY,
+  computeArenaWinRates,
+  parseBenchmarkStoragePayload,
+  resetArenaBattlesInStorage,
+  serializeBenchmarkStoragePayload,
+} from '../lib/modelArena';
 
 interface ProviderConfig {
   id: 'groq' | 'nvidia' | 'gemini' | 'cloudflare' | 'openrouter' | 'sarvam';
@@ -181,7 +192,7 @@ interface ModelBenchmarkDashboardProps {
   onSendToChat?: (text: string) => void;
 }
 
-const STORAGE_KEY = 'tattva_model_benchmark_history_v1';
+const STORAGE_KEY = BENCHMARK_STORAGE_KEY;
 
 export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = ({
   onNavigate,
@@ -209,15 +220,7 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
     return map;
   });
 
-  const [metrics, setMetrics] = useState<Record<string, ProviderBenchmarkMetric>>(() => {
-    // Attempt hydration from localStorage
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        return JSON.parse(saved);
-      }
-    } catch {}
-
+  const initialFallbackMetrics = useMemo(() => {
     const initial: Record<string, ProviderBenchmarkMetric> = {};
     for (const p of PROVIDERS) {
       initial[p.id] = {
@@ -235,7 +238,26 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
       };
     }
     return initial;
+  }, []);
+
+  const [metrics, setMetrics] = useState<Record<string, ProviderBenchmarkMetric>>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return parseBenchmarkStoragePayload(saved, initialFallbackMetrics).metrics;
+    } catch {
+      return initialFallbackMetrics;
+    }
   });
+
+  const [arenaBattles, setArenaBattles] = useState<ArenaBattleRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return parseBenchmarkStoragePayload(saved).arenaBattles;
+    } catch {
+      return [];
+    }
+  });
+  const [confirmResetBattles, setConfirmResetBattles] = useState(false);
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [activeRunningProvider, setActiveRunningProvider] = useState<string | null>(null);
@@ -248,12 +270,41 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
 
-  // Save metrics to localStorage
+  // Save metrics + arena battles using backward-compatible v2 envelope
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(metrics));
+      localStorage.setItem(STORAGE_KEY, serializeBenchmarkStoragePayload(metrics, arenaBattles));
     } catch {}
-  }, [metrics]);
+  }, [metrics, arenaBattles]);
+
+  // Sync arena battles updated from ModelArenaModal
+  useEffect(() => {
+    const syncBattles = () => {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        setArenaBattles(parseBenchmarkStoragePayload(saved).arenaBattles);
+      } catch {}
+    };
+    window.addEventListener(ARENA_BATTLES_UPDATED_EVENT, syncBattles);
+    window.addEventListener('storage', syncBattles);
+    return () => {
+      window.removeEventListener(ARENA_BATTLES_UPDATED_EVENT, syncBattles);
+      window.removeEventListener('storage', syncBattles);
+    };
+  }, []);
+
+  const arenaWinRates = useMemo(() => computeArenaWinRates(arenaBattles), [arenaBattles]);
+
+  const handleResetBattles = () => {
+    if (!confirmResetBattles) {
+      setConfirmResetBattles(true);
+      window.setTimeout(() => setConfirmResetBattles(false), 3000);
+      return;
+    }
+    resetArenaBattlesInStorage();
+    setArenaBattles([]);
+    setConfirmResetBattles(false);
+  };
 
   // Fetch server telemetry summary
   const fetchServerSummary = useCallback(async () => {
@@ -1258,6 +1309,65 @@ export const ModelBenchmarkDashboard: React.FC<ModelBenchmarkDashboardProps> = (
             </div>
           </div>
         </section>
+
+        {/* Compact Arena Battle Win Rate Indicator (shown only when Arena battles exist) */}
+        {arenaBattles.length > 0 && (
+          <section className="bg-[#0e1424] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Swords className="w-4 h-4 text-violet-400 shrink-0" />
+                <h2 className="text-sm font-semibold text-slate-200 truncate">
+                  {t('bench.battleWinRateHeading')}
+                </h2>
+                <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap tabular-nums">
+                  · {t('bench.battleWinRateSub', { count: String(arenaBattles.length) })}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetBattles}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  confirmResetBattles
+                    ? 'bg-rose-600 border-rose-400 text-white'
+                    : 'bg-slate-900 border-slate-700 hover:border-rose-500/50 text-slate-300 hover:text-rose-200'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {confirmResetBattles ? t('bench.battleResetConfirm') : t('bench.battleReset')}
+                </span>
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {arenaWinRates.map((entry) => (
+                <div
+                  key={entry.providerId}
+                  className="rounded-xl bg-[#090d16] border border-slate-800/90 p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-200 truncate">{entry.providerName}</span>
+                    <span className="font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                      {entry.winRatePct}%
+                    </span>
+                  </div>
+                  <div className="h-2 rounded bg-slate-900 overflow-hidden">
+                    <div
+                      className="h-full rounded bg-violet-500 transition-all duration-300"
+                      style={{ width: `${Math.max(entry.winRatePct > 0 ? 4 : 0, entry.winRatePct)}%` }}
+                    />
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                    {t('bench.battleRecordLabel', {
+                      wins: String(entry.wins),
+                      losses: String(entry.losses),
+                      ties: String(entry.ties),
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* 5. Comprehensive Comparison Table & Matrix */}
         <section className="bg-[#0e1424] border border-slate-800 rounded-2xl overflow-hidden space-y-0">

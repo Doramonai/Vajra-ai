@@ -125,7 +125,7 @@
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Tamil', 'Noto Sans Telugu', 'Noto Sans Kannada', 'Noto Sans Malayalam', 'Noto Sans Gujarati', 'Noto Sans Gurmukhi', 'Noto Sans Oriya', 'Noto Sans Ol Chiki', 'Noto Sans Meetei Mayek', 'Noto Naskh Arabic', 'Noto Nastaliq Urdu', 'PingFang SC', 'Hiragino Sans', 'Microsoft YaHei', 'Malgun Gothic', system-ui, -apple-system, sans-serif;
     font-size: 15px;
     line-height: 1.55;
     -webkit-tap-highlight-color: transparent;
@@ -196,7 +196,7 @@
   h3,
   h4,
   .font-display {
-    font-family: 'Outfit', 'Inter', 'Noto Sans Devanagari', system-ui, sans-serif;
+    font-family: 'Outfit', 'Inter', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Tamil', 'Noto Sans Telugu', 'Noto Sans Kannada', 'Noto Sans Malayalam', 'Noto Sans Gujarati', 'Noto Sans Gurmukhi', 'Noto Sans Oriya', 'Noto Sans Ol Chiki', 'Noto Sans Meetei Mayek', 'Noto Naskh Arabic', 'Noto Nastaliq Urdu', 'PingFang SC', 'Hiragino Sans', 'Microsoft YaHei', 'Malgun Gothic', system-ui, sans-serif;
   }
 
   code,

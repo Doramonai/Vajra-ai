@@ -90,7 +90,8 @@ test('E4: MitraLiveModal uses full-screen immersive view, real audio level orb/w
   assert.match(liveModal, /data-testid="mitra-live-more-btn"/);
   assert.match(liveModal, /testId="mitra-live-more-sheet"/);
   assert.match(liveModal, /data-testid="live-screen-share-note"/);
-  assert.match(liveModal, /Screen share is unavailable in mobile browsers/);
+  assert.match(liveModal, /screenShareUnavailableText/);
+  assert.match(liveModal, /mitraLive\.screenShareUnavailableBadge/);
 });
 
 test('E5: Tiger image converted from JPG to WebP & all icon-only buttons have aria-labels', () => {

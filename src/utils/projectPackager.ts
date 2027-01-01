@@ -6,6 +6,7 @@
  * Generates valid standard ZIP archives directly in-browser for instant download.
  */
 
+import JSZip from 'jszip';
 import { DevLabFile } from '../types';
 
 export interface ZipEntryInput {
@@ -114,6 +115,44 @@ export function buildZipBlob(entries: ZipEntryInput[]): Blob {
 
   return new Blob([...localParts, ...centralParts, eocd] as BlobPart[], {
     type: 'application/zip',
+  });
+}
+
+function sanitizeZipEntryPath(rawPath: string): string {
+  const normalized = String(rawPath || 'file.txt')
+    .replace(/\\/g, '/')
+    .replace(/^[a-zA-Z]:/, '')
+    .split('/')
+    .filter((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+    .join('/');
+  return normalized || 'file.txt';
+}
+
+/**
+ * Creates a JSZip archive instance from multi-file entries with safe relative path sanitization.
+ */
+export async function createProjectZipArchive(entries: ZipEntryInput[]): Promise<JSZip> {
+  const zip = new JSZip();
+  const seen = new Set<string>();
+  for (const rawEntry of entries) {
+    const rawPath = rawEntry.path || rawEntry.name || 'file.txt';
+    const cleanPath = sanitizeZipEntryPath(rawPath);
+    if (!cleanPath || seen.has(cleanPath)) continue;
+    seen.add(cleanPath);
+    zip.file(cleanPath, rawEntry.content);
+  }
+  return zip;
+}
+
+/**
+ * Builds a DEFLATE-compressed .zip Blob client-side using JSZip for 1-click project export.
+ */
+export async function buildProjectZipWithJsZip(entries: ZipEntryInput[]): Promise<Blob> {
+  const zip = await createProjectZipArchive(entries);
+  return zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
   });
 }
 

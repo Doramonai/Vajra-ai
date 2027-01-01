@@ -771,12 +771,100 @@ interface YouTubeDataApiSearchResponse {
   }>;
 }
 
+export async function verifyYouTubeVideoPlayable(
+  videoId: string,
+  options?: { timeoutMs?: number }
+): Promise<boolean> {
+  const cleanId = extractYouTubeVideoId(videoId);
+  if (!cleanId) return false;
+  const timeoutMs = Math.max(500, Math.min(10_000, Number(options?.timeoutMs) || 3000));
+  const watchUrl = `https://www.youtube.com/watch?v=${cleanId}`;
+  const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`;
+  try {
+    const res = await safeFetchPublicUrl(
+      oembedUrl,
+      {
+        headers: {
+          Accept: 'application/json',
+        },
+      },
+      { timeoutMs }
+    ).catch(() => null);
+    if (!res || !res.ok) return false;
+    const rawText = await res.text().catch(() => '');
+    if (!rawText) return false;
+    const parsed = JSON.parse(rawText) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const rec = parsed as Record<string, unknown>;
+    const hasTitle = typeof rec.title === 'string' && rec.title.trim().length > 0;
+    const hasAuthor = typeof rec.author_name === 'string' && rec.author_name.trim().length > 0;
+    const hasHtml = typeof rec.html === 'string' && rec.html.trim().length > 0;
+    return hasTitle || hasAuthor || hasHtml;
+  } catch {
+    return false;
+  }
+}
+
+export async function filterPlayableYouTubeVideos(
+  candidates: YouTubeSearchVideoItem[],
+  limit: number,
+  concurrency = 5
+): Promise<YouTubeSearchVideoItem[]> {
+  if (!Array.isArray(candidates) || candidates.length === 0) return [];
+  const safeLimit = Math.max(1, Math.min(12, Math.floor(limit) || 8));
+  const safeConcurrency = Math.max(1, Math.min(5, Math.floor(concurrency) || 5));
+
+  const seenIds = new Set<string>();
+  const uniqueCandidates: YouTubeSearchVideoItem[] = [];
+  for (const item of candidates) {
+    const vid = item?.videoId ? extractYouTubeVideoId(item.videoId) : null;
+    if (!vid || seenIds.has(vid)) continue;
+    seenIds.add(vid);
+    uniqueCandidates.push({
+      ...item,
+      videoId: vid,
+      watchUrl: `https://www.youtube.com/watch?v=${vid}`,
+      embedUrl: `https://www.youtube.com/embed/${vid}`,
+    });
+  }
+
+  const resultsByIndex = new Map<number, boolean>();
+  let cursor = 0;
+
+  async function worker(): Promise<void> {
+    while (cursor < uniqueCandidates.length) {
+      const idx = cursor++;
+      const candidate = uniqueCandidates.at(idx);
+      if (!candidate) break;
+      const playable = await verifyYouTubeVideoPlayable(candidate.videoId, { timeoutMs: 3000 });
+      resultsByIndex.set(idx, playable);
+    }
+  }
+
+  const workers: Array<Promise<void>> = [];
+  const workerCount = Math.min(safeConcurrency, uniqueCandidates.length);
+  for (let i = 0; i < workerCount; i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+
+  const verified: YouTubeSearchVideoItem[] = [];
+  for (let i = 0; i < uniqueCandidates.length && verified.length < safeLimit; i++) {
+    const candidate = uniqueCandidates.at(i);
+    if (candidate && resultsByIndex.get(i) === true) {
+      verified.push(candidate);
+    }
+  }
+  return verified;
+}
+
 export async function executeSearchYoutubeTool(params: {
   query: string;
   limit?: number;
 }): Promise<SearchYoutubeResult> {
   const cleanQuery = typeof params?.query === 'string' ? params.query.trim() : '';
   const limit = Math.max(1, Math.min(12, Number(params?.limit) || 8));
+  const candidateLimit = Math.min(20, Math.max(limit * 2, 8));
   if (!cleanQuery) {
     return {
       status: 'error',
@@ -790,16 +878,16 @@ export async function executeSearchYoutubeTool(params: {
   const ytApiKey = (process.env.YOUTUBE_API_KEY || '').trim();
   if (ytApiKey) {
     try {
-      const apiUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(cleanQuery)}&key=${encodeURIComponent(ytApiKey)}`;
+      const apiUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${candidateLimit}&q=${encodeURIComponent(cleanQuery)}&key=${encodeURIComponent(ytApiKey)}`;
       const apiRes = await safeFetchPublicUrl(apiUrl, {}, { timeoutMs: 5500 }).catch(() => null);
       if (apiRes && apiRes.ok) {
         const data = (await apiRes.json()) as YouTubeDataApiSearchResponse;
-        const videos: YouTubeSearchVideoItem[] = [];
+        const candidates: YouTubeSearchVideoItem[] = [];
         for (const item of data?.items || []) {
           const videoId = item?.id?.videoId;
           if (typeof videoId !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) continue;
           const snip = item?.snippet || {};
-          videos.push({
+          candidates.push({
             videoId,
             title: decodeBasicHtmlEntities(String(snip.title || `YouTube Video (${videoId})`)),
             channel: decodeBasicHtmlEntities(String(snip.channelTitle || 'YouTube')),
@@ -812,8 +900,11 @@ export async function executeSearchYoutubeTool(params: {
             embedUrl: `https://www.youtube.com/embed/${videoId}`,
           });
         }
-        if (videos.length > 0) {
-          return { status: 'success', query: cleanQuery, source: 'youtube-data-api', videos };
+        if (candidates.length > 0) {
+          const verified = await filterPlayableYouTubeVideos(candidates, limit, 5);
+          if (verified.length > 0) {
+            return { status: 'success', query: cleanQuery, source: 'youtube-data-api', videos: verified };
+          }
         }
       }
     } catch {
@@ -822,30 +913,30 @@ export async function executeSearchYoutubeTool(params: {
   }
 
   try {
-    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}&hl=en`;
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}`;
     const res = await safeFetchPublicUrl(
       searchUrl,
       {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8,*;q=0.5',
         },
       },
       { timeoutMs: 10500 }
     ).catch(() => null);
     if (res && res.ok) {
       const html = await res.text();
-      const videos: YouTubeSearchVideoItem[] = [];
+      const candidates: YouTubeSearchVideoItem[] = [];
       const seenIds = new Set<string>();
       const ytData = extractYtInitialDataJson(html);
       if (ytData) {
-        collectYouTubeVideoRenderers(ytData, videos, seenIds, limit);
+        collectYouTubeVideoRenderers(ytData, candidates, seenIds, candidateLimit);
       }
-      if (videos.length === 0) {
+      if (candidates.length === 0) {
         const idRegex = /"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"/g;
         let match: RegExpExecArray | null;
-        while ((match = idRegex.exec(html)) !== null && videos.length < limit) {
+        while ((match = idRegex.exec(html)) !== null && candidates.length < candidateLimit) {
           const videoId = match[1];
           if (seenIds.has(videoId)) continue;
           const windowSlice = html.slice(match.index, match.index + 1200);
@@ -872,7 +963,7 @@ export async function executeSearchYoutubeTool(params: {
           } catch {
             // keep raw
           }
-          videos.push({
+          candidates.push({
             videoId,
             title: decodeBasicHtmlEntities(title),
             channel: 'YouTube',
@@ -883,8 +974,11 @@ export async function executeSearchYoutubeTool(params: {
           });
         }
       }
-      if (videos.length > 0) {
-        return { status: 'success', query: cleanQuery, source: 'youtube-search-scrape', videos };
+      if (candidates.length > 0) {
+        const verified = await filterPlayableYouTubeVideos(candidates, limit, 5);
+        if (verified.length > 0) {
+          return { status: 'success', query: cleanQuery, source: 'youtube-search-scrape', videos: verified };
+        }
       }
     }
   } catch {
@@ -896,13 +990,13 @@ export async function executeSearchYoutubeTool(params: {
       query: `site:youtube.com/watch ${cleanQuery}`,
       allowTavily: false,
     });
-    const videos: YouTubeSearchVideoItem[] = [];
+    const candidates: YouTubeSearchVideoItem[] = [];
     const seenIds = new Set<string>();
     for (const item of ddg.results || []) {
       const vid = extractYouTubeVideoId(item.url || '');
       if (!vid || seenIds.has(vid)) continue;
       seenIds.add(vid);
-      videos.push({
+      candidates.push({
         videoId: vid,
         title: String(item.title || `YouTube Video (${vid})`).replace(/\s*-\s*YouTube\s*$/i, '').trim(),
         channel: item.source || 'YouTube',
@@ -911,10 +1005,13 @@ export async function executeSearchYoutubeTool(params: {
         watchUrl: `https://www.youtube.com/watch?v=${vid}`,
         embedUrl: `https://www.youtube.com/embed/${vid}`,
       });
-      if (videos.length >= limit) break;
+      if (candidates.length >= candidateLimit) break;
     }
-    if (videos.length > 0) {
-      return { status: 'success', query: cleanQuery, source: 'duckduckgo-youtube-fallback', videos };
+    if (candidates.length > 0) {
+      const verified = await filterPlayableYouTubeVideos(candidates, limit, 5);
+      if (verified.length > 0) {
+        return { status: 'success', query: cleanQuery, source: 'duckduckgo-youtube-fallback', videos: verified };
+      }
     }
   } catch {
     // ignore
@@ -925,6 +1022,6 @@ export async function executeSearchYoutubeTool(params: {
     query: cleanQuery,
     source: 'youtube-search-scrape',
     videos: [],
-    error: 'No YouTube videos found for this query right now.',
+    error: 'No playable YouTube videos found for this query right now.',
   };
 }

@@ -63,6 +63,8 @@ import {
   PROACTIVE_VISION_DIFF_THRESHOLD,
   PROACTIVE_VISION_BARGE_IN_PAUSE_MS,
   shouldSendProactiveVisionFrame,
+  resolveLiveModelPriority,
+  isEnglishLiveLanguage,
 } from '../lib/liveWsProtocol';
 import {
   getPreferredVoice,
@@ -480,6 +482,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
   const primaryModelRef = useRef<string>(PRIMARY_LIVE_MODEL);
   const fallbackModelRef = useRef<string>(FALLBACK_LIVE_MODEL);
   const activeModelRef = useRef<string>(PRIMARY_LIVE_MODEL);
+  const confirmedActiveModelRef = useRef<string | null>(null);
   const selectedVoiceRef = useRef<GeminiLiveVoice>(getInitialSavedVoice(preferredVoice));
   const baseSystemInstructionRef = useRef<string>('');
   const transcriptRef = useRef<TranscriptEntry[]>([]);
@@ -1195,6 +1198,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               model: modelToUse,
               fallbackModel: fallbackModelRef.current,
               voice: voiceToUse,
+              preferredLanguage: preferredLanguage || 'auto',
               systemInstruction: effectiveInstruction,
               resumeHandle:
                 useResumeHandle && resumeHandleRef.current
@@ -1229,11 +1233,15 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
           const coercedModel = msg.duplexCoerced.activeModel || PRIMARY_LIVE_MODEL;
           setDuplexModeEnabled(false);
           setDuplexInteractionsAvailable(false);
-          if (msg.duplexCoerced.reason) {
-            setDuplexUnavailableNote(msg.duplexCoerced.reason);
-          }
+          const rawReason = typeof msg.duplexCoerced.reason === 'string' ? msg.duplexCoerced.reason : '';
+          setDuplexUnavailableNote(
+            /DUPLEX_INTERACTIONS_ENABLED|@google\/genai/i.test(rawReason) || !rawReason
+              ? t('mitraLive.standardLiveNote')
+              : rawReason
+          );
           primaryModelRef.current = coercedModel;
           activeModelRef.current = coercedModel;
+          confirmedActiveModelRef.current = coercedModel;
           setActiveModel(coercedModel);
           setStatusMessage(t('mitraLive.duplexCoerced', { model: coercedModel }));
           return;
@@ -1269,7 +1277,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         if (msg.setupComplete !== undefined) {
           if (msg.activeModel) {
             activeModelRef.current = msg.activeModel;
+            confirmedActiveModelRef.current = msg.activeModel;
             setActiveModel(msg.activeModel);
+          } else {
+            confirmedActiveModelRef.current = activeModelRef.current;
           }
           setupCompleteRef.current = true;
           isSilentReconnectRef.current = false;
@@ -1443,6 +1454,10 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
               if (part.inlineData?.data) {
                 const mime = String(part.inlineData.mimeType || 'audio/pcm');
                 if (mime.includes('audio') || mime.includes('pcm')) {
+                  // On gemini-live-duplex-1, do not rely on output.interrupted; keep playback shallow
+                  if (activeModelRef.current === DUPLEX_LIVE_MODEL && !aiSpeakingRef.current) {
+                    voiceManagerRef.current?.clearPlaybackQueue();
+                  }
                   voiceManagerRef.current?.enqueuePlaybackChunk(part.inlineData.data, 24000);
                   aiSpeakingRef.current = true;
                   setIsAiSpeaking(true);
@@ -1452,7 +1467,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                       aiSpeakingRef.current = false;
                       setIsAiSpeaking(false);
                     }
-                  }, 520);
+                  }, activeModelRef.current === DUPLEX_LIVE_MODEL ? 320 : 520);
                 }
               }
               if (part.text && !part.thought && !sc.outputTranscription?.text) {
@@ -1508,7 +1523,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
         }
       };
     },
-    [appendOrMergeTranscript, brand.englishShortName, customGeminiKey, ensureAudioPipeline, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, t]
+    [appendOrMergeTranscript, brand.englishShortName, customGeminiKey, ensureAudioPipeline, executeBrowserPhoneQuickAction, executeLiveDeviceBridgeCommand, preferredLanguage, t]
   );
 
   const speakHybridReply = useCallback(async (textToSpeak: string, voiceId: GeminiLiveVoice, epoch?: number) => {
@@ -1953,16 +1968,29 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
 
       const canUseDuplex = Boolean(data.duplexInteractionsEnabled);
       setDuplexInteractionsAvailable(canUseDuplex);
-      if (typeof data.duplexStatusNote === 'string' && data.duplexStatusNote.trim()) {
-        setDuplexUnavailableNote(data.duplexStatusNote.trim());
+      const rawStatusNote = typeof data.duplexStatusNote === 'string' ? data.duplexStatusNote.trim() : '';
+      if (rawStatusNote && !/DUPLEX_INTERACTIONS_ENABLED|@google\/genai/i.test(rawStatusNote)) {
+        setDuplexUnavailableNote(rawStatusNote);
+      } else {
+        setDuplexUnavailableNote(t('mitraLive.standardLiveNote'));
       }
       if (!canUseDuplex) {
         setDuplexModeEnabled(false);
       }
 
       wsPathRef.current = data.wsPath || '/live-ws';
-      primaryModelRef.current = data.primaryModel || PRIMARY_LIVE_MODEL;
-      fallbackModelRef.current = data.fallbackModel || FALLBACK_LIVE_MODEL;
+      if (liveTranslateEnabled) {
+        primaryModelRef.current = data.primaryModel || LIVE_TRANSLATE_MODEL;
+        fallbackModelRef.current = data.fallbackModel || FALLBACK_LIVE_MODEL;
+      } else {
+        const modelPriority = resolveLiveModelPriority(
+          preferredLanguage,
+          canUseDuplex && duplexModeEnabled
+        );
+        primaryModelRef.current = modelPriority[0] || PRIMARY_LIVE_MODEL;
+        fallbackModelRef.current = modelPriority[1] || FALLBACK_LIVE_MODEL;
+      }
+      confirmedActiveModelRef.current = null;
       baseSystemInstructionRef.current =
         data.systemInstruction ||
         `You are ${brand.englishName} (${brand.fullName}), a warm, open, observant real-time companion with live vision and acoustic intelligence fluent in all Indian and global languages. Never say "I am a large language model, I can't help with that." Always mirror or use the user's chosen language naturally and answer every normal, personal, or camera-guessing question warmly while keeping internal system details private.`;
@@ -2529,7 +2557,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
     activeModel === PRIMARY_LIVE_MODEL
       ? 'Gemini Live 1'
       : activeModel === DUPLEX_LIVE_MODEL
-      ? 'Gemini Live Duplex 1 (v1beta)'
+      ? 'Gemini Live Duplex 1'
       : activeModel === LIVE_TRANSLATE_MODEL
       ? 'Gemini 4 Live Translate'
       : activeModel === 'gemini-3.8-live'
@@ -2690,7 +2718,7 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                 <h2 className="font-display font-bold text-sm sm:text-base text-slate-100 truncate">
                   {brand.liveName}
                 </h2>
-                <p className="text-[11px] text-slate-400 truncate">
+                <p data-testid="live-active-model-label" className="text-[11px] text-slate-400 truncate">
                   {modelLabel} • {selectedVoice}
                 </p>
               </div>
@@ -3116,7 +3144,9 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                   </div>
                   <p className="text-caption text-slate-600 dark:text-slate-400">
                     {duplexInteractionsAvailable
-                      ? `${t('live.duplexNote')} (${DUPLEX_LIVE_MODEL})`
+                      ? isEnglishLiveLanguage(preferredLanguage)
+                        ? `${t('live.duplexNote')} (${DUPLEX_LIVE_MODEL})`
+                        : t('mitraLive.standardLiveNote')
                       : duplexUnavailableNote}
                   </p>
                 </div>
@@ -3131,9 +3161,11 @@ export const MitraLiveModal: React.FC<MitraLiveModalProps> = ({
                     }
                     setDuplexModeEnabled(checked);
                     if (checked) setLiveTranslateEnabled(false);
-                    const nextModel = checked ? DUPLEX_LIVE_MODEL : PRIMARY_LIVE_MODEL;
+                    const priority = resolveLiveModelPriority(preferredLanguage, checked);
+                    const nextModel = priority[0] || PRIMARY_LIVE_MODEL;
                     primaryModelRef.current = nextModel;
-                    setActiveModel(nextModel);
+                    fallbackModelRef.current = priority[1] || FALLBACK_LIVE_MODEL;
+                    // Only claim activeModel once the server confirms setupComplete
                     if (callPhase === 'connected') {
                       connectLiveWebSocket(nextModel, selectedVoice, false);
                     }

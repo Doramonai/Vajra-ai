@@ -188,7 +188,7 @@ export const LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'summarize_youtube',
     description:
-      'Extract video metadata (title, channel, thumbnail) and closed-caption transcript text for any YouTube video URL or 11-character video ID so the video can be accurately summarized without guessing.',
+      'Extract video metadata (title, channel, thumbnail) and closed-caption transcript text for any YouTube video URL or 11-character video ID in any language so the video can be accurately summarized without guessing. Never invent a videoId or youtube.com URL.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -203,17 +203,17 @@ export const LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'search_youtube',
     description:
-      'Search YouTube for real playable videos by topic, song, artist, or title and return verified videoId, title, channel, duration, and thumbnail URLs. Always call this before embedding a YouTube video when the user did not supply a link.',
+      'Language-agnostic media search across ALL languages and scripts (including Hindi, Hinglish, regional Indic, and global languages). Call this directly whenever the user intends to play, watch, listen to, or find a song, music video, lecture, tutorial, podcast, or video — even if the word "YouTube" is never written. Returns verified playable videoId, title, channel, duration, and thumbnail URLs. Never invent, guess, or emit a raw youtube.com/watch?v= URL from memory; only embed a videoId returned by this tool in the current turn.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         query: {
           type: Type.STRING,
-          description: 'YouTube search query (e.g. "lofi hip hop study beats", "Arijit Singh Kesariya", "React hooks tutorial").',
+          description: 'Clean search query for the song, artist, topic, lecture, or video in the user\'s original language or script (no meta-instructions).',
         },
         limit: {
           type: Type.NUMBER,
-          description: 'Optional maximum number of video results to return (default 8, max 12).',
+          description: 'Optional maximum number of verified playable video results to return (default 8, max 12).',
         },
       },
       required: ['query'],
@@ -438,7 +438,7 @@ export const CHAT_TOOLS_OPENAI = [
     function: {
       name: 'summarize_youtube',
       description:
-        'Extract YouTube video title, author metadata, and captions/transcript text for any YouTube URL or 11-character video ID.',
+        'Extract YouTube video title, author metadata, and captions/transcript text for any YouTube URL or 11-character video ID in any language. Never invent a videoId or URL.',
       parameters: {
         type: 'object',
         properties: {
@@ -453,12 +453,12 @@ export const CHAT_TOOLS_OPENAI = [
     function: {
       name: 'search_youtube',
       description:
-        'Search YouTube for real playable videos by topic, song, or title and return verified videoId, title, channel, duration, and thumbnails.',
+        'Language-agnostic video & music search across ALL languages and scripts (including Hinglish and regional Indic languages). Call directly whenever the user wants to play, watch, listen to, or find any song, video, lecture, or tutorial — even if "YouTube" is never mentioned. Returns verified playable videoId, title, channel, duration, and thumbnails. Never invent or emit raw youtube.com/watch?v= URLs from memory.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'YouTube search query.' },
-          limit: { type: 'number', description: 'Maximum results (default 8).' },
+          query: { type: 'string', description: 'Clean song, artist, topic, or video search query in the user\'s original language or script.' },
+          limit: { type: 'number', description: 'Maximum verified playable results (default 8, max 12).' },
         },
         required: ['query'],
       },

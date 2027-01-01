@@ -12,6 +12,7 @@ import { FeedbackModal } from './components/FeedbackCard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProactiveNotificationBanner } from './components/ProactiveNotificationBanner';
 import { androidBridge } from './bridge/AndroidBridge';
+import { resolveSearchEngineBillingMeta } from './utils/diagnosticsMeta';
 
 import { AuthProvider, useAppAuth } from './context/AuthContext';
 import { getFirebaseAuthHeaders, toSafeIsoHeader, toSafeCredentialHeader } from './lib/firebase';
@@ -1461,22 +1462,17 @@ function AppContent() {
       };
 
       const scheduleStreamUiFlush = () => {
-        // Batch streaming token flushes (~40ms + RAF) and update ONLY the active assistant bubble
-        if (rafIdRef.current !== null || flushTimerRef.current !== null) return;
-        const elapsed = performance.now() - lastStreamFlushAtRef.current;
-        const delay = Math.max(0, 40 - elapsed);
-        const triggerRaf = () => {
+        // Coalesce streaming token updates strictly per animation frame (single RAF layer;
+        // ChatView owns the smooth 60fps grapheme-safe reveal loop without dual-buffer stalling).
+        if (rafIdRef.current !== null) return;
+        if (flushTimerRef.current !== null) {
+          clearTimeout(flushTimerRef.current);
           flushTimerRef.current = null;
-          rafIdRef.current = requestAnimationFrame(() => {
-            rafIdRef.current = null;
-            flushActiveBubble();
-          });
-        };
-        if (delay <= 4) {
-          triggerRaf();
-        } else {
-          flushTimerRef.current = setTimeout(triggerRaf, delay);
         }
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          flushActiveBubble();
+        });
       };
 
       type DeviceBridgeCommandPayload = {
@@ -1587,11 +1583,35 @@ function AppContent() {
 
         if (parsed.type === 'process_step' && parsed.step) {
           const incomingStep = parsed.step as ChatProcessStep;
-          const existingIdx = detectedProcessSteps.findIndex((s) => s.id === incomingStep.id);
+          const isSearchOp = incomingStep.operation === 'search' || incomingStep.operation === 'scrape';
+          const incomingMeta = isSearchOp
+            ? resolveSearchEngineBillingMeta(incomingStep.engine || incomingStep.provider || '')
+            : null;
+          const normalizedIncoming: ChatProcessStep =
+            isSearchOp && incomingMeta
+              ? {
+                  ...incomingStep,
+                  engine: incomingMeta.engine,
+                  billingTier: incomingStep.billingTier ?? incomingMeta.billingTier,
+                }
+              : incomingStep;
+          const existingByIdIdx = detectedProcessSteps.findIndex((s) => s.id === normalizedIncoming.id);
+          const existingRunningOpIdx =
+            existingByIdIdx < 0 && isSearchOp && incomingMeta
+              ? detectedProcessSteps.findIndex(
+                  (s) =>
+                    s.status === 'running' &&
+                    s.operation === normalizedIncoming.operation &&
+                    resolveSearchEngineBillingMeta(s.engine || s.provider || '').engine.toLowerCase() ===
+                      incomingMeta.engine.toLowerCase()
+                )
+              : -1;
+          const existingIdx = existingByIdIdx >= 0 ? existingByIdIdx : existingRunningOpIdx;
           if (existingIdx >= 0) {
-            detectedProcessSteps[existingIdx] = incomingStep;
+            const matchedId = detectedProcessSteps.at(existingIdx)?.id || normalizedIncoming.id;
+            detectedProcessSteps.splice(existingIdx, 1, { ...normalizedIncoming, id: matchedId });
           } else {
-            detectedProcessSteps.push(incomingStep);
+            detectedProcessSteps.push(normalizedIncoming);
           }
           scheduleStreamUiFlush();
         } else if (parsed.type === 'thought') {

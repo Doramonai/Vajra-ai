@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { UrlPreviewMeta, UrlPreviewStage } from '../types';
 import { useI18n } from '../i18n';
+import { canonicalizeSourceUrlKey } from '../utils/youtubeEmbed';
 
 interface Source {
   title: string;
@@ -306,25 +307,30 @@ const UrlProgressCard: React.FC<UrlProgressCardProps> = ({ preview }) => {
 export const SearchSources: React.FC<SearchSourcesProps> = ({ sources, urlPreviews }) => {
   const { t } = useI18n();
   const hasPreviews = Array.isArray(urlPreviews) && urlPreviews.length > 0;
-  const previewUrls = new Set(
-    (urlPreviews || []).flatMap((p) =>
-      [getSafeExternalUrl(p.url), p.finalUrl ? getSafeExternalUrl(p.finalUrl) : null].filter(
-        (u): u is string => Boolean(u)
+  const previewKeys = new Set(
+    (urlPreviews || [])
+      .flatMap((p) =>
+        [getSafeExternalUrl(p.url), p.finalUrl ? getSafeExternalUrl(p.finalUrl) : null].filter(
+          (u): u is string => Boolean(u)
+        )
       )
-    )
+      .map((u) => canonicalizeSourceUrlKey(u))
+      .filter(Boolean)
   );
-  const filteredSources = (sources || [])
-    .map((s) => {
-      const safeUrl = getSafeExternalUrl(s?.url || '');
-      if (!safeUrl) return null;
-      return {
-        url: safeUrl,
-        title: sanitizeSourceDisplayTitle(s?.title || '', safeUrl),
-        domain: getCleanHostname(safeUrl) || safeUrl,
-      };
-    })
-    .filter((s): s is { url: string; title: string; domain: string } => Boolean(s))
-    .filter((s) => !previewUrls.has(s.url));
+  const seenSourceKeys = new Set<string>();
+  const filteredSources: Array<{ url: string; title: string; domain: string }> = [];
+  for (const s of sources || []) {
+    const safeUrl = getSafeExternalUrl(s?.url || '');
+    if (!safeUrl) continue;
+    const dedupeKey = canonicalizeSourceUrlKey(safeUrl);
+    if (!dedupeKey || previewKeys.has(dedupeKey) || seenSourceKeys.has(dedupeKey)) continue;
+    seenSourceKeys.add(dedupeKey);
+    filteredSources.push({
+      url: safeUrl,
+      title: sanitizeSourceDisplayTitle(s?.title || '', safeUrl),
+      domain: getCleanHostname(safeUrl) || safeUrl,
+    });
+  }
 
   if (!hasPreviews && filteredSources.length === 0) return null;
 

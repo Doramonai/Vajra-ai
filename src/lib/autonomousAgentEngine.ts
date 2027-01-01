@@ -658,7 +658,7 @@ function resolveAgentKey(customKey: unknown, envVarName: string, minLength = 6):
 function createGeminiClient(customKey?: string): GoogleGenAI | null {
   const key = resolveAgentKey(customKey, 'GEMINI_API_KEY', 6);
   if (!key) return null;
-  return new GoogleGenAI({ apiKey: key });
+  return new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta' });
 }
 
 function buildAgentSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {

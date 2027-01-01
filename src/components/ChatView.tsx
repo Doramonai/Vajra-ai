@@ -15,6 +15,11 @@ import { UserProfileMenu } from './UserProfileMenu';
 import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, ALL_TTS_VOICE_PROFILES, InChatArtifact, ChatAttachmentItem } from '../types';
 import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import { isRetryAllowedForMessageIndex } from '../lib/retryHelpers';
+import {
+  computeNextRevealIndex,
+  resolveMonotonicEffectiveContent,
+  shouldFlushRevealImmediately,
+} from '../lib/streamingReveal';
 import { useI18n } from '../i18n';
 import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
@@ -183,8 +188,22 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showReactionPicker, setShowReactionPicker] = useState(false);
   const reactionPickerRef = useRef<HTMLDivElement>(null);
+  const lastEffectiveRef = useRef<{ id: string; content: string } | null>(null);
   const deferredContent = React.useDeferredValue(msg.content);
-  const effectiveContent = msg.isStreaming ? msg.content : deferredContent;
+  const effectiveContent = React.useMemo(() => {
+    const resolved = resolveMonotonicEffectiveContent(lastEffectiveRef.current, {
+      id: msg.id,
+      content: msg.content,
+      isStreaming: Boolean(msg.isStreaming),
+      incomingDirectContent: msg.content,
+      deferredContent,
+    });
+    return resolved;
+  }, [msg.id, msg.content, msg.isStreaming, deferredContent]);
+
+  useEffect(() => {
+    lastEffectiveRef.current = { id: msg.id, content: effectiveContent };
+  }, [msg.id, effectiveContent]);
 
   useEffect(() => {
     if (!showReactionPicker) return;
@@ -298,7 +317,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 )}
                 {msg.imageUri && (
                   <div className="mt-2 rounded-xl overflow-hidden border border-white/20 max-w-[220px]">
-                    <img src={msg.imageUri} alt="User Upload" className="w-full h-auto object-cover" />
+                    <img src={msg.imageUri} alt={t('chat.userUploadAlt')} className="w-full h-auto object-cover" />
                   </div>
                 )}
               </>
@@ -314,7 +333,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               onClick={() => onCopy(msg.id, msg.content)}
               className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
               title={t('chat.copyMessageTitle')}
-              aria-label={`Copy user message ${msg.id.slice(-4)}`}
+              aria-label={t('chat.copyMessageTitle')}
             >
               {isCopied ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -332,7 +351,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                 }}
                 className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-slate-400 disabled:hover:bg-transparent"
                 title={t('chat.retryRegenerateTitle')}
-                aria-label="Retry message"
+                aria-label={t('chat.retryRegenerateTitle')}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -352,7 +371,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
                 title={t('chat.moreActionsTitle')}
-                aria-label="More message options"
+                aria-label={t('chat.moreActionsTitle')}
                 aria-expanded={showUserMenu}
               >
                 <MoreHorizontal className="w-3.5 h-3.5" />
@@ -424,7 +443,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             <div className="mb-3 rounded-2xl overflow-hidden border border-[#262935] shadow-2xl relative group bg-black/50">
               <img
                 src={renderedImg}
-                alt="Generated AI Art"
+                alt={t('chat.generatedArtAlt')}
                 onClick={() => onPreviewImage(renderedImg, msg.modelName)}
                 className="w-full max-h-96 object-contain rounded-2xl transition-transform duration-300 group-hover:scale-[1.01] cursor-zoom-in mx-auto"
                 loading="lazy"
@@ -432,7 +451,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
               />
               <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur-md text-[10px] font-semibold text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5">
                 <Sparkles className="w-3 h-3 text-cyan-400" />
-                <span>{msg.modelName || 'AI Image Studio'}</span>
+                <span>{msg.modelName || t('chat.imageStudioEditLabel')}</span>
               </div>
               <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
                 {prevMsg?.role === 'user' && prevMsg.content.trim().length > 0 && (
@@ -489,6 +508,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             hasFinalText={Boolean(cleanedText || renderedImg || artifacts.length > 0)}
             thinkingLevel={msg.thinkingLevel}
             thought={msg.thought}
+            runId={msg.id}
           />
 
           {/* Message Content with PrismJS Syntax Highlighting & Position-Preserved Inline Widgets/YouTube/Artifacts */}
@@ -630,7 +650,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                     : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
                 }`}
                 title={isSpeaking ? t('chat.stopSpeaking') : t('chat.listenTitle')}
-                aria-label={isSpeaking ? `Stop speaking message ${msg.id.slice(-4)}` : `Listen to message ${msg.id.slice(-4)}`}
+                aria-label={isSpeaking ? t('chat.stopSpeaking') : t('chat.listenTitle')}
               >
                 {isSpeaking ? (
                   <>
@@ -690,7 +710,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   }}
                   className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-slate-700 dark:disabled:hover:text-slate-300 disabled:hover:bg-transparent"
                   title={t('chat.regenerateTitle')}
-                  aria-label={`Regenerate response ${msg.id.slice(-4)}`}
+                  aria-label={t('chat.regenerateTitle')}
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
                   <span className="hidden sm:inline text-[10px] font-medium">{t('chat.regenerateShort')}</span>
@@ -723,7 +743,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                             : 'opacity-80 hover:opacity-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                         }`}
                         title={t('chat.reactTitle', { emoji: em })}
-                        aria-label={`React with ${em}`}
+                        aria-label={t('chat.reactTitle', { emoji: em })}
                       >
                         {em}
                       </button>
@@ -743,7 +763,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                       : 'text-slate-600 dark:text-slate-400 hover:text-cyan-700 dark:hover:text-cyan-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                   title={t('chat.fullEmojiPickerTitle')}
-                  aria-label="Open full emoji reaction picker"
+                  aria-label={t('chat.fullEmojiPickerTitle')}
                   aria-expanded={showReactionPicker}
                 >
                   <Smile className="w-3.5 h-3.5" />
@@ -1387,14 +1407,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     },
   }[themeAccent]), [themeAccent]);
 
-  // Smooth 60fps streaming reveal buffer refs
+  // Smooth 60fps grapheme-safe streaming reveal buffer refs
   const targetTextRef = useRef<string>('');
   const displayedTextRef = useRef<string>('');
   const pendingStreamBufferRef = useRef<string>('');
   const streamRafIdRef = useRef<number | null>(null);
   const scrollRafIdRef = useRef<number | null>(null);
   const activeStreamIdRef = useRef<string | null>(null);
-  const [revealedStreamContent, setRevealedStreamContent] = useState<string>('');
+  const revealLastFrameAtRef = useRef<number>(0);
+  const catchupDeadlineRef = useRef<number>(0);
+  const userAbortedRevealRef = useRef<boolean>(false);
+  const wasLoadingRef = useRef<boolean>(false);
+  const prevLastMsgIdRef = useRef<string | null>(null);
+  const prevMessagesLengthRef = useRef<number>(messages.length);
+  const [revealState, setRevealState] = useState<{ id: string | null; content: string; isDraining: boolean }>({
+    id: null,
+    content: '',
+    isDraining: false,
+  });
 
   const cancelStreamAnimations = useCallback(() => {
     if (streamRafIdRef.current !== null) {
@@ -1414,7 +1444,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const el = scrollContainerRef.current;
       if (!el || !isUserNearBottomRef.current) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (distanceFromBottom < 120) {
+      if (distanceFromBottom < 140) {
         el.scrollTop = el.scrollHeight;
       }
     });
@@ -1440,44 +1470,136 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, []);
 
-  // Adaptive 60fps requestAnimationFrame token reveal loop (flushes instantly on done/error/abort/reset)
+  // Flush reveal immediately if user switches away / hides the tab
   useEffect(() => {
-    if (!streamingMessage) {
-      cancelStreamAnimations();
-      activeStreamIdRef.current = null;
-      targetTextRef.current = '';
-      displayedTextRef.current = '';
-      pendingStreamBufferRef.current = '';
-      setRevealedStreamContent((prev) => (prev === '' ? prev : ''));
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && activeStreamIdRef.current) {
+        if (streamRafIdRef.current !== null) {
+          cancelAnimationFrame(streamRafIdRef.current);
+          streamRafIdRef.current = null;
+        }
+        const target = targetTextRef.current;
+        displayedTextRef.current = target;
+        pendingStreamBufferRef.current = '';
+        catchupDeadlineRef.current = 0;
+        setRevealState({ id: activeStreamIdRef.current, content: target, isDraining: false });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    return undefined;
+  }, []);
+
+  // Adaptive 60fps grapheme-safe requestAnimationFrame token reveal loop
+  // Covers active streaming, burst/single-chunk non-streaming responses, and smooth end-of-stream drain.
+  // Flushes immediately ONLY on user Abort/Stop, error/divergence replacement, or hidden tab.
+  useEffect(() => {
+    const lastCommitted = messages.length > 0 ? messages.at(messages.length - 1) : undefined;
+    const isHiddenTab = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+    // Pick the active message driving reveal:
+    // 1. Live streamingMessage while active.
+    // 2. Finalized matching message draining its final tail smoothly over ~160ms.
+    // 3. Brand-new single-chunk non-streaming assistant message arriving when a turn completes.
+    let activeId: string | null = null;
+    let incomingText = '';
+    let isLiveStream = false;
+    let isFinalDrain = false;
+    let isErrorMsg = false;
+
+    if (streamingMessage) {
+      activeId = streamingMessage.id;
+      incomingText = streamingMessage.content || '';
+      isLiveStream = Boolean(streamingMessage.isStreaming);
+      isFinalDrain = !isLiveStream;
+      userAbortedRevealRef.current = false;
+    } else if (
+      lastCommitted &&
+      lastCommitted.role === 'model' &&
+      !lastCommitted.id.startsWith('welcome-') &&
+      lastCommitted.content
+    ) {
+      const matchesActiveStream =
+        activeStreamIdRef.current === lastCommitted.id &&
+        (wasLoadingRef.current || catchupDeadlineRef.current > 0 || streamRafIdRef.current !== null);
+      const justArrivedNonStreaming =
+        wasLoadingRef.current &&
+        prevLastMsgIdRef.current !== lastCommitted.id &&
+        !lastCommitted.isStreaming;
+
+      if (matchesActiveStream && displayedTextRef.current.length < lastCommitted.content.length) {
+        activeId = lastCommitted.id;
+        incomingText = lastCommitted.content;
+        isFinalDrain = true;
+      } else if (justArrivedNonStreaming) {
+        activeId = lastCommitted.id;
+        incomingText = lastCommitted.content;
+        isFinalDrain = true;
+        activeStreamIdRef.current = lastCommitted.id;
+        displayedTextRef.current = '';
+        userAbortedRevealRef.current = false;
+      }
+      isErrorMsg = Boolean(lastCommitted.content.startsWith('⚠️') && incomingText.length < 280);
+    }
+
+    wasLoadingRef.current = isLoading;
+    prevLastMsgIdRef.current = lastCommitted?.id ?? null;
+
+    if (!activeId) {
+      // Only reset refs once nothing is streaming or draining
+      if (streamRafIdRef.current !== null) {
+        cancelAnimationFrame(streamRafIdRef.current);
+        streamRafIdRef.current = null;
+      }
+      if (!lastCommitted || activeStreamIdRef.current !== lastCommitted.id) {
+        activeStreamIdRef.current = null;
+        targetTextRef.current = '';
+        displayedTextRef.current = '';
+        pendingStreamBufferRef.current = '';
+        catchupDeadlineRef.current = 0;
+        setRevealState((prev) =>
+          prev.id === null && prev.content === '' && !prev.isDraining
+            ? prev
+            : { id: null, content: '', isDraining: false }
+        );
+      }
       return;
     }
 
-    const incomingId = streamingMessage.id;
-    const incomingText = streamingMessage.content || '';
-    const isNewStream = activeStreamIdRef.current !== incomingId;
-
+    const isNewStream = activeStreamIdRef.current !== activeId;
     if (isNewStream) {
-      cancelStreamAnimations();
-      activeStreamIdRef.current = incomingId;
+      if (streamRafIdRef.current !== null) {
+        cancelAnimationFrame(streamRafIdRef.current);
+        streamRafIdRef.current = null;
+      }
+      activeStreamIdRef.current = activeId;
       displayedTextRef.current = '';
       targetTextRef.current = incomingText;
       pendingStreamBufferRef.current = incomingText;
-      if (!streamingMessage.isStreaming || incomingText.length === 0) {
-        displayedTextRef.current = incomingText;
-        pendingStreamBufferRef.current = '';
-        setRevealedStreamContent(incomingText);
-        if (incomingText.length > 0) scheduleStreamAutoScroll();
+      catchupDeadlineRef.current = 0;
+      revealLastFrameAtRef.current = 0;
+
+      if (incomingText.length === 0) {
+        setRevealState({ id: activeId, content: '', isDraining: false });
         return;
       }
     } else {
       targetTextRef.current = incomingText;
     }
 
-    // Flush 100% instantly when stream finishes, or when content shrinks/diverges (retry/error replacement)
-    if (
-      !streamingMessage.isStreaming ||
+    const contentShrunkOrDiverged =
       incomingText.length < displayedTextRef.current.length ||
-      !incomingText.startsWith(displayedTextRef.current)
+      !incomingText.startsWith(displayedTextRef.current);
+
+    if (
+      shouldFlushRevealImmediately({
+        aborted: userAbortedRevealRef.current,
+        isHiddenTab,
+        contentShrunkOrDiverged,
+        isErrorReplacement: isErrorMsg && !isLiveStream,
+      })
     ) {
       if (streamRafIdRef.current !== null) {
         cancelAnimationFrame(streamRafIdRef.current);
@@ -1485,92 +1607,164 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
       displayedTextRef.current = incomingText;
       pendingStreamBufferRef.current = '';
-      setRevealedStreamContent(incomingText);
+      catchupDeadlineRef.current = 0;
+      setRevealState({ id: activeId, content: incomingText, isDraining: false });
       scheduleStreamAutoScroll();
       return;
     }
 
     pendingStreamBufferRef.current = incomingText.slice(displayedTextRef.current.length);
     if (pendingStreamBufferRef.current.length === 0) {
+      setRevealState((prev) =>
+        prev.id === activeId && prev.content === incomingText && !prev.isDraining
+          ? prev
+          : { id: activeId, content: incomingText, isDraining: false }
+      );
       return;
+    }
+
+    // Set a crisp 160–200ms drain deadline when finishing or handling a single-chunk burst
+    if (isFinalDrain && catchupDeadlineRef.current === 0) {
+      const now = performance.now();
+      const windowMs = incomingText.length - displayedTextRef.current.length > 600 ? 220 : 165;
+      catchupDeadlineRef.current = now + windowMs;
     }
 
     if (streamRafIdRef.current !== null) {
       return;
     }
 
-    const tick = () => {
+    revealLastFrameAtRef.current = performance.now();
+
+    const tick = (frameNow: number) => {
       const target = targetTextRef.current;
+      const currentId = activeStreamIdRef.current;
       const currentLen = displayedTextRef.current.length;
       const backlog = target.length - currentLen;
 
-      if (backlog <= 0) {
+      if (!currentId || backlog <= 0) {
         pendingStreamBufferRef.current = '';
+        catchupDeadlineRef.current = 0;
         streamRafIdRef.current = null;
+        if (currentId) {
+          setRevealState({ id: currentId, content: target, isDraining: false });
+        }
         return;
       }
 
-      // Adaptive catch-up: ~2-6 chars/frame for small backlog, scaling smoothly for bursts
-      let step: number;
-      if (backlog <= 12) {
-        step = Math.min(backlog, 2);
-      } else if (backlog <= 36) {
-        step = Math.min(6, Math.max(3, Math.ceil(backlog / 6)));
-      } else if (backlog <= 150) {
-        step = Math.ceil(backlog / 5);
-      } else {
-        step = Math.ceil(backlog / 3);
-      }
+      const elapsedFrameMs = Math.max(
+        8,
+        Math.min(50, frameNow - (revealLastFrameAtRef.current || frameNow))
+      );
+      revealLastFrameAtRef.current = frameNow;
 
-      let nextLen = Math.min(target.length, currentLen + step);
-      // Avoid splitting UTF-16 surrogate pairs (emojis / astral plane scripts)
-      if (nextLen < target.length) {
-        const lastCode = target.charCodeAt(nextLen - 1);
-        if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-          nextLen = Math.min(target.length, nextLen + 1);
-        }
-      }
+      const deadline = catchupDeadlineRef.current;
+      const draining = deadline > 0;
+      const catchupRemainingMs = draining ? Math.max(elapsedFrameMs, deadline - frameNow) : undefined;
+
+      const nextLen =
+        draining && deadline <= frameNow
+          ? target.length
+          : computeNextRevealIndex(target, currentLen, {
+              elapsedFrameMs,
+              catchupRemainingMs,
+              isFinalDrain: draining,
+            });
 
       const nextDisplayed = target.slice(0, nextLen);
       displayedTextRef.current = nextDisplayed;
       pendingStreamBufferRef.current = target.slice(nextLen);
-      setRevealedStreamContent(nextDisplayed);
+      const stillPending = nextLen < target.length;
+      setRevealState({
+        id: currentId,
+        content: nextDisplayed,
+        isDraining: stillPending,
+      });
       scheduleStreamAutoScroll();
 
-      if (nextLen < target.length) {
+      if (stillPending) {
         streamRafIdRef.current = requestAnimationFrame(tick);
       } else {
+        catchupDeadlineRef.current = 0;
         streamRafIdRef.current = null;
       }
     };
 
     streamRafIdRef.current = requestAnimationFrame(tick);
-  }, [streamingMessage, cancelStreamAnimations, scheduleStreamAutoScroll]);
+  }, [streamingMessage, messages, isLoading, scheduleStreamAutoScroll]);
 
   const smoothedStreamingMessage = useMemo<MobileChatMessage | null>(() => {
     if (!streamingMessage) return null;
-    if (!streamingMessage.isStreaming) return streamingMessage;
+    if (revealState.id !== streamingMessage.id) {
+      return streamingMessage.isStreaming
+        ? { ...streamingMessage, content: '' }
+        : streamingMessage;
+    }
     return {
       ...streamingMessage,
-      content: revealedStreamContent,
+      content: revealState.content,
+      isStreaming: Boolean(streamingMessage.isStreaming || revealState.isDraining),
     };
-  }, [streamingMessage, revealedStreamContent]);
+  }, [streamingMessage, revealState]);
+
+  // Unified ordered message list so streaming -> committed transitions reconcile
+  // the exact same ChatMessageBubbleItem instance (zero unmount/remount blink).
+  const displayMessages = useMemo<MobileChatMessage[]>(() => {
+    const out: MobileChatMessage[] = messages.map((msg) => {
+      if (
+        !streamingMessage &&
+        revealState.id === msg.id &&
+        revealState.isDraining &&
+        revealState.content.length <= msg.content.length
+      ) {
+        return {
+          ...msg,
+          content: revealState.content,
+          isStreaming: true,
+        };
+      }
+      return msg;
+    });
+
+    if (smoothedStreamingMessage) {
+      const existingIdx = out.findIndex((m) => m.id === smoothedStreamingMessage.id);
+      if (existingIdx >= 0) {
+        out.splice(existingIdx, 1, smoothedStreamingMessage);
+      } else {
+        out.push(smoothedStreamingMessage);
+      }
+    }
+
+    return out;
+  }, [messages, streamingMessage, smoothedStreamingMessage, revealState]);
 
   const handleStopStreamingWithFlush = useCallback(() => {
+    userAbortedRevealRef.current = true;
     cancelStreamAnimations();
     const target = targetTextRef.current;
     displayedTextRef.current = target;
     pendingStreamBufferRef.current = '';
-    setRevealedStreamContent(target);
+    catchupDeadlineRef.current = 0;
+    setRevealState((prev) => ({ id: activeStreamIdRef.current ?? prev.id, content: target, isDraining: false }));
     onStopStreaming?.();
   }, [cancelStreamAnimations, onStopStreaming]);
 
-  // Smart auto-scroll: smooth on new committed message
+  // Smart auto-scroll: smooth ONLY for discrete new user prompt sends;
+  // direct RAF-coalesced scroll during/after streaming so there is zero bounce/jitter.
   useEffect(() => {
-    if (isUserNearBottomRef.current) {
+    const prevLen = prevMessagesLengthRef.current;
+    prevMessagesLengthRef.current = messages.length;
+    if (!isUserNearBottomRef.current) return;
+
+    const lastMsg = messages.length > 0 ? messages.at(messages.length - 1) : undefined;
+    const isDiscreteUserSend = messages.length > prevLen && lastMsg?.role === 'user';
+
+    if (isDiscreteUserSend) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    } else if (messages.length > prevLen || isLoading) {
+      scheduleStreamAutoScroll();
     }
-  }, [messages.length, isLoading]);
+  }, [messages, isLoading, scheduleStreamAutoScroll]);
 
   // Clean up voice synthesis, recognition, rAF loops, and timers on unmount
   useEffect(() => {
@@ -2671,7 +2865,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClick={onOpenSidebar}
             className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
             title={t('chat.openMenuTitle')}
-            aria-label="Open menu drawer"
+            aria-label={t('chat.openMenuTitle')}
           >
             <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -2681,7 +2875,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClick={onBackToLanding}
             className="flex min-w-[44px] min-h-[44px] items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
             title={t('chat.backToLandingTitle')}
-            aria-label="Back to landing page"
+            aria-label={t('chat.backToLandingTitle')}
           >
             <ArrowLeft className="w-5 h-5 rtl:rotate-180" aria-hidden="true" />
           </button>
@@ -2689,7 +2883,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            aria-label={`${localizedBrand.fullName} settings and status`}
+            aria-label={t('chat.brandSettingsAria', { brand: localizedBrand.fullName })}
             className="flex items-center gap-2 cursor-pointer select-none rounded-xl px-1 sm:px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800/40 transition-all min-w-0 text-left"
             title={`${localizedBrand.fullName} - ${localizedBrand.tagline}`}
           >
@@ -2722,8 +2916,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             data-testid="chat-live-call-btn"
             onClick={() => setIsMitraLiveOpen(true)}
             className="min-h-[42px] sm:min-h-[44px] min-w-[42px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full accent-gradient-bg shadow-md text-white font-bold text-xs transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
-            title={`${localizedBrand.liveName} — Direct Multimodal Voice & Vision Call`}
-            aria-label={`Open ${localizedBrand.liveName}`}
+            title={t('chat.liveCallTitle', { liveName: localizedBrand.liveName })}
+            aria-label={t('chat.liveCallAria', { liveName: localizedBrand.liveName })}
           >
             <Radio className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden xs:inline">{localizedBrand.liveName}</span>
@@ -2734,7 +2928,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClick={onOpenSettings}
             className="min-w-[42px] min-h-[42px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#141720] border border-slate-200 dark:border-[#262935] text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors flex-shrink-0 active:scale-95 cursor-pointer"
             title={t('chat.settingsTitle')}
-            aria-label="Open settings"
+            aria-label={t('chat.settingsTitle')}
           >
             <Settings className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -2757,12 +2951,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div className="flex items-center justify-between mb-3 px-1">
                    <div className="flex items-center gap-2">
                       <Smartphone className="w-4 h-4 text-indigo-500 dark:text-indigo-400" aria-hidden="true" />
-                      <span className="text-xs font-bold text-slate-900 dark:text-white uppercase">System Intent Monitor</span>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white uppercase">{t('chat.systemIntentMonitor')}</span>
                    </div>
                    <button
                      type="button"
                      onClick={() => setShowBridgePanel(false)}
-                     aria-label="Close system intent monitor"
+                     aria-label={t('chat.closeSystemIntentMonitor')}
                      className="text-slate-500 hover:text-slate-900 dark:hover:text-white p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer"
                    >
                       <X className="w-4 h-4" aria-hidden="true" />
@@ -2865,7 +3059,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onClick={() => setQuizFeedback(null)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
                 title={t('chat.closeQuizFeedbackTitle')}
-                aria-label="Close Quiz Feedback"
+                aria-label={t('chat.closeQuizFeedbackTitle')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2873,20 +3067,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
-        {/* Historical Committed Messages (Memoized: NEVER re-render during active token streaming) */}
-        {messages.map((msg, msgIndex) => {
+        {/* Unified Message List (stable keys across streaming -> finalized handoff, zero remount blink) */}
+        {displayMessages.map((msg, msgIndex) => {
           const isTurnStreaming = isLoading || Boolean(smoothedStreamingMessage);
-          const isInLatestTurn = smoothedStreamingMessage
-            ? msgIndex === messages.length - 1 && msg.role === 'user'
-            : isRetryAllowedForMessageIndex(messages, msgIndex);
-          const canRetryBubble = Boolean(onRetryMessage) && isInLatestTurn;
-          const retryDisabledBubble = canRetryBubble && isTurnStreaming;
+          const isActiveBubble = Boolean(
+            (smoothedStreamingMessage && msg.id === smoothedStreamingMessage.id) || msg.isStreaming
+          );
+          const isInLatestTurn = isActiveBubble
+            ? msgIndex === displayMessages.length - 1 && msg.role === 'user'
+            : isRetryAllowedForMessageIndex(displayMessages, msgIndex);
+          const canRetryBubble = Boolean(onRetryMessage) && (isActiveBubble || isInLatestTurn);
+          const retryDisabledBubble = canRetryBubble && (isActiveBubble || isTurnStreaming);
           return (
             <ChatMessageBubbleItem
               key={msg.id}
               msg={msg}
               msgIndex={msgIndex}
-              prevMsg={msgIndex > 0 ? messages[msgIndex - 1] : null}
+              prevMsg={msgIndex > 0 ? displayMessages.at(msgIndex - 1) ?? null : null}
               accentStyles={accentStyles}
               themeAccent={themeAccent}
               appName={brand.fullName}
@@ -2906,41 +3103,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
               retryDisabled={retryDisabledBubble}
               onRetryMessage={canRetryBubble && !retryDisabledBubble ? onRetryMessage : undefined}
               onOpenInDevLab={onOpenInDevLab}
-              onPersistArtifactFix={onPersistArtifactFix}
+              onPersistArtifactFix={isActiveBubble ? undefined : onPersistArtifactFix}
               onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
             />
           );
         })}
-
-        {/* Isolated Active Streaming Assistant Bubble (60fps rAF reveal without touching history) */}
-        {smoothedStreamingMessage && (
-          <ChatMessageBubbleItem
-            key={smoothedStreamingMessage.id}
-            msg={smoothedStreamingMessage}
-            msgIndex={messages.length}
-            prevMsg={messages.length > 0 ? messages[messages.length - 1] : null}
-            accentStyles={accentStyles}
-            themeAccent={themeAccent}
-            appName={brand.fullName}
-            isSpeaking={currentlySpeakingId === smoothedStreamingMessage.id}
-            isCopied={copiedId === smoothedStreamingMessage.id}
-            isDownloadingPdf={downloadingPdfId === smoothedStreamingMessage.id}
-            reaction={reactionsMap[smoothedStreamingMessage.id] || ''}
-            onSpeak={handleSpeak}
-            onCopy={handleCopy}
-            onExportPdf={handleExportPdf}
-            onToggleReaction={toggleReaction}
-            onGenerateImage={onGenerateImage}
-            onAttachImageForEdit={handleAttachImageForEdit}
-            onPreviewImage={handlePreviewImage}
-            onSetInputText={handleSetInputText}
-            canRetry={Boolean(onRetryMessage)}
-            retryDisabled={true}
-            onRetryMessage={undefined}
-            onOpenInDevLab={onOpenInDevLab}
-            onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
-          />
-        )}
 
         {/* Thinking Indicator when awaiting first chunk */}
         {isLoading &&
@@ -2967,7 +3134,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClick={() => scrollToBottom(true)}
             className="pointer-events-auto absolute right-16 sm:right-20 bottom-3 min-w-[40px] min-h-[40px] rounded-full bg-white dark:bg-[#151824] border border-slate-300 dark:border-[#2d3347] text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white shadow-xl flex items-center justify-center transition-transform active:scale-95 cursor-pointer"
             title={t('chat.scrollToBottomTitle')}
-            aria-label="Scroll to latest message"
+            aria-label={t('chat.scrollToBottomTitle')}
           >
             <ChevronDown className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -3052,7 +3219,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onClick={() => setShowVoicePicker(false)}
                     className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 cursor-pointer"
                     title={t('common.close')}
-                    aria-label="Close voice picker"
+                    aria-label={t('chat.closeVoicePickerAria')}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -3103,7 +3270,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="relative group/chips">
               <button
                 type="button"
-                aria-label="Scroll prompt suggestions left"
+                aria-label={t('chat.scrollPromptsLeftAria')}
                 onClick={() => quickPromptsScrollRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
                 className="flex opacity-70 sm:opacity-0 sm:group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute left-0 top-1/2 -translate-y-1/2 z-10 w-10 h-10 sm:w-7 sm:h-7 items-center justify-center rounded-full bg-white/95 dark:bg-[#111318]/95 border border-slate-300 dark:border-[#2d3345] text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white shadow-md cursor-pointer"
               >
@@ -3129,7 +3296,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <button
                       key={tpl.id}
                       type="button"
-                      aria-label={`Use prompt template: ${localizedTplLabel}`}
+                      aria-label={t('chat.usePromptTemplateAria', { label: localizedTplLabel })}
                       onClick={() => onSendMessage(tpl.prompt)}
                       title={tpl.prompt}
                       className="min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-500/35 hover:border-teal-500 text-indigo-900 dark:text-indigo-100 hover:text-indigo-950 dark:hover:text-white whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center"
@@ -3142,7 +3309,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     key={idx}
                     type="button"
-                    aria-label={`Quick prompt: ${qp.label}`}
+                    aria-label={t('chat.quickPromptAria', { label: qp.label })}
                     onClick={() => {
                       if ('isGeoWeather' in qp && qp.isGeoWeather) {
                         onOpenGeoWeather?.();
@@ -3161,7 +3328,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               <button
                 type="button"
-                aria-label="Scroll prompt suggestions right"
+                aria-label={t('chat.scrollPromptsRightAria')}
                 onClick={() => quickPromptsScrollRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
                 className="flex opacity-70 sm:opacity-0 sm:group-hover/chips:opacity-100 focus:opacity-100 transition-opacity absolute right-0 top-1/2 -translate-y-1/2 z-10 w-10 h-10 sm:w-7 sm:h-7 items-center justify-center rounded-full bg-white/95 dark:bg-[#111318]/95 border border-slate-300 dark:border-[#2d3345] text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white shadow-md cursor-pointer"
               >
@@ -3185,7 +3352,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   setAttachmentError(null);
                 }}
                 className="text-slate-400 hover:text-white min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
-                aria-label="Dismiss error"
+                aria-label={t('chat.dismissErrorAria')}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -3214,8 +3381,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             lang:
                               sttMode === 'auto'
                                 ? detectedVoiceLang === 'auto'
-                                  ? 'Auto Detect'
-                                  : `Auto: ${getSttLanguageDisplayLabel(detectedVoiceLang)}`
+                                  ? t('chat.autoDetectOption')
+                                  : `${t('chat.autoDetectOption')}: ${getSttLanguageDisplayLabel(detectedVoiceLang)}`
                                 : getSttLanguageDisplayLabel(sttMode),
                           })}
                     </span>
@@ -3271,7 +3438,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 onClick={() => setVoicePhase('idle')}
                 className="text-slate-300 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
-                aria-label="Dismiss voice status"
+                aria-label={t('chat.dismissVoiceStatusAria')}
               >
                 <X className="w-3 h-3" />
               </button>
@@ -3287,7 +3454,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </label>
               <select
                 id="stt-language-select"
-                aria-label="Speech recognition language"
+                aria-label={t('chat.micLanguageTitle')}
                 value={sttMode}
                 onChange={(e) => handleChangeSttMode(e.target.value)}
                 className="bg-white dark:bg-[#111318] border border-slate-300 dark:border-[#262935] focus:border-teal-500 rounded-[12px] px-2 py-1 min-h-[40px] text-xs font-medium text-slate-900 dark:text-slate-100 outline-none cursor-pointer min-w-0 max-w-[165px] sm:max-w-[220px]"
@@ -3316,7 +3483,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 data-testid="chat-model-picker-btn"
                 onClick={() => setIsModelPickerOpen(true)}
-                aria-label={`Select AI model, current ${activeEngineLabel}`}
+                aria-label={t('chat.selectModelAria', { model: activeEngineLabel })}
                 className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1 rounded-[12px] bg-white dark:bg-[#111318] border border-slate-300 dark:border-[#262935] hover:border-teal-500 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-[165px] sm:max-w-[220px]"
               >
                 <Cpu className="w-3.5 h-3.5 text-indigo-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
@@ -3326,7 +3493,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               {String(primaryModel || '').toLowerCase() === 'gemini-helium' && onSelectEngineTier && (
                 <select
-                  aria-label="Gemini Helium Thinking Level"
+                  aria-label={t('chat.thinkingLevelAria')}
                   value={(thinkingLevel || 'HIGH').toUpperCase()}
                   onChange={(e) => {
                     const nextLevel = e.target.value as 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
@@ -3336,13 +3503,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     });
                   }}
                   className="min-h-[40px] sm:min-h-[36px] px-2 py-1 rounded-[12px] bg-white dark:bg-[#111318] border border-indigo-400 dark:border-indigo-500/40 text-xs font-mono font-bold text-indigo-700 dark:text-indigo-200 outline-none cursor-pointer"
-                  title="Gemini Helium Thinking Level"
+                  title={t('chat.thinkingLevelAria')}
                 >
-                  <option value="MINIMAL">Think: Minimal</option>
-                  <option value="LOW">Think: Low</option>
-                  <option value="MEDIUM">Think: Medium</option>
-                  <option value="HIGH">Think: High</option>
-                  <option value="XHIGH">Think: X-High</option>
+                  <option value="MINIMAL">{t('chat.thinkOptionMinimal')}</option>
+                  <option value="LOW">{t('chat.thinkOptionLow')}</option>
+                  <option value="MEDIUM">{t('chat.thinkOptionMedium')}</option>
+                  <option value="HIGH">{t('chat.thinkOptionHigh')}</option>
+                  <option value="XHIGH">{t('chat.thinkOptionXHigh')}</option>
                 </select>
               )}
             </div>
@@ -3432,7 +3599,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           onClick={() => handleRetryAttachmentUpload(item)}
                           className="text-amber-300 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
                           title={t('chat.retry')}
-                          aria-label={`Retry ${item.name}`}
+                          aria-label={`${t('chat.retry')} ${item.name}`}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                         </button>
@@ -3442,7 +3609,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         onClick={() => handleRemoveAttachment(idx)}
                         className="text-slate-400 hover:text-white min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full cursor-pointer shrink-0"
                         title={t('common.remove')}
-                        aria-label={`Remove ${item.name}`}
+                        aria-label={`${t('common.remove')} ${item.name}`}
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -3505,7 +3672,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsImageMode(false)}
-                    aria-label="Close image mode"
+                    aria-label={t('chat.closeImageModeTitle')}
                     className="p-1.5 ml-0.5 rounded-lg hover:bg-white/10 text-violet-300 hover:text-white cursor-pointer"
                     title={t('chat.closeImageModeTitle')}
                   >
@@ -3515,7 +3682,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
               {!attachedFiles.some((f) => f.mimeType.startsWith('image/')) && (
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
-                  <span className="text-[10px] text-violet-300/80 font-semibold shrink-0 mr-1">Style:</span>
+                  <span className="text-[10px] text-violet-300/80 font-semibold shrink-0 mr-1">{t('chat.imageStyleLabel')}</span>
                   {[
                     { id: 'default', label: 'Default' },
                     { id: 'photoreal', label: 'Photoreal 8K' },
@@ -3721,7 +3888,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ? t('chat.maxFilesReachedTitle', { max: MAX_ATTACHED_FILES })
                   : t('chat.toolsButtonTitle')
               }
-              aria-label="Tools and attachments"
+              aria-label={
+                attachedFiles.length >= MAX_ATTACHED_FILES
+                  ? t('chat.maxFilesReachedTitle', { max: MAX_ATTACHED_FILES })
+                  : t('chat.toolsButtonTitle')
+              }
               aria-expanded={isPlusMenuOpen}
             >
               <Plus className="w-5 h-5" />
@@ -3744,7 +3915,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     : 'text-slate-300 hover:text-amber-300 hover:bg-slate-800/90'
                 }`}
                 title={t('chat.emojiPickerLabel')}
-                aria-label="Open Emoji Section"
+                aria-label={t('chat.emojiPickerLabel')}
                 aria-expanded={isComposerEmojiOpen}
               >
                 <Smile className="w-5 h-5" />
@@ -3762,7 +3933,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {/* Clean Auto-Expanding Textarea */}
             <textarea
               ref={textareaRef}
-              aria-label="Chat message input"
+              aria-label={t('chat.messageInputAria')}
               value={isListening && interimVoiceText ? (inputText ? `${inputText} ${interimVoiceText}` : interimVoiceText) : inputText}
               onChange={(e) => {
                 setInputText(e.target.value);
@@ -3809,7 +3980,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ? t('chat.micHandsFreeTitle')
                     : t('chat.micVoiceInputTitle')
                 }
-                aria-label="Voice input"
+                aria-label={
+                  voicePhase === 'processing'
+                    ? t('chat.micProcessingTitle')
+                    : isListening
+                    ? t('chat.micStopTitle')
+                    : handsFreeMode
+                    ? t('chat.micHandsFreeTitle')
+                    : t('chat.micVoiceInputTitle')
+                }
               >
                 {voicePhase === 'processing' ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
@@ -3848,7 +4027,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       ? t('chat.mediaUploadingTitle')
                       : t('chat.sendTitle')
                   }
-                  aria-label="Send message"
+                  aria-label={t('chat.sendTitle')}
                 >
                   <Send className="w-4 h-4" />
                 </button>
@@ -3889,7 +4068,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Image preview"
+          aria-label={t('chat.imagePreviewAria')}
           tabIndex={-1}
           onKeyDown={(e) => {
             if (e.key === 'Escape') setLightboxImage(null);
@@ -3924,15 +4103,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className="min-h-[44px] px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden xs:inline">Edit This Image</span>
-                  <span className="xs:hidden">Edit</span>
+                  <span className="hidden xs:inline">{t('chat.editThisImage')}</span>
+                  <span className="xs:hidden">{t('chat.editShort')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setLightboxImage(null)}
                   className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
                   title={t('common.close')}
-                  aria-label="Close image preview"
+                  aria-label={t('common.close')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3940,7 +4119,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
             <img
               src={lightboxImage.url}
-              alt="Full Resolution Preview"
+              alt={t('chat.fullResolutionPreviewAlt')}
               className="max-h-[75dvh] w-auto max-w-full object-contain rounded-2xl border border-white/15 shadow-2xl"
             />
           </div>

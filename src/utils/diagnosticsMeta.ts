@@ -183,17 +183,24 @@ const FREE_SEARCH_ENGINE_LABELS = new Map<string, string>([
 
 export function resolveSearchEngineBillingMeta(engineName: string): SearchEngineBillingMeta {
   const clean = String(engineName || '').trim();
-  const key = clean.toLowerCase();
+  const baseName = clean.replace(/\s*\([^)]{0,60}\)\s*$/g, '').trim();
+  const key = baseName.toLowerCase();
 
-  if (OPT_IN_SEARCH_ENGINE_IDS.has(key)) {
-    const label =
-      key === 'tavily'
-        ? 'Tavily'
-        : key === 'exa' || key === 'exa ai'
-        ? 'Exa AI'
-        : key === 'firecrawl' || key === 'firecrawl v2'
-        ? 'Firecrawl v2'
-        : 'Bright Data SERP';
+  if (
+    OPT_IN_SEARCH_ENGINE_IDS.has(key) ||
+    key.startsWith('tavily') ||
+    key.startsWith('exa') ||
+    key.startsWith('firecrawl') ||
+    key.startsWith('brightdata') ||
+    key.startsWith('bright data')
+  ) {
+    const label = key.startsWith('tavily')
+      ? 'Tavily'
+      : key.startsWith('exa')
+      ? 'Exa AI'
+      : key.startsWith('firecrawl')
+      ? 'Firecrawl v2'
+      : 'Bright Data SERP';
     return { engine: label, billingTier: 'opt-in' };
   }
 
@@ -203,7 +210,7 @@ export function resolveSearchEngineBillingMeta(engineName: string): SearchEngine
   }
 
   return {
-    engine: clean || 'Web Search',
+    engine: baseName || clean || 'Web Search',
     billingTier: 'free',
   };
 }

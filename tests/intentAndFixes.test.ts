@@ -1107,6 +1107,12 @@ test('search_youtube is registered in all tool declarations and parses real ytIn
         { status: 200, headers: { 'Content-Type': 'text/html' } }
       );
     }
+    if (url.includes('youtube.com/oembed') && url.includes('abc123XYZ89')) {
+      return new Response(
+        JSON.stringify({ title: 'Lofi Beats for Coding', author_name: 'Chill Studio' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     return new Response('', { status: 404 });
   }) as typeof fetch;
 
@@ -1826,7 +1832,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
   });
   assert.equal(gemLarge.maxTokens, 65536);
   assert.equal(gemLarge.temperature, undefined);
-  assert.equal(gemLarge.timeoutMs, 360_000);
+  assert.equal(gemLarge.timeoutMs, 980_000);
 
   const gemCasual = resolveProviderCodingTuning({
     provider: 'gemini',
@@ -1848,7 +1854,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
     });
     const expectedMax = 16384;
     const expectedRetry = 8192;
-    const expectedTimeout = prov === 'sarvam' ? 240_000 : 360_000;
+    const expectedTimeout = 980_000;
     assert.equal(codeCfg.maxTokens, expectedMax, `${prov} large code maxTokens must be ${expectedMax}`);
     assert.equal(codeCfg.retryMaxTokens, expectedRetry, `${prov} large code retryMaxTokens must be ${expectedRetry}`);
     assert.equal(codeCfg.temperature, 0.25, `${prov} large code temperature must be 0.25`);
@@ -1868,7 +1874,7 @@ test('resolveProviderCodingTuning and getGroqCodingMaxTokensCap enforce exact bu
   });
   assert.equal(groqLarge.maxTokens, 16384);
   assert.equal(groqLarge.temperature, 0.25);
-  assert.equal(groqLarge.timeoutMs, 240_000);
+  assert.equal(groqLarge.timeoutMs, 980_000);
 });
 
 test('buildCompactPlaygroundSystemInstruction expands cap to 8000 for large code tasks and retains widget:Portfolio directive', () => {

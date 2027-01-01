@@ -24,10 +24,17 @@ import {
 } from './src/server/chat/chatContinuationHelpers.ts';
 import {
   STUDIO_GRADE_APP_GAME_DIRECTIVE,
+  isLikelyReasoningModelId,
   resolveHighOutputCodingBudget,
   resolveLeanCasualMaxTokens,
   resolveProviderReasoningEffort,
+  resolveUpstreamTimeouts,
 } from './src/server/chat/providerCodeBudget.ts';
+import {
+  buildWidgetRepairPrompt,
+  evaluateWidgetQuality,
+  pickBestWidgetOutput,
+} from './src/server/codegen/widgetQualityGate.ts';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -192,7 +199,16 @@ import {
   BACKUP_LIVE_MODEL,
   LIVE_TRANSCRIBE_MODEL,
   PROACTIVE_VISION_SERVER_MIN_COOLDOWN_MS,
+  DUPLEX_TOOL_TIMEOUT_MS,
+  DUPLEX_SILENCE_INTERVAL_MS,
+  createZeroPcmSilenceBase64,
+  isEnglishLiveLanguage,
+  resolveLiveModelPriority,
+  shouldIgnoreDuplexStepEvent,
+  buildDuplexInteractionCreateParams,
   hasLiveInteractionsSdkSupport,
+  isDuplexInteractionsAvailable,
+  resolveLiveModelForTransport,
   resolveLiveModelForBidiTransport,
   type ValidatedLiveWsMessage,
 } from './src/lib/liveWsProtocol.ts';
@@ -959,9 +975,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// Slowloris & connection-exhaustion protection (keep requestTimeout above 960s DEFAULT_CHAT_REQUEST_DEADLINE_MS)
+// Slowloris & connection-exhaustion protection (keep requestTimeout above 1080s DEFAULT_CHAT_REQUEST_DEADLINE_MS)
 server.headersTimeout = 15000;
-server.requestTimeout = 1_020_000;
+server.requestTimeout = 1_140_000;
 server.keepAliveTimeout = 65000;
 
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -2532,12 +2548,14 @@ function resolveAdaptiveHeliumThinkingLevel(
   return 'MEDIUM';
 }
 
-// Shared server-side Gemini client as instructed in gemini-api guidelines
+// Shared server-side Gemini client configured explicitly for v1beta
+// (@google/genai >= 3.0.0 defaults to v1; *-latest aliases, Live API, and Live Interactions require v1beta).
 const getAiClient = (customKey?: string) => {
   const apiKey = resolveGeminiApiKey(customKey);
   return new GoogleGenAI({
     apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    apiVersion: 'v1beta',
+    httpOptions: { apiVersion: 'v1beta', headers: { 'User-Agent': 'aistudio-build' } },
   });
 };
 
@@ -6364,16 +6382,24 @@ export interface SemanticLiveRouteDecision {
   needsMemoryRecall: boolean;
   recallConcepts: string[];
   isCasualChat: boolean;
+  youtubeIntent?: 'play' | 'analyze' | 'none';
+  youtubeQuery?: string;
 }
 
 function attachNonEnumerableSearchGateMeta(
   decision: SemanticLiveRouteDecision,
   needsLiveWebSearch: boolean,
-  needSearchReason: string
+  needSearchReason: string,
+  youtubeIntent: 'play' | 'analyze' | 'none' = 'none',
+  youtubeQuery = ''
 ): SemanticLiveRouteDecision {
   Object.defineProperties(decision, {
     needsLiveWebSearch: { value: needsLiveWebSearch, enumerable: false, configurable: true },
     needSearchReason: { value: needSearchReason, enumerable: false, configurable: true },
+    youtubeIntent: { value: youtubeIntent, enumerable: false, configurable: true },
+    ...(youtubeQuery
+      ? { youtubeQuery: { value: youtubeQuery, enumerable: false, configurable: true } }
+      : {}),
   });
   return decision;
 }
@@ -6465,11 +6491,13 @@ async function classifyLiveDataRouteWithLlm(
     return out;
   };
 
-  const systemPrompt = `You are an ultra-fast semantic router, memory gate, and search planner for a multilingual AI assistant (Hindi, Hinglish, regional Indian languages, English).
+  const systemPrompt = `You are an ultra-fast semantic router, media-engine gate, memory gate, and search planner for a multilingual AI assistant across ALL 36+ languages and scripts (including English, Hindi, Hinglish, regional Indic, and global languages).
 Classify the user's message into STRICT JSON only (no markdown, no explanation):
-{"route":"OFFLINE_LLM"|"WIKIPEDIA"|"WEB_SEARCH","needsLiveWebSearch":true|false,"reason":"concise 5-12 word semantic reason","needLiveSearch":true|false,"searchType":"breaking_news"|"event_or_past_news"|"general_web"|"factual_reference","timeRange":"24h"|"7d"|"30d"|"any","queryLanguages":["hi","en"],"cleanQuery":"concise spelling-normalized search query","searchQuery":"same concise query","wikiSubject":"clean encyclopedia entity title","location":"city/locality if weather query else empty","needsFresh24h":true|false,"needsMemoryRecall":true|false,"recallConcepts":["concept1","concept2"],"isCasualChat":true|false}
+{"route":"OFFLINE_LLM"|"WIKIPEDIA"|"WEB_SEARCH","needsLiveWebSearch":true|false,"reason":"concise 5-12 word semantic reason","needLiveSearch":true|false,"searchType":"breaking_news"|"event_or_past_news"|"general_web"|"factual_reference","timeRange":"24h"|"7d"|"30d"|"any","queryLanguages":["hi","en"],"cleanQuery":"concise spelling-normalized search query","searchQuery":"same concise query","wikiSubject":"clean encyclopedia entity title","location":"city/locality if weather query else empty","needsFresh24h":true|false,"needsMemoryRecall":true|false,"recallConcepts":["concept1","concept2"],"isCasualChat":true|false,"youtubeIntent":"play"|"analyze"|"none","youtubeQuery":"clean video/song search query in user's original language or empty"}
 
-Routing, memory & planning rules:
+Routing, memory, media & planning rules:
+- youtubeIntent: "play" whenever the user intends to play, watch, listen to, stream, or find a song, music video, devotional track, podcast, lecture, tutorial, or video in ANY language or script (including Hinglish), even if the word "YouTube" is never written. Set "analyze" when the user wants a summary, transcript, captions, notes, explanation, or quiz of a video. Set "none" for games, apps, coding, HTML/3D generation, audio/image generation, casual chat, news, weather, or general web questions.
+- youtubeQuery: clean song, artist, topic, or video search query preserving the user's original language/script (remove conversational filler/meta-instructions). Must be "" when youtubeIntent is "none".
 - needsLiveWebSearch: true ONLY when answering accurately requires fresh, real-time, post-cutoff, or external web facts (current news, recent events, live prices/rates/scores/status, verifying a specific real-world entity/date/link/release, or explicit external web lookup). Set needsLiveWebSearch to false for casual greetings, small talk, acknowledgements, creative writing, building games/apps/HTML/UI/code, debugging/refactoring, math/logic/puzzles, translations, analyzing attached/pasted text, or stable evergreen knowledge.
 - reason: short 5-12 word plain explanation for why live web search is or is not needed.
 - WEB_SEARCH: current news, breaking events, past news/incidents, recent sports/scores/winners, live prices/rates/costs/products, schedules, elections/appointments, releases, rankings, or post-cutoff real-world facts in ANY language or script.
@@ -6481,7 +6509,7 @@ Routing, memory & planning rules:
 - OFFLINE_LLM: coding, debugging, building games/apps/UI, creative writing, math/logic/puzzles, translation, casual chat, memory recall from user history, or stable foundational concepts.
 - needsMemoryRecall: true ONLY when the user refers to prior conversations, saved personal preferences/history, or previously uploaded documents/PDFs/images. false for standalone greetings, casual chat, standalone live news/web lookups, coding, math, or general questions.
 - recallConcepts: 0 to 4 clean core semantic entities/topics (never conversational filler) to retrieve from memory/files; MUST be [] when needsMemoryRecall is false.
-- isCasualChat: true ONLY for simple greetings, thanks, farewells, or light social banter needing no search, no memory recall, no file access, and no complex generation.`;
+- isCasualChat: true ONLY for simple greetings, thanks, farewells, or light social banter needing no search, no media playback, no memory recall, no file access, and no complex generation.`;
 
   const userPayload = historySnippet
     ? `Recent context:\n${historySnippet}\n\nCurrent message:\n${cleanPrompt}`
@@ -6516,7 +6544,19 @@ Routing, memory & planning rules:
     const queryLanguages = deriveQueryLanguagesFromScript(`${cleanPrompt} ${rawClean}`, hintLangs);
     const needsMemoryRecall = Boolean(obj.needsMemoryRecall);
     const recallConcepts = needsMemoryRecall ? normalizeRecallConcepts(obj.recallConcepts) : [];
-    const isCasualChat = Boolean(obj.isCasualChat && route === 'OFFLINE_LLM' && !needsMemoryRecall);
+    const youtubeIntent: 'play' | 'analyze' | 'none' =
+      obj.youtubeIntent === 'play' || obj.youtubeIntent === 'analyze'
+        ? obj.youtubeIntent
+        : 'none';
+    const youtubeQuery =
+      youtubeIntent !== 'none' && typeof obj.youtubeQuery === 'string' && obj.youtubeQuery.trim()
+        ? obj.youtubeQuery.trim().slice(0, 180)
+        : youtubeIntent !== 'none'
+        ? cleanPrompt.slice(0, 180)
+        : '';
+    const isCasualChat = Boolean(
+      obj.isCasualChat && route === 'OFFLINE_LLM' && !needsMemoryRecall && youtubeIntent === 'none'
+    );
     const needsLiveWebSearch = isCasualChat
       ? false
       : typeof obj.needsLiveWebSearch === 'boolean'
@@ -6553,7 +6593,9 @@ Routing, memory & planning rules:
         isCasualChat,
       },
       needsLiveWebSearch,
-      needSearchReason
+      needSearchReason,
+      youtubeIntent,
+      youtubeQuery
     );
   };
 
@@ -6631,6 +6673,16 @@ Routing, memory & planning rules:
           'Casual greetings, small talk, creative writing, building games/apps/HTML/code, debugging, math/logic, translations, analyzing pasted/attached text, or evergreen knowledge.',
       },
     },
+    youtubeIntent: {
+      type: 'choice',
+      instructions:
+        'Detect media-video/music playback or analysis intent in ANY language or script (including Hindi, Hinglish, regional Indic, and global languages), even if the word "YouTube" is never written.',
+      criteria: {
+        play: 'The user intends to play, watch, listen to, stream, or find a song, music video, devotional track, podcast, lecture, tutorial, or video.',
+        analyze: 'The user asks to summarize, transcribe, explain, take notes on, or quiz them from a video or video link.',
+        none: 'Games, coding, apps, HTML/3D generation, image/audio generation, casual chat, news, weather, or general web questions.',
+      },
+    },
   };
 
   const bgDecisionBudgetMs = Math.max(150, Math.min(900, deadline - Date.now()));
@@ -6702,7 +6754,23 @@ Routing, memory & planning rules:
           : typeof bgDecision.isCasualChat?.noul === 'number'
           ? bgDecision.isCasualChat.noul >= 0.55
           : false;
-      const isCasualChat = Boolean(rawCasual && rawRoute === 'OFFLINE_LLM' && !needsMemoryRecall);
+      const rawYoutubeIntent =
+        typeof bgDecision.youtubeIntent === 'string'
+          ? bgDecision.youtubeIntent
+          : typeof bgDecision.youtubeIntent?.choice === 'string'
+          ? bgDecision.youtubeIntent.choice
+          : 'none';
+      const youtubeIntent: 'play' | 'analyze' | 'none' =
+        rawYoutubeIntent === 'play' || rawYoutubeIntent === 'analyze' ? rawYoutubeIntent : 'none';
+      const youtubeQuery =
+        youtubeIntent !== 'none' && typeof bgDecision.youtubeQuery === 'string' && bgDecision.youtubeQuery.trim()
+          ? bgDecision.youtubeQuery.trim().slice(0, 180)
+          : youtubeIntent !== 'none'
+          ? cleanPrompt.slice(0, 180)
+          : '';
+      const isCasualChat = Boolean(
+        rawCasual && rawRoute === 'OFFLINE_LLM' && !needsMemoryRecall && youtubeIntent === 'none'
+      );
       const rawNeedsLiveWebSearch = isCasualChat
         ? false
         : typeof bgDecision.needsLiveWebSearch === 'boolean'
@@ -6734,7 +6802,9 @@ Routing, memory & planning rules:
           isCasualChat,
         },
         rawNeedsLiveWebSearch,
-        bgReason
+        bgReason,
+        youtubeIntent,
+        youtubeQuery
       );
     }
   }
@@ -6849,10 +6919,10 @@ export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000;
 export const STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS = 180_000;
 export const PER_MODEL_HARD_CAP_MS = 360_000;
 export const PER_TIER_BUDGET_MS = 480_000;
-export const DEFAULT_CHAT_REQUEST_DEADLINE_MS = 960_000;
-export const PROVIDER_CONNECT_TIMEOUT_MS = 90_000;
-export const PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 90_000;
-export const PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 150_000;
+export const DEFAULT_CHAT_REQUEST_DEADLINE_MS = 1_080_000;
+export const PROVIDER_CONNECT_TIMEOUT_MS = 200_000;
+export const PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 240_000;
+export const PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 360_000;
 export const MAX_AUTO_CODE_CONTINUATION_LOOPS = 4;
 
 export interface ProviderCodingTuning {
@@ -6872,6 +6942,7 @@ export {
   getNextSteppedDownMaxTokens,
   stripLeadingContinuationOverlap,
   mergeCodeContinuationText,
+  resolveUpstreamTimeouts,
 };
 
 export function resolveProviderCodingTuning(options: {
@@ -6885,6 +6956,7 @@ export function resolveProviderCodingTuning(options: {
   requestedModel?: string;
   upperThinkingLevel?: string;
   isStream?: boolean;
+  isReasoningModel?: boolean;
 }): ProviderCodingTuning {
   const {
     provider,
@@ -6898,6 +6970,15 @@ export function resolveProviderCodingTuning(options: {
 
   const isCoding = isLargeCodeTask || isCodingTask;
   const isLeanCasual = isCasualChat && !isCoding && !isDeepThinkingMode;
+  const effectiveIsReasoningModel =
+    typeof options.isReasoningModel === 'boolean'
+      ? options.isReasoningModel
+      : isLikelyReasoningModelId(provider, modelId);
+  const timeouts = resolveUpstreamTimeouts({
+    isLargeCodeTask: isCoding,
+    isDeepThinkingMode,
+    isReasoningModel: effectiveIsReasoningModel,
+  });
 
   switch (provider) {
     case 'gemini': {
@@ -6924,9 +7005,9 @@ export function resolveProviderCodingTuning(options: {
         retryMaxTokens: Math.max(2048, retryMaxTokens),
         // Never pass legacy temperature/topP overrides for Gemini 3/4/Helium/latest models
         temperature: isHeliumModel ? undefined : (isCoding ? 0.25 : undefined),
-        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
-        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
-        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
+        timeoutMs: timeouts.timeoutMs,
+        connectTimeoutMs: timeouts.connectTimeoutMs,
+        firstChunkTimeoutMs: timeouts.firstChunkTimeoutMs,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6937,9 +7018,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 12288,
         retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 8192,
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
-        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
-        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
-        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
+        timeoutMs: timeouts.timeoutMs,
+        connectTimeoutMs: timeouts.connectTimeoutMs,
+        firstChunkTimeoutMs: timeouts.firstChunkTimeoutMs,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6951,9 +7032,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 8192,
         retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 6144,
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
-        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
-        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
-        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
+        timeoutMs: timeouts.timeoutMs,
+        connectTimeoutMs: timeouts.connectTimeoutMs,
+        firstChunkTimeoutMs: timeouts.firstChunkTimeoutMs,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6964,9 +7045,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 8192,
         retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 6144,
         temperature: isCoding ? 0.25 : 0.65,
-        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
-        connectTimeoutMs: isLargeCodeTask ? 25_000 : 15_000,
-        firstChunkTimeoutMs: isLargeCodeTask ? 30_000 : 20_000,
+        timeoutMs: timeouts.timeoutMs,
+        connectTimeoutMs: timeouts.connectTimeoutMs,
+        firstChunkTimeoutMs: timeouts.firstChunkTimeoutMs,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -6977,9 +7058,9 @@ export function resolveProviderCodingTuning(options: {
           maxTokens: leanBudget.maxTokens,
           retryMaxTokens: leanBudget.retryMaxTokens,
           temperature: 0.7,
-          timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
-          connectTimeoutMs: isLargeCodeTask ? 20_000 : 15_000,
-          firstChunkTimeoutMs: isLargeCodeTask ? 25_000 : 18_000,
+          timeoutMs: timeouts.timeoutMs,
+          connectTimeoutMs: timeouts.connectTimeoutMs,
+          firstChunkTimeoutMs: timeouts.firstChunkTimeoutMs,
           idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
         };
       }
@@ -6988,9 +7069,9 @@ export function resolveProviderCodingTuning(options: {
         maxTokens: cap,
         retryMaxTokens: isLargeCodeTask ? Math.min(cap, 16384) : Math.max(4096, Math.min(cap, 6144)),
         temperature: isCoding ? 0.25 : 0.7,
-        timeoutMs: isLargeCodeTask ? 180_000 : 120_000,
-        connectTimeoutMs: isLargeCodeTask ? 20_000 : 15_000,
-        firstChunkTimeoutMs: isLargeCodeTask ? 25_000 : 18_000,
+        timeoutMs: timeouts.timeoutMs,
+        connectTimeoutMs: timeouts.connectTimeoutMs,
+        firstChunkTimeoutMs: timeouts.firstChunkTimeoutMs,
         idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
       };
     }
@@ -10125,7 +10206,12 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       : 'Please analyze and summarize the attached document(s).';
     const rawEffectiveText = effectiveInput || defaultMediaPrompt;
     const textPrompt = stripInvisibleUnicode(rawEffectiveText);
-    const upperThinkingLevel = String(requestedThinkingLevel || 'MEDIUM').toUpperCase();
+    const earlyBucketIsCode = Boolean(
+      cascadeIntent === 'APP_BUILD' ||
+      cascadeIntent === 'CODING' ||
+      /\b(?:code|function|class|html|css|react|typescript|python|portfolio|app|script)\b/i.test(textPrompt)
+    );
+    const upperThinkingLevel = String(requestedThinkingLevel || (earlyBucketIsCode ? 'HIGH' : 'MEDIUM')).toUpperCase();
     const hasReasoningIntent = /\b(?:puzzle|riddle|logic|solve|calculate|equation|proof|why|analyze|explain why|derive|reason|math|code|algorithm|architecture|पहेली|तर्क|हल करो|कारण|समझाओ|गणित|कोड|डिजाइन|विश्लेषण)\b/i.test(textPrompt);
     const isDeepThinkingMode = upperThinkingLevel === 'HIGH' || upperThinkingLevel === 'XHIGH' || hasReasoningIntent || textPrompt.length > 200;
 
@@ -10148,12 +10234,6 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       chatIdemFingerprint = chatIdem.fingerprint;
       chatIdemOwnerId = chatIdem.ownerId;
     }
-
-    const earlyBucketIsCode = Boolean(
-      cascadeIntent === 'APP_BUILD' ||
-      cascadeIntent === 'CODING' ||
-      /\b(?:code|function|class|html|css|react|typescript|python|portfolio|app|script)\b/i.test(textPrompt)
-    );
     const anyPaidSearchRequested = Boolean(
       searchEnabled === true ||
       exaEnabled === true ||
@@ -10305,6 +10385,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       res.setHeader('X-Accel-Buffering', 'no');
       req.setTimeout?.(0);
       res.setTimeout?.(0);
+      res.socket?.setNoDelay?.(true);
       res.flushHeaders?.();
       sseKeepaliveTimer = setInterval(() => {
         if (!isClientDisconnected && !res.writableEnded) {
@@ -10400,18 +10481,45 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       engine?: string;
       billingTier?: 'free' | 'opt-in';
     }) => {
-      const idx = processSteps.findIndex((s) => s.id === step.id);
+      const isSearchOrScrape = step.operation === 'search' || step.operation === 'scrape';
+      const normalizedBilling = isSearchOrScrape
+        ? resolveSearchEngineBillingMeta(step.engine || step.provider || '')
+        : null;
+      const normalizedStep = isSearchOrScrape && normalizedBilling
+        ? {
+            ...step,
+            engine: normalizedBilling.engine,
+            billingTier: step.billingTier ?? normalizedBilling.billingTier,
+          }
+        : step;
+      const existingByIdIdx = processSteps.findIndex((s) => s.id === normalizedStep.id);
+      const existingRunningByOpEngineIdx =
+        existingByIdIdx < 0 && isSearchOrScrape && normalizedBilling
+          ? processSteps.findIndex(
+              (s) =>
+                s.status === 'running' &&
+                s.operation === normalizedStep.operation &&
+                resolveSearchEngineBillingMeta(s.engine || s.provider || '').engine.toLowerCase() ===
+                  normalizedBilling.engine.toLowerCase()
+            )
+          : -1;
+      const idx = existingByIdIdx >= 0 ? existingByIdIdx : existingRunningByOpEngineIdx;
+      const emittedStep =
+        existingByIdIdx < 0 && existingRunningByOpEngineIdx >= 0
+          ? { ...normalizedStep, id: processSteps.at(existingRunningByOpEngineIdx)?.id || normalizedStep.id }
+          : normalizedStep;
       if (idx >= 0) {
         // Never overwrite or erase a failed/fallback model attempt row if a later retry emits another status
         const existingStep = processSteps.at(idx);
-        if (existingStep?.status === 'fallback' && step.status !== 'fallback') {
-          processSteps.push({ ...step, id: `${step.id}-retry-${processSteps.length}` });
+        if (existingStep?.status === 'fallback' && emittedStep.status !== 'fallback') {
+          processSteps.push({ ...emittedStep, id: `${emittedStep.id}-retry-${processSteps.length}` });
         } else {
-          processSteps.splice(idx, 1, step);
+          processSteps.splice(idx, 1, emittedStep);
         }
       } else {
-        processSteps.push(step);
+        processSteps.push(emittedStep);
       }
+      step = emittedStep;
       if (isStreamingRequested && !isClientDisconnected) {
         try {
           res.write(`data: ${JSON.stringify({ type: 'process_step', step })}\n\n`);
@@ -10830,17 +10938,88 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       }
     }
 
-    // 1C. DIRECT YOUTUBE PLAYBACK FAST PATH (Zero HTML/Webpage Generation, Zero Output Token Bloat)
-    // Plays YouTube URLs or direct YouTube video/song playback requests directly in the inbuilt screen player.
-    const explicitYouTubeUrlId = extractYouTubeVideoId(textPrompt);
-    const asksYouTubeAnalysis = /\b(?:summar(?:y|ize|ise)|transcript|captions?|subtitles?|explain|quiz|mcq|notes|key\s*points|takeaways|chapters?)\b|सारांश|समरी|ट्रांसक्रिप्ट|क्विज़|समझाओ|नोट्स/i.test(textPrompt);
-    const asksExplicitCodeOrClone = /\b(?:build|create|code|html|css|react|clone|website|web\s*app|backend|api)\b|वेबसाइट\s*(?:बनाओ|कोड)|ऐप\s*(?:बनाओ|कोड)/i.test(textPrompt);
-    const asksDirectYouTubeSearchPlay =
-      !explicitYouTubeUrlId &&
-      /\b(?:youtube)\b/i.test(textPrompt) &&
-      /\b(?:play|watch|open|stream|listen|chalao|chala|bajao|sunao|dikhao)\b|चलाओ|चला\s*दो|बजाओ|दिखाओ|सुनाओ/i.test(textPrompt);
+    // 1B.5 PRE-COMPUTE STRUCTURAL MEDIA FLAGS & SEMANTIC ROUTE (All 36 Languages, Zero Keyword Lists)
+    const activeGeminiForRag = resolveGeminiApiKey(clientKey);
+    const activeNvidiaForRag = resolveNvidiaApiKey();
+    const preIsPdf = attachmentNonImageList.some(
+      (a) => a.mimeType.toLowerCase() === 'application/pdf' || a.name.toLowerCase().endsWith('.pdf')
+    );
+    const preHasBinaryMedia = Boolean(
+      attachmentImageList.length > 0 ||
+        hasAnyAudioAttachment ||
+        hasAnyVideoAttachment ||
+        preIsPdf ||
+        (attachmentNonImageList.length > 0 && !isDecodedPlainTextFile)
+    );
+    const preHasMediaOrFile = Boolean(
+      (image && (image.data || image.url)) ||
+      file ||
+      documentText ||
+      rawDocumentText
+    );
+    const semanticRouteStart = Date.now();
+    const semanticRoute: SemanticLiveRouteDecision | null =
+      !preHasBinaryMedia && textPrompt.trim().length > 2
+        ? await classifyLiveDataRouteWithLlm(
+            textPrompt,
+            Array.isArray(history) ? history.slice(-4) : [],
+            {
+              groqKey: clientGroqKey,
+              geminiKey: activeGeminiForRag,
+              nvidiaKey: activeNvidiaForRag,
+            }
+          )
+        : null;
+    const semanticRouteMs = Date.now() - semanticRouteStart;
 
-    if (!req.body?.skipYouTubeDirectFastPath && !image && !file && normalizedAttachments.length === 0 && !documentText && !asksYouTubeAnalysis && !asksExplicitCodeOrClone && (explicitYouTubeUrlId || asksDirectYouTubeSearchPlay)) {
+    const verifiedTurnYouTubeIds = new Set<string>();
+    const collectVerifiedYouTubeIdsFromText = (raw: string) => {
+      if (!raw) return;
+      const matches = raw.matchAll(/(?:youtube\.com\/(?:watch\?[^\s)"'`]*?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/gi);
+      for (const m of matches) {
+        const candidateId = m[1];
+        if (candidateId && /^[a-zA-Z0-9_-]{11}$/.test(candidateId)) {
+          verifiedTurnYouTubeIds.add(candidateId);
+        }
+      }
+    };
+    collectVerifiedYouTubeIdsFromText(textPrompt);
+    if (Array.isArray(history)) {
+      for (const turn of history.slice(-6)) {
+        const txt =
+          typeof turn?.content === 'string'
+            ? turn.content
+            : typeof turn?.text === 'string'
+            ? turn.text
+            : Array.isArray(turn?.parts)
+            ? turn.parts.map((p: { text?: unknown }) => (typeof p?.text === 'string' ? p.text : '')).join(' ')
+            : '';
+        collectVerifiedYouTubeIdsFromText(txt);
+      }
+    }
+
+    // 1C. DIRECT YOUTUBE PLAYBACK FAST PATH (All 36 Languages via Pure Semantic Routing)
+    // Plays explicit YouTube URLs or semantically classified media-playback requests directly in the inbuilt player.
+    const explicitYouTubeUrlId = extractYouTubeVideoId(textPrompt);
+    if (explicitYouTubeUrlId) verifiedTurnYouTubeIds.add(explicitYouTubeUrlId);
+    const semanticIsYouTubePlay = semanticRoute?.youtubeIntent === 'play';
+    const semanticIsYouTubeAnalyze = semanticRoute?.youtubeIntent === 'analyze';
+    const asksYouTubeAnalysis = semanticIsYouTubeAnalyze;
+    const asksExplicitCodeOrClone =
+      !semanticIsYouTubePlay &&
+      /\b(?:build|create|code|html|css|react|clone|website|web\s*app|backend|api)\b|वेबसाइट\s*(?:बनाओ|कोड)|ऐप\s*(?:बनाओ|कोड)/i.test(textPrompt);
+    const asksDirectYouTubeSearchPlay = !explicitYouTubeUrlId && semanticIsYouTubePlay;
+
+    if (
+      !req.body?.skipYouTubeDirectFastPath &&
+      !image &&
+      !file &&
+      normalizedAttachments.length === 0 &&
+      !documentText &&
+      !asksYouTubeAnalysis &&
+      !asksExplicitCodeOrClone &&
+      (explicitYouTubeUrlId || asksDirectYouTubeSearchPlay)
+    ) {
       const ytStart = Date.now();
       let resolvedVideoId = explicitYouTubeUrlId || '';
       let resolvedTitle = '';
@@ -10858,7 +11037,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           const oeRes = await safeFetchPublicUrl(
             `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${resolvedVideoId}`)}&format=json`,
             {},
-            { timeoutMs: 2500 }
+            { timeoutMs: 3000 }
           );
           if (oeRes.ok) {
             const oeJson = (await oeRes.json()) as { title?: unknown; author_name?: unknown };
@@ -10869,28 +11048,26 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           // continue cleanly with videoId
         }
       } else if (asksDirectYouTubeSearchPlay) {
-        const cleanedYtQuery = textPrompt
-          .replace(/\b(?:on\s+youtube|youtube\s+(?:par|pe|me|mein)|youtube|play|watch|open|stream|listen|video|song|gaana|chalao|chala\s*do|bajao|dikhao|sunao|please|pls|bhai)\b/gi, ' ')
-          .replace(/(?:यूट्यूब\s*(?:पर|में)?|यूट्यूब|वीडियो|गाना|चलाओ|चला\s*दो|बजाओ|दिखाओ|सुनाओ|प्लीज़)/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim() || textPrompt;
+        const ytQuery = (semanticRoute?.youtubeQuery || semanticRoute?.searchQuery || textPrompt).trim();
         emitProcessStep({
           id: 'youtube-direct-play',
           phase: 'search',
-          label: 'YouTube पर वीडियो खोजा जा रहा है...',
-          detail: cleanedYtQuery.slice(0, 60),
+          label: 'YouTube पर सत्यापित वीडियो खोजा जा रहा है...',
+          detail: ytQuery.slice(0, 60),
           status: 'running',
         });
-        const ytSearch = await executeSearchYoutubeTool({ query: cleanedYtQuery, limit: 1 }).catch(() => null);
+        const ytSearch = await executeSearchYoutubeTool({ query: ytQuery, limit: 6 }).catch(() => null);
         const top = ytSearch?.videos?.[0];
         if (top?.videoId) {
           resolvedVideoId = top.videoId;
           resolvedTitle = top.title;
           resolvedAuthor = top.channel;
+          verifiedTurnYouTubeIds.add(top.videoId);
         }
       }
 
       if (resolvedVideoId) {
+        verifiedTurnYouTubeIds.add(resolvedVideoId);
         const watchUrl = `https://www.youtube.com/watch?v=${resolvedVideoId}`;
         const label = resolvedTitle ? `**${resolvedTitle}**${resolvedAuthor ? ` (${resolvedAuthor})` : ''}` : 'आपका YouTube वीडियो';
         const outputText = `▶️ ${label} नीचे इन-बिल्ट प्लेयर में चल रहा है:\n\n\`\`\`youtube:${resolvedTitle || 'YouTube वीडियो प्लेयर'}\n${watchUrl}\n\`\`\``;
@@ -10943,8 +11120,6 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       (req.headers['x-conversation-id'] as string) ||
       (req.headers['x-session-id'] as string) ||
       'default-session';
-    const activeGeminiForRag = resolveGeminiApiKey(clientKey);
-    const activeNvidiaForRag = resolveNvidiaApiKey();
 
     let weatherContext: string | null = null;
     let currencyContext: string | null = null;
@@ -10955,6 +11130,15 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
     let urlReaderContext: string | null = null;
     let urlPreviews: UrlPreviewMetadata[] = [];
     let researchSources: Array<{ title: string; url: string }> = [];
+    const seenResearchSourceKeys = new Set<string>();
+    const pushUniqueResearchSource = (title: string, url: string) => {
+      const cleanUrl = String(url || '').trim();
+      if (!/^https?:\/\//i.test(cleanUrl)) return;
+      const key = canonicalizeSearchUrl(cleanUrl);
+      if (!key || seenResearchSourceKeys.has(key)) return;
+      seenResearchSourceKeys.add(key);
+      researchSources.push({ title: String(title || '').trim() || cleanUrl, url: cleanUrl });
+    };
     let verifiedNewsArticles: NewsArticleRecord[] = [];
     let newsVerificationContext: string | null = null;
     let chromaMemoryContext: string | null = null;
@@ -11008,46 +11192,15 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         lowerPromptForSearch
       ) ||
         /\b(?:time|date|today's date|samay|tarikh|din|weather|mausam|temperature|rain|barish)\b/i.test(lowerPromptForSearch));
-    const hasUrlOrYoutubeIntent =
-      /https?:\/\/|youtu\.be|youtube\.com|\byoutube\b|वीडियो\s*(?:चला|प्ले|दिखा|समरी)|गाना\s*(?:चला|बजा|सुन)/i.test(textPrompt) ||
-      /\b(?:summarize|read)\s+(?:this\s+(?:video|link|article|page|url)|video|link|article|page|url)\b/i.test(textPrompt);
+    const hasUrlOrYoutubeIntent = Boolean(
+      explicitYouTubeUrlId ||
+      semanticRoute?.youtubeIntent === 'play' ||
+      semanticRoute?.youtubeIntent === 'analyze' ||
+      /https?:\/\/|youtu\.be|youtube\.com/i.test(textPrompt)
+    );
     const wantsFreeWebLookup =
       wantsFreshLiveLookup ||
       (!isWikiIntent && !isMarketPriceTopic && !hasUrlOrYoutubeIntent && /\b(?:capital|population|founded|when\s+did|where\s+is|who\s+won|राजधानी|जनसंख्या)\b/i.test(textPrompt));
-
-    const preIsPdf = attachmentNonImageList.some(
-      (a) => a.mimeType.toLowerCase() === 'application/pdf' || a.name.toLowerCase().endsWith('.pdf')
-    );
-    const preHasBinaryMedia = Boolean(
-      attachmentImageList.length > 0 ||
-        hasAnyAudioAttachment ||
-        hasAnyVideoAttachment ||
-        preIsPdf ||
-        (attachmentNonImageList.length > 0 && !isDecodedPlainTextFile)
-    );
-
-    // Structural attachment check (no prompt keyword arrays)
-    const preHasMediaOrFile = Boolean(
-      (image && (image.data || image.url)) ||
-      file ||
-      documentText ||
-      rawDocumentText
-    );
-
-    const semanticRouteStart = Date.now();
-    const semanticRoute: SemanticLiveRouteDecision | null =
-      !preHasBinaryMedia && textPrompt.trim().length > 2
-        ? await classifyLiveDataRouteWithLlm(
-            textPrompt,
-            Array.isArray(history) ? history.slice(-4) : [],
-            {
-              groqKey: clientGroqKey,
-              geminiKey: activeGeminiForRag,
-              nvidiaKey: activeNvidiaForRag,
-            }
-          )
-        : null;
-    const semanticRouteMs = Date.now() - semanticRouteStart;
 
     const semanticRouterLocation =
       semanticRoute?.location ? normalizeExtractedLocation(semanticRoute.location) : null;
@@ -11161,9 +11314,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           const fbBlock = formatDdgContextBlock(fbData);
           ddgContext = ddgContext ? `${ddgContext}\n\n${fbBlock}` : fbBlock;
           for (const r of fbData.results.slice(0, 6)) {
-            if (r.url && !researchSources.some((s) => s.url === r.url)) {
-              researchSources.push({ title: r.title, url: r.url });
-            }
+            pushUniqueResearchSource(r.title, r.url);
           }
           emitProcessStep({
             id: 'weather-live',
@@ -11275,7 +11426,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         if (wikiData.status === 'success' && wikiData.extract) {
           wikipediaContext = `📖 [WIKIPEDIA BACKGROUND CONTEXT ONLY — NEVER USE AS BREAKING NEWS SOURCE]:\nTitle: ${wikiData.title}\n${wikiData.description ? 'Description: ' + wikiData.description + '\n' : ''}Summary: ${wikiData.extract}\nReference URL: ${wikiData.url || 'https://wikipedia.org'}`;
           if (wikiData.url) {
-            researchSources.push({ title: `Wikipedia: ${wikiData.title}`, url: wikiData.url });
+            pushUniqueResearchSource(`Wikipedia: ${wikiData.title}`, wikiData.url);
           }
           emitProcessStep({
             id: 'wiki-knowledge',
@@ -11319,9 +11470,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               ? `\nRecent Market Headlines:\n${marketData.headlines.map((h, idx) => `${idx + 1}. ${h.title} (${h.url})`).join('\n')}`
               : '');
           for (const hl of marketData.headlines.slice(0, 3)) {
-            if (hl.url && !researchSources.some((s) => s.url === hl.url)) {
-              researchSources.push({ title: hl.title, url: hl.url });
-            }
+            pushUniqueResearchSource(hl.title, hl.url);
           }
           emitProcessStep({
             id: 'market-live',
@@ -11410,6 +11559,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           firecrawlEnabled === true ? 'Firecrawl v2' : '',
           brightDataEnabled === true ? 'Bright Data SERP' : '',
         ].filter(Boolean);
+        const primaryEngineBilling = resolveSearchEngineBillingMeta(activeEngineLabels[0] || '');
 
         emitProcessStep({
           id: 'web-search',
@@ -11418,19 +11568,14 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           detail: `Engines: ${activeEngineLabels.join(', ')} (${effectiveTimeRange}) • "${effectiveSearchQuery.slice(0, 55)}"`,
           status: 'running',
           operation: 'search',
+          engine: primaryEngineBilling.engine,
+          billingTier: primaryEngineBilling.billingTier,
         });
 
-        const seenCanonical = new Set<string>(
-          researchSources
-            .map((s) => canonicalizeSearchUrl(s.url))
-            .filter(Boolean)
-        );
         const pushUniquePaidResult = (title: string, url: string, article?: NewsArticleRecord) => {
-          const canonical = canonicalizeSearchUrl(url);
-          if (!canonical || seenCanonical.has(canonical)) return;
-          seenCanonical.add(canonical);
-          researchSources.push({ title: title || url, url });
-          if (article) {
+          const beforeLen = researchSources.length;
+          pushUniqueResearchSource(title || url, url);
+          if (article && researchSources.length > beforeLen) {
             verifiedNewsArticles.push(article);
           }
         };
@@ -11644,6 +11789,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               if (!settledExternalSteps.has(stepId)) {
                 settledExternalSteps.add(stepId);
                 providerSummaries.push(`${meta.displayName}: timeout`);
+                const timeoutBilling = resolveSearchEngineBillingMeta(meta.slotKey);
                 emitProcessStep({
                   id: stepId,
                   phase: 'search',
@@ -11653,6 +11799,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
                   latencyMs: SEARCH_TOTAL_DEADLINE_MS,
                   operation: 'search',
                   provider: meta.slotKey,
+                  engine: timeoutBilling.engine,
+                  billingTier: timeoutBilling.billingTier,
                 });
               }
             }
@@ -11821,6 +11969,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             .join(' • ');
           const summaryBits = [...providerSummaries, ...(ddgCount > 0 ? [`Web/RSS: ${ddgCount}`] : [])].join(', ');
           const searchMeta = `Query: "${effectiveSearchQuery.slice(0, 40)}" • ${combinedCount} परिणाम (${summaryBits})`;
+          const aggBilling = resolveSearchEngineBillingMeta(aggregateWinningProvider || activeEngineLabels[0] || '');
           emitProcessStep({
             id: 'web-search',
             phase: 'search',
@@ -11832,8 +11981,11 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             latencyMs: Date.now() - searchStart,
             operation: 'search',
             provider: aggregateWinningProvider,
+            engine: aggBilling.engine,
+            billingTier: aggBilling.billingTier,
           });
         } else {
+          const aggBilling = resolveSearchEngineBillingMeta(aggregateWinningProvider || activeEngineLabels[0] || '');
           emitProcessStep({
             id: 'web-search',
             phase: 'search',
@@ -11843,6 +11995,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             latencyMs: Date.now() - searchStart,
             operation: 'search',
             provider: aggregateWinningProvider,
+            engine: aggBilling.engine,
+            billingTier: aggBilling.billingTier,
           });
         }
       } else if (shouldRunFreeGeneralSearch) {
@@ -11907,9 +12061,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
                   })),
                 })}${directive}`;
                 for (const r of entityEval.matchedArticles.slice(0, 6)) {
-                  if (r.url && !researchSources.some((s) => s.url === r.url)) {
-                    researchSources.push({ title: r.title, url: r.url });
-                  }
+                  pushUniqueResearchSource(r.title, r.url);
                 }
               } else {
                 freeEntityMatchStatus = 'not_found';
@@ -11919,9 +12071,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             } else {
               ddgContext = formatDdgContextBlock(ddgData);
               for (const r of ddgData.results.slice(0, 6)) {
-                if (r.url && !researchSources.some((s) => s.url === r.url)) {
-                  researchSources.push({ title: r.title, url: r.url });
-                }
+                pushUniqueResearchSource(r.title, r.url);
               }
             }
             if (fresh24h && (verifiedNewsArticles.length > 0 || freeEntityMatchStatus === 'not_found')) {
@@ -11938,6 +12088,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             }
             const anglesUsed = ddgData.expandedQueriesUsed || multiAngleQueries;
             const anglesNote = anglesUsed.length > 1 ? ` • ${anglesUsed.length} कोण समानांतर खोजे गए` : '';
+            const freeBilling = resolveSearchEngineBillingMeta(freeProviderKey);
             emitProcessStep({
               id: 'ddg-search',
               phase: 'search',
@@ -11949,6 +12100,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               latencyMs: Date.now() - ddgStart,
               operation: 'search',
               provider: freeProviderKey,
+              engine: freeBilling.engine,
+              billingTier: freeBilling.billingTier,
             });
           } else {
             if (fresh24h) {
@@ -11960,6 +12113,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               ? 'DuckDuckGo CAPTCHA cooldown — RSS fallback used (0 results)'
               : ddgData.error || 'Live search returned 0 results';
             console.warn('[DuckDuckGo Web Search Empty]:', zeroMsg);
+            const freeBilling = resolveSearchEngineBillingMeta(freeProviderKey);
             emitProcessStep({
               id: 'ddg-search',
               phase: 'search',
@@ -11969,11 +12123,14 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
               latencyMs: Date.now() - ddgStart,
               operation: 'search',
               provider: freeProviderKey,
+              engine: freeBilling.engine,
+              billingTier: freeBilling.billingTier,
             });
           }
         } catch (ddgErr: unknown) {
           const msg = sanitizeErrorMessage(ddgErr);
           console.warn('[DuckDuckGo Web Search Error]:', msg);
+          const ddgBilling = resolveSearchEngineBillingMeta('duckduckgo');
           emitProcessStep({
             id: 'ddg-search',
             phase: 'search',
@@ -11983,6 +12140,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
             latencyMs: Date.now() - ddgStart,
             operation: 'search',
             provider: 'duckduckgo',
+            engine: ddgBilling.engine,
+            billingTier: ddgBilling.billingTier,
           });
         }
       }
@@ -12241,8 +12400,8 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           urlPreviews = fetched.metadata;
           emitLiveUrlMetadata(urlPreviews);
           for (const meta of fetched.metadata) {
-            if (meta.status === 'read' && !researchSources.some((s) => s.url === (meta.finalUrl || meta.url))) {
-              researchSources.push({ title: meta.title || meta.domain, url: meta.finalUrl || meta.url });
+            if (meta.status === 'read') {
+              pushUniqueResearchSource(meta.title || meta.domain, meta.finalUrl || meta.url);
             }
           }
         }
@@ -12469,22 +12628,13 @@ STRICT WIDGET RULES:
     const asksStudyQuizIntent =
       /\b(?:quiz|mcq|mock\s*test|practice\s*test|flash\s*test|flashcard|flashcards|study\s*quiz)\b|क्विज़|फ्लैशकार्ड|टेस्ट\s*(?:बनाओ|लो|दो)|पढ़ाई.*क्विज़/i.test(textPrompt) &&
       !/\b(?:arcade|snake|tetris|pong|mario|platformer|runner\s*game)\b|गेम/i.test(textPrompt);
-    const hasYouTubeReference = /(?:youtube\.com|youtu\.be|\byoutube\b)/i.test(textPrompt);
+    const hasYouTubeReference = Boolean(explicitYouTubeUrlId || semanticIsYouTubePlay || semanticIsYouTubeAnalyze);
     const asksExplicitAppProject =
       (cascadeIntent === 'APP_BUILD' && !hasYouTubeReference) ||
       (/\b(?:full[\s-]?stack|website|web\s*app|webapp|android\s*apk|mobile\s*app|generator\s+app|app\s+for\s+me|backend|database|landing\s*page|ecommerce|portfolio|multi[\s-]?file|react\s+project|express\s+server)\b|(?:वेबसाइट|फुल[\s-]?स्टैक|मोबाइल\s*(?:ऐप|एप)|एंड्रॉइड\s*(?:ऐप|एप)|(?:जनरेटर|जेनरेटर)\s*(?:ऐप|एप)|(?:ऐप|एप)\s*(?:बनाओ|बना\s*दो|स्टैक))/i.test(textPrompt) &&
         !hasYouTubeReference);
-    const hasEnglishYoutubePlayVerb = /\b(?:play|watch|listen\s+to|stream)\b/i.test(textPrompt);
-    const hasEnglishYoutubeNoun = /\b(?:video|song|songs|music|track|podcast|lecture|tutorial|bhajan|gaana)\b/i.test(textPrompt);
-    const hasHinglishYoutubeCue = /\b(?:chalao|chala\s*do|bajao|sunao)\b/i.test(textPrompt);
     const asksYouTubeIntent =
-      (
-        /(?:youtube\.com|youtu\.be|\byoutube\b|वीडियो\s*(?:चला|प्ले|दिखा|समरी|ट्रांसक्रिप्ट)|गाना\s*(?:चला|बजा|सुन)|\bvideo\s+(?:summary|transcript|captions?)\b)/i.test(textPrompt) ||
-        (/गाना/.test(textPrompt) && /(?:चला|बजा|सुन)/.test(textPrompt)) ||
-        ((hasEnglishYoutubePlayVerb || hasHinglishYoutubeCue) &&
-          hasEnglishYoutubeNoun &&
-          !/\b(?:game|three\.js|threejs|webgl|canvas|animation|svg|3d)\b|\bgenerate\s+(?:a\s+video|video)\b/i.test(textPrompt))
-      ) &&
+      Boolean(explicitYouTubeUrlId || semanticIsYouTubePlay || semanticIsYouTubeAnalyze) &&
       !asksExplicitAppProject;
     const normalizedGameSpacePrompt = textPrompt.replace(/[ \t]+/g, ' ');
     const asksGameIntent =
@@ -12497,7 +12647,7 @@ STRICT WIDGET RULES:
         /\btic tac toe\b/i.test(normalizedGameSpacePrompt) ||
         /गेम|खेल/.test(textPrompt));
     const youtubeModeDirective = asksYouTubeIntent
-      ? 'YouTube Mode: Output ONLY a concise friendly reply + ```youtube\nhttps://www.youtube.com/watch?v=VIDEO_ID\n``` (or a concise transcript-grounded summary). Always call search_youtube or summarize_youtube first for real video metadata and transcripts (never guess video IDs or invent transcript lines). If the user asked for a quiz on the video, also output a ```quiz JSON block grounded in the real transcript. STRICTLY NEVER output HTML, CSS, JS, webpages, or ```widget blocks.'
+      ? 'YouTube Mode (All Languages): Output ONLY a concise friendly reply in the user\'s language + ```youtube\nhttps://www.youtube.com/watch?v=VIDEO_ID\n``` (or a concise transcript-grounded summary). Always call search_youtube or summarize_youtube first for real playable video metadata and transcripts. STRICTLY NEVER invent, guess, or emit a raw youtube.com/watch?v= URL or videoId from memory — ONLY use a verified videoId returned by search_youtube/summarize_youtube in this turn. If the user asked for a quiz on the video, also output a ```quiz JSON block grounded in the real transcript. STRICTLY NEVER output HTML, CSS, JS, webpages, or ```widget blocks.'
       : '';
 
     let weakTopicsContextLine = '';
@@ -12679,6 +12829,12 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
       cascadeIntent === 'APP_BUILD' ||
       cascadeIntent === 'CODING'
     );
+    const effectiveDefaultThinkingLevel = (
+      isLargeCodeTask ||
+      earlyDetectedTask === 'coding' ||
+      cascadeIntent === 'APP_BUILD' ||
+      cascadeIntent === 'CODING'
+    ) ? 'HIGH' : 'MEDIUM';
 
     const runtimeDateAnchor = `📅 RUNTIME CURRENT DATE: ${runtimeCurrentDate} (Verify any time-sensitive statements against today's date).`;
 
@@ -12756,9 +12912,7 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
         liveVisualSearchContext = visualSearchResult.liveVisualSearchContext;
         compactVisualSearchContext = visualSearchResult.compactVisualSearchContext;
         for (const src of visualSearchResult.sources) {
-          if (src.url && !researchSources.some((s) => s.url === src.url)) {
-            researchSources.push(src);
-          }
+          pushUniqueResearchSource(src.title, src.url);
         }
       }
     }
@@ -13837,18 +13991,37 @@ row1_val1,row1_val2,row1_val3
         const cleanTitle = cleanSourceText(rawTitle);
         return { title: cleanTitle || host, url: cleanUrl };
       };
+      if (cleanName === 'search_youtube' && Array.isArray((out as { videos?: unknown[] })?.videos)) {
+        for (const v of (out as { videos: Array<Record<string, unknown>> }).videos) {
+          const vid = typeof v?.videoId === 'string' ? v.videoId.trim() : '';
+          if (vid && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+            verifiedTurnYouTubeIds.add(vid);
+            const watchUrl = `https://www.youtube.com/watch?v=${vid}`;
+            const title = cleanSourceText(v?.title || `YouTube Video (${vid})`);
+            pushUniqueResearchSource(title, watchUrl);
+          }
+        }
+      } else if (cleanName === 'summarize_youtube' && typeof (out as { videoId?: unknown })?.videoId === 'string') {
+        const vid = String((out as { videoId: string }).videoId).trim();
+        if (vid && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+          verifiedTurnYouTubeIds.add(vid);
+          const watchUrl = `https://www.youtube.com/watch?v=${vid}`;
+          const title = cleanSourceText((out as { title?: unknown })?.title || `YouTube Video (${vid})`);
+          pushUniqueResearchSource(title, watchUrl);
+        }
+      }
       if (Array.isArray(out?.results)) {
         for (const r of out.results.slice(0, 3)) {
           const rObj = r && typeof r === 'object' ? (r as Record<string, unknown>) : null;
           const cleanSource = toCleanResearchSource(rObj?.title, rObj?.url);
-          if (cleanSource && !researchSources.some((s) => s.url === cleanSource.url)) {
-            researchSources.push(cleanSource);
+          if (cleanSource) {
+            pushUniqueResearchSource(cleanSource.title, cleanSource.url);
           }
         }
       } else if (typeof out?.url === 'string' && out.url) {
         const cleanSource = toCleanResearchSource(out.title, out.url);
-        if (cleanSource && !researchSources.some((s) => s.url === cleanSource.url)) {
-          researchSources.push(cleanSource);
+        if (cleanSource) {
+          pushUniqueResearchSource(cleanSource.title, cleanSource.url);
         }
       }
       const redactedJson = redactSecretPatterns(JSON.stringify(out));
@@ -13927,7 +14100,22 @@ row1_val1,row1_val2,row1_val3
     }): string => {
       const redacted = redactSecretPatterns(opts.rawText || '');
       const deThought = stripLeakedLeadingThought(stripReasoningTags(redacted), opts.thoughtSummary || '');
-      const sanitized = sanitizeAiOutboundLinks(deThought);
+      const stripUnverifiedYouTubeOutputs = (input: string): string => {
+        if (!input || !/youtube\.com|youtu\.be|```youtube/i.test(input)) return input;
+        let out = input.replace(
+          /```youtube(?::[^\n]*)?\n([\s\S]*?)```/gi,
+          (block, body: string) => {
+            const vid = extractYouTubeVideoId(String(body || '').trim());
+            return vid && verifiedTurnYouTubeIds.has(vid) ? block : '';
+          }
+        );
+        out = out.replace(
+          /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s)"'`<>]*?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})(?:[^\s)"'`<>]*)?/gi,
+          (fullUrl, vid: string) => (verifiedTurnYouTubeIds.has(vid) ? fullUrl : '')
+        );
+        return out.replace(/\n{3,}/g, '\n\n').trim();
+      };
+      const sanitized = stripUnverifiedYouTubeOutputs(sanitizeAiOutboundLinks(deThought));
       const estOutTokens = Math.max(1, Math.ceil(sanitized.length / 4));
       recordActualTokenUsage(budgetActorKey, requestedWorkspaceId, estOutTokens);
       if (!traceEmitted) {
@@ -14037,6 +14225,182 @@ row1_val1,row1_val2,row1_val3
       }
     }
 
+    // Lightweight 1-shot structural quality gate repair shared identically across all 6 providers.
+    const maybeRepairWidgetOutput = async (
+      providerTier: CodingProviderTier,
+      modelId: string,
+      candidateText: string
+    ): Promise<string> => {
+      if (!isLargeCodeTask || isClientDisconnected || !candidateText.trim()) return candidateText;
+      const qc = evaluateWidgetQuality(candidateText);
+      if (!qc.applicable || qc.ok) return candidateText;
+
+      const repairPrompt = buildWidgetRepairPrompt(candidateText, qc.defects);
+      const repairTuning = resolveProviderCodingTuning({
+        provider: providerTier,
+        modelId,
+        isLargeCodeTask: true,
+        isCodingTask: true,
+        isDeepThinkingMode,
+        hasImage,
+        requestedModel,
+        upperThinkingLevel,
+        isStream: false,
+      });
+      const repairMessages: Array<{ role: string; content: string }> = [
+        { role: 'system', content: compactPlaygroundSystemInstruction },
+        { role: 'user', content: repairPrompt },
+      ];
+      try {
+        let repairedRaw = '';
+        if (providerTier === 'gemini' && resolvedGeminiKey) {
+          const repairGemThinking = buildGeminiThinkingConfig(modelId, requestedThinkingLevel || 'HIGH', false, true);
+          const repairResp = await raceWithTimeout(
+            governedCall(
+              'gemini',
+              modelId,
+              () =>
+                ai.models.generateContent({
+                  model: modelId,
+                  contents: [{ role: 'user', parts: [{ text: repairPrompt }] }],
+                  config: {
+                    systemInstruction: compactPlaygroundSystemInstruction,
+                    safetySettings: RELAXED_SAFETY_SETTINGS,
+                    maxOutputTokens: repairTuning.maxTokens,
+                    ...(repairGemThinking ? { thinkingConfig: repairGemThinking } : {}),
+                    abortSignal: clientAbortController.signal,
+                    ...(typeof repairTuning.temperature === 'number' ? { temperature: repairTuning.temperature } : {}),
+                  },
+                }),
+              { callerSignal: clientAbortController.signal }
+            ),
+            repairTuning.timeoutMs,
+            `Widget repair timeout on ${modelId}`
+          );
+          repairedRaw = stripThinkTags(extractGeminiResponseContent(repairResp).text || '');
+        } else if (providerTier === 'cloudflare' && clientCfCreds) {
+          const cfRepairRes = await callCloudflareChatModel(modelId, repairMessages, clientCfCreds, {
+            maxTokens: repairTuning.maxTokens,
+            temperature: repairTuning.temperature ?? 0.25,
+            timeoutMs: repairTuning.timeoutMs,
+            stream: false,
+            disableThinking: false,
+            signal: clientAbortController.signal,
+          });
+          if (cfRepairRes.ok) {
+            const jsonRep = safeJsonParse<Record<string, unknown> | null>(await cfRepairRes.text().catch(() => ''), null);
+            if (jsonRep) {
+              repairedRaw = stripThinkTags(extractCloudflareTextFromJson(jsonRep) || '');
+            }
+          }
+        } else if (providerTier === 'sarvam' && clientSarvamKey) {
+          const sarvamRepairRes = await callSarvamChatCompletion({
+            sarvamKey: clientSarvamKey,
+            model: modelId,
+            messages: repairMessages,
+            stream: false,
+            temperature: repairTuning.temperature ?? 0.25,
+            maxTokens: repairTuning.maxTokens,
+            timeoutMs: repairTuning.timeoutMs,
+            reasoningEffort: 'high',
+            signal: clientAbortController.signal,
+          });
+          if (sarvamRepairRes.ok) {
+            const jsonRep = safeJsonParse<Record<string, unknown> | null>(await sarvamRepairRes.text().catch(() => ''), null);
+            if (jsonRep) {
+              repairedRaw = stripThinkTags(extractOpenAiChoiceContent(jsonRep, false).text || '');
+            }
+          }
+        } else if (
+          (providerTier === 'openrouter' && clientOpenRouterKey) ||
+          (providerTier === 'nvidia' && resolvedNvidiaKey) ||
+          (providerTier === 'groq' && clientGroqKey)
+        ) {
+          const endpointUrl =
+            providerTier === 'openrouter'
+              ? 'https://openrouter.ai/api/v1/chat/completions'
+              : providerTier === 'nvidia'
+                ? 'https://integrate.api.nvidia.com/v1/chat/completions'
+                : 'https://api.groq.com/openai/v1/chat/completions';
+          const authKey =
+            providerTier === 'openrouter'
+              ? clientOpenRouterKey
+              : providerTier === 'nvidia'
+                ? resolvedNvidiaKey
+                : clientGroqKey;
+          const { controller: repairCtrl, cleanup: cleanupRepair } = createLinkedAbortController(
+            clientAbortController.signal,
+            repairTuning.timeoutMs,
+            `Widget repair timeout (${repairTuning.timeoutMs}ms)`
+          );
+          const headers: Record<string, string> = {
+            Authorization: `Bearer ${authKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          };
+          if (providerTier === 'openrouter') {
+            headers['HTTP-Referer'] = 'https://tattva-ai.local';
+            headers['X-Title'] = 'Tattva AI';
+          }
+          const repairPayload: Record<string, unknown> = {
+            model: modelId,
+            messages: repairMessages,
+            temperature: repairTuning.temperature ?? 0.25,
+            max_tokens: repairTuning.maxTokens,
+            stream: false,
+          };
+          if (providerTier === 'nvidia' && /nemotron|deepseek|qwen|kimi/i.test(modelId)) {
+            repairPayload.reasoning_effort = 'high';
+          } else if (providerTier === 'openrouter' && isOpenRouterReasoningFreeModel(modelId)) {
+            repairPayload.reasoning = buildOpenRouterReasoningPayload(modelId, true, false, 'high');
+          } else if (providerTier === 'groq' && (modelId === 'openai/gpt-oss-120b' || modelId === 'openai/gpt-oss-20b')) {
+            repairPayload.reasoning_effort = 'high';
+          }
+          let repRes = await governedFetch(
+            endpointUrl,
+            {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(repairPayload),
+              signal: repairCtrl.signal,
+            },
+            { provider: providerTier, model: modelId, callerSignal: clientAbortController.signal }
+          ).finally(cleanupRepair);
+          if (!repRes.ok && isPayloadClassStatus(repRes.status) && repRes.status !== 404 && (repairPayload.reasoning_effort || repairPayload.reasoning)) {
+            await repRes.text().catch(() => '');
+            delete repairPayload.reasoning_effort;
+            delete repairPayload.reasoning;
+            const { controller: retryCtrl, cleanup: cleanupRetry } = createLinkedAbortController(
+              clientAbortController.signal,
+              repairTuning.timeoutMs,
+              `Widget repair retry timeout (${repairTuning.timeoutMs}ms)`
+            );
+            repRes = await governedFetch(
+              endpointUrl,
+              {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(repairPayload),
+                signal: retryCtrl.signal,
+              },
+              { provider: providerTier, model: modelId, callerSignal: clientAbortController.signal }
+            ).finally(cleanupRetry);
+          }
+          if (repRes.ok) {
+            const jsonRep = safeJsonParse<Record<string, unknown> | null>(await repRes.text().catch(() => ''), null);
+            if (jsonRep) {
+              const ext = extractOpenAiChoiceContent(jsonRep, false);
+              repairedRaw = extractInlineThoughtAndCleanText(ext.text || '', ext.reasoning || '').text;
+            }
+          }
+        }
+        const selection = pickBestWidgetOutput(candidateText, repairedRaw);
+        return selection.output;
+      } catch {
+        return candidateText;
+      }
+    };
+
     // ========================================================================
     // 7. STREAMING FLOW (Server-Sent Events) WITH HYBRID ROUTING & LIVE STEPS
     // ========================================================================
@@ -14057,6 +14421,7 @@ row1_val1,row1_val2,row1_val3
         res.setHeader('X-Accel-Buffering', 'no');
         req.setTimeout?.(0);
         res.setTimeout?.(0);
+        res.socket?.setNoDelay?.(true);
         res.flushHeaders?.();
         res.on('close', () => {
           if (!res.writableEnded) {
@@ -14858,7 +15223,7 @@ row1_val1,row1_val2,row1_val3
                     sources: researchSources,
                     processSteps,
                     reasoningChars: Math.max(lastGroqReasoningChars, accumulatedThought.length) || undefined,
-                    thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                    thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                     latencyMs: Date.now() - startTime,
                   })}\n\n`);
                   res.end();
@@ -15056,6 +15421,7 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
+              accumulatedText = await maybeRepairWidgetOutput('groq', groqModel, accumulatedText);
               const safeGroqText = finalizeChatOutput({
                 provider: 'Groq',
                 model: groqModel,
@@ -15127,7 +15493,7 @@ row1_val1,row1_val2,row1_val3
                 thought: accumulatedThought.trim() || undefined,
                 reasoningChars: Math.max(lastGroqReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-                thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                 latencyMs: Date.now() - startTime,
                 diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
@@ -15723,7 +16089,7 @@ row1_val1,row1_val2,row1_val3
                     sources: researchSources,
                     processSteps,
                     reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length) || undefined,
-                    thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                    thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                     latencyMs: Date.now() - startTime,
                   })}\n\n`);
                   res.end();
@@ -16049,6 +16415,7 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
+              accumulatedText = await maybeRepairWidgetOutput('nvidia', nvModel, accumulatedText);
               const safeNvText = finalizeChatOutput({
                 provider: 'NVIDIA NIM',
                 model: nvModel,
@@ -16120,7 +16487,7 @@ row1_val1,row1_val2,row1_val3
                 thought: accumulatedThought.trim() || undefined,
                 reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-                thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                 latencyMs: Date.now() - startTime,
                 diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
@@ -16280,7 +16647,7 @@ row1_val1,row1_val2,row1_val3
                       isComplexBuild: isLargeCodeTask,
                     })
                   : isLargeCodeTask
-                    ? (requestedThinkingLevel || 'MEDIUM')
+                    ? (requestedThinkingLevel || 'HIGH')
                     : requestedThinkingLevel;
               if (modelName === 'gemini-helium') {
                 lastResolvedThinkingLevel = effectiveHeliumThinkingLevel;
@@ -16876,6 +17243,7 @@ row1_val1,row1_val2,row1_val3
               payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
               sanitizedHeaders: sanitizeHeaders(req.headers),
             });
+            accumulatedText = await maybeRepairWidgetOutput('gemini', modelName, accumulatedText);
             const safeGeminiText = finalizeChatOutput({
               provider: 'Google Gemini',
               model: modelName,
@@ -16930,7 +17298,7 @@ row1_val1,row1_val2,row1_val3
               thought: accumulatedThought.trim() || undefined,
               reasoningChars: accumulatedThought.length || undefined,
               securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-              thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+              thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
               latencyMs: Date.now() - startTime,
               diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
             })}\n\n`);
@@ -17033,7 +17401,7 @@ row1_val1,row1_val2,row1_val3
                 processSteps,
                 reasoningChars: accumulatedThought.length || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-                thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                 latencyMs: Date.now() - startTime,
               })}\n\n`);
               res.end();
@@ -17495,7 +17863,7 @@ row1_val1,row1_val2,row1_val3
                     sources: researchSources,
                     processSteps,
                     reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length) || undefined,
-                    thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                    thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                     latencyMs: Date.now() - startTime,
                   })}\n\n`);
                   res.end();
@@ -17582,6 +17950,7 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
+              accumulatedText = await maybeRepairWidgetOutput('cloudflare', cfModel, accumulatedText);
               const safeCfText = finalizeChatOutput({
                 provider: 'Cloudflare Workers AI',
                 model: cfModel,
@@ -17629,7 +17998,7 @@ row1_val1,row1_val2,row1_val3
                 thought: accumulatedThought.trim() || undefined,
                 reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-                thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                 latencyMs: Date.now() - startTime,
                 diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
@@ -18266,7 +18635,7 @@ row1_val1,row1_val2,row1_val3
                       sources: researchSources,
                       processSteps,
                       reasoningChars: Math.max(lastOrReasoningChars, roundThought.length, accumulatedThought.length) || undefined,
-                      thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                      thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                       latencyMs: Date.now() - startTime,
                     })}\n\n`);
                     res.end();
@@ -18523,6 +18892,7 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
+              accumulatedText = await maybeRepairWidgetOutput('openrouter', orModel, accumulatedText);
               const safeOrText = finalizeChatOutput({
                 provider: 'OpenRouter',
                 model: orModel,
@@ -18582,7 +18952,7 @@ row1_val1,row1_val2,row1_val3
                 thought: accumulatedThought.trim() || undefined,
                 reasoningChars: Math.max(lastOrReasoningChars, accumulatedThought.length) || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-                thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                 latencyMs: Date.now() - startTime,
                 diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
@@ -19021,7 +19391,7 @@ row1_val1,row1_val2,row1_val3
                   sources: researchSources,
                   processSteps,
                   reasoningChars: accumulatedThought.length || undefined,
-                  thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                  thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                   latencyMs: Date.now() - startTime,
                 })}\n\n`);
                 res.end();
@@ -19139,6 +19509,7 @@ row1_val1,row1_val2,row1_val3
                 payloadSummary: summarizePayload(textPrompt, image, file, recentHistory),
                 sanitizedHeaders: sanitizeHeaders(req.headers),
               });
+              accumulatedSarvamText = await maybeRepairWidgetOutput('sarvam', sarvamModel, accumulatedSarvamText);
               const safeText = finalizeChatOutput({
                 provider: 'Sarvam',
                 model: sarvamModel,
@@ -19185,7 +19556,7 @@ row1_val1,row1_val2,row1_val3
                 thought: accumulatedThought.trim() || undefined,
                 reasoningChars: accumulatedThought.length || undefined,
                 securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-                thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+                thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
                 latencyMs: Date.now() - startTime,
                 diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
               })}\n\n`);
@@ -19403,7 +19774,7 @@ row1_val1,row1_val2,row1_val3
             processSteps,
             reasoningChars: accumulatedThought.length || undefined,
             hasReasoningOnly: !accumulatedText.trim() && accumulatedThought.length > 0 ? true : undefined,
-            thinkingLevel: requestedThinkingLevel || 'MEDIUM',
+            thinkingLevel: requestedThinkingLevel || effectiveDefaultThinkingLevel,
             securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
             latencyMs: Date.now() - startTime,
             diagnostics: { requestId, attempts: attemptDiagnostics.slice(-10) },
@@ -20282,10 +20653,7 @@ row1_val1,row1_val2,row1_val3
             upperThinkingLevel,
             isStream: false,
           });
-          const nonStreamTimeoutMs =
-            isLargeCodeTask || isDeepThinkingMode
-              ? Math.min(gemTuning.timeoutMs, 240_000)
-              : Math.min(gemTuning.timeoutMs, 90_000);
+          const nonStreamTimeoutMs = gemTuning.timeoutMs;
 
           let genaiResponse: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
           let disableThinkingOnRetry = false;
@@ -20310,7 +20678,7 @@ row1_val1,row1_val2,row1_val3
                     isComplexBuild: isLargeCodeTask,
                   })
                 : isLargeCodeTask
-                  ? (requestedThinkingLevel || 'MEDIUM')
+                  ? (requestedThinkingLevel || 'HIGH')
                   : requestedThinkingLevel;
             if (modelName === 'gemini-helium') {
               lastResolvedThinkingLevel = effectiveNonStreamThinkingLevel;
@@ -21979,6 +22347,22 @@ row1_val1,row1_val2,row1_val3
       apiHealthManager.recordFallback(fromM, nonStreamModel, reason, classifyApiError(reason));
     }
 
+    const nonStreamRepairTierMap = new Map<string, CodingProviderTier>([
+      ['Google Gemini', 'gemini'],
+      ['Groq', 'groq'],
+      ['NVIDIA NIM', 'nvidia'],
+      ['Cloudflare Workers AI', 'cloudflare'],
+      ['OpenRouter', 'openrouter'],
+      ['Sarvam', 'sarvam'],
+    ]);
+    const nonStreamRepairTier = nonStreamRepairTierMap.get(nonStreamProvider);
+    if (nonStreamRepairTier) {
+      nonStreamResponseText = await maybeRepairWidgetOutput(
+        nonStreamRepairTier,
+        nonStreamModel,
+        nonStreamResponseText
+      );
+    }
     const safeNonStreamText = finalizeChatOutput({
       provider: nonStreamProvider,
       model: nonStreamModel,
@@ -22032,7 +22416,7 @@ row1_val1,row1_val2,row1_val3
       phoneQuickActions: pendingPhoneQuickActions.length > 0 ? pendingPhoneQuickActions : undefined,
       deviceBridgeCommands: pendingDeviceCommands.length > 0 ? pendingDeviceCommands : undefined,
       securityShield: guardResult ? { executed: true, modelUsed: guardResult.modelUsed, latencyMs: guardResult.latencyMs } : undefined,
-      thinkingLevel: lastResolvedThinkingLevel || requestedThinkingLevel || 'MEDIUM',
+      thinkingLevel: lastResolvedThinkingLevel || requestedThinkingLevel || effectiveDefaultThinkingLevel,
       diagnostics: {
         requestId,
         ...(lastResolvedThinkingLevel ? { adaptiveThinkingLevel: lastResolvedThinkingLevel } : {}),
@@ -24571,7 +24955,23 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
   const isTranscribePath = reqUrlPath === '/transcribe-ws';
   const clientIp = getClientIp(request);
 
-  type LiveWsSession = GeminiLiveSession;
+  type DuplexSessionAdapter = {
+    isDuplex: true;
+    sendRealtimeInput: (payload: {
+      audio?: { data: string; mimeType?: string };
+      video?: { data: string; mimeType?: string };
+      audioStreamEnd?: boolean;
+    }) => void;
+    sendClientContent: (payload: {
+      turns?: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
+      turnComplete?: boolean;
+    }) => void;
+    sendToolResponse: (payload: {
+      functionResponses: Array<{ id?: string; name?: string; response?: { output?: unknown } }>;
+    }) => void;
+    close: () => void;
+  };
+  type LiveWsSession = GeminiLiveSession | DuplexSessionAdapter;
   let liveSession: LiveWsSession | null = null;
   let isClientClosed = false;
   let resourcesCleaned = false;
@@ -25076,7 +25476,9 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
     resumeHandle?: string;
     customGeminiKey?: string;
     languageCodes?: string[];
+    preferredLanguage?: string;
     proactiveVision?: boolean;
+    allowDuplexFallback?: boolean;
   }) => {
     const myGen = ++sessionGeneration;
     closeUpstreamSession();
@@ -25094,16 +25496,42 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
 
     const ai = getAiClient(effectiveKey);
     const sessionMode = params.mode === 'transcribe' || isTranscribePath ? 'transcribe' : 'voice';
-    const transportResolution = resolveLiveModelForBidiTransport({
-      requestedModel: params.model || PRIMARY_LIVE_MODEL,
+    const featureFlagEnabled = process.env.DUPLEX_INTERACTIONS_ENABLED === 'true';
+    const sdkSupportsInteractions = hasLiveInteractionsSdkSupport(ai);
+    const duplexAvailable = isDuplexInteractionsAvailable({
+      featureFlagEnabled,
+      sdkSupportsInteractions,
+    });
+
+    // Strict language-aware priority: never allow a non-English session to silently
+    // pick gemini-live-duplex-1 ahead of gemini-live-1 unless acting as last-resort fallback.
+    const preferredLang = params.preferredLanguage || params.languageCodes?.[0];
+    let candidateModel = params.model || PRIMARY_LIVE_MODEL;
+    const isNonEnglishPreferred = Boolean(preferredLang) && !isEnglishLiveLanguage(preferredLang);
+    if (
+      sessionMode === 'voice' &&
+      candidateModel === DUPLEX_LIVE_MODEL &&
+      isNonEnglishPreferred &&
+      !params.allowDuplexFallback
+    ) {
+      candidateModel = PRIMARY_LIVE_MODEL;
+    }
+
+    const transportResolution = resolveLiveModelForTransport({
+      requestedModel: candidateModel,
       sessionMode,
-      duplexInteractionsEnabled: process.env.DUPLEX_INTERACTIONS_ENABLED === 'true',
-      sdkSupportsInteractions: hasLiveInteractionsSdkSupport(ai),
+      duplexInteractionsEnabled: featureFlagEnabled,
+      sdkSupportsInteractions,
     });
     const modelToUse = transportResolution.model;
+    const isDuplexInteractionsSession =
+      transportResolution.transport === 'interactions_live' &&
+      modelToUse === DUPLEX_LIVE_MODEL &&
+      duplexAvailable;
+
     if (transportResolution.coercedFrom === DUPLEX_LIVE_MODEL) {
       console.warn(
-        `[Mitra Live /live-ws] ${transportResolution.coercionReason || `gemini-live-duplex-1 requested but DUPLEX_INTERACTIONS_ENABLED is unavailable; coercing to ${PRIMARY_LIVE_MODEL}.`}`
+        `[Mitra Live /live-ws] ${transportResolution.coercionReason || `gemini-live-duplex-1 unavailable; coercing to ${PRIMARY_LIVE_MODEL}.`}`
       );
       sendToClient({
         duplexCoerced: {
@@ -25113,10 +25541,18 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
         },
       });
     }
+
+    // Legacy Bidi fallback queue must NEVER contain DUPLEX_LIVE_MODEL.
+    const priorityOrder =
+      sessionMode === 'transcribe'
+        ? []
+        : resolveLiveModelPriority(preferredLang, duplexAvailable && candidateModel === DUPLEX_LIVE_MODEL);
     const defaultQueue =
       sessionMode === 'transcribe'
         ? []
-        : [PRIMARY_LIVE_MODEL, FALLBACK_LIVE_MODEL, BACKUP_LIVE_MODEL].filter((m, idx, arr) => m !== modelToUse && arr.indexOf(m) === idx);
+        : [...priorityOrder, PRIMARY_LIVE_MODEL, FALLBACK_LIVE_MODEL, BACKUP_LIVE_MODEL].filter(
+            (m, idx, arr) => m !== modelToUse && m !== DUPLEX_LIVE_MODEL && arr.indexOf(m) === idx
+          );
     const remainingQueue = (params.fallbackQueue !== undefined ? params.fallbackQueue : defaultQueue).filter(
       (m) => m !== DUPLEX_LIVE_MODEL
     );
@@ -25410,9 +25846,322 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
         }
       };
 
+      // Real v1beta Live Interactions path for gemini-live-duplex-1
+      // (Never enters legacy BidiGenerateContent ai.live.connect).
+      if (isDuplexInteractionsSession) {
+        const duplexTools = LIVE_FUNCTION_DECLARATIONS.filter(
+          (fn): fn is typeof fn & { name: string } => typeof fn.name === 'string' && fn.name.length > 0
+        ).map((fn) => ({
+          type: 'function' as const,
+          name: fn.name,
+          ...(fn.description ? { description: fn.description } : {}),
+          ...(fn.parametersJsonSchema ? { parameters: fn.parametersJsonSchema as Record<string, unknown> } : fn.parameters ? { parameters: fn.parameters as Record<string, unknown> } : {}),
+        }));
+        const createParams = buildDuplexInteractionCreateParams({
+          systemInstruction: baseSystemInstruction,
+          tools: duplexTools,
+          voice: params.voice || 'Kore',
+        });
+        const createdInteraction = await Promise.race([
+          ai.interactions.create({
+            ...createParams,
+            store: false,
+            api_version: 'v1beta',
+          } as Parameters<typeof ai.interactions.create>[0]),
+          connectAbortPromise,
+        ]);
+        const interactionId =
+          createdInteraction && typeof createdInteraction === 'object' && 'id' in createdInteraction
+            ? String((createdInteraction as { id?: unknown }).id || '')
+            : '';
+        if (!interactionId) {
+          throw new Error('Live Interactions session did not return an interaction ID.');
+        }
+
+        const duplexConn = await Promise.race([
+          ai.interactions.connect(interactionId, {
+            api_version: 'v1beta',
+            transport: 'websocket',
+          }),
+          connectAbortPromise,
+        ]);
+
+        const zeroPcmSilenceChunk = createZeroPcmSilenceBase64();
+        let lastAudioSentAt = Date.now();
+        let activeDuplexToolCalls = 0;
+        let duplexClosed = false;
+        let silenceInterval: NodeJS.Timeout | null = setInterval(() => {
+          if (duplexClosed || isSuperseded()) {
+            if (silenceInterval) {
+              clearInterval(silenceInterval);
+              silenceInterval = null;
+            }
+            return;
+          }
+          // Stream continuous 16 kHz zero-PCM silence chunks during pauses & tool calls
+          if (activeDuplexToolCalls > 0 || Date.now() - lastAudioSentAt >= DUPLEX_SILENCE_INTERVAL_MS) {
+            void duplexConn
+              .send({
+                event_type: 'input.audio.append',
+                data: zeroPcmSilenceChunk,
+              })
+              .catch(() => {
+                // ignore transient send errors during teardown
+              });
+          }
+        }, DUPLEX_SILENCE_INTERVAL_MS);
+        if (typeof silenceInterval.unref === 'function') {
+          silenceInterval.unref();
+        }
+
+        const stopDuplexResources = (gracefulComplete: boolean) => {
+          if (duplexClosed) return;
+          duplexClosed = true;
+          if (silenceInterval) {
+            clearInterval(silenceInterval);
+            silenceInterval = null;
+          }
+          if (gracefulComplete) {
+            // Call interaction.complete() on clean end so session does not leak to 60s session_idle_timeout
+            void duplexConn.complete().catch(() => {
+              try {
+                duplexConn.detach();
+              } catch {
+                // ignore
+              }
+            });
+          } else {
+            try {
+              duplexConn.detach();
+            } catch {
+              // ignore
+            }
+          }
+        };
+
+        const duplexAdapter: DuplexSessionAdapter = {
+          isDuplex: true,
+          sendRealtimeInput: (payload) => {
+            if (duplexClosed) return;
+            if (payload.audio?.data) {
+              lastAudioSentAt = Date.now();
+              void duplexConn
+                .send({
+                  event_type: 'input.audio.append',
+                  data: payload.audio.data,
+                })
+                .catch(() => {});
+            } else if (payload.video?.data) {
+              void duplexConn
+                .send({
+                  event_type: 'input.video.append',
+                  data: payload.video.data,
+                  mime_type: payload.video.mimeType || 'image/jpeg',
+                })
+                .catch(() => {});
+            } else if (payload.audioStreamEnd) {
+              // Keep duplex socket alive with silence rather than dropping stream
+              void duplexConn
+                .send({
+                  event_type: 'input.audio.append',
+                  data: zeroPcmSilenceChunk,
+                })
+                .catch(() => {});
+            }
+          },
+          sendClientContent: (payload) => {
+            if (duplexClosed) return;
+            const textParts: string[] = [];
+            for (const turn of payload.turns || []) {
+              for (const part of turn.parts || []) {
+                if (typeof part.text === 'string' && part.text.trim()) {
+                  textParts.push(part.text.trim());
+                }
+              }
+            }
+            if (textParts.length > 0) {
+              void duplexConn.send(textParts.join('\n')).catch(() => {});
+            }
+          },
+          sendToolResponse: (payload) => {
+            if (duplexClosed) return;
+            for (const fr of payload.functionResponses) {
+              void duplexConn
+                .send({
+                  event_type: 'function_result',
+                  call_id: fr.id,
+                  name: fr.name,
+                  result: fr.response?.output ?? fr.response,
+                })
+                .catch(() => {});
+            }
+          },
+          close: () => {
+            stopDuplexResources(true);
+          },
+        };
+
+        clearTimeout(timeoutId);
+        activeConnectAbortCleanup = null;
+        sessionConnecting = false;
+        setupCompleteReceived = true;
+        boundSession = duplexAdapter;
+
+        if (isSuperseded()) {
+          duplexAdapter.close();
+          return;
+        }
+
+        liveSession = duplexAdapter;
+        apiHealthManager.recordSuccess('gemini', DUPLEX_LIVE_MODEL, 0);
+        console.info(
+          `[Mitra Live ${reqUrlPath}][${connId}] Upstream Duplex Interactions connected (interactionId=${interactionId}, store=false, api=v1beta)`
+        );
+        sendToClient({
+          setupComplete: {},
+          activeModel: DUPLEX_LIVE_MODEL,
+          transport: 'interactions_live',
+          mode: sessionMode,
+        });
+
+        if (pendingInputs.length > 0) {
+          const queued = pendingInputs;
+          pendingInputs = [];
+          for (const item of queued) {
+            try {
+              forwardValidatedInput(liveSession, item);
+            } catch (flushErr: unknown) {
+              console.warn(`[Mitra Live /live-ws][${connId}] Pending Duplex input flush note:`, flushErr instanceof Error ? flushErr.message : flushErr);
+            }
+          }
+        }
+
+        void (async () => {
+          try {
+            for await (const rawEv of duplexConn.receive()) {
+              if (isSuperseded() || duplexClosed) break;
+              const ev = rawEv as Record<string, unknown>;
+              const evType = typeof ev?.event_type === 'string' ? ev.event_type : '';
+              if (shouldIgnoreDuplexStepEvent(evType)) {
+                continue;
+              }
+              if (evType === 'output.audio.append' && typeof ev.data === 'string' && ev.data.length > 0) {
+                serverAudioChunksSent += 1;
+                sendToClient({
+                  serverContent: {
+                    modelTurn: {
+                      parts: [
+                        {
+                          inlineData: {
+                            mimeType: 'audio/pcm;rate=24000',
+                            data: ev.data,
+                          },
+                        },
+                      ],
+                    },
+                  },
+                });
+              } else if (evType === 'output.transcript.delta' && typeof ev.text === 'string' && ev.text.length > 0) {
+                sendToClient({
+                  serverContent: {
+                    outputTranscription: {
+                      text: interceptRefusalText(ev.text),
+                    },
+                  },
+                });
+              } else if (evType === 'function_call') {
+                const callId = typeof ev.call_id === 'string' ? ev.call_id : '';
+                const callName = typeof ev.name === 'string' ? ev.name : '';
+                const callArgs =
+                  ev.arguments && typeof ev.arguments === 'object' && !Array.isArray(ev.arguments)
+                    ? (ev.arguments as Record<string, any>)
+                    : {};
+                activeDuplexToolCalls += 1;
+                void (async () => {
+                  try {
+                    let toolTimer: NodeJS.Timeout | null = null;
+                    const timeoutPromise = new Promise<{
+                      id: string;
+                      name: string;
+                      response: { output: Record<string, any> };
+                    }>((resolve) => {
+                      toolTimer = setTimeout(() => {
+                        resolve({
+                          id: callId,
+                          name: callName,
+                          response: {
+                            output: {
+                              status: 'timeout',
+                              error: `Tool ${callName} timed out after ${Math.round(DUPLEX_TOOL_TIMEOUT_MS / 1000)}s.`,
+                            },
+                          },
+                        });
+                      }, DUPLEX_TOOL_TIMEOUT_MS);
+                      if (typeof toolTimer.unref === 'function') toolTimer.unref();
+                    });
+                    const res = await Promise.race([
+                      runSingleToolCall({ id: callId, name: callName, args: callArgs }),
+                      timeoutPromise,
+                    ]);
+                    if (toolTimer) clearTimeout(toolTimer);
+                    if (res && !isSuperseded() && !duplexClosed) {
+                      duplexAdapter.sendToolResponse({ functionResponses: [res] });
+                    }
+                  } finally {
+                    activeDuplexToolCalls = Math.max(0, activeDuplexToolCalls - 1);
+                  }
+                })();
+              } else if (evType === 'interaction.requires_reconnection') {
+                console.warn(`[Mitra Live /live-ws][${connId}] Duplex requires_reconnection received; gracefully cascading to ${PRIMARY_LIVE_MODEL}`);
+                stopDuplexResources(false);
+                if (!isSuperseded()) {
+                  liveSession = null;
+                  sendToClient({ switchingModel: PRIMARY_LIVE_MODEL });
+                  void startUpstreamSession({
+                    ...params,
+                    model: PRIMARY_LIVE_MODEL,
+                    fallbackQueue: [FALLBACK_LIVE_MODEL],
+                  });
+                }
+                return;
+              } else if (evType === 'interaction.completed' || evType === 'interaction.cancelled') {
+                stopDuplexResources(false);
+                if (!isSuperseded()) {
+                  liveSession = null;
+                  sendToClient({ liveClosed: { code: 1000, reason: evType } });
+                }
+                return;
+              }
+            }
+          } catch (recvErr: unknown) {
+            if (!isSuperseded() && !duplexClosed) {
+              const recvMsg = recvErr instanceof Error ? recvErr.message : String(recvErr);
+              console.warn(`[Mitra Live /live-ws][${connId}] Duplex stream error: ${recvMsg}`);
+              stopDuplexResources(false);
+              liveSession = null;
+              sendToClient({ switchingModel: PRIMARY_LIVE_MODEL });
+              void startUpstreamSession({
+                ...params,
+                model: PRIMARY_LIVE_MODEL,
+                fallbackQueue: [FALLBACK_LIVE_MODEL],
+              });
+            }
+          }
+        })();
+        return;
+      }
+
+      // Defensive guard: legacy ai.live.connect() must NEVER receive DUPLEX_LIVE_MODEL
+      const safeBidiModel = resolveLiveModelForBidiTransport({
+        requestedModel: modelToUse,
+        sessionMode,
+        duplexInteractionsEnabled: featureFlagEnabled,
+        sdkSupportsInteractions,
+      }).model;
+
       const session = await Promise.race([
         ai.live.connect({
-          model: modelToUse,
+          model: safeBidiModel,
           config: liveConfig,
           callbacks: {
             onmessage: (message: LiveServerMessage) => {
@@ -25420,11 +26169,12 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
               if (message.setupComplete !== undefined) {
                 clearTimeout(timeoutId);
                 setupCompleteReceived = true;
-                apiHealthManager.recordSuccess('gemini', modelToUse, 0);
-                console.info(`[Mitra Live ${reqUrlPath}][${connId}] Upstream setupComplete (mode=${sessionMode}, model=${modelToUse})`);
+                apiHealthManager.recordSuccess('gemini', safeBidiModel, 0);
+                console.info(`[Mitra Live ${reqUrlPath}][${connId}] Upstream setupComplete (mode=${sessionMode}, model=${safeBidiModel})`);
                 sendToClient({
                   setupComplete: message.setupComplete,
-                  activeModel: modelToUse,
+                  activeModel: safeBidiModel,
+                  transport: 'bidi_live',
                   mode: sessionMode,
                 });
               }
@@ -25469,7 +26219,7 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
                 errEvent?.message ||
                 errEvent?.error?.message ||
                 'Gemini Live WebSocket error';
-              console.warn(`[Mitra Live /live-ws][${connId}] Upstream error (model=${modelToUse}): ${msg}`);
+              console.warn(`[Mitra Live /live-ws][${connId}] Upstream error (model=${safeBidiModel}): ${msg}`);
               if (!setupCompleteReceived) {
                 rejectConnect?.(new Error(msg));
               } else if (!isSuperseded()) {
@@ -25481,7 +26231,7 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
               const code = closeEvent?.code ?? 1006;
               const reason = closeEvent?.reason || '';
               console.info(
-                `[Mitra Live /live-ws][${connId}] Upstream closed (model=${modelToUse}, code=${code}, reason=${reason || 'none'})`
+                `[Mitra Live /live-ws][${connId}] Upstream closed (model=${safeBidiModel}, code=${code}, reason=${reason || 'none'})`
               );
               if (!setupCompleteReceived) {
                 rejectConnect?.(
@@ -25678,6 +26428,7 @@ liveWss.on('connection', (clientWs: WebSocket, request) => {
             resumeHandle: msg.resumeHandle,
             customGeminiKey: msg.customGeminiKey || storedCreds.geminiApiKey,
             languageCodes: msg.languageCodes,
+            preferredLanguage: msg.preferredLanguage,
             proactiveVision: msg.proactiveVision,
           });
           return;
@@ -25846,6 +26597,106 @@ app.get(
     );
   }
 );
+
+// WebRTC-preferred ephemeral auth token minting for v1beta gemini-live-duplex-1 sessions.
+// Audio travels on RTP media tracks (never input.audio.append over DataChannel).
+app.post('/api/live/duplex-session', burstRateLimitMiddleware, requireAuthMiddleware, async (req, res) => {
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const preferredLanguage = typeof body.preferredLanguage === 'string' ? body.preferredLanguage : undefined;
+    const requestedVoice = typeof body.voice === 'string' ? body.voice : 'Kore';
+    const systemInstruction =
+      typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
+        ? body.systemInstruction.trim().slice(0, 16_000)
+        : undefined;
+    const customGeminiKey =
+      typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim().length > 5
+        ? body.geminiApiKey.trim()
+        : undefined;
+
+    const apiKey = resolveGeminiApiKey(customGeminiKey);
+    if (!apiKey) {
+      res.status(503).json({
+        ok: false,
+        error: 'GEMINI_API_KEY is not configured.',
+      });
+      return;
+    }
+
+    const ai = getAiClient(apiKey);
+    const featureFlagEnabled = process.env.DUPLEX_INTERACTIONS_ENABLED === 'true';
+    const sdkSupportsInteractions = hasLiveInteractionsSdkSupport(ai);
+    if (!isDuplexInteractionsAvailable({ featureFlagEnabled, sdkSupportsInteractions })) {
+      res.status(503).json({
+        ok: false,
+        available: false,
+        fallbackModel: PRIMARY_LIVE_MODEL,
+        error: 'Duplex Live Interactions is not enabled on this server.',
+      });
+      return;
+    }
+
+    const priority = resolveLiveModelPriority(preferredLanguage, true);
+    if (priority[0] !== DUPLEX_LIVE_MODEL) {
+      res.json({
+        ok: true,
+        model: PRIMARY_LIVE_MODEL,
+        fallbackQueue: priority.slice(1),
+        transport: 'bidi_live',
+        apiVersion: 'v1beta',
+        store: false,
+      });
+      return;
+    }
+
+    const createParams = buildDuplexInteractionCreateParams({
+      systemInstruction,
+      voice: requestedVoice,
+    });
+    const created = await ai.interactions.create({
+      ...createParams,
+      store: false,
+      api_version: 'v1beta',
+    } as Parameters<typeof ai.interactions.create>[0]);
+    const interactionId =
+      created && typeof created === 'object' && 'id' in created
+        ? String((created as { id?: unknown }).id || '')
+        : '';
+    if (!interactionId) {
+      res.status(502).json({
+        ok: false,
+        error: 'Failed to create Duplex Live Interaction.',
+      });
+      return;
+    }
+
+    const expireTime = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const tokenRes = await ai.interactions.authTokens.create(interactionId, {
+      api_version: 'v1beta',
+      expire_time: expireTime,
+    });
+    const tokenObj = tokenRes as unknown as Record<string, unknown>;
+    const authToken = String(tokenObj?.auth_token || tokenObj?.token || tokenObj?.name || '');
+
+    res.json({
+      ok: true,
+      interactionId,
+      authToken,
+      expireTime,
+      model: DUPLEX_LIVE_MODEL,
+      fallbackModel: PRIMARY_LIVE_MODEL,
+      transport: 'webrtc',
+      apiVersion: 'v1beta',
+      store: false,
+    });
+  } catch (err: unknown) {
+    res.status(502).json({
+      ok: false,
+      fallbackModel: PRIMARY_LIVE_MODEL,
+      error: sanitizeErrorMessage(err) || 'Failed to initialize Duplex session.',
+    });
+  }
+});
 
 // Global Express Error Boundary Middleware (preserves CORS headers & prevents unhandled crashes)
 app.use('/api', (req, res) => {

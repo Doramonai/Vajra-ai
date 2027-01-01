@@ -13,6 +13,7 @@ import {
   markModelExhausted,
   clearProviderExhaustionForModels,
   calculateCooldown,
+  resolveProviderCodingTuning,
 } from '../server.ts';
 import { providerCircuitBreaker, ProviderCircuitBreaker } from '../src/lib/circuitBreaker.ts';
 import { liteLLMRouter } from '../src/lib/litellmRouter.ts';
@@ -211,6 +212,7 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
 
     const serverSrc = [
       'server.ts',
+      'src/server/chat/providerCodeBudget.ts',
       'src/server/chat/chatRouter.ts',
       'src/server/chat/chatStreamFlow.ts',
       'src/server/chat/chatNonStreamFlow.ts',
@@ -219,11 +221,28 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
       .filter((p) => fs.existsSync(p))
       .map((p) => fs.readFileSync(p, 'utf8'))
       .join('\n');
-    assert.equal(
-      /const baseMaxTokens\s*=\s*isLargeCodeTask\s*\|\|\s*isDeepThinkingMode\s*\?\s*65536\s*:\s*32768/.test(serverSrc) &&
-      /maxTokens:\s*isFlashLiteModel\s*\?\s*Math\.max\(4096,\s*Math\.min\(baseMaxTokens,\s*32768\)\)\s*:\s*Math\.max\(4096,\s*baseMaxTokens\)/.test(serverSrc),
-      true
-    );
+
+    const gemLargeCodingTuning = resolveProviderCodingTuning({
+      provider: 'gemini',
+      modelId: 'gemini-3.1-pro',
+      isLargeCodeTask: true,
+    });
+    const gemFlashLiteCodingTuning = resolveProviderCodingTuning({
+      provider: 'gemini',
+      modelId: 'gemini-flash-lite-latest',
+      isLargeCodeTask: true,
+    });
+    const gemStandardTuning = resolveProviderCodingTuning({
+      provider: 'gemini',
+      modelId: 'gemini-3.1-pro',
+      isLargeCodeTask: false,
+    });
+    assert.equal(gemLargeCodingTuning.maxTokens, 65536);
+    assert.equal(gemFlashLiteCodingTuning.retryMaxTokens, 32768);
+    assert.equal(gemStandardTuning.maxTokens, 32768);
+    assert.equal(gemLargeCodingTuning.connectTimeoutMs, 240_000);
+    assert.equal(gemLargeCodingTuning.firstChunkTimeoutMs, 360_000);
+    assert.equal(gemFlashLiteCodingTuning.firstChunkTimeoutMs, 240_000);
     assert.match(serverSrc, /idleChunkTimeoutMs:\s*STREAM_CHUNK_IDLE_TIMEOUT_MS/);
     assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after \$\{gemTuning\.idleChunkTimeoutMs\}ms/);
     assert.match(serverSrc, /DOMContentLoaded/);

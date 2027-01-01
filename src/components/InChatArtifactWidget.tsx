@@ -249,6 +249,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   } | null>(null);
   const [ytQuizAnswers, setYtQuizAnswers] = useState<Record<number, number>>({});
   const [ytReloadSignal, setYtReloadSignal] = useState(0);
+  const [ytCaptionsEnabled, setYtCaptionsEnabled] = useState(false);
 
   // Study Quiz enhancements: Mode (MCQ vs Flashcards), Timer & Flashcard index
   const [quizMode, setQuizMode] = useState<'mcq' | 'cards'>('mcq');
@@ -1237,6 +1238,30 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                aria-pressed={ytCaptionsEnabled}
+                onClick={() => {
+                  const nextEnabled = !ytCaptionsEnabled;
+                  setYtCaptionsEnabled(nextEnabled);
+                  if (nextEnabled) {
+                    if (ytActivePanel !== 'transcript') {
+                      void handleYtInsight('transcript');
+                    }
+                  } else if (ytActivePanel === 'transcript') {
+                    setYtActivePanel('none');
+                  }
+                }}
+                className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold tracking-wide flex items-center gap-1 transition-colors cursor-pointer ${
+                  ytCaptionsEnabled
+                    ? 'bg-cyan-500/20 border-cyan-500/60 text-cyan-200 hover:bg-cyan-500/30'
+                    : 'bg-[#151821] hover:bg-[#1d222e] text-slate-300 hover:text-white border-[#262935]'
+                }`}
+                title={ytCaptionsEnabled ? t('yt.ccToggleOff') : t('yt.ccToggleOn')}
+                aria-label={ytCaptionsEnabled ? t('yt.ccToggleOff') : t('yt.ccToggleOn')}
+              >
+                <span>{t('yt.ccLabel')}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setYtReloadSignal((prev) => prev + 1)}
                 className="p-1.5 rounded-lg bg-[#151821] hover:bg-[#1d222e] text-slate-300 hover:text-white border border-[#262935] text-xs flex items-center gap-1 transition-colors cursor-pointer"
                 title={ytEmbedLabels.reloadTitle}
@@ -1274,6 +1299,8 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               openOnYouTubeLabel={t('yt.openOnYouTube')}
               uiLanguage={uiLanguage}
               reloadSignal={ytReloadSignal}
+              captionsEnabled={ytCaptionsEnabled}
+              captionsLang={uiLanguage}
             />
           </div>
 

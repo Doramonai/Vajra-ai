@@ -304,14 +304,46 @@ export function canonicalizeSearchUrl(rawUrl: string): string {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return trimmed;
+    const hostLower = parsed.hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
+    if (hostLower === 'youtu.be') {
+      const seg = parsed.pathname.split('/').filter(Boolean)[0] || '';
+      if (/^[a-zA-Z0-9_-]{11}$/.test(seg)) return `yt:${seg}`;
+    } else if (
+      hostLower === 'youtube.com' ||
+      hostLower === 'youtube-nocookie.com' ||
+      hostLower === 'music.youtube.com'
+    ) {
+      const vParam = (parsed.searchParams.get('v') || '').trim();
+      if (/^[a-zA-Z0-9_-]{11}$/.test(vParam)) return `yt:${vParam}`;
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (
+        parts.length >= 2 &&
+        (parts[0] === 'embed' || parts[0] === 'shorts' || parts[0] === 'live' || parts[0] === 'v') &&
+        /^[a-zA-Z0-9_-]{11}$/.test(parts[1])
+      ) {
+        return `yt:${parts[1]}`;
+      }
+    }
     parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
     parsed.hash = '';
     for (const key of [...parsed.searchParams.keys()]) {
-      if (/^(?:utm_|fbclid|gclid|mc_cid|mc_eid|ocid|cmpid|ref|ref_src)/i.test(key)) {
+      const lk = key.toLowerCase();
+      if (
+        lk.startsWith('utm_') ||
+        lk === 'fbclid' ||
+        lk === 'gclid' ||
+        lk === 'mc_cid' ||
+        lk === 'mc_eid' ||
+        lk === 'ocid' ||
+        lk === 'cmpid' ||
+        lk === 'ref' ||
+        lk === 'ref_src' ||
+        lk === 'si'
+      ) {
         parsed.searchParams.delete(key);
       }
     }
-    const normalizedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    const normalizedPath = (parsed.pathname.toLowerCase().replace(/\/+$/, '') || '/');
     parsed.pathname = normalizedPath;
     return parsed.toString();
   } catch {
@@ -1159,11 +1191,11 @@ interface DuckDuckGoInstantAnswerResponse {
 
 export interface ScopedTurnSearchResult {
   timestamp: number;
-  result: any;
+  result: unknown;
 }
 const requestTurnSearchCache = new Map<string, Map<string, ScopedTurnSearchResult>>();
 
-export function recordTurnSearchResult(requestId: string, query: string, result: any): void {
+export function recordTurnSearchResult(requestId: string, query: string, result: unknown): void {
   const rId = String(requestId || '').trim();
   const q = String(query || '').trim().toLowerCase();
   if (!rId || !q) return;
@@ -1175,7 +1207,7 @@ export function recordTurnSearchResult(requestId: string, query: string, result:
   map.set(q, { timestamp: Date.now(), result });
 }
 
-export function getTurnSearchResult<T = any>(requestId: string, query: string): T | null {
+export function getTurnSearchResult<T = unknown>(requestId: string, query: string): T | null {
   const rId = String(requestId || '').trim();
   const q = String(query || '').trim().toLowerCase();
   if (!rId || !q) return null;
@@ -1191,6 +1223,25 @@ export function clearTurnSearchCache(requestId: string): void {
 /**
  * Fetch real-time live web search & breaking news results
  */
+export type DuckDuckGoExtendedSearchResult = WebSearchResult & {
+  freeNewsFeedsActive?: boolean;
+  freeRssFallbackActive?: boolean;
+  ddgCaptchaBlocked?: boolean;
+  tavilyEnabled?: boolean;
+  tavilyExecuted?: boolean;
+  exaEnabled?: boolean;
+  exaExecuted?: boolean;
+  firecrawlEnabled?: boolean;
+  firecrawlExecuted?: boolean;
+  brightDataEnabled?: boolean;
+  brightDataExecuted?: boolean;
+  isNewsQuery?: boolean;
+  timeRangeUsed?: SemanticSearchTimeRange;
+  usedRelaxedFallback?: boolean;
+  expandedQueriesUsed?: string[];
+  reusedFromTurnCache?: boolean;
+};
+
 export async function executeDuckDuckGoSearchTool(params: {
   query: string;
   cleanQuery?: string;
@@ -1206,26 +1257,7 @@ export async function executeDuckDuckGoSearchTool(params: {
   searchType?: SemanticSearchType;
   queryLanguages?: string[];
   requestId?: string;
-}): Promise<
-  WebSearchResult & {
-    freeNewsFeedsActive?: boolean;
-    freeRssFallbackActive?: boolean;
-    ddgCaptchaBlocked?: boolean;
-    tavilyEnabled?: boolean;
-    tavilyExecuted?: boolean;
-    exaEnabled?: boolean;
-    exaExecuted?: boolean;
-    firecrawlEnabled?: boolean;
-    firecrawlExecuted?: boolean;
-    brightDataEnabled?: boolean;
-    brightDataExecuted?: boolean;
-    isNewsQuery?: boolean;
-    timeRangeUsed?: SemanticSearchTimeRange;
-    usedRelaxedFallback?: boolean;
-    expandedQueriesUsed?: string[];
-    reusedFromTurnCache?: boolean;
-  }
-> {
+}): Promise<DuckDuckGoExtendedSearchResult> {
   const query = (params.query || '').trim();
   const allowTavily = params.allowTavily === true;
   const allowExa = params.allowExa === true;
@@ -1234,7 +1266,7 @@ export async function executeDuckDuckGoSearchTool(params: {
   const currentDate = getRuntimeCurrentDateString();
 
   if (params.requestId && query) {
-    const cached = getTurnSearchResult<any>(params.requestId, query);
+    const cached = getTurnSearchResult<DuckDuckGoExtendedSearchResult>(params.requestId, query);
     if (cached && cached.status === 'success') {
       return {
         ...cached,

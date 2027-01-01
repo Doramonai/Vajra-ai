@@ -19,6 +19,15 @@ import { markdownProfiler } from '../utils/markdownProfiler';
 import { sanitizeCodeHighlightHtml } from '../utils/htmlSanitize';
 import { sanitizeAiOutboundLinks } from '../lib/securityShield';
 import { useI18n } from '../i18n';
+import {
+  splitStreamingPrefixAndTail,
+  splitStableMarkdownSegments,
+  parseMessageChunksWithOffsets,
+  resolveStableTextDirection,
+  type CodeBlockChunk,
+  type TextChunk,
+  type StreamMessageChunk,
+} from '../lib/streamingReveal';
 import type { InChatArtifact } from '../types';
 
 interface FormattedMessageProps {
@@ -28,27 +37,13 @@ interface FormattedMessageProps {
   renderArtifact?: (artifact: InChatArtifact) => React.ReactNode;
 }
 
-interface CodeBlockChunk {
-  type: 'code';
-  language: string;
-  code: string;
-  isClosed: boolean;
-  id: string;
-}
-
-interface TextChunk {
-  type: 'text';
-  text: string;
-  id: string;
-}
-
 interface ArtifactChunk {
   type: 'artifact';
   artifact: InChatArtifact;
   id: string;
 }
 
-type Chunk = CodeBlockChunk | TextChunk;
+type Chunk = StreamMessageChunk;
 type RenderChunk = CodeBlockChunk | TextChunk | ArtifactChunk;
 
 function parseArtifactMarkerLine(
@@ -159,56 +154,6 @@ function expandChunksWithArtifacts(
   return { renderChunks, trailingArtifacts, usedIds };
 }
 
-/**
- * Splits streaming markdown into an immutable completed prefix (ending at the
- * last blank-line `\n\n` boundary outside any unclosed fenced code block) and
- * the short active tail that receives live tokens.
- */
-function splitStreamingPrefixAndTail(raw: string): { prefix: string; tail: string } {
-  if (!raw) return { prefix: '', tail: '' };
-
-  let inFence = false;
-  let lastSplitIndex = 0;
-  let pos = 0;
-  const len = raw.length;
-
-  while (pos < len) {
-    const nlIdx = raw.indexOf('\n', pos);
-    const lineEnd = nlIdx === -1 ? len : nlIdx;
-    const line = raw.slice(pos, lineEnd);
-    const trimmed = line.trim();
-
-    if (/^```/.test(trimmed)) {
-      if (!inFence) {
-        inFence = true;
-      } else if (trimmed === '```' || /^```+\s*$/.test(trimmed)) {
-        inFence = false;
-      }
-    }
-
-    if (!inFence && nlIdx !== -1 && nlIdx + 1 < len) {
-      // Detect `\n\n` or `\n\r\n` paragraph/block boundary outside fenced code blocks
-      const nextChar = raw.charCodeAt(nlIdx + 1);
-      if (nextChar === 10) {
-        lastSplitIndex = nlIdx + 2;
-      } else if (nextChar === 13 && nlIdx + 2 < len && raw.charCodeAt(nlIdx + 2) === 10) {
-        lastSplitIndex = nlIdx + 3;
-      }
-    }
-
-    if (nlIdx === -1) break;
-    pos = nlIdx + 1;
-  }
-
-  if (lastSplitIndex <= 0) {
-    return { prefix: '', tail: raw };
-  }
-
-  return {
-    prefix: raw.slice(0, lastSplitIndex),
-    tail: raw.slice(lastSplitIndex),
-  };
-}
 
 function escapePlainCodeHtml(code: string): string {
   return code
@@ -286,52 +231,6 @@ function getCachedHighlight(code: string, rawLang: string): string {
   return result;
 }
 
-/**
- * Splits message content into text and code blocks,
- * handling ongoing streaming blocks where the closing ``` hasn't arrived yet.
- */
-function parseMessageChunks(raw: string): Chunk[] {
-  const chunks: Chunk[] = [];
-  const codeBlockRegex = /```(widget[^\r\n]*|youtube[^\r\n]*|quiz[^\r\n]*|csv[^\r\n]*|slides|presentation|gmail|email|pdf|[a-zA-Z0-9_\-+]*)\r?\n([\s\S]*?)(?:```|$)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let blockCount = 0;
-
-  while ((match = codeBlockRegex.exec(raw)) !== null) {
-    // Text before the code block
-    if (match.index > lastIndex) {
-      const textBefore = raw.substring(lastIndex, match.index);
-      if (textBefore) {
-        chunks.push({ type: 'text', text: textBefore, id: `txt-${chunks.length}` });
-      }
-    }
-
-    const lang = (match[1] || 'text').trim();
-    const code = match[2] || '';
-    const fullMatch = match[0];
-    const isClosed = fullMatch.endsWith('```');
-
-    chunks.push({
-      type: 'code',
-      language: lang || 'code',
-      code: isClosed ? code.replace(/\n$/, '') : code,
-      isClosed,
-      id: `code-${blockCount++}`,
-    });
-
-    lastIndex = match.index + fullMatch.length;
-  }
-
-  // Trailing text after all code blocks
-  if (lastIndex < raw.length) {
-    const remainingText = raw.substring(lastIndex);
-    if (remainingText) {
-      chunks.push({ type: 'text', text: remainingText, id: `txt-${chunks.length}` });
-    }
-  }
-
-  return chunks;
-}
 
 const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean }>(
   ({ chunk, isStreaming }) => {
@@ -440,7 +339,7 @@ const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean 
               className={`language-${chunk.language}`}
             />
             {!chunk.isClosed && isStreaming && (
-              <span className="inline-block w-1.5 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle" />
+              <span className="streaming-caret text-cyan-400" aria-hidden="true" />
             )}
           </pre>
         </div>
@@ -566,15 +465,28 @@ function renderInlineFormatting(text: string): React.ReactNode {
 
 /**
  * High-Performance Markdown Block Parser (Tables, Headers, Lists, Dividers)
+ * Supports stable per-block RTL/LTR direction and inline zero-shift streaming cursor.
  */
-const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => {
+const FormattedTextBlock: React.FC<{ text: string; showCursor?: boolean }> = React.memo(({ text, showCursor }) => {
   const lines = text.split('\n');
   const elements: React.ReactNode[] = [];
+  let lastContentIdx = -1;
+  for (let k = lines.length - 1; k >= 0; k--) {
+    if ((lines.at(k) ?? '').trim() !== '') {
+      lastContentIdx = k;
+      break;
+    }
+  }
+  const cursorInlineNode = showCursor ? (
+    <span className="streaming-caret text-indigo-500 dark:text-cyan-400" aria-hidden="true" />
+  ) : null;
+
   let i = 0;
 
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
+    const isCursorLine = showCursor && i === lastContentIdx;
 
     // 1. Robust Markdown Table Parser (Handles Hindi, emojis, missing trailing pipes, and custom spacing)
     const isTableRow = (str: string) => {
@@ -587,6 +499,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
       const isTableSeparator = nextLine.includes('|') && /^[|:\s\-+]+$/.test(nextLine) && nextLine.includes('-');
       
       if (isTableSeparator) {
+        const tableStartIdx = i;
         const tableLines: string[] = [];
         while (i < lines.length && isTableRow(lines[i])) {
           tableLines.push(lines[i].trim());
@@ -603,17 +516,17 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
           };
 
           const headerCells = parseCells(tableLines[0]);
-          // Skip separator line (tableLines[1])
           const rowLines = tableLines.slice(2);
           const rows = rowLines.map((r) => parseCells(r));
+          const tableDir = resolveStableTextDirection(tableLines[0]);
 
           elements.push(
-            <div key={`table-${i}`} className="my-3 overflow-x-auto rounded-2xl border border-slate-700/70 bg-[#0c0e16] shadow-2xl custom-scrollbar contain-content">
+            <div key={`table-${tableStartIdx}`} dir={tableDir} className="my-3 overflow-x-auto rounded-2xl border border-slate-700/70 bg-[#0c0e16] shadow-2xl custom-scrollbar contain-content">
               <table className="w-full text-left border-collapse text-xs sm:text-[13px] min-w-[340px]">
                 <thead>
                   <tr className="border-b border-slate-700/80 bg-gradient-to-r from-slate-900 via-[#151924] to-slate-900">
                     {headerCells.map((headerText, hIdx) => (
-                      <th key={hIdx} className="px-3.5 py-2.5 font-bold text-cyan-300 tracking-wide select-none border-r border-slate-800/50 last:border-r-0">
+                      <th key={hIdx} dir={resolveStableTextDirection(headerText)} className="px-3.5 py-2.5 font-bold text-cyan-300 tracking-wide select-none border-r border-slate-800/50 last:border-r-0">
                         {renderInlineFormatting(headerText)}
                       </th>
                     ))}
@@ -623,7 +536,7 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
                   {rows.map((rowCells, rIdx) => (
                     <tr key={rIdx} className="hover:bg-slate-800/40 transition-colors odd:bg-transparent even:bg-slate-900/40">
                       {rowCells.map((cellText, cIdx) => (
-                        <td key={cIdx} className="px-3.5 py-2.5 text-slate-200 align-top leading-relaxed border-r border-slate-800/30 last:border-r-0">
+                        <td key={cIdx} dir={resolveStableTextDirection(cellText)} className="px-3.5 py-2.5 text-slate-200 align-top leading-relaxed border-r border-slate-800/30 last:border-r-0">
                           {renderInlineFormatting(cellText)}
                         </td>
                       ))}
@@ -638,11 +551,14 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
       }
     }
 
+    const lineDir = resolveStableTextDirection(trimmed || line);
+
     // 2. Headings
     if (trimmed.startsWith('#### ')) {
       elements.push(
-        <h4 key={`h4-${i}`} className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 pt-1.5 pb-0.5">
+        <h4 key={`h4-${i}`} dir={lineDir} className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 pt-1.5 pb-0.5">
           {renderInlineFormatting(trimmed.slice(5))}
+          {isCursorLine && cursorInlineNode}
         </h4>
       );
       i++;
@@ -650,8 +566,9 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     }
     if (trimmed.startsWith('### ')) {
       elements.push(
-        <h3 key={`h3-${i}`} className="text-sm sm:text-base font-bold text-indigo-700 dark:text-teal-300 pt-2 pb-0.5">
+        <h3 key={`h3-${i}`} dir={lineDir} className="text-sm sm:text-base font-bold text-indigo-700 dark:text-teal-300 pt-2 pb-0.5">
           {renderInlineFormatting(trimmed.slice(4))}
+          {isCursorLine && cursorInlineNode}
         </h3>
       );
       i++;
@@ -659,8 +576,9 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     }
     if (trimmed.startsWith('## ')) {
       elements.push(
-        <h2 key={`h2-${i}`} className="text-base sm:text-lg font-bold text-slate-950 dark:text-white pt-2.5 pb-1 border-b border-slate-200 dark:border-slate-800/60">
+        <h2 key={`h2-${i}`} dir={lineDir} className="text-base sm:text-lg font-bold text-slate-950 dark:text-white pt-2.5 pb-1 border-b border-slate-200 dark:border-slate-800/60">
           {renderInlineFormatting(trimmed.slice(3))}
+          {isCursorLine && cursorInlineNode}
         </h2>
       );
       i++;
@@ -668,8 +586,9 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     }
     if (trimmed.startsWith('# ')) {
       elements.push(
-        <h1 key={`h1-${i}`} className="text-lg sm:text-xl font-black text-slate-950 dark:text-white pt-3 pb-1">
+        <h1 key={`h1-${i}`} dir={lineDir} className="text-lg sm:text-xl font-black text-slate-950 dark:text-white pt-3 pb-1">
           {renderInlineFormatting(trimmed.slice(2))}
+          {isCursorLine && cursorInlineNode}
         </h1>
       );
       i++;
@@ -686,9 +605,12 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
     // 4. Bullet & Numbered Lists
     if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('• ')) {
       elements.push(
-        <div key={`li-${i}`} className="flex items-start gap-2 pl-1.5 my-0.5">
+        <div key={`li-${i}`} dir={lineDir} className="flex items-start gap-2 pl-1.5 my-0.5">
           <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-teal-400 mt-2 flex-shrink-0" aria-hidden="true" />
-          <span className="flex-1 leading-relaxed">{renderInlineFormatting(trimmed.slice(2))}</span>
+          <span className="flex-1 leading-relaxed">
+            {renderInlineFormatting(trimmed.slice(2))}
+            {isCursorLine && cursorInlineNode}
+          </span>
         </div>
       );
       i++;
@@ -700,8 +622,9 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
       elements.push(<div key={`blank-${i}`} className="h-1.5" />);
     } else {
       elements.push(
-        <p key={`p-${i}`} className="leading-relaxed prose-wrap">
+        <p key={`p-${i}`} dir={lineDir} className="leading-relaxed prose-wrap">
           {renderInlineFormatting(line)}
+          {isCursorLine && cursorInlineNode}
         </p>
       );
     }
@@ -713,41 +636,6 @@ const FormattedTextBlock: React.FC<{ text: string }> = React.memo(({ text }) => 
 
 FormattedTextBlock.displayName = 'FormattedTextBlock';
 
-const CompletedPrefixBlocks = React.memo<{
-  renderChunks: RenderChunk[];
-  renderArtifact?: (artifact: InChatArtifact) => React.ReactNode;
-}>(({ renderChunks, renderArtifact }) => {
-  if (renderChunks.length === 0) return null;
-  return (
-    <>
-      {renderChunks.map((chunk) => {
-        if (chunk.type === 'code') {
-          return (
-            <CodeBlockItem
-              key={`prefix-${chunk.id}`}
-              chunk={chunk}
-              isStreaming={false}
-            />
-          );
-        }
-
-        if (chunk.type === 'artifact') {
-          if (!renderArtifact) return null;
-          return (
-            <div key={`prefix-${chunk.id}`} className="my-3 relative z-20 min-w-0 w-full not-prose">
-              {renderArtifact(chunk.artifact)}
-            </div>
-          );
-        }
-
-        return <FormattedTextBlock key={`prefix-${chunk.id}`} text={chunk.text} />;
-      })}
-    </>
-  );
-});
-
-CompletedPrefixBlocks.displayName = 'CompletedPrefixBlocks';
-
 export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
   content,
   isStreaming,
@@ -758,50 +646,100 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
   renderStartTimeRef.current = performance.now();
   const hasRenderArtifact = Boolean(renderArtifact);
 
-  // While streaming, split at the last completed block boundary (`\n\n` outside any unclosed code fence)
-  // so completed paragraphs above NEVER re-sanitize, re-parse, or re-render.
-  const { prefix, tail } = useMemo(
-    () => (isStreaming ? splitStreamingPrefixAndTail(content) : { prefix: '', tail: content }),
-    [content, isStreaming]
-  );
+  // Unified prefix/tail split: IDENTICAL both while streaming and when finished so
+  // every block keeps the exact same deterministic key across its entire lifecycle.
+  const { prefix, tail } = useMemo(() => splitStreamingPrefixAndTail(content), [content]);
 
-  // Memoized completed prefix pipeline (only recomputes when a NEW block finishes)
-  const sanitizedPrefix = useMemo(
-    () => (prefix ? sanitizeAiOutboundLinks(prefix) : ''),
-    [prefix]
-  );
-  const prefixChunks = useMemo(
-    () => (sanitizedPrefix ? parseMessageChunks(sanitizedPrefix) : []),
-    [sanitizedPrefix]
-  );
-  const prefixExpanded = useMemo(
-    () =>
-      prefixChunks.length === 0
-        ? { renderChunks: [] as RenderChunk[], usedIds: new Set<string>() }
-        : hasRenderArtifact
-        ? expandChunksWithArtifacts(prefixChunks, artifacts)
-        : { renderChunks: prefixChunks, usedIds: new Set<string>() },
-    [prefixChunks, artifacts, hasRenderArtifact]
-  );
+  // Cache completed prefix chunks per blank-line-delimited segment so completed
+  // paragraphs/code blocks keep exact object identity and never re-sanitize/re-parse.
+  const prefixSegmentCacheRef = useRef<Map<string, { chunks: Chunk[]; textCount: number; codeCount: number }>>(new Map());
 
-  // Active tail pipeline (short slice only during streaming; full message once finished)
+  const prefixPipeline = useMemo(() => {
+    if (!prefix) {
+      return { chunks: [] as Chunk[], nextTextOffset: 0, nextCodeOffset: 0 };
+    }
+    const segments = splitStableMarkdownSegments(prefix);
+    const cache = prefixSegmentCacheRef.current;
+    const chunks: Chunk[] = [];
+    let textOffset = 0;
+    let codeOffset = 0;
+
+    for (const seg of segments) {
+      const cacheKey = `${textOffset}:${codeOffset}:${seg}`;
+      let cached = cache.get(cacheKey);
+      if (!cached) {
+        const sanitizedSeg = sanitizeAiOutboundLinks(seg);
+        const parsed = parseMessageChunksWithOffsets(sanitizedSeg, { textOffset, codeOffset });
+        cached = {
+          chunks: parsed.chunks,
+          textCount: parsed.nextTextOffset - textOffset,
+          codeCount: parsed.nextCodeOffset - codeOffset,
+        };
+        if (cache.size > 200) {
+          const oldest = cache.keys().next().value;
+          if (oldest) cache.delete(oldest);
+        }
+        cache.set(cacheKey, cached);
+      }
+      chunks.push(...cached.chunks);
+      textOffset += cached.textCount;
+      codeOffset += cached.codeCount;
+    }
+
+    return { chunks, nextTextOffset: textOffset, nextCodeOffset: codeOffset };
+  }, [prefix]);
+
+  // Active tail pipeline (uses cumulative offsets so keys match completed prefix identically)
   const sanitizedTail = useMemo(
     () => (tail ? sanitizeAiOutboundLinks(tail) : ''),
     [tail]
   );
-  const tailChunks = useMemo(
-    () => (sanitizedTail ? parseMessageChunks(sanitizedTail) : []),
-    [sanitizedTail]
+  const tailPipeline = useMemo(
+    () =>
+      sanitizedTail
+        ? parseMessageChunksWithOffsets(sanitizedTail, {
+            textOffset: prefixPipeline.nextTextOffset,
+            codeOffset: prefixPipeline.nextCodeOffset,
+          })
+        : { chunks: [] as Chunk[], nextTextOffset: prefixPipeline.nextTextOffset, nextCodeOffset: prefixPipeline.nextCodeOffset },
+    [sanitizedTail, prefixPipeline.nextTextOffset, prefixPipeline.nextCodeOffset]
   );
+
+  const prefixExpanded = useMemo(
+    () =>
+      prefixPipeline.chunks.length === 0
+        ? { renderChunks: [] as RenderChunk[], usedIds: new Set<string>() }
+        : hasRenderArtifact
+        ? expandChunksWithArtifacts(prefixPipeline.chunks, artifacts)
+        : { renderChunks: prefixPipeline.chunks, usedIds: new Set<string>() },
+    [prefixPipeline.chunks, artifacts, hasRenderArtifact]
+  );
+
   const tailExpanded = useMemo(
     () =>
       hasRenderArtifact
-        ? expandChunksWithArtifacts(tailChunks, artifacts, prefixExpanded.usedIds)
-        : { renderChunks: tailChunks, trailingArtifacts: [] as InChatArtifact[], usedIds: prefixExpanded.usedIds },
-    [tailChunks, artifacts, hasRenderArtifact, prefixExpanded.usedIds]
+        ? expandChunksWithArtifacts(tailPipeline.chunks, artifacts, prefixExpanded.usedIds)
+        : { renderChunks: tailPipeline.chunks, trailingArtifacts: [] as InChatArtifact[], usedIds: prefixExpanded.usedIds },
+    [tailPipeline.chunks, artifacts, hasRenderArtifact, prefixExpanded.usedIds]
   );
 
-  const totalChunksCount = prefixChunks.length + tailChunks.length;
+  // Single flat unified render list -> ZERO prefix-/tail- key remount blink!
+  const allRenderChunks = useMemo<RenderChunk[]>(
+    () =>
+      prefixExpanded.renderChunks.length === 0
+        ? tailExpanded.renderChunks
+        : tailExpanded.renderChunks.length === 0
+        ? prefixExpanded.renderChunks
+        : [...prefixExpanded.renderChunks, ...tailExpanded.renderChunks],
+    [prefixExpanded.renderChunks, tailExpanded.renderChunks]
+  );
+
+  const lastChunkIdx = allRenderChunks.length - 1;
+  const lastChunk = lastChunkIdx >= 0 ? allRenderChunks.at(lastChunkIdx) : undefined;
+  const totalChunksCount = prefixPipeline.chunks.length + tailPipeline.chunks.length;
+  const shouldShowFallbackCursor = Boolean(
+    isStreaming && (!lastChunk || (lastChunk.type === 'artifact'))
+  );
 
   useEffect(() => {
     const renderDuration = performance.now() - renderStartTimeRef.current;
@@ -815,17 +753,14 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
 
   return (
     <div className="text-[15px] text-slate-900 dark:text-slate-100 leading-[1.6] space-y-2 prose-wrap min-w-0 max-w-full w-full overflow-x-clip">
-      <CompletedPrefixBlocks
-        renderChunks={prefixExpanded.renderChunks}
-        renderArtifact={renderArtifact}
-      />
-      {tailExpanded.renderChunks.map((chunk, index) => {
+      {allRenderChunks.map((chunk, index) => {
+        const isLast = index === lastChunkIdx;
         if (chunk.type === 'code') {
           return (
             <CodeBlockItem
-              key={`tail-${chunk.id}`}
+              key={chunk.id}
               chunk={chunk}
-              isStreaming={isStreaming && index === tailExpanded.renderChunks.length - 1}
+              isStreaming={Boolean(isStreaming && isLast)}
             />
           );
         }
@@ -833,16 +768,22 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
         if (chunk.type === 'artifact') {
           if (!renderArtifact) return null;
           return (
-            <div key={`tail-${chunk.id}`} className="my-3 relative z-20 min-w-0 w-full not-prose">
+            <div key={chunk.id} className="my-3 relative z-20 min-w-0 w-full not-prose">
               {renderArtifact(chunk.artifact)}
             </div>
           );
         }
 
-        return <FormattedTextBlock key={`tail-${chunk.id}`} text={chunk.text} />;
+        return (
+          <FormattedTextBlock
+            key={chunk.id}
+            text={chunk.text}
+            showCursor={Boolean(isStreaming && isLast)}
+          />
+        );
       })}
-      {isStreaming && (
-        <span className="inline-block w-2 h-4 ml-0.5 bg-cyan-400 animate-pulse align-middle" />
+      {shouldShowFallbackCursor && (
+        <span className="streaming-caret text-indigo-500 dark:text-cyan-400" aria-hidden="true" />
       )}
       {renderArtifact && tailExpanded.trailingArtifacts.length > 0 && (
         <div className="space-y-3 mt-3 relative z-20 min-w-0 w-full not-prose">

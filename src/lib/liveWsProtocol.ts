@@ -69,6 +69,7 @@ export type ValidatedLiveWsMessage =
       authToken?: string;
       hasMalformedAuthToken?: boolean;
       languageCodes?: string[];
+      preferredLanguage?: string;
       modelCoercedFrom?: string;
       proactiveVision?: boolean;
     }
@@ -141,6 +142,8 @@ export function normalizeLiveModel(
   return { model: trimmed };
 }
 
+export type LiveTransportKind = 'bidi_live' | 'interactions_live';
+
 export interface LiveInteractionsCapability {
   featureFlagEnabled: boolean;
   sdkSupportsInteractions: boolean;
@@ -148,15 +151,112 @@ export interface LiveInteractionsCapability {
 
 export interface LiveTransportResolution {
   model: string;
-  transport: 'bidi_live';
+  transport: LiveTransportKind;
   coercedFrom?: string;
   coercionReason?: string;
+}
+
+export const DUPLEX_TOOL_TIMEOUT_MS = 19_000;
+export const DUPLEX_SILENCE_INTERVAL_MS = 100;
+export const DUPLEX_SILENCE_SAMPLE_COUNT = 1600; // 100ms of 16 kHz mono 16-bit PCM
+
+/**
+ * Generates base64-encoded 16 kHz mono 16-bit zero-PCM silence chunks
+ * required by `gemini-live-duplex-1` WebSocket sessions during pauses and tool calls.
+ */
+export function createZeroPcmSilenceBase64(sampleCount: number = DUPLEX_SILENCE_SAMPLE_COUNT): string {
+  const safeSamples = Number.isFinite(sampleCount) && sampleCount > 0 ? Math.floor(sampleCount) : DUPLEX_SILENCE_SAMPLE_COUNT;
+  const zeroByteLen = safeSamples * 2;
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.alloc(zeroByteLen).toString('base64');
+  }
+  return btoa('\0'.repeat(zeroByteLen));
+}
+
+/**
+ * Pure BCP-47 locale check for English UI languages (`en`, `en-IN`, `en-US`, etc.).
+ * Zero keyword lists or regex word-matching.
+ */
+export function isEnglishLiveLanguage(uiLanguage?: string | null): boolean {
+  if (typeof uiLanguage !== 'string') return false;
+  const normalized = uiLanguage.trim().toLowerCase().replace(/_/g, '-');
+  return normalized === 'en' || normalized.startsWith('en-');
+}
+
+/**
+ * Strict deterministic language-aware Live model priority:
+ * - English (`en` / `en-*`): `gemini-live-duplex-1` FIRST when `duplexEnabled` is true,
+ *   with `gemini-live-1` behind as fallback. When `!duplexEnabled`, `gemini-live-1` first without Duplex.
+ * - Hindi or ANY non-English language (all other 35 locales): `gemini-live-1` FIRST;
+ *   `gemini-live-duplex-1` is placed STRICTLY LAST as last-resort fallback.
+ */
+export function resolveLiveModelPriority(
+  uiLanguage?: string | null,
+  duplexEnabled?: boolean
+): string[] {
+  const isEnglish = isEnglishLiveLanguage(uiLanguage);
+  if (isEnglish && duplexEnabled) {
+    return [DUPLEX_LIVE_MODEL, PRIMARY_LIVE_MODEL, FALLBACK_LIVE_MODEL];
+  }
+  if (!isEnglish && duplexEnabled) {
+    return [PRIMARY_LIVE_MODEL, FALLBACK_LIVE_MODEL, DUPLEX_LIVE_MODEL];
+  }
+  return [PRIMARY_LIVE_MODEL, FALLBACK_LIVE_MODEL];
+}
+
+const KNOWN_DUPLEX_STEP_EVENTS = new Set<string>([
+  'step.start',
+  'step.delta',
+  'step.stop',
+]);
+
+/**
+ * Safely ignores unrecognized `step.*` events emitted by `gemini-live-duplex-1`
+ * so forward-compatible protocol additions never break an active voice session.
+ */
+export function shouldIgnoreDuplexStepEvent(eventType: unknown): boolean {
+  if (typeof eventType !== 'string') return false;
+  if (!eventType.startsWith('step.')) return false;
+  return !KNOWN_DUPLEX_STEP_EVENTS.has(eventType);
+}
+
+/**
+ * Builds the canonical `v1beta/interactions` creation payload for `gemini-live-duplex-1`.
+ * Always sets `store: false` and targets `api_version: 'v1beta'`.
+ */
+export function buildDuplexInteractionCreateParams(input: {
+  systemInstruction?: string;
+  tools?: Array<{
+    type: 'function';
+    name: string;
+    description?: string;
+    parameters?: Record<string, unknown>;
+  }>;
+  voice?: string;
+}) {
+  return {
+    model: DUPLEX_LIVE_MODEL,
+    api_version: 'v1beta' as const,
+    store: false as const,
+    response_modalities: ['audio'] as Array<'audio'>,
+    ...(input.systemInstruction ? { system_instruction: input.systemInstruction } : {}),
+    ...(input.tools && input.tools.length > 0 ? { tools: input.tools } : {}),
+    ...(input.voice
+      ? {
+          generation_config: {
+            speech_config: {
+              voice: normalizeLiveVoice(input.voice),
+            },
+          },
+        }
+      : {}),
+  };
 }
 
 /**
  * Runtime check verifying whether the active @google/genai client exposes
  * Live Interactions (`ai.interactions.connect`), which is required by
- * `gemini-live-duplex-1` and absent on @google/genai <= 2.32.x.
+ * `gemini-live-duplex-1` and available on @google/genai >= 3.11.0.
  */
 export function hasLiveInteractionsSdkSupport(aiClient: unknown): boolean {
   if (!aiClient || typeof aiClient !== 'object') return false;
@@ -169,18 +269,65 @@ export function isDuplexInteractionsAvailable(capability: LiveInteractionsCapabi
 }
 
 /**
+ * Transport-aware resolver used when the server supports BOTH `v1beta` Live Interactions
+ * (`gemini-live-duplex-1`) and legacy `BidiGenerateContent` (`gemini-live-1`).
+ */
+export function resolveLiveModelForTransport(input: {
+  requestedModel: unknown;
+  sessionMode: 'voice' | 'transcribe';
+  duplexInteractionsEnabled: boolean;
+  sdkSupportsInteractions: boolean;
+}): LiveTransportResolution {
+  if (input.sessionMode === 'transcribe') {
+    return {
+      model: LIVE_TRANSCRIBE_MODEL,
+      transport: 'bidi_live',
+    };
+  }
+
+  const normalized = normalizeLiveModel(input.requestedModel, input.sessionMode);
+  if (normalized.model === DUPLEX_LIVE_MODEL) {
+    if (
+      isDuplexInteractionsAvailable({
+        featureFlagEnabled: input.duplexInteractionsEnabled,
+        sdkSupportsInteractions: input.sdkSupportsInteractions,
+      })
+    ) {
+      return {
+        model: DUPLEX_LIVE_MODEL,
+        transport: 'interactions_live',
+      };
+    }
+    const reason = !input.duplexInteractionsEnabled
+      ? `${DUPLEX_LIVE_MODEL} requires DUPLEX_INTERACTIONS_ENABLED=true; falling back to ${PRIMARY_LIVE_MODEL}.`
+      : `${DUPLEX_LIVE_MODEL} requires @google/genai Live Interactions transport (interactions.connect unavailable in current SDK); falling back to ${PRIMARY_LIVE_MODEL}.`;
+    return {
+      model: PRIMARY_LIVE_MODEL,
+      transport: 'bidi_live',
+      coercedFrom: DUPLEX_LIVE_MODEL,
+      coercionReason: reason,
+    };
+  }
+
+  return {
+    model: normalized.model,
+    transport: 'bidi_live',
+    ...(normalized.coercedFrom ? { coercedFrom: normalized.coercedFrom } : {}),
+  };
+}
+
+/**
  * Guarantees `gemini-live-duplex-1` NEVER enters the incompatible legacy
- * `BidiGenerateContent` (`ai.live.connect`) path. When Live Interactions
- * transport or the feature flag is unavailable, coerces honestly to
- * `PRIMARY_LIVE_MODEL` (`gemini-live-1`), while keeping `gemini-live-1` and
- * `gemini-4-live-translate` untouched.
+ * `BidiGenerateContent` (`ai.live.connect`) path. When called for legacy Bidi,
+ * always coerces honestly to `PRIMARY_LIVE_MODEL` (`gemini-live-1`), while
+ * keeping `gemini-live-1` and `gemini-4-live-translate` untouched.
  */
 export function resolveLiveModelForBidiTransport(input: {
   requestedModel: unknown;
   sessionMode: 'voice' | 'transcribe';
   duplexInteractionsEnabled: boolean;
   sdkSupportsInteractions: boolean;
-}): LiveTransportResolution {
+}): LiveTransportResolution & { transport: 'bidi_live' } {
   if (input.sessionMode === 'transcribe') {
     return {
       model: LIVE_TRANSCRIBE_MODEL,
@@ -198,7 +345,7 @@ export function resolveLiveModelForBidiTransport(input: {
       ? `${DUPLEX_LIVE_MODEL} requires DUPLEX_INTERACTIONS_ENABLED=true; coercing to ${PRIMARY_LIVE_MODEL} to prevent incompatible legacy BidiGenerateContent invocation.`
       : !input.sdkSupportsInteractions
         ? `${DUPLEX_LIVE_MODEL} requires @google/genai Live Interactions transport (interactions.connect unavailable in current SDK); coercing to ${PRIMARY_LIVE_MODEL}.`
-        : `${DUPLEX_LIVE_MODEL} cannot use legacy BidiGenerateContent ai.live.connect(); coercing to ${PRIMARY_LIVE_MODEL} until an Interactions session adapter is active.`;
+        : `${DUPLEX_LIVE_MODEL} cannot use legacy BidiGenerateContent ai.live.connect(); coercing to ${PRIMARY_LIVE_MODEL} for legacy Bidi transport.`;
     return {
       model: PRIMARY_LIVE_MODEL,
       transport: 'bidi_live',
@@ -261,6 +408,10 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
     const languageCodes = Array.isArray(msg.languageCodes)
       ? msg.languageCodes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 8)
       : undefined;
+    const preferredLanguage =
+      typeof msg.preferredLanguage === 'string' && msg.preferredLanguage.trim().length > 0
+        ? msg.preferredLanguage.trim().slice(0, 32)
+        : undefined;
 
     return {
       ok: true,
@@ -276,6 +427,7 @@ export function validateLiveWsClientMessage(raw: unknown): LiveWsValidationResul
         authToken,
         ...(hasMalformedAuthToken ? { hasMalformedAuthToken: true } : {}),
         languageCodes,
+        ...(preferredLanguage ? { preferredLanguage } : {}),
         modelCoercedFrom: normalizedModel.coercedFrom,
         ...(msg.proactiveVision === true ? { proactiveVision: true } : {}),
       },

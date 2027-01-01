@@ -34,6 +34,8 @@ export interface ResilientYouTubeEmbedProps {
   uiLanguage?: string;
   /** External counter incremented by an inline header Reload (↻) button */
   reloadSignal?: number;
+  captionsEnabled?: boolean;
+  captionsLang?: string;
   className?: string;
   onStateChange?: (state: { isActivated: boolean; hasError: boolean; isLoading: boolean; reloadKey: number }) => void;
 }
@@ -47,6 +49,8 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
   openOnYouTubeLabel = 'Open on YouTube',
   uiLanguage,
   reloadSignal = 0,
+  captionsEnabled = false,
+  captionsLang,
   className = '',
   onStateChange,
 }) => {
@@ -71,6 +75,8 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
   const resolvedEmbedUrl = buildYouTubeEmbedUrl(safeVideoId, {
     sourceUrl: sourceUrl || watchUrl,
     autoplay: embedState.isActivated,
+    captionsEnabled,
+    captionsLang,
   });
 
   // Reset cleanly whenever the selected video changes
@@ -212,7 +218,7 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
             </div>
           )}
           <iframe
-            key={`${safeVideoId}-${embedState.reloadKey}`}
+            key={`${safeVideoId}-${embedState.reloadKey}-${captionsEnabled ? 'cc1' : 'cc0'}-${captionsLang || ''}`}
             src={resolvedEmbedUrl}
             title={title || 'YouTube Video Player'}
             loading="lazy"

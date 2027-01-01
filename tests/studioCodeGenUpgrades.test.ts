@@ -119,7 +119,7 @@ test('resolveProviderReasoningEffort gives headroom on code tasks without bloati
       hasImage: false,
       upperThinkingLevel: '',
     }),
-    'medium'
+    'high'
   );
   assert.equal(
     resolveProviderReasoningEffort({

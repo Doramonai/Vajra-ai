@@ -256,6 +256,78 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
     email: SUPPORT_EMAIL,
   });
 
+  const thirdPartyServiceDisclosures = useMemo(
+    () => [
+      {
+        id: 'nvidia-nim',
+        name: t('privacy.svcNvidiaName'),
+        purpose: t('privacy.svcNvidiaPurpose'),
+        dataSent: t('privacy.svcNvidiaData'),
+      },
+      {
+        id: 'exa-ai',
+        name: t('privacy.svcExaName'),
+        purpose: t('privacy.svcExaPurpose'),
+        dataSent: t('privacy.svcExaData'),
+      },
+      {
+        id: 'bright-data-serp',
+        name: t('privacy.svcBrightDataName'),
+        purpose: t('privacy.svcBrightDataPurpose'),
+        dataSent: t('privacy.svcBrightDataData'),
+      },
+      {
+        id: 'firecrawl-v2',
+        name: t('privacy.svcFirecrawlName'),
+        purpose: t('privacy.svcFirecrawlPurpose'),
+        dataSent: t('privacy.svcFirecrawlData'),
+      },
+      {
+        id: 'tavily',
+        name: t('privacy.svcTavilyName'),
+        purpose: t('privacy.svcTavilyPurpose'),
+        dataSent: t('privacy.svcTavilyData'),
+      },
+      {
+        id: 'prompt-guard-2',
+        name: t('privacy.svcPromptGuardName'),
+        purpose: t('privacy.svcPromptGuardPurpose'),
+        dataSent: t('privacy.svcPromptGuardData'),
+      },
+      {
+        id: 'llama-guard-3',
+        name: t('privacy.svcLlamaGuardName'),
+        purpose: t('privacy.svcLlamaGuardPurpose'),
+        dataSent: t('privacy.svcLlamaGuardData'),
+      },
+      {
+        id: 'youtube-nocookie',
+        name: t('privacy.svcYoutubeName'),
+        purpose: t('privacy.svcYoutubePurpose'),
+        dataSent: t('privacy.svcYoutubeData'),
+      },
+      {
+        id: 'openstreetmap',
+        name: t('privacy.svcOsmName'),
+        purpose: t('privacy.svcOsmPurpose'),
+        dataSent: t('privacy.svcOsmData'),
+      },
+      {
+        id: 'carto',
+        name: t('privacy.svcCartoName'),
+        purpose: t('privacy.svcCartoPurpose'),
+        dataSent: t('privacy.svcCartoData'),
+      },
+      {
+        id: 'gemini-live-duplex',
+        name: t('privacy.svcLiveDuplexName'),
+        purpose: t('privacy.svcLiveDuplexPurpose'),
+        dataSent: t('privacy.svcLiveDuplexData'),
+      },
+    ],
+    [t]
+  );
+
   const charterPlainText = useMemo(
     () =>
       [
@@ -279,11 +351,24 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
         `11. ${t('privacy.p11Title')}: ${t('privacy.p11Body')}`,
         `12. ${t('privacy.p12Title')}: ${t('privacy.p12Body', { email: SUPPORT_EMAIL })}`,
         '',
+        t('privacy.servicesHeading'),
+        ...thirdPartyServiceDisclosures.map(
+          (svc, idx) => `${idx + 1}. ${svc.name} — ${svc.purpose}: ${svc.dataSent}`
+        ),
+        '',
         `${t('privacy.retentionNoticeLabel')}: ${t('privacy.faq6A', { email: SUPPORT_EMAIL })}`,
         verbatimRetentionNotice,
         `${t('privacy.contactHeading')}: ${SUPPORT_EMAIL}`,
       ].join('\n'),
-    [localizedBrand.fullName, localizedBrand.isDevanagari, localizedBrand.liveName, brand.englishName, t, verbatimRetentionNotice]
+    [
+      localizedBrand.fullName,
+      localizedBrand.isDevanagari,
+      localizedBrand.liveName,
+      brand.englishName,
+      t,
+      thirdPartyServiceDisclosures,
+      verbatimRetentionNotice,
+    ]
   );
 
   const handleCopyCharter = async () => {
@@ -907,6 +992,59 @@ export const PrivacyPolicyView: React.FC<PrivacyPolicyViewProps> = ({
                   ))}
                 </tbody>
               </table>
+            </div>
+          </section>
+
+          {/* Active Third-Party Services & Opt-In Disclosures */}
+          <section
+            id="third-party-services"
+            data-testid="privacy-third-party-services"
+            className="rounded-xl bg-[#0d1016]/60 border border-[#262935] p-4 sm:p-5 space-y-4"
+          >
+            <div>
+              <h2 className="font-display text-base sm:text-xl font-semibold text-white">
+                {t('privacy.servicesHeading')}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                {t('privacy.servicesSub')}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {thirdPartyServiceDisclosures.map((svc) => (
+                <article
+                  key={svc.id}
+                  data-testid={`privacy-service-${svc.id}`}
+                  className="p-4 rounded-xl bg-[#111318] border border-[#262935] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-semibold text-white">
+                      {svc.name}
+                    </h3>
+                    <span className={`text-xs font-medium ${accent.text}`}>
+                      {svc.purpose}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {svc.dataSent}
+                  </p>
+                </article>
+              ))}
+            </div>
+
+            <div
+              data-testid="privacy-runtime-notes"
+              className="rounded-xl bg-[#111318] border border-[#262935] p-4 space-y-2 text-xs text-slate-300 leading-relaxed"
+            >
+              <h3 className="font-display text-sm font-semibold text-white">
+                {t('privacy.runtimeHeading')}
+              </h3>
+              <ul className="list-disc pl-5 space-y-1.5 text-slate-300">
+                <li>{t('privacy.runtimeStoreFalseNote')}</li>
+                <li>{t('privacy.runtimeLiveDuplexNote')}</li>
+                <li>{t('privacy.runtimeFreeTierNote')}</li>
+                <li>{t('privacy.runtimeOembedNote')}</li>
+              </ul>
             </div>
           </section>
 

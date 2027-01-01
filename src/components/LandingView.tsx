@@ -24,6 +24,9 @@ import {
   Rocket,
   Sun,
   Moon,
+  Globe,
+  Radio,
+  Swords,
 } from 'lucide-react';
 
 interface LandingViewProps {
@@ -379,18 +382,31 @@ export const LandingView: React.FC<LandingViewProps> = ({
           </button>
         </div>
 
+        {/* Subtle Compact Capability Highlight Row */}
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2 max-w-md sm:max-w-lg">
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            <Globe className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
+            <span>{t('landing.capLanguages')}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            <Radio className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+            <span>{t('landing.capVoiceLive')}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            <Code2 className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
+            <span>{t('landing.capIdeExport')}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#262935] text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            <Swords className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+            <span>{t('landing.capBlindArena')}</span>
+          </span>
+        </div>
+
         {/* Clean Unboxed Footer Metadata */}
-        <div className="mt-6 flex flex-col items-center gap-3">
-          <div className="flex items-center justify-center gap-3 sm:gap-4 text-xs flex-wrap text-slate-700 dark:text-slate-300">
-            <div className="flex items-center gap-1.5">
-              <Cpu className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
-              <span>6-Engine AI Cascade · Sarvam AI · Gemini</span>
-            </div>
-            <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
-            <div className="flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              <span>{t('landing.footerSafety')}</span>
-            </div>
+        <div className="mt-5 flex flex-col items-center gap-3">
+          <div className="flex items-center justify-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            <span>{t('landing.footerSafety')}</span>
           </div>
           <div className="flex items-center gap-3">
             <button
@@ -412,11 +428,16 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </div>
 
         {/* Footer */}
-        <footer className="mt-6 text-center text-caption">
-          6-Engine AI Cascade · Groq · NVIDIA · Gemini · Cloudflare · OpenRouter · Sarvam AI <br />
-          {localizedBrand.isDevanagari
-            ? `${localizedBrand.fullName} (${brand.englishName}) · ${t('landing.footerTagline')}`
-            : `${localizedBrand.fullName} · ${t('landing.footerTagline')}`}
+        <footer className="mt-5 text-center text-caption space-y-1">
+          <div className="inline-flex items-center justify-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
+            <Cpu className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
+            <span>{t('landing.footerProviders')}</span>
+          </div>
+          <div>
+            {localizedBrand.isDevanagari
+              ? `${localizedBrand.fullName} (${brand.englishName}) · ${t('landing.footerTagline')}`
+              : `${localizedBrand.fullName} · ${t('landing.footerTagline')}`}
+          </div>
         </footer>
       </main>
     </div>

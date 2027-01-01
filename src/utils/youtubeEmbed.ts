@@ -145,6 +145,15 @@ export interface BuildYouTubeEmbedUrlOptions {
   startSeconds?: number | null;
   sourceUrl?: string | null;
   autoplay?: boolean;
+  captionsEnabled?: boolean;
+  captionsLang?: string;
+}
+
+export function normalizeYouTubeCaptionsLang(rawLang?: string | null): string {
+  const cleaned = String(rawLang || '').trim().toLowerCase();
+  if (!cleaned) return '';
+  const primary = cleaned.split(/[-_]/)[0] || '';
+  return /^[a-z]{2}$/.test(primary) ? primary : '';
 }
 
 export function buildYouTubeEmbedUrl(
@@ -166,11 +175,72 @@ export function buildYouTubeEmbedUrl(
   if (options.autoplay) {
     params.set('autoplay', '1');
   }
+  if (options.captionsEnabled === true) {
+    params.set('cc_load_policy', '1');
+    const langCode = normalizeYouTubeCaptionsLang(options.captionsLang);
+    if (langCode) {
+      params.set('cc_lang_pref', langCode);
+    }
+  }
   if (start !== null) {
     params.set('start', String(start));
   }
 
   return `https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`;
+}
+
+/**
+ * Browser-safe canonical deduplication key for Live URL Sources:
+ * - YouTube URLs collapse to `yt:{exactCasePreserved11CharId}`
+ * - Non-YouTube URLs strip tracking params (`utm_*`, `ref`, `ref_src`, `si`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`, `ocid`, `cmpid`),
+ *   lowercase host (dropping leading `www.`) and path, and trim trailing slashes.
+ */
+export function canonicalizeSourceUrlKey(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+
+  const ytId = extractYouTubeVideoId(trimmed);
+  if (ytId) {
+    return `yt:${ytId}`;
+  }
+
+  try {
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return trimmed.toLowerCase();
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const path = (parsed.pathname.toLowerCase().replace(/\/+$/, '') || '/');
+    const keptParams = new URLSearchParams();
+    const sortedEntries: Array<[string, string]> = [];
+    for (const [k, v] of parsed.searchParams.entries()) {
+      const lowerK = k.toLowerCase();
+      if (
+        lowerK.startsWith('utm_') ||
+        lowerK === 'ref' ||
+        lowerK === 'ref_src' ||
+        lowerK === 'si' ||
+        lowerK === 'fbclid' ||
+        lowerK === 'gclid' ||
+        lowerK === 'mc_cid' ||
+        lowerK === 'mc_eid' ||
+        lowerK === 'ocid' ||
+        lowerK === 'cmpid'
+      ) {
+        continue;
+      }
+      sortedEntries.push([lowerK, v]);
+    }
+    sortedEntries.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    for (const [k, v] of sortedEntries) {
+      keptParams.append(k, v);
+    }
+    const queryStr = keptParams.toString();
+    return queryStr ? `${parsed.protocol}//${host}${path}?${queryStr}` : `${parsed.protocol}//${host}${path}`;
+  } catch {
+    return trimmed.toLowerCase().replace(/\/+$/, '');
+  }
 }
 
 export function buildYouTubeWatchUrl(
@@ -203,6 +273,10 @@ export interface YouTubeEmbedLabels {
   loadingLabel: string;
   fallbackTitle: string;
   fallbackDesc: string;
+  ccLabel: string;
+  ccEnableTitle: string;
+  ccDisableTitle: string;
+  ccEmptyNotice: string;
 }
 
 export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
@@ -216,6 +290,10 @@ export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
       loadingLabel: 'वीडियो लोड हो रहा है...',
       fallbackTitle: 'वीडियो प्लेयर लोड नहीं हो सका',
       fallbackDesc: 'कनेक्शन धीमा है या YouTube ने एम्बेड ब्लॉक किया है। रीलोड करें या सीधे YouTube पर खोलें।',
+      ccLabel: 'CC',
+      ccEnableTitle: 'कैप्शन (CC) चालू करें और ट्रांसक्रिप्ट दिखाएँ',
+      ccDisableTitle: 'कैप्शन (CC) बंद करें और ट्रांसक्रिप्ट छिपाएँ',
+      ccEmptyNotice: 'इस वीडियो के लिए कैप्शन उपलब्ध नहीं हैं।',
     };
   }
   if (lang === 'hi-latn' || lang === 'hinglish') {
@@ -227,6 +305,10 @@ export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
       loadingLabel: 'Video load ho raha hai...',
       fallbackTitle: 'Video player load nahi ho saka',
       fallbackDesc: 'Connection slow hai ya YouTube ne embed block kiya hai. Reload karein ya seedha YouTube par kholein.',
+      ccLabel: 'CC',
+      ccEnableTitle: 'Captions (CC) on karein aur transcript dikhayein',
+      ccDisableTitle: 'Captions (CC) off karein aur transcript chhupayein',
+      ccEmptyNotice: 'Is video ke liye captions available nahi hain.',
     };
   }
   return {
@@ -237,6 +319,10 @@ export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
     loadingLabel: 'Loading video player...',
     fallbackTitle: 'Video player failed to load',
     fallbackDesc: 'The embed timed out or was blocked. Reload this player or open it directly on YouTube.',
+    ccLabel: 'CC',
+    ccEnableTitle: 'Turn on captions (CC) and show transcript',
+    ccDisableTitle: 'Turn off captions (CC) and hide transcript',
+    ccEmptyNotice: 'Captions are not available for this video.',
   };
 }
 
