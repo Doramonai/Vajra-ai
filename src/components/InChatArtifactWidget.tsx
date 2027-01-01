@@ -80,22 +80,8 @@ import { useI18n } from '../i18n';
 
 import { apiUrl } from '../lib/apiBase';
 
-export const TATTVA_QUIZ_FEEDBACK_EVENT = 'tattva:quiz_feedback';
-
-export interface QuizFeedbackEventDetail {
-  type: 'answer' | 'reset';
-  quizId: string;
-  quizTitle: string;
-  questionText?: string;
-  isCorrect?: boolean;
-  selectedOption?: string;
-  correctOption?: string;
-  explanation?: string;
-  answeredCount: number;
-  correctCount: number;
-  totalQuestions: number;
-  accuracyPercent: number;
-}
+import { TATTVA_QUIZ_FEEDBACK_EVENT, type QuizFeedbackEventDetail } from '../lib/quizEvents';
+export { TATTVA_QUIZ_FEEDBACK_EVENT, type QuizFeedbackEventDetail };
 
 function buildSettingsHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };

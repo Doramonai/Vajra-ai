@@ -113,16 +113,63 @@ export default defineConfig(async () => {
       exclude: ['ioredis', 'redis-errors', '@arcjet/node', 'sharp'],
     },
     build: {
-      rolldownOptions: {
+      rollupOptions: {
         external: ['ioredis', 'redis-errors', '@arcjet/node', 'sharp'],
+        onwarn: (warning: any, defaultHandler: any) => {
+          if (
+            warning?.code === 'INEFFECTIVE_DYNAMIC_IMPORT' ||
+            (typeof warning?.message === 'string' &&
+              (warning.message.includes('INEFFECTIVE_DYNAMIC_IMPORT') ||
+                warning.message.includes('AndroidBridge')))
+          ) {
+            return;
+          }
+          if (typeof defaultHandler === 'function') {
+            defaultHandler(warning);
+          }
+        },
         output: {
           manualChunks(id: string) {
+            if (
+              /[\\/]src[\\/]lib[\\/]prism(Global|Setup)\.ts$/.test(id) ||
+              /[\\/]node_modules[\\/]prismjs[\\/]/.test(id)
+            ) {
+              return 'prism-vendor';
+            }
+            if (/[\\/]src[\\/]components[\\/]ModelArenaModal/.test(id)) {
+              return 'ModelArenaModal';
+            }
+            if (/[\\/]src[\\/]components[\\/]ModelBenchmarkDashboard/.test(id)) {
+              return 'ModelBenchmarkDashboard';
+            }
+            if (/[\\/]src[\\/]components[\\/]DevelopmentLab/.test(id)) {
+              return 'DevelopmentLab';
+            }
+            if (
+              /[\\/]src[\\/]components[\\/]IdeMonacoEditor/.test(id) ||
+              /[\\/]node_modules[\\/]@monaco-editor/.test(id)
+            ) {
+              return 'monaco-vendor';
+            }
             if (!id.includes('node_modules')) return undefined;
-            if (/[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react-vendor';
-            if (/[\\/](firebase|@firebase)[\\/]/.test(id)) return 'firebase-vendor';
-            if (/[\\/](@codesandbox|sandpack)[\\/]/.test(id)) return 'sandpack-vendor';
-            if (/[\\/](d3|leaflet|@vis\.gl)[\\/]/.test(id)) return 'maps-d3-vendor';
-            if (/[\\/](motion|framer-motion|lucide-react)[\\/]/.test(id)) return 'ui-motion-vendor';
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react-vendor';
+            if (/[\\/]node_modules[\\/]re2js[\\/]/.test(id)) return 're2js-vendor';
+            if (/[\\/]node_modules[\\/](@firebase[\\/]firestore|firebase[\\/]firestore)[\\/]/.test(id)) {
+              return 'firebase-firestore-vendor';
+            }
+            if (/[\\/]node_modules[\\/](firebase|@firebase)[\\/]/.test(id)) return 'firebase-auth-vendor';
+            if (/[\\/]node_modules[\\/](@codemirror|@lezer)[\\/]/.test(id)) return 'codemirror-vendor';
+            if (/[\\/]node_modules[\\/](@codesandbox|sandpack|static-browser-server|mime-db)[\\/]/.test(id)) {
+              return 'sandpack-vendor';
+            }
+            if (/[\\/]node_modules[\\/]@google[\\/]genai[\\/]/.test(id)) return 'genai-vendor';
+            if (/[\\/]node_modules[\\/]@radix-ui[\\/]/.test(id)) return 'radix-vendor';
+            if (/[\\/]node_modules[\\/](dompurify|marked|zod)[\\/]/.test(id)) {
+              return 'content-vendor';
+            }
+            if (/[\\/]node_modules[\\/]localforage[\\/]/.test(id)) return 'storage-vendor';
+            if (/[\\/]node_modules[\\/](d3|leaflet|@vis\.gl)[\\/]/.test(id)) return 'maps-d3-vendor';
+            if (/[\\/]node_modules[\\/](motion|framer-motion|lucide-react)[\\/]/.test(id)) return 'ui-motion-vendor';
             return undefined;
           },
         },

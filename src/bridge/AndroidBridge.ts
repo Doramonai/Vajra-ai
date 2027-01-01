@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { upsertDeviceAlarm } from '../lib/androidBridge.ts';
+
 export interface AndroidDeviceState {
   connected: boolean;
   model: string;
@@ -403,7 +405,6 @@ class AndroidBridgeManager {
       }
 
       case 'SET_ALARM': {
-        const { upsertDeviceAlarm } = await import('../lib/androidBridge.ts');
         const { alarm } = upsertDeviceAlarm({
           time: cmd.payload?.time || '07:00',
           label: cmd.payload?.label || 'Tattva AI Reminder',

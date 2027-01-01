@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo, Suspense, laz
 import { safeStorageSet } from '../lib/safeStorage.ts';
 import { RobotAvatar } from './RobotAvatar';
 import { FormattedMessage } from './FormattedMessage';
-import { InChatArtifactWidget, TATTVA_QUIZ_FEEDBACK_EVENT, QuizFeedbackEventDetail } from './InChatArtifactWidget';
+import { TATTVA_QUIZ_FEEDBACK_EVENT, type QuizFeedbackEventDetail } from '../lib/quizEvents';
 import { detectInChatArtifacts } from '../utils/artifactDetector';
 import { getConsumerEngineDisplayLabel } from '../lib/consumerEngineTiers';
 import { getHeaderConnectionStatus, type ModelSelectorStatusContext } from '../lib/modelSelectorStatus';
@@ -91,17 +91,18 @@ import {
 import { ProcessStepsIndicator } from './ProcessStepsIndicator';
 import { AndroidIntent, executeAndroidBridgeIntent, normalizeAlarmTimeTo24H } from '../lib/androidBridge';
 import { triggerBlobDownload } from '../utils/fileDownload';
-import { AudioNotesModal } from './AudioNotesModal';
-import { EmojiPickerPopover } from './EmojiPickerPopover';
 import { QUICK_REACTION_EMOJIS } from '../data/emojis';
 import { TurnstileWidget, getConfiguredTurnstileSiteKey } from './TurnstileWidget';
-import { ChatModelPickerSheet } from './ChatModelPickerSheet';
 import { FloatingMitraWidget } from './FloatingMitraWidget';
 
 import { apiUrl } from '../lib/apiBase';
 import { loadComposerDraft, saveComposerDraft, clearComposerDraft } from '../lib/offlineCache';
-import { loadPromptTemplates, type PromptTemplate } from './QuickSwitcherModal';
+import { loadPromptTemplates, type PromptTemplate } from '../lib/promptTemplates';
 
+const InChatArtifactWidget = lazy(() => import('./InChatArtifactWidget').then((m) => ({ default: m.InChatArtifactWidget })));
+const AudioNotesModal = lazy(() => import('./AudioNotesModal').then((m) => ({ default: m.AudioNotesModal })));
+const EmojiPickerPopover = lazy(() => import('./EmojiPickerPopover').then((m) => ({ default: m.EmojiPickerPopover })));
+const ChatModelPickerSheet = lazy(() => import('./ChatModelPickerSheet').then((m) => ({ default: m.ChatModelPickerSheet })));
 const MemoryInsightsPanel = lazy(() => import('./MemoryInsightsPanel').then((m) => ({ default: m.MemoryInsightsPanel })));
 const MitraLiveModal = lazy(() => import('./MitraLiveModal').then((m) => ({ default: m.MitraLiveModal })));
 const AndroidAutomationBridge = lazy(() => import('./AndroidAutomationBridge').then((m) => ({ default: m.AndroidAutomationBridge })));
@@ -155,6 +156,49 @@ interface ChatMessageBubbleItemProps {
     previousRawContent: string
   ) => void;
   onSendQuickPrompt?: (prompt: string) => void;
+}
+
+function areBubblePropsEqual(prev: ChatMessageBubbleItemProps, next: ChatMessageBubbleItemProps): boolean {
+  if (prev.msg !== next.msg) {
+    if (
+      prev.msg.id !== next.msg.id ||
+      prev.msg.content !== next.msg.content ||
+      prev.msg.isStreaming !== next.msg.isStreaming ||
+      prev.msg.role !== next.msg.role ||
+      prev.msg.timestamp !== next.msg.timestamp ||
+      prev.msg.modelId !== next.msg.modelId ||
+      prev.msg.modelName !== next.msg.modelName ||
+      prev.msg.provider !== next.msg.provider ||
+      prev.msg.error !== next.msg.error ||
+      prev.msg.thought !== next.msg.thought ||
+      prev.msg.processSteps?.length !== next.msg.processSteps?.length ||
+      prev.msg.attachments?.length !== next.msg.attachments?.length ||
+      prev.msg.artifacts?.length !== next.msg.artifacts?.length ||
+      prev.msg.sources?.length !== next.msg.sources?.length ||
+      prev.msg.urlPreviews?.length !== next.msg.urlPreviews?.length
+    ) {
+      return false;
+    }
+  }
+
+  if (prev.prevMsg !== next.prevMsg) {
+    if (prev.prevMsg?.id !== next.prevMsg?.id || prev.prevMsg?.role !== next.prevMsg?.role) {
+      return false;
+    }
+  }
+
+  return (
+    prev.msgIndex === next.msgIndex &&
+    prev.isSpeaking === next.isSpeaking &&
+    prev.isCopied === next.isCopied &&
+    prev.isDownloadingPdf === next.isDownloadingPdf &&
+    prev.reaction === next.reaction &&
+    prev.canRetry === next.canRetry &&
+    prev.retryDisabled === next.retryDisabled &&
+    prev.themeAccent === next.themeAccent &&
+    prev.appName === next.appName &&
+    prev.accentStyles === next.accentStyles
+  );
 }
 
 const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo(({
@@ -235,22 +279,24 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
 
   const renderArtifactCallback = useCallback(
     (art: InChatArtifact) => (
-      <InChatArtifactWidget
-        artifact={art}
-        themeAccent={themeAccent}
-        appName={appName}
-        isStreaming={Boolean(msg.isStreaming)}
-        onRefinePrompt={(prompt) => {
-          onSetInputText(prompt);
-        }}
-        onOpenInDevLab={onOpenInDevLab}
-        onPersistArtifactFix={
-          onPersistArtifactFix
-            ? (fixedCode, prevCode, targetArtifact) =>
-                onPersistArtifactFix(msg.id, targetArtifact, fixedCode, prevCode)
-            : undefined
-        }
-      />
+      <Suspense fallback={<div className="my-2 h-24 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] skeleton-shimmer" />}>
+        <InChatArtifactWidget
+          artifact={art}
+          themeAccent={themeAccent}
+          appName={appName}
+          isStreaming={Boolean(msg.isStreaming)}
+          onRefinePrompt={(prompt) => {
+            onSetInputText(prompt);
+          }}
+          onOpenInDevLab={onOpenInDevLab}
+          onPersistArtifactFix={
+            onPersistArtifactFix
+              ? (fixedCode, prevCode, targetArtifact) =>
+                  onPersistArtifactFix(msg.id, targetArtifact, fixedCode, prevCode)
+              : undefined
+          }
+        />
+      </Suspense>
     ),
     [themeAccent, appName, msg.id, msg.isStreaming, onSetInputText, onOpenInDevLab, onPersistArtifactFix]
   );
@@ -769,22 +815,26 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
                   <Smile className="w-3.5 h-3.5" />
                 </button>
 
-                <EmojiPickerPopover
-                  isOpen={showReactionPicker}
-                  onClose={() => setShowReactionPicker(false)}
-                  onSelectEmoji={(chosen) =>
-                    onToggleReaction(
-                      msg.id,
-                      chosen,
-                      msg.content,
-                      prevMsg?.role === 'user' ? prevMsg.content : '',
-                      msg.friendlyName || msg.modelName
-                    )
-                  }
-                  mode="reaction"
-                  activeEmoji={reaction}
-                  align="right"
-                />
+                {showReactionPicker && (
+                  <Suspense fallback={null}>
+                    <EmojiPickerPopover
+                      isOpen={showReactionPicker}
+                      onClose={() => setShowReactionPicker(false)}
+                      onSelectEmoji={(chosen) =>
+                        onToggleReaction(
+                          msg.id,
+                          chosen,
+                          msg.content,
+                          prevMsg?.role === 'user' ? prevMsg.content : '',
+                          msg.friendlyName || msg.modelName
+                        )
+                      }
+                      mode="reaction"
+                      activeEmoji={reaction}
+                      align="right"
+                    />
+                  </Suspense>
+                )}
               </div>
             </div>
 
@@ -811,7 +861,7 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
       )}
     </div>
   );
-});
+}, areBubblePropsEqual);
 
 ChatMessageBubbleItem.displayName = 'ChatMessageBubbleItem';
 
@@ -1420,6 +1470,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const wasLoadingRef = useRef<boolean>(false);
   const prevLastMsgIdRef = useRef<string | null>(null);
   const prevMessagesLengthRef = useRef<number>(messages.length);
+  const lastRevealCommitAtRef = useRef<number>(0);
   const [revealState, setRevealState] = useState<{ id: string | null; content: string; isDraining: boolean }>({
     id: null,
     content: '',
@@ -1559,6 +1610,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         displayedTextRef.current = '';
         pendingStreamBufferRef.current = '';
         catchupDeadlineRef.current = 0;
+        lastRevealCommitAtRef.current = 0;
         setRevealState((prev) =>
           prev.id === null && prev.content === '' && !prev.isDraining
             ? prev
@@ -1580,6 +1632,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       pendingStreamBufferRef.current = incomingText;
       catchupDeadlineRef.current = 0;
       revealLastFrameAtRef.current = 0;
+      lastRevealCommitAtRef.current = 0;
 
       if (incomingText.length === 0) {
         setRevealState({ id: activeId, content: '', isDraining: false });
@@ -1608,6 +1661,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       displayedTextRef.current = incomingText;
       pendingStreamBufferRef.current = '';
       catchupDeadlineRef.current = 0;
+      lastRevealCommitAtRef.current = performance.now();
       setRevealState({ id: activeId, content: incomingText, isDraining: false });
       scheduleStreamAutoScroll();
       return;
@@ -1647,6 +1701,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         catchupDeadlineRef.current = 0;
         streamRafIdRef.current = null;
         if (currentId) {
+          lastRevealCommitAtRef.current = frameNow;
           setRevealState({ id: currentId, content: target, isDraining: false });
         }
         return;
@@ -1675,12 +1730,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
       displayedTextRef.current = nextDisplayed;
       pendingStreamBufferRef.current = target.slice(nextLen);
       const stillPending = nextLen < target.length;
-      setRevealState({
-        id: currentId,
-        content: nextDisplayed,
-        isDraining: stillPending,
-      });
-      scheduleStreamAutoScroll();
+
+      // Throttle React state commits to at most once every 40ms during active streaming/drain,
+      // but commit immediately on final frame when !stillPending (or on abort / hidden tab).
+      const shouldCommit = !stillPending || (frameNow - lastRevealCommitAtRef.current >= 40);
+      if (shouldCommit) {
+        lastRevealCommitAtRef.current = frameNow;
+        setRevealState({
+          id: currentId,
+          content: nextDisplayed,
+          isDraining: stillPending,
+        });
+        scheduleStreamAutoScroll();
+      }
 
       if (stillPending) {
         streamRafIdRef.current = requestAnimationFrame(tick);
@@ -1921,6 +1983,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setInputText((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
     }
   }, []);
+
+  const handleSendQuickPrompt = useCallback(
+    (qPrompt: string) => {
+      onSendMessageRef.current(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled });
+    },
+    [isCrossVerifyEnabled]
+  );
 
   const showVoiceSuccessBadge = (info: {
     provider: string;
@@ -3104,7 +3173,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onRetryMessage={canRetryBubble && !retryDisabledBubble ? onRetryMessage : undefined}
               onOpenInDevLab={onOpenInDevLab}
               onPersistArtifactFix={isActiveBubble ? undefined : onPersistArtifactFix}
-              onSendQuickPrompt={(qPrompt) => onSendMessage(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled })}
+              onSendQuickPrompt={handleSendQuickPrompt}
             />
           );
         })}
@@ -3921,13 +3990,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <Smile className="w-5 h-5" />
               </button>
 
-              <EmojiPickerPopover
-                isOpen={isComposerEmojiOpen}
-                onClose={() => setIsComposerEmojiOpen(false)}
-                onSelectEmoji={handleInsertComposerEmoji}
-                mode="composer"
-                align="left"
-              />
+              {isComposerEmojiOpen && (
+                <Suspense fallback={null}>
+                  <EmojiPickerPopover
+                    isOpen={isComposerEmojiOpen}
+                    onClose={() => setIsComposerEmojiOpen(false)}
+                    onSelectEmoji={handleInsertComposerEmoji}
+                    mode="composer"
+                    align="left"
+                  />
+                </Suspense>
+              )}
             </div>
 
             {/* Clean Auto-Expanding Textarea */}
@@ -4145,24 +4218,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {/* Desi Audio Notes / 2-Speaker AI Podcast Modal */}
-      <AudioNotesModal
-        isOpen={isAudioNotesOpen}
-        onClose={() => setIsAudioNotesOpen(false)}
-        initialContent={audioNotesContent}
-        initialTitle={audioNotesTitle}
-        themeAccent={themeAccent}
-      />
+      {isAudioNotesOpen && (
+        <Suspense fallback={null}>
+          <AudioNotesModal
+            isOpen={isAudioNotesOpen}
+            onClose={() => setIsAudioNotesOpen(false)}
+            initialContent={audioNotesContent}
+            initialTitle={audioNotesTitle}
+            themeAccent={themeAccent}
+          />
+        </Suspense>
+      )}
 
       {/* Radix Bottom Sheet Model Picker */}
-      <ChatModelPickerSheet
-        open={isModelPickerOpen}
-        onOpenChange={setIsModelPickerOpen}
-        primaryModel={primaryModel}
-        thinkingLevel={thinkingLevel}
-        activeEngineLabel={activeEngineLabel}
-        onModelChange={onModelChange}
-        onSelectEngineTier={onSelectEngineTier}
-      />
+      {isModelPickerOpen && (
+        <Suspense fallback={null}>
+          <ChatModelPickerSheet
+            open={isModelPickerOpen}
+            onOpenChange={setIsModelPickerOpen}
+            primaryModel={primaryModel}
+            thinkingLevel={thinkingLevel}
+            activeEngineLabel={activeEngineLabel}
+            onModelChange={onModelChange}
+            onSelectEngineTier={onSelectEngineTier}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

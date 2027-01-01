@@ -1,19 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import Prism from 'prismjs';
-import 'prismjs/themes/prism-tomorrow.css';
-import 'prismjs/components/prism-python';
-import 'prismjs/components/prism-typescript';
-import 'prismjs/components/prism-javascript';
-import 'prismjs/components/prism-jsx';
-import 'prismjs/components/prism-tsx';
-import 'prismjs/components/prism-bash';
-import 'prismjs/components/prism-json';
-import 'prismjs/components/prism-sql';
-import 'prismjs/components/prism-yaml';
-import 'prismjs/components/prism-markdown';
-import 'prismjs/components/prism-c';
-import 'prismjs/components/prism-cpp';
-import 'prismjs/components/prism-java';
+import { safeHighlightCode } from '../lib/prismSetup';
 import { Copy, Check, Terminal, Code2 } from 'lucide-react';
 import { markdownProfiler } from '../utils/markdownProfiler';
 import { sanitizeCodeHighlightHtml } from '../utils/htmlSanitize';
@@ -207,17 +193,7 @@ function getCachedHighlight(code: string, rawLang: string): string {
   }
 
   const tStart = performance.now();
-  const grammar = Prism.languages[normalizedLang] || Prism.languages.javascript || Prism.languages.markup;
-
-  let result = '';
-  try {
-    result = Prism.highlight(code, grammar, normalizedLang);
-  } catch {
-    result = code
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
+  const result = safeHighlightCode(code, normalizedLang);
 
   const highlightDuration = performance.now() - tStart;
   markdownProfiler.recordHighlightMiss(highlightDuration);
@@ -742,6 +718,7 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
   );
 
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     const renderDuration = performance.now() - renderStartTimeRef.current;
     markdownProfiler.recordRender({
       durationMs: renderDuration,

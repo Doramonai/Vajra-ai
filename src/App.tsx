@@ -6,9 +6,6 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { safeStorageSet } from './lib/safeStorage.ts';
 import { LandingView } from './components/LandingView';
-import { ChatView } from './components/ChatView';
-import { SidebarDrawer } from './components/SidebarDrawer';
-import { FeedbackModal } from './components/FeedbackCard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProactiveNotificationBanner } from './components/ProactiveNotificationBanner';
 import { androidBridge } from './bridge/AndroidBridge';
@@ -17,10 +14,13 @@ import { resolveSearchEngineBillingMeta } from './utils/diagnosticsMeta';
 import { AuthProvider, useAppAuth } from './context/AuthContext';
 import { getFirebaseAuthHeaders, toSafeIsoHeader, toSafeCredentialHeader } from './lib/firebase';
 import { routeAutoHybridCascade, routeAutoHybridCascadeAsync } from './lib/cascadeManager';
-import { AuthModal } from './components/AuthModal';
-import { LoginView } from './components/LoginView';
-import { ModelArenaModal } from './components/ModelArenaModal';
-import { QuickSwitcherModal } from './components/QuickSwitcherModal';
+const ChatView = lazy(() => import('./components/ChatView').then((m) => ({ default: m.ChatView })));
+const SidebarDrawer = lazy(() => import('./components/SidebarDrawer').then((m) => ({ default: m.SidebarDrawer })));
+const FeedbackModal = lazy(() => import('./components/FeedbackCard').then((m) => ({ default: m.FeedbackModal })));
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const LoginView = lazy(() => import('./components/LoginView').then((m) => ({ default: m.LoginView })));
+const ModelArenaModal = lazy(() => import('./components/ModelArenaModal').then((m) => ({ default: m.ModelArenaModal })));
+const QuickSwitcherModal = lazy(() => import('./components/QuickSwitcherModal').then((m) => ({ default: m.QuickSwitcherModal })));
 import {
   cacheRecentConversations,
   loadCachedConversations,
@@ -102,7 +102,6 @@ import { getPreferredVoice, setPreferredVoice, VOICE_CHANGED_EVENT } from './uti
 import { normalizeLiveVoice } from './lib/liveWsProtocol';
 import { compressImageDataUrl } from './utils/imageCompress';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from './lib/libraryStore';
-import { detectInChatArtifacts } from './utils/artifactDetector';
 import { executeAndroidBridgeIntent, upsertDeviceAlarm } from './lib/androidBridge';
 import { resolveActiveBrandIdentity, getLocalizedBrandNames, DEFAULT_APP_BRAND_NAME } from './lib/brandIdentity';
 import { I18nProvider, getSavedUiLanguage, translate, useI18n } from './i18n';
@@ -1461,18 +1460,42 @@ function AppContent() {
         });
       };
 
-      const scheduleStreamUiFlush = () => {
-        // Coalesce streaming token updates strictly per animation frame (single RAF layer;
-        // ChatView owns the smooth 60fps grapheme-safe reveal loop without dual-buffer stalling).
-        if (rafIdRef.current !== null) return;
-        if (flushTimerRef.current !== null) {
-          clearTimeout(flushTimerRef.current);
-          flushTimerRef.current = null;
-        }
-        rafIdRef.current = requestAnimationFrame(() => {
-          rafIdRef.current = null;
+      const scheduleStreamUiFlush = (immediate = false) => {
+        if (immediate) {
+          if (flushTimerRef.current !== null) {
+            clearTimeout(flushTimerRef.current);
+            flushTimerRef.current = null;
+          }
+          if (rafIdRef.current !== null) {
+            cancelAnimationFrame(rafIdRef.current);
+            rafIdRef.current = null;
+          }
           flushActiveBubble();
-        });
+          return;
+        }
+
+        const now = performance.now();
+        const elapsedSinceLastFlush = now - lastStreamFlushAtRef.current;
+        const FLUSH_INTERVAL_MS = 55;
+
+        if (elapsedSinceLastFlush >= FLUSH_INTERVAL_MS) {
+          if (rafIdRef.current !== null) return;
+          rafIdRef.current = requestAnimationFrame(() => {
+            rafIdRef.current = null;
+            flushActiveBubble();
+          });
+        } else if (flushTimerRef.current === null) {
+          const waitMs = Math.max(16, FLUSH_INTERVAL_MS - elapsedSinceLastFlush);
+          flushTimerRef.current = setTimeout(() => {
+            flushTimerRef.current = null;
+            if (rafIdRef.current === null) {
+              rafIdRef.current = requestAnimationFrame(() => {
+                rafIdRef.current = null;
+                flushActiveBubble();
+              });
+            }
+          }, waitMs);
+        }
       };
 
       type DeviceBridgeCommandPayload = {
@@ -1577,7 +1600,7 @@ function AppContent() {
         if (parsed.type === 'stream_reset' || parsed.reset === true) {
           fullAccumulated = '';
           fullThought = '';
-          scheduleStreamUiFlush();
+          scheduleStreamUiFlush(true);
           return;
         }
 
@@ -1863,6 +1886,7 @@ function AppContent() {
           sessionId: targetSessionId,
         }).catch(() => {});
       }
+      const { detectInChatArtifacts } = await import('./utils/artifactDetector');
       const { artifacts: parsedArtifacts } = detectInChatArtifacts(fullAccumulated, false);
       const codeOrAppArtifact = parsedArtifacts.find(
         (a) => a.type === 'code' || a.type === 'widget' || a.type === 'slides'
@@ -2455,11 +2479,13 @@ function AppContent() {
 
       {/* Screen 0: Clean Login Screen for unauthenticated users */}
       {currentScreen === 'login' && (
-        <LoginView
-          appName={settings.appName}
-          themeAccent={settings.themeAccent}
-          onSuccess={() => setCurrentScreen('chat')}
-        />
+        <Suspense fallback={<LazyScreenFallback />}>
+          <LoginView
+            appName={settings.appName}
+            themeAccent={settings.themeAccent}
+            onSuccess={() => setCurrentScreen('chat')}
+          />
+        </Suspense>
       )}
 
       {/* Screen 1: Welcome / Landing Screen matching screenshots 1, 2, 3 */}
@@ -2493,68 +2519,70 @@ function AppContent() {
 
       {/* Screen 2: Chat & Execution Interface */}
       {currentScreen === 'chat' && (
-        <ChatView
-          appName={settings.appName}
-          themeAccent={settings.themeAccent}
-          colorMode={settings.colorMode === 'light' ? 'light' : 'dark'}
-          onToggleColorMode={toggleColorMode}
-          messages={messages}
-          streamingMessage={
-            streamingReply && streamingReply.sessionId === currentSessionId
-              ? streamingReply.message
-              : null
-          }
-          onSendMessage={handleSendMessage}
-          onGenerateImage={handleGenerateImage}
-          isLoading={isLoading}
-          onBackToLanding={() => setCurrentScreen('landing')}
-          onOpenSettings={() => setCurrentScreen('settings')}
-          onOpenStudio={() => setCurrentScreen('studio')}
-          onOpenSidebar={() => setIsSidebarOpen(true)}
-          autoSpeak={settings.autoSpeak}
-          onToggleAutoSpeak={() =>
-            handleUpdateSettings({ autoSpeak: !settings.autoSpeak })
-          }
-          onCycleTheme={cycleTheme}
-          onSetTheme={setTheme}
-          lastImageDebug={lastImageDebug}
-          onOpenAuthModal={() => setShowAuthModal(true)}
-          onStopStreaming={handleStopStreaming}
-          primaryModel={settings.primaryModel}
-          thinkingLevel={settings.thinkingLevel}
-          onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
-          onSelectEngineTier={(tier) =>
-            handleUpdateSettings({
-              primaryModel: tier.primaryModel,
-              thinkingLevel: tier.thinkingLevel,
-            })
-          }
-          personaMode={settings.personaMode || 'mitra'}
-          onChangePersona={(mode) => handleUpdateSettings({ personaMode: mode })}
-          sessionId={currentSessionId}
-          userId={user?.id || 'anonymous'}
-          customGeminiKey={settings.geminiApiKey}
-          preferredVoice={settings.preferredVoice || getPreferredVoice()}
-          preferredLanguage={settings.preferredLanguage || 'auto'}
-          speechRate={settings.speechRate}
-          onVoiceChange={(voice) => handleUpdateSettings({ preferredVoice: voice })}
-          onOpenGeoWeather={() => setShowGeoWeather(true)}
-          onRetryMessage={handleRetryMessage}
-          onOpenDevLab={() => {
-            setDevLabDraft(null);
-            setCurrentScreen('dev_lab');
-          }}
-          onOpenInDevLab={handleOpenArtifactInDevLab}
-          onPersistArtifactFix={handlePersistArtifactFix}
-          pendingDraft={chatPendingDraft}
-          onConsumePendingDraft={() => setChatPendingDraft(null)}
-          autoOpenMitraLive={pendingLiveModeLaunch}
-          onConsumedAutoOpenLive={() => setPendingLiveModeLaunch(false)}
-          sessionTitle={currentSession.title}
-          isCrossVerifyEnabled={isCrossVerifyEnabled}
-          onToggleCrossVerify={() => setIsCrossVerifyEnabled((prev) => !prev)}
-          providerStatusContext={providerStatusContext}
-        />
+        <Suspense fallback={<LazyScreenFallback />}>
+          <ChatView
+            appName={settings.appName}
+            themeAccent={settings.themeAccent}
+            colorMode={settings.colorMode === 'light' ? 'light' : 'dark'}
+            onToggleColorMode={toggleColorMode}
+            messages={messages}
+            streamingMessage={
+              streamingReply && streamingReply.sessionId === currentSessionId
+                ? streamingReply.message
+                : null
+            }
+            onSendMessage={handleSendMessage}
+            onGenerateImage={handleGenerateImage}
+            isLoading={isLoading}
+            onBackToLanding={() => setCurrentScreen('landing')}
+            onOpenSettings={() => setCurrentScreen('settings')}
+            onOpenStudio={() => setCurrentScreen('studio')}
+            onOpenSidebar={() => setIsSidebarOpen(true)}
+            autoSpeak={settings.autoSpeak}
+            onToggleAutoSpeak={() =>
+              handleUpdateSettings({ autoSpeak: !settings.autoSpeak })
+            }
+            onCycleTheme={cycleTheme}
+            onSetTheme={setTheme}
+            lastImageDebug={lastImageDebug}
+            onOpenAuthModal={() => setShowAuthModal(true)}
+            onStopStreaming={handleStopStreaming}
+            primaryModel={settings.primaryModel}
+            thinkingLevel={settings.thinkingLevel}
+            onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
+            onSelectEngineTier={(tier) =>
+              handleUpdateSettings({
+                primaryModel: tier.primaryModel,
+                thinkingLevel: tier.thinkingLevel,
+              })
+            }
+            personaMode={settings.personaMode || 'mitra'}
+            onChangePersona={(mode) => handleUpdateSettings({ personaMode: mode })}
+            sessionId={currentSessionId}
+            userId={user?.id || 'anonymous'}
+            customGeminiKey={settings.geminiApiKey}
+            preferredVoice={settings.preferredVoice || getPreferredVoice()}
+            preferredLanguage={settings.preferredLanguage || 'auto'}
+            speechRate={settings.speechRate}
+            onVoiceChange={(voice) => handleUpdateSettings({ preferredVoice: voice })}
+            onOpenGeoWeather={() => setShowGeoWeather(true)}
+            onRetryMessage={handleRetryMessage}
+            onOpenDevLab={() => {
+              setDevLabDraft(null);
+              setCurrentScreen('dev_lab');
+            }}
+            onOpenInDevLab={handleOpenArtifactInDevLab}
+            onPersistArtifactFix={handlePersistArtifactFix}
+            pendingDraft={chatPendingDraft}
+            onConsumePendingDraft={() => setChatPendingDraft(null)}
+            autoOpenMitraLive={pendingLiveModeLaunch}
+            onConsumedAutoOpenLive={() => setPendingLiveModeLaunch(false)}
+            sessionTitle={currentSession.title}
+            isCrossVerifyEnabled={isCrossVerifyEnabled}
+            onToggleCrossVerify={() => setIsCrossVerifyEnabled((prev) => !prev)}
+            providerStatusContext={providerStatusContext}
+          />
+        </Suspense>
       )}
 
       {/* Secondary Views Lazy Loaded via Suspense */}
@@ -2760,91 +2788,95 @@ function AppContent() {
       </Suspense>
 
       {/* Slide-out Navigation Drawer with Gemini/ChatGPT Style Topic History */}
-      <SidebarDrawer
-        isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
-        appName={settings.appName}
-        themeAccent={settings.themeAccent}
-        colorMode={settings.colorMode === 'light' ? 'light' : 'dark'}
-        onToggleColorMode={toggleColorMode}
-        currentScreen={currentScreen}
-        onNavigate={(screen) => setCurrentScreen(screen)}
-        onNewChat={handleNewChat}
-        sessions={sessions}
-        currentSessionId={currentSessionId}
-        onSelectSession={handleSelectSession}
-        onRenameSession={handleRenameSession}
-        onDeleteSession={handleDeleteSession}
-        onTogglePinSession={handleTogglePinSession}
-        onOpenPhoneControls={() => {
-          if (currentScreen !== 'chat') setCurrentScreen('chat');
-          window.dispatchEvent(new CustomEvent('tattva:open_phone_controls'));
-        }}
-        onOpenBridgePanel={() => {
-          if (currentScreen !== 'chat') setCurrentScreen('chat');
-          window.dispatchEvent(new CustomEvent('tattva:open_bridge_panel'));
-        }}
-        onOpenMemoryInsight={() => {
-          if (currentScreen !== 'chat') setCurrentScreen('chat');
-          window.dispatchEvent(new CustomEvent('tattva:open_memory_insight'));
-        }}
-        onOpenGeoWeather={() => setShowGeoWeather(true)}
-        onOpenYouTubeLab={() => setShowYouTubeLab(true)}
-        onOpenBriefing={() => setShowMorningBriefing(true)}
-        onOpenFeedback={() => setShowFeedbackModal(true)}
-        onOpenMitraLive={() => {
-          if (currentScreen !== 'chat') setCurrentScreen('chat');
-          window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
-        }}
-        providerStatusContext={providerStatusContext}
-        primaryModel={settings.primaryModel}
-        thinkingLevel={settings.thinkingLevel}
-        onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
-        onSelectEngineTier={(tier) =>
-          handleUpdateSettings({
-            primaryModel: tier.primaryModel,
-            thinkingLevel: tier.thinkingLevel,
-          })
-        }
-        searchGrounding={settings.searchGrounding}
-        onToggleSearchGrounding={() => handleUpdateSettings({ searchGrounding: !settings.searchGrounding })}
-        exaSearchEnabled={settings.exaSearchEnabled === true}
-        onToggleExaSearch={() => handleUpdateSettings({ exaSearchEnabled: !settings.exaSearchEnabled })}
-        firecrawlSearchEnabled={settings.firecrawlSearchEnabled === true}
-        onToggleFirecrawlSearch={() => handleUpdateSettings({ firecrawlSearchEnabled: !settings.firecrawlSearchEnabled })}
-        brightDataSearchEnabled={settings.brightDataSearchEnabled === true}
-        onToggleBrightDataSearch={() => handleUpdateSettings({ brightDataSearchEnabled: !settings.brightDataSearchEnabled })}
-        searchServerAvailability={serverProviderAvailability}
-        autoSpeak={settings.autoSpeak}
-        onToggleAutoSpeak={() => handleUpdateSettings({ autoSpeak: !settings.autoSpeak })}
-        preferredVoice={settings.preferredVoice || getPreferredVoice()}
-        onVoiceChange={(voice) => {
-          const normalized = setPreferredVoice(voice);
-          handleUpdateSettings({ preferredVoice: normalized });
-        }}
-        onSetTheme={setTheme}
-        libraryCount={libraryCount}
-        isCrossVerifyEnabled={isCrossVerifyEnabled}
-        onToggleCrossVerify={() => setIsCrossVerifyEnabled((prev) => !prev)}
-        onOpenArena={() => {
-          setArenaInitialPrompt('');
-          setShowModelArena(true);
-        }}
-        onExportMarkdown={() => {
-          try {
-            exportChatAsMarkdown(currentSession.title, messages);
-          } catch (err: unknown) {
-            console.warn('[Export MD]', err instanceof Error ? err.message : err);
-          }
-        }}
-        onExportHtml={() => {
-          try {
-            exportChatAsHtml(currentSession.title, messages);
-          } catch (err: unknown) {
-            console.warn('[Export HTML]', err instanceof Error ? err.message : err);
-          }
-        }}
-      />
+      {(isSidebarOpen || currentScreen !== 'landing') && (
+        <Suspense fallback={null}>
+          <SidebarDrawer
+            isOpen={isSidebarOpen}
+            onClose={() => setIsSidebarOpen(false)}
+            appName={settings.appName}
+            themeAccent={settings.themeAccent}
+            colorMode={settings.colorMode === 'light' ? 'light' : 'dark'}
+            onToggleColorMode={toggleColorMode}
+            currentScreen={currentScreen}
+            onNavigate={(screen) => setCurrentScreen(screen)}
+            onNewChat={handleNewChat}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+            onSelectSession={handleSelectSession}
+            onRenameSession={handleRenameSession}
+            onDeleteSession={handleDeleteSession}
+            onTogglePinSession={handleTogglePinSession}
+            onOpenPhoneControls={() => {
+              if (currentScreen !== 'chat') setCurrentScreen('chat');
+              window.dispatchEvent(new CustomEvent('tattva:open_phone_controls'));
+            }}
+            onOpenBridgePanel={() => {
+              if (currentScreen !== 'chat') setCurrentScreen('chat');
+              window.dispatchEvent(new CustomEvent('tattva:open_bridge_panel'));
+            }}
+            onOpenMemoryInsight={() => {
+              if (currentScreen !== 'chat') setCurrentScreen('chat');
+              window.dispatchEvent(new CustomEvent('tattva:open_memory_insight'));
+            }}
+            onOpenGeoWeather={() => setShowGeoWeather(true)}
+            onOpenYouTubeLab={() => setShowYouTubeLab(true)}
+            onOpenBriefing={() => setShowMorningBriefing(true)}
+            onOpenFeedback={() => setShowFeedbackModal(true)}
+            onOpenMitraLive={() => {
+              if (currentScreen !== 'chat') setCurrentScreen('chat');
+              window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
+            }}
+            providerStatusContext={providerStatusContext}
+            primaryModel={settings.primaryModel}
+            thinkingLevel={settings.thinkingLevel}
+            onModelChange={(model) => handleUpdateSettings({ primaryModel: model })}
+            onSelectEngineTier={(tier) =>
+              handleUpdateSettings({
+                primaryModel: tier.primaryModel,
+                thinkingLevel: tier.thinkingLevel,
+              })
+            }
+            searchGrounding={settings.searchGrounding}
+            onToggleSearchGrounding={() => handleUpdateSettings({ searchGrounding: !settings.searchGrounding })}
+            exaSearchEnabled={settings.exaSearchEnabled === true}
+            onToggleExaSearch={() => handleUpdateSettings({ exaSearchEnabled: !settings.exaSearchEnabled })}
+            firecrawlSearchEnabled={settings.firecrawlSearchEnabled === true}
+            onToggleFirecrawlSearch={() => handleUpdateSettings({ firecrawlSearchEnabled: !settings.firecrawlSearchEnabled })}
+            brightDataSearchEnabled={settings.brightDataSearchEnabled === true}
+            onToggleBrightDataSearch={() => handleUpdateSettings({ brightDataSearchEnabled: !settings.brightDataSearchEnabled })}
+            searchServerAvailability={serverProviderAvailability}
+            autoSpeak={settings.autoSpeak}
+            onToggleAutoSpeak={() => handleUpdateSettings({ autoSpeak: !settings.autoSpeak })}
+            preferredVoice={settings.preferredVoice || getPreferredVoice()}
+            onVoiceChange={(voice) => {
+              const normalized = setPreferredVoice(voice);
+              handleUpdateSettings({ preferredVoice: normalized });
+            }}
+            onSetTheme={setTheme}
+            libraryCount={libraryCount}
+            isCrossVerifyEnabled={isCrossVerifyEnabled}
+            onToggleCrossVerify={() => setIsCrossVerifyEnabled((prev) => !prev)}
+            onOpenArena={() => {
+              setArenaInitialPrompt('');
+              setShowModelArena(true);
+            }}
+            onExportMarkdown={() => {
+              try {
+                exportChatAsMarkdown(currentSession.title, messages);
+              } catch (err: unknown) {
+                console.warn('[Export MD]', err instanceof Error ? err.message : err);
+              }
+            }}
+            onExportHtml={() => {
+              try {
+                exportChatAsHtml(currentSession.title, messages);
+              } catch (err: unknown) {
+                console.warn('[Export HTML]', err instanceof Error ? err.message : err);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Proactive Background Alerts Toast Banner */}
       <ProactiveNotificationBanner />
@@ -2893,83 +2925,99 @@ function AppContent() {
       )}
 
       {/* Firebase Authentication & Profile Modal */}
-      <AuthModal
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-        themeAccent={settings.themeAccent}
-        appName={settings.appName}
-      />
+      {showAuthModal && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={showAuthModal}
+            onClose={() => setShowAuthModal(false)}
+            themeAccent={settings.themeAccent}
+            appName={settings.appName}
+          />
+        </Suspense>
+      )}
 
       {/* Global 5-Star Feedback & Support Modal */}
-      <FeedbackModal
-        isOpen={showFeedbackModal}
-        onClose={() => setShowFeedbackModal(false)}
-        source="drawer"
-        appName={settings.appName}
-      />
+      {showFeedbackModal && (
+        <Suspense fallback={null}>
+          <FeedbackModal
+            isOpen={showFeedbackModal}
+            onClose={() => setShowFeedbackModal(false)}
+            source="drawer"
+            appName={settings.appName}
+          />
+        </Suspense>
+      )}
       {/* Side-by-Side Model Arena (Compare 2 Free Providers) */}
-      <ModelArenaModal
-        isOpen={showModelArena}
-        onClose={() => setShowModelArena(false)}
-        initialPrompt={arenaInitialPrompt}
-        sessionId={currentSessionId}
-        onUseAnswer={({ prompt: arenaPrompt, answer, modelId, modelName, provider, latencyMs }) => {
-          const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          const userMsg: MobileChatMessage = {
-            id: `arena-user-${Date.now()}`,
-            role: 'user',
-            content: arenaPrompt,
-            timestamp: ts,
-          };
-          const modelMsg: MobileChatMessage = {
-            id: `arena-model-${Date.now() + 1}`,
-            role: 'model',
-            content: answer,
-            timestamp: ts,
-            modelId,
-            modelName,
-            friendlyName: `${modelName} (Arena)`,
-            provider,
-            latencyMs,
-          };
-          setCurrentScreen('chat');
-          setMessages((prev) => [...prev, userMsg, modelMsg], arenaPrompt, true, currentSessionId);
-        }}
-      />
+      {showModelArena && (
+        <Suspense fallback={null}>
+          <ModelArenaModal
+            isOpen={showModelArena}
+            onClose={() => setShowModelArena(false)}
+            initialPrompt={arenaInitialPrompt}
+            sessionId={currentSessionId}
+            onUseAnswer={({ prompt: arenaPrompt, answer, modelId, modelName, provider, latencyMs }) => {
+              const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              const userMsg: MobileChatMessage = {
+                id: `arena-user-${Date.now()}`,
+                role: 'user',
+                content: arenaPrompt,
+                timestamp: ts,
+              };
+              const modelMsg: MobileChatMessage = {
+                id: `arena-model-${Date.now() + 1}`,
+                role: 'model',
+                content: answer,
+                timestamp: ts,
+                modelId,
+                modelName,
+                friendlyName: `${modelName} (Arena)`,
+                provider,
+                latencyMs,
+              };
+              setCurrentScreen('chat');
+              setMessages((prev) => [...prev, userMsg, modelMsg], arenaPrompt, true, currentSessionId);
+            }}
+          />
+        </Suspense>
+      )}
       {/* Quick Switcher Command Palette (Ctrl+K / Mobile Search) */}
-      <QuickSwitcherModal
-        isOpen={showQuickSwitcher}
-        onClose={() => setShowQuickSwitcher(false)}
-        onNavigate={(target) => setCurrentScreen(target as AppScreen)}
-        onOpenArena={() => {
-          setArenaInitialPrompt('');
-          setShowModelArena(true);
-        }}
-        onExportMarkdown={() => {
-          try {
-            exportChatAsMarkdown(currentSession.title, messages);
-          } catch (err: unknown) {
-            console.warn('[Export MD]', err instanceof Error ? err.message : err);
-          }
-        }}
-        onExportHtml={() => {
-          try {
-            exportChatAsHtml(currentSession.title, messages);
-          } catch (err: unknown) {
-            console.warn('[Export HTML]', err instanceof Error ? err.message : err);
-          }
-        }}
-        onOpenLiveVision={() => {
-          setCurrentScreen('chat');
-          window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
-        }}
-        onOpenMemoryVault={() => setCurrentScreen('library')}
-        onOpenGeoWeather={() => setShowGeoWeather(true)}
-        onSelectPromptTemplate={(tplPrompt) => {
-          setCurrentScreen('chat');
-          setChatPendingDraft({ text: tplPrompt, nonce: Date.now() });
-        }}
-      />
+      {showQuickSwitcher && (
+        <Suspense fallback={null}>
+          <QuickSwitcherModal
+            isOpen={showQuickSwitcher}
+            onClose={() => setShowQuickSwitcher(false)}
+            onNavigate={(target) => setCurrentScreen(target as AppScreen)}
+            onOpenArena={() => {
+              setArenaInitialPrompt('');
+              setShowModelArena(true);
+            }}
+            onExportMarkdown={() => {
+              try {
+                exportChatAsMarkdown(currentSession.title, messages);
+              } catch (err: unknown) {
+                console.warn('[Export MD]', err instanceof Error ? err.message : err);
+              }
+            }}
+            onExportHtml={() => {
+              try {
+                exportChatAsHtml(currentSession.title, messages);
+              } catch (err: unknown) {
+                console.warn('[Export HTML]', err instanceof Error ? err.message : err);
+              }
+            }}
+            onOpenLiveVision={() => {
+              setCurrentScreen('chat');
+              window.dispatchEvent(new CustomEvent('tattva:open_mitra_live'));
+            }}
+            onOpenMemoryVault={() => setCurrentScreen('library')}
+            onOpenGeoWeather={() => setShowGeoWeather(true)}
+            onSelectPromptTemplate={(tplPrompt) => {
+              setCurrentScreen('chat');
+              setChatPendingDraft({ text: tplPrompt, nonce: Date.now() });
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

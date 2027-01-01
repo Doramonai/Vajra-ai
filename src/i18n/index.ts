@@ -347,11 +347,48 @@ export function saveUiLanguage(code: UiLanguageCode): void {
   }
 }
 
+const REGIONAL_FONT_URLS = new Map<string, string>([
+  ['ar', 'https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;600;700&display=swap'],
+  ['ur', 'https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap'],
+  ['ks', 'https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap'],
+  ['sd', 'https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap'],
+  ['bn', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap'],
+  ['as', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap'],
+  ['gu', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Gujarati:wght@400;500;600;700&display=swap'],
+  ['pa', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Gurmukhi:wght@400;500;600;700&display=swap'],
+  ['kn', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Kannada:wght@400;500;600;700&display=swap'],
+  ['ml', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Malayalam:wght@400;500;600;700&display=swap'],
+  ['mni', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Meetei+Mayek:wght@400;500;600;700&display=swap'],
+  ['sat', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Ol+Chiki:wght@400;500;600;700&display=swap'],
+  ['or', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Oriya:wght@400;500;600;700&display=swap'],
+  ['ta', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Tamil:wght@400;500;600;700&display=swap'],
+  ['te', 'https://fonts.googleapis.com/css2?family=Noto+Sans+Telugu:wght@400;500;600;700&display=swap'],
+]);
+
+const loadedFontLangs = new Set<string>();
+
+export function loadRegionalFontForLanguage(code: string): void {
+  if (typeof document === 'undefined') return;
+  const fontUrl = REGIONAL_FONT_URLS.get(code);
+  if (!fontUrl || loadedFontLangs.has(code)) return;
+  loadedFontLangs.add(code);
+
+  const existingLink = document.querySelector(`link[data-font-pack="${code}"]`);
+  if (existingLink) return;
+
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = fontUrl;
+  link.setAttribute('data-font-pack', code);
+  document.head.appendChild(link);
+}
+
 export function applyUiLanguageToDocument(code: UiLanguageCode): void {
   if (typeof document === 'undefined') return;
   const dir = getUiDirection(code);
   document.documentElement.lang = code;
   document.documentElement.dir = dir;
+  loadRegionalFontForLanguage(code);
 }
 
 export function translate(

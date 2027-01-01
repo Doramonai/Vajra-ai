@@ -4,6 +4,8 @@
  */
 
 import { runPythonGroundingPayload } from './pythonBridge.ts';
+import { normalizeAlarmTimeTo24H, upsertDeviceAlarm } from './androidBridge.ts';
+import { androidBridge } from '../bridge/AndroidBridge.ts';
 import {
   isPrivateOrDisallowedIp,
   isSafePublicHttpUrl,
@@ -444,7 +446,6 @@ export async function executeChatToolCall(
           limit: typeof args.limit === 'number' ? args.limit : undefined,
         })) as unknown as Record<string, unknown>;
       case 'set_device_alarm': {
-        const { normalizeAlarmTimeTo24H, upsertDeviceAlarm } = await import('./androidBridge.ts');
         const normalizedTime = normalizeAlarmTimeTo24H(
           typeof args.time === 'string' ? args.time : '',
           '07:00'
@@ -495,7 +496,6 @@ export async function executeChatToolCall(
         let bridgeRes: { success?: boolean; mode?: string; message?: string; data?: unknown } | null = null;
         if (typeof window !== 'undefined') {
           try {
-            const { androidBridge } = await import('../bridge/AndroidBridge.ts');
             bridgeRes = await androidBridge.executeCommand({ action: 'TOGGLE_FLASHLIGHT', payload: { state: st } });
           } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : 'Torch bridge failed';
@@ -526,7 +526,6 @@ export async function executeChatToolCall(
         let anySucceeded = false;
         if (typeof window !== 'undefined') {
           try {
-            const { androidBridge } = await import('../bridge/AndroidBridge.ts');
             if (b !== undefined) {
               const r = await androidBridge.executeCommand({ action: 'SET_BRIGHTNESS', payload: { level: b } });
               if (r?.success) anySucceeded = true;
@@ -563,7 +562,6 @@ export async function executeChatToolCall(
         let deviceState: unknown = { model: 'Browser / Web PWA Bridge', batteryLevel: null, flashlightOn: false, brightness: 80, volume: 75 };
         if (typeof window !== 'undefined') {
           try {
-            const { androidBridge } = await import('../bridge/AndroidBridge.ts');
             deviceState = androidBridge.getState();
           } catch {
             // ignore
