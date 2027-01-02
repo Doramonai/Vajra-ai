@@ -306,27 +306,37 @@ function selectPreferredCaptionTracks(
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
   const rawPref = String(preferredLanguage || '').trim().toLowerCase();
   const prefBase = rawPref.split(/[-_]/)[0] || '';
+
   const scoreTrack = (t: CaptionTrackCandidate): number => {
     const code = (t.languageCode || '').toLowerCase();
+    const codeBase = code.split(/[-_]/)[0] || '';
     const isManual = t.kind !== 'asr';
-    let score = isManual ? 50 : 10;
+
+    // Tier 1 (1000+): Creator-uploaded Manual captions
+    // Tier 2 (100+): Auto-generated captions ('asr')
+    let score = isManual ? 1000 : 100;
+
     if (prefBase && (code === rawPref || code === prefBase || code.startsWith(`${prefBase}-`))) {
-      score += 100;
-    } else if (code === 'en' || code === 'en-in' || code === 'en-us' || code === 'en-gb') {
-      score += 30;
-    } else if (code.startsWith('en')) {
-      score += 25;
-    } else if (code === 'hi' || code.startsWith('hi')) {
-      score += 20;
+      score += 60; // Exact/base preferred language match
+    } else if (codeBase === 'hi' || code === 'hi-latn') {
+      score += 40; // Hindi / Hinglish priority
+    } else if (codeBase === 'en') {
+      score += 30; // English priority
+    } else if (t.name?.simpleText || (t.name?.runs && t.name.runs.length > 0)) {
+      score += 10; // Explicitly named track
     }
     return score;
   };
+
   return [...tracks]
     .filter((t) => typeof t?.baseUrl === 'string' && t.baseUrl.length > 10)
     .sort((a, b) => scoreTrack(b) - scoreTrack(a));
 }
 
-async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promise<{
+async function fetchCaptionTrackTranscript(
+  track: CaptionTrackCandidate,
+  preferredLanguage?: string
+): Promise<{
   transcript: string;
   segments: YouTubeTranscriptSegment[];
   languageLabel: string;
@@ -344,22 +354,43 @@ async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promis
   const languageLabel = track.kind === 'asr' ? `${trackName} (Auto-generated)` : trackName;
 
   const candidateUrls: string[] = [];
+  // 1. Raw baseUrl (standard timedtext XML with start & dur attributes)
+  candidateUrls.push(baseCheck.url.toString());
+  // 2. json3 format (rich JSON event payload)
   try {
     const jsonUrl = new URL(baseCheck.url.toString());
-    if (!jsonUrl.searchParams.has('fmt')) {
-      jsonUrl.searchParams.set('fmt', 'json3');
-    }
+    jsonUrl.searchParams.set('fmt', 'json3');
     candidateUrls.push(jsonUrl.toString());
   } catch {
     // ignore
   }
-  candidateUrls.push(baseCheck.url.toString());
+  // 3. srv3 format
+  try {
+    const srv3Url = new URL(baseCheck.url.toString());
+    srv3Url.searchParams.set('fmt', 'srv3');
+    candidateUrls.push(srv3Url.toString());
+  } catch {
+    // ignore
+  }
+  // 4. vtt format
   try {
     const vttUrl = new URL(baseCheck.url.toString());
     vttUrl.searchParams.set('fmt', 'vtt');
     candidateUrls.push(vttUrl.toString());
   } catch {
     // ignore
+  }
+  // 5. Optional translation if preferredLanguage differs
+  const cleanPref = String(preferredLanguage || '').trim().toLowerCase().split(/[-_]/)[0] || '';
+  if (cleanPref && cleanPref !== langCode.toLowerCase().split(/[-_]/)[0]) {
+    try {
+      const transUrl = new URL(baseCheck.url.toString());
+      transUrl.searchParams.set('tlang', cleanPref);
+      transUrl.searchParams.set('fmt', 'json3');
+      candidateUrls.push(transUrl.toString());
+    } catch {
+      // ignore
+    }
   }
 
   let sawBlock = false;
@@ -684,8 +715,8 @@ export async function executeSummarizeYoutubeTool(params: {
     )
   );
 
-  for (const candidate of selectPreferredCaptionTracks(uniqueTracks, preferredLanguage).slice(0, 6)) {
-    const extracted = await fetchCaptionTrackTranscript(candidate);
+  for (const candidate of selectPreferredCaptionTracks(uniqueTracks, preferredLanguage).slice(0, 10)) {
+    const extracted = await fetchCaptionTrackTranscript(candidate, preferredLanguage);
     if (extracted?.blocked) {
       sawServerBlock = true;
       continue;

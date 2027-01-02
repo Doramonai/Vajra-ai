@@ -778,14 +778,39 @@ export const YouTubeLabModal: React.FC<YouTubeLabModalProps> = ({
                               />
                             )}
 
-                            <div className="rounded-xl bg-[#090b10] border border-[#222838] p-3 max-h-64 overflow-y-auto text-xs text-slate-300 leading-relaxed whitespace-pre-wrap custom-scrollbar space-y-1.5">
+                            <div className="rounded-xl bg-[#090b10] border border-[#222838] p-3 max-h-64 overflow-y-auto text-xs text-slate-300 leading-relaxed custom-scrollbar space-y-1.5">
                               {activeTranscript.hasTranscript && showTimestamps && filteredSegments.length > 0
                                 ? filteredSegments.map((seg, i) => (
-                                    <div key={i} className="flex items-start gap-2">
-                                      <span className="font-mono text-[10px] tabular-nums text-emerald-400 bg-emerald-950/40 px-1.5 py-0.5 rounded shrink-0 mt-0.5">
+                                    <div
+                                      key={i}
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={() => {
+                                        if (selectedVideo) {
+                                          window.dispatchEvent(
+                                            new CustomEvent('tattva:seek_youtube', {
+                                              detail: { videoId: selectedVideo.videoId, seconds: seg.startSec },
+                                            })
+                                          );
+                                        }
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          if (selectedVideo) {
+                                            window.dispatchEvent(
+                                              new CustomEvent('tattva:seek_youtube', {
+                                                detail: { videoId: selectedVideo.videoId, seconds: seg.startSec },
+                                              })
+                                            );
+                                          }
+                                        }
+                                      }}
+                                      className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-emerald-950/40 cursor-pointer transition-colors group"
+                                    >
+                                      <span className="font-mono text-[10px] tabular-nums text-emerald-400 bg-emerald-950/60 px-1.5 py-0.5 rounded shrink-0 mt-0.5 group-hover:bg-emerald-900 group-hover:text-white">
                                         {seg.timestamp}
                                       </span>
-                                      <span>{seg.text}</span>
+                                      <span className="text-slate-300 group-hover:text-emerald-200">{seg.text}</span>
                                     </div>
                                   ))
                                 : activeTranscript.transcript ||

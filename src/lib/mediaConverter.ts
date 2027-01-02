@@ -23,6 +23,7 @@ export const FFMPEG_STALL_TIMEOUT_MS = 45_000; // 45s stall watchdog for flaky 4
 const FFMPEG_CORE_BASES = [
   'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.13.0/dist/esm',
   'https://unpkg.com/@ffmpeg/core@0.13.0/dist/esm',
+  'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm',
 ] as const;
 
 const VALID_MODES = new Set<MediaMode>(['to_audio', 'trim', 'to_gif', 'compress', 'snapshot']);
@@ -775,6 +776,10 @@ async function ensureSingleThreadFfmpeg(
 ): Promise<FFmpegInstance> {
   if (singletonFfmpeg && singletonFfmpeg.loaded) {
     return singletonFfmpeg;
+  }
+
+  if (typeof navigator !== 'undefined' && 'onLine' in navigator && !navigator.onLine) {
+    throw new Error('You appear to be offline. Connect to Wi-Fi or mobile data to load the media engine.');
   }
 
   onProgress?.({ percent: 4, stage: 'Loading local media engine...', engine: 'ffmpeg' });

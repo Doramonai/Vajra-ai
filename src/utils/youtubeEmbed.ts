@@ -14,7 +14,7 @@ export const YOUTUBE_EMBED_ALLOW =
   'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
 
 export const YOUTUBE_EMBED_SANDBOX =
-  'allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox';
+  'allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox allow-forms allow-storage-access-by-user-activation';
 
 export const YOUTUBE_EMBED_TIMEOUT_MS = 12_000;
 
@@ -147,6 +147,9 @@ export interface BuildYouTubeEmbedUrlOptions {
   autoplay?: boolean;
   captionsEnabled?: boolean;
   captionsLang?: string;
+  uiLanguage?: string;
+  enableJsApi?: boolean;
+  useStandardDomain?: boolean;
 }
 
 export function normalizeYouTubeCaptionsLang(rawLang?: string | null): string {
@@ -169,24 +172,29 @@ export function buildYouTubeEmbedUrl(
     extractYouTubeStartSecondsFromUrl(videoIdOrUrl);
 
   const params = new URLSearchParams();
+  params.set('enablejsapi', '1');
   params.set('rel', '0');
   params.set('modestbranding', '1');
   params.set('playsinline', '1');
-  if (options.autoplay) {
-    params.set('autoplay', '1');
-  }
-  if (options.captionsEnabled === true) {
+  if (options.captionsEnabled !== false) {
     params.set('cc_load_policy', '1');
-    const langCode = normalizeYouTubeCaptionsLang(options.captionsLang);
+    const rawLang = options.captionsLang || options.uiLanguage;
+    const langCode = rawLang !== undefined && rawLang !== null
+      ? normalizeYouTubeCaptionsLang(rawLang)
+      : 'hi';
     if (langCode) {
       params.set('cc_lang_pref', langCode);
     }
+  }
+  if (options.autoplay) {
+    params.set('autoplay', '1');
   }
   if (start !== null) {
     params.set('start', String(start));
   }
 
-  return `https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`;
+  const domain = options.useStandardDomain ? 'www.youtube.com' : 'www.youtube-nocookie.com';
+  return `https://${domain}/embed/${videoId}?${params.toString()}`;
 }
 
 /**
@@ -277,6 +285,8 @@ export interface YouTubeEmbedLabels {
   ccEnableTitle: string;
   ccDisableTitle: string;
   ccEmptyNotice: string;
+  switchToStandardLabel: string;
+  switchToPrivacyLabel: string;
 }
 
 export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
@@ -294,6 +304,8 @@ export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
       ccEnableTitle: 'कैप्शन (CC) चालू करें और ट्रांसक्रिप्ट दिखाएँ',
       ccDisableTitle: 'कैप्शन (CC) बंद करें और ट्रांसक्रिप्ट छिपाएँ',
       ccEmptyNotice: 'इस वीडियो के लिए कैप्शन उपलब्ध नहीं हैं।',
+      switchToStandardLabel: 'मानक प्लेयर चलाएँ',
+      switchToPrivacyLabel: 'गोपनीयता मोड',
     };
   }
   if (lang === 'hi-latn' || lang === 'hinglish') {
@@ -309,6 +321,8 @@ export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
       ccEnableTitle: 'Captions (CC) on karein aur transcript dikhayein',
       ccDisableTitle: 'Captions (CC) off karein aur transcript chhupayein',
       ccEmptyNotice: 'Is video ke liye captions available nahi hain.',
+      switchToStandardLabel: 'Standard player chalayein',
+      switchToPrivacyLabel: 'Privacy mode',
     };
   }
   return {
@@ -323,6 +337,8 @@ export function getYouTubeEmbedLabels(uiLanguage?: string): YouTubeEmbedLabels {
     ccEnableTitle: 'Turn on captions (CC) and show transcript',
     ccDisableTitle: 'Turn off captions (CC) and hide transcript',
     ccEmptyNotice: 'Captions are not available for this video.',
+    switchToStandardLabel: 'Try standard player',
+    switchToPrivacyLabel: 'Privacy mode',
   };
 }
 

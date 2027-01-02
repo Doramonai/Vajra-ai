@@ -100,7 +100,12 @@ test('computeSizeDelta, formatBytes, and formatTimeSec format metrics accurately
 test('Media Studio config does NOT add COOP/COEP headers or multi-threaded ffmpeg core', () => {
   const viteSrc = fs.readFileSync('vite.config.ts', 'utf8');
   const convSrc = fs.readFileSync('src/lib/mediaConverter.ts', 'utf8');
+  const pkgJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
   assert.equal(/Cross-Origin-Opener-Policy/i.test(viteSrc), false);
   assert.equal(/Cross-Origin-Embedder-Policy/i.test(viteSrc), false);
   assert.equal(convSrc.includes('core-mt'), false, 'Must use single-threaded @ffmpeg/core, never -mt');
+  assert.equal(pkgJson.dependencies['@ffmpeg/core'], undefined, '@ffmpeg/core must NOT be in dependencies (loaded lazily from CDN)');
+  assert.ok(convSrc.includes('https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.13.0/dist/esm'), 'Includes primary CDN');
+  assert.ok(convSrc.includes('https://unpkg.com/@ffmpeg/core@0.13.0/dist/esm'), 'Includes secondary CDN');
 });

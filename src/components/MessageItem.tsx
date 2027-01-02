@@ -320,9 +320,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       })
                     );
                   }}
-                  aria-label="Open Desi Audio Notes"
-                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
-                  title="🎙️ Desi Audio Notes / 2-Speaker AI Podcast"
+                  aria-label={tr('chat.audioNotesLabel')}
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                  title={tr('chat.audioNotesLabel')}
                 >
                   <Radio className="w-3.5 h-3.5" />
                 </button>

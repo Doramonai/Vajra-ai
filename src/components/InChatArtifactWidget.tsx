@@ -288,6 +288,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   const [ytQuizAnswers, setYtQuizAnswers] = useState<Record<number, number>>({});
   const [ytReloadSignal, setYtReloadSignal] = useState(0);
   const [ytCaptionsEnabled, setYtCaptionsEnabled] = useState(false);
+  const [ytSeekSeconds, setYtSeekSeconds] = useState<number | null>(null);
 
   // Study Quiz enhancements: Mode (MCQ vs Flashcards), Timer & Flashcard index
   const [quizMode, setQuizMode] = useState<'mcq' | 'cards'>('mcq');
@@ -1374,6 +1375,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               reloadSignal={ytReloadSignal}
               captionsEnabled={ytCaptionsEnabled}
               captionsLang={uiLanguage}
+              seekToSeconds={ytSeekSeconds}
             />
           </div>
 
@@ -1490,11 +1492,24 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               <div className="max-h-56 overflow-y-auto pr-1 space-y-1 text-xs text-slate-200 leading-relaxed">
                 {ytTranscript.hasTranscript && ytTranscript.transcriptSegments && ytTranscript.transcriptSegments.length > 0 ? (
                   ytTranscript.transcriptSegments.map((seg, idx) => (
-                    <div key={idx} className="flex items-start gap-2">
-                      <span className="text-[10px] font-mono text-cyan-400/90 bg-cyan-950/40 px-1.5 py-0.5 rounded shrink-0 mt-0.5">
-                        {seg.timestamp}
-                      </span>
-                      <span>{seg.text}</span>
+                    <div key={idx} className="flex items-start gap-2 hover:bg-white/[0.03] p-1 rounded-lg transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setYtSeekSeconds(seg.startSec);
+                          window.dispatchEvent(
+                            new CustomEvent('tattva:seek_youtube', {
+                              detail: { videoId: safeVideoId, seconds: seg.startSec },
+                            })
+                          );
+                        }}
+                        className="text-[10px] font-mono text-cyan-400 hover:text-cyan-200 bg-cyan-950/60 hover:bg-cyan-900/80 border border-cyan-500/30 hover:border-cyan-400/60 px-1.5 py-0.5 rounded shrink-0 mt-0.5 transition-colors cursor-pointer inline-flex items-center gap-1 group"
+                        title={`Seek video to ${seg.timestamp}`}
+                      >
+                        <Play className="w-2.5 h-2.5 fill-current opacity-70 group-hover:opacity-100" />
+                        <span>{seg.timestamp}</span>
+                      </button>
+                      <span className="flex-1">{seg.text}</span>
                     </div>
                   ))
                 ) : (

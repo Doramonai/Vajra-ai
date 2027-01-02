@@ -36,10 +36,8 @@
   },
   "dependencies": {
     "@arcjet/node": "^1.17.0",
-    "@axe-core/playwright": "^4.14.1",
     "@codesandbox/sandpack-react": "^2.20.0",
     "@codesandbox/sandpack-themes": "^2.0.21",
-    "@ffmpeg/core": "^0.13.0",
     "@ffmpeg/ffmpeg": "^0.13.0",
     "@google/genai": "^3.12.0",
     "@monaco-editor/react": "^4.7.0",
@@ -99,6 +97,7 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",

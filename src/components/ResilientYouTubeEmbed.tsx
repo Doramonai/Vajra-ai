@@ -8,8 +8,8 @@
  * reload key, clean unmount cleanup, and a localized error fallback card.
  */
 
-import React, { useEffect, useReducer, useRef, useState } from 'react';
-import { AlertCircle, ExternalLink, Loader2, Play, RotateCw } from 'lucide-react';
+import React, { useEffect, useReducer, useRef, useState, useCallback } from 'react';
+import { AlertCircle, ExternalLink, Loader2, Play, RotateCw, ShieldCheck } from 'lucide-react';
 import {
   FALLBACK_YOUTUBE_THUMBNAIL_SVG,
   YOUTUBE_EMBED_ALLOW,
@@ -36,6 +36,7 @@ export interface ResilientYouTubeEmbedProps {
   reloadSignal?: number;
   captionsEnabled?: boolean;
   captionsLang?: string;
+  seekToSeconds?: number | null;
   className?: string;
   onStateChange?: (state: { isActivated: boolean; hasError: boolean; isLoading: boolean; reloadKey: number }) => void;
 }
@@ -51,6 +52,7 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
   reloadSignal = 0,
   captionsEnabled = false,
   captionsLang,
+  seekToSeconds = null,
   className = '',
   onStateChange,
 }) => {
@@ -62,7 +64,9 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
     createInitialYouTubeEmbedState
   );
   const [thumbFailed, setThumbFailed] = useState(false);
+  const [useStandardDomain, setUseStandardDomain] = useState(false);
 
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const lastVideoIdRef = useRef(safeVideoId);
   const lastReloadSignalRef = useRef(reloadSignal);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -76,14 +80,27 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
     sourceUrl: sourceUrl || watchUrl,
     autoplay: embedState.isActivated,
     captionsEnabled,
-    captionsLang,
+    captionsLang: captionsLang || uiLanguage || 'hi',
+    useStandardDomain,
   });
+
+  const sendIframeCommand = useCallback((func: string, args: unknown[] = []) => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'command', func, args }),
+        '*'
+      );
+    } catch {
+      // ignore cross-origin error
+    }
+  }, []);
 
   // Reset cleanly whenever the selected video changes
   useEffect(() => {
     if (lastVideoIdRef.current !== safeVideoId) {
       lastVideoIdRef.current = safeVideoId;
       setThumbFailed(false);
+      setUseStandardDomain(false);
       dispatch({ type: 'RESET' });
     }
   }, [safeVideoId]);
@@ -103,6 +120,41 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
     onStateChange?.(embedState);
   }, [embedState, onStateChange]);
 
+  // Handle seekTo prop changes (e.g. clicking timestamps in transcript)
+  useEffect(() => {
+    if (typeof seekToSeconds === 'number' && Number.isFinite(seekToSeconds) && seekToSeconds >= 0) {
+      if (!embedState.isActivated) {
+        dispatch({ type: 'ACTIVATE' });
+      } else {
+        sendIframeCommand('seekTo', [seekToSeconds, true]);
+        sendIframeCommand('playVideo', []);
+      }
+    }
+  }, [seekToSeconds, embedState.isActivated, sendIframeCommand]);
+
+  // Handle global custom event 'tattva:seek_youtube'
+  useEffect(() => {
+    const handleCustomSeek = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail || typeof detail.seconds !== 'number') return;
+      if (!detail.videoId || detail.videoId === safeVideoId) {
+        if (!embedState.isActivated) {
+          dispatch({ type: 'ACTIVATE' });
+        }
+        const delayMs = embedState.isActivated ? 30 : 900;
+        setTimeout(() => {
+          sendIframeCommand('seekTo', [detail.seconds, true]);
+          sendIframeCommand('playVideo', []);
+        }, delayMs);
+      }
+    };
+
+    window.addEventListener('tattva:seek_youtube', handleCustomSeek);
+    return () => {
+      window.removeEventListener('tattva:seek_youtube', handleCustomSeek);
+    };
+  }, [safeVideoId, embedState.isActivated, sendIframeCommand]);
+
   // Guard against stalled/blocked iframes with a clean timeout + unmount cleanup
   useEffect(() => {
     if (timeoutRef.current) {
@@ -111,7 +163,12 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
     }
     if (embedState.isActivated && embedState.isLoading && !embedState.hasError) {
       timeoutRef.current = setTimeout(() => {
-        dispatch({ type: 'LOAD_ERROR' });
+        if (!useStandardDomain) {
+          // Automatic seamless fallback to standard domain on first timeout
+          setUseStandardDomain(true);
+        } else {
+          dispatch({ type: 'LOAD_ERROR' });
+        }
       }, YOUTUBE_EMBED_TIMEOUT_MS);
     }
     return () => {
@@ -120,7 +177,7 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
         timeoutRef.current = null;
       }
     };
-  }, [embedState.isActivated, embedState.isLoading, embedState.hasError, embedState.reloadKey, safeVideoId]);
+  }, [embedState.isActivated, embedState.isLoading, embedState.hasError, embedState.reloadKey, safeVideoId, useStandardDomain]);
 
   // Ensure iframe state resets cleanly on unmount (e.g. closing modal stops playback)
   useEffect(() => {
@@ -134,6 +191,11 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
 
   const handleReload = () => {
     if (!safeVideoId) return;
+    dispatch({ type: 'RELOAD' });
+  };
+
+  const handleToggleDomainFallback = () => {
+    setUseStandardDomain((prev) => !prev);
     dispatch({ type: 'RELOAD' });
   };
 
@@ -196,6 +258,14 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
               <RotateCw className="w-3.5 h-3.5" />
               <span>{labels.reloadLabel}</span>
             </button>
+            <button
+              type="button"
+              onClick={handleToggleDomainFallback}
+              className="px-3 py-1.5 rounded-xl bg-cyan-950 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+              <span>{useStandardDomain ? labels.switchToPrivacyLabel : labels.switchToStandardLabel}</span>
+            </button>
             {resolvedWatchUrl && (
               <a
                 href={resolvedWatchUrl}
@@ -218,16 +288,29 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
             </div>
           )}
           <iframe
-            key={`${safeVideoId}-${embedState.reloadKey}-${captionsEnabled ? 'cc1' : 'cc0'}-${captionsLang || ''}`}
+            ref={iframeRef}
+            key={`${safeVideoId}-${embedState.reloadKey}-${useStandardDomain ? 'std' : 'nocookie'}-${captionsEnabled ? 'cc1' : 'cc0'}-${captionsLang || ''}`}
             src={resolvedEmbedUrl}
             title={title || 'YouTube Video Player'}
             loading="lazy"
             referrerPolicy="strict-origin-when-cross-origin"
             allow={YOUTUBE_EMBED_ALLOW}
-            sandbox={YOUTUBE_EMBED_SANDBOX}
             allowFullScreen
-            onLoad={() => dispatch({ type: 'LOAD_SUCCESS' })}
-            onError={() => dispatch({ type: 'LOAD_ERROR' })}
+            onLoad={() => {
+              dispatch({ type: 'LOAD_SUCCESS' });
+              if (typeof seekToSeconds === 'number' && seekToSeconds > 0) {
+                setTimeout(() => {
+                  sendIframeCommand('seekTo', [seekToSeconds, true]);
+                }, 300);
+              }
+            }}
+            onError={() => {
+              if (!useStandardDomain) {
+                setUseStandardDomain(true);
+              } else {
+                dispatch({ type: 'LOAD_ERROR' });
+              }
+            }}
             className="w-full h-full border-0"
           />
         </>
@@ -235,3 +318,4 @@ export const ResilientYouTubeEmbed: React.FC<ResilientYouTubeEmbedProps> = ({
     </div>
   );
 };
+
