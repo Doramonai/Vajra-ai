@@ -10,6 +10,7 @@ import {
   splitStableMarkdownSegments,
   parseMessageChunksWithOffsets,
   resolveStableTextDirection,
+  shouldDeferCodeHighlight,
   type CodeBlockChunk,
   type TextChunk,
   type StreamMessageChunk,
@@ -188,15 +189,18 @@ function getCachedHighlight(code: string, rawLang: string): string {
 
   const cached = HIGHLIGHT_CACHE.get(cacheKey);
   if (cached) {
-    markdownProfiler.recordHighlightHit();
+    if (import.meta.env.DEV) {
+      markdownProfiler.recordHighlightHit();
+    }
     return cached;
   }
 
-  const tStart = performance.now();
+  const tStart = import.meta.env.DEV ? performance.now() : 0;
   const result = safeHighlightCode(code, normalizedLang);
 
-  const highlightDuration = performance.now() - tStart;
-  markdownProfiler.recordHighlightMiss(highlightDuration);
+  if (import.meta.env.DEV) {
+    markdownProfiler.recordHighlightMiss(performance.now() - tStart);
+  }
 
   if (HIGHLIGHT_CACHE.size > MAX_CACHE_SIZE) {
     const firstKey = HIGHLIGHT_CACHE.keys().next().value;
@@ -219,8 +223,12 @@ const CodeBlockItem = React.memo<{ chunk: CodeBlockChunk; isStreaming?: boolean 
       setTimeout(() => setCopied(false), 2000);
     };
 
-    // Skip heavy Prism.js highlighting on an unclosed code block until it closes or streaming ends
-    const shouldDeferHighlight = Boolean(isStreaming && !chunk.isClosed);
+    // Skip heavy Prism.js highlighting while code block is unclosed or huge mid-stream
+    const shouldDeferHighlight = shouldDeferCodeHighlight({
+      isStreaming,
+      isClosed: chunk.isClosed,
+      codeLength: chunk.code.length,
+    });
     const highlightedHtml = useMemo(() => {
       if (shouldDeferHighlight) {
         return escapePlainCodeHtml(chunk.code);
@@ -618,27 +626,46 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
   artifacts,
   renderArtifact,
 }) => {
-  const renderStartTimeRef = useRef(performance.now());
-  renderStartTimeRef.current = performance.now();
+  const renderStartTimeRef = useRef(0);
+  if (import.meta.env.DEV) {
+    renderStartTimeRef.current = performance.now();
+  }
   const hasRenderArtifact = Boolean(renderArtifact);
 
   // Unified prefix/tail split: IDENTICAL both while streaming and when finished so
   // every block keeps the exact same deterministic key across its entire lifecycle.
   const { prefix, tail } = useMemo(() => splitStreamingPrefixAndTail(content), [content]);
 
-  // Cache completed prefix chunks per blank-line-delimited segment so completed
-  // paragraphs/code blocks keep exact object identity and never re-sanitize/re-parse.
+  // Cache completed prefix chunks per blank-line-delimited segment AND keep an
+  // incremental fast-path so growing prefixes never re-scan already completed blocks.
   const prefixSegmentCacheRef = useRef<Map<string, { chunks: Chunk[]; textCount: number; codeCount: number }>>(new Map());
+  const prevPrefixStateRef = useRef<{
+    prefix: string;
+    chunks: Chunk[];
+    nextTextOffset: number;
+    nextCodeOffset: number;
+  }>({ prefix: '', chunks: [], nextTextOffset: 0, nextCodeOffset: 0 });
 
   const prefixPipeline = useMemo(() => {
     if (!prefix) {
-      return { chunks: [] as Chunk[], nextTextOffset: 0, nextCodeOffset: 0 };
+      const empty = { prefix: '', chunks: [] as Chunk[], nextTextOffset: 0, nextCodeOffset: 0 };
+      prevPrefixStateRef.current = empty;
+      return empty;
     }
-    const segments = splitStableMarkdownSegments(prefix);
+
+    const prev = prevPrefixStateRef.current;
+    if (prev.prefix === prefix) {
+      return prev;
+    }
+
+    const isIncrementalAppend = prev.prefix.length > 0 && prefix.startsWith(prev.prefix);
+    const sliceToParse = isIncrementalAppend ? prefix.slice(prev.prefix.length) : prefix;
+    const chunks: Chunk[] = isIncrementalAppend ? prev.chunks.slice() : [];
+    let textOffset = isIncrementalAppend ? prev.nextTextOffset : 0;
+    let codeOffset = isIncrementalAppend ? prev.nextCodeOffset : 0;
+
+    const segments = splitStableMarkdownSegments(sliceToParse);
     const cache = prefixSegmentCacheRef.current;
-    const chunks: Chunk[] = [];
-    let textOffset = 0;
-    let codeOffset = 0;
 
     for (const seg of segments) {
       const cacheKey = `${textOffset}:${codeOffset}:${seg}`;
@@ -662,7 +689,9 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = React.memo(({
       codeOffset += cached.codeCount;
     }
 
-    return { chunks, nextTextOffset: textOffset, nextCodeOffset: codeOffset };
+    const nextState = { prefix, chunks, nextTextOffset: textOffset, nextCodeOffset: codeOffset };
+    prevPrefixStateRef.current = nextState;
+    return nextState;
   }, [prefix]);
 
   // Active tail pipeline (uses cumulative offsets so keys match completed prefix identically)

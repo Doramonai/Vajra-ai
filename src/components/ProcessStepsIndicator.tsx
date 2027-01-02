@@ -22,9 +22,14 @@ import { useI18n } from '../i18n';
 import { normalizeErrorSourceBadge, resolveSearchEngineBillingMeta } from '../utils/diagnosticsMeta';
 import {
   advanceRunElapsedSeconds,
+  createMonotonicElapsedTracker,
   createMonotonicTimerState,
+  getMonotonicNowMs,
+  lockMonotonicElapsedMs,
   resolveMonotonicStepLatencyMs,
+  resolveRequestDurationMetrics,
   syncMonotonicTimerRun,
+  type MonotonicElapsedTracker,
   type MonotonicTimerState,
 } from '../utils/monotonicTimer';
 
@@ -36,6 +41,7 @@ export interface ProcessStepsIndicatorProps {
   thought?: string;
   uiLanguage?: string;
   runId?: string;
+  latencyMs?: number;
 }
 
 const getStepPhaseIcon = (phase: ChatProcessStep['phase']) => {
@@ -73,6 +79,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   thought,
   uiLanguage,
   runId,
+  latencyMs,
 }) => {
   const { t } = useI18n();
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
@@ -125,26 +132,19 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
     }
   }, [hasThought, safeSteps.length]);
 
-  // Use max completed step latency (excluding any duplicate model-handoff entry) as fallback
-  // for static/reloaded messages so parallel or overlapping steps are never double-counted.
-  const maxStepLatencyMs = useMemo(
+  // Cleanly separate request total latency from individual parallel/sequential step durations
+  const durationMetrics = useMemo(
     () =>
-      safeSteps.reduce(
-        (maxMs, s) =>
-          s.id !== 'model-handoff' &&
-          s.errorSource !== 'UPSTREAM_GOVERNOR' &&
-          !s.id.startsWith('governor-block-') &&
-          typeof s.latencyMs === 'number' &&
-          s.status !== 'running'
-            ? Math.max(maxMs, s.latencyMs)
-            : maxMs,
-        0
-      ),
-    [safeSteps]
+      resolveRequestDurationMetrics({
+        steps: safeSteps,
+        isStreaming,
+        hasFinalText,
+        reportedRequestLatencyMs: latencyMs,
+      }),
+    [safeSteps, isStreaming, hasFinalText, latencyMs]
   );
 
-  const reportedDurationSec =
-    maxStepLatencyMs > 0 ? Math.max(1, Math.round(maxStepLatencyMs / 1000)) : 1;
+  const reportedDurationSec = durationMetrics.durationSeconds;
 
   const [timerRunId, setTimerRunId] = useState<string | undefined>(runId);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(reportedDurationSec);
@@ -152,23 +152,27 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
   const [stepLatencies, setStepLatencies] = useState<Map<string, number>>(() => new Map());
 
   const timerRef = useRef<MonotonicTimerState | null>(null);
+  const elapsedTrackerRef = useRef<MonotonicElapsedTracker | null>(null);
   const sawStreamingRef = useRef<boolean>(Boolean(isStreaming && !hasFinalText));
   const durationSecRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       timerRef.current = null;
+      elapsedTrackerRef.current = null;
       durationSecRef.current = null;
     };
   }, []);
 
-  // Anchor run/step timestamps once per runId and advance monotonic floors upward only.
+  // Anchor run/step timestamps once per runId using monotonic clock and advance floors upward only.
   useEffect(() => {
-    const now = Date.now();
+    const now = getMonotonicNowMs();
     if (!timerRef.current) {
       timerRef.current = createMonotonicTimerState(runId, now);
+      elapsedTrackerRef.current = createMonotonicElapsedTracker(runId, now);
     } else if (timerRef.current.runId !== runId) {
       timerRef.current = syncMonotonicTimerRun(timerRef.current, runId, now);
+      elapsedTrackerRef.current = createMonotonicElapsedTracker(runId, now);
       sawStreamingRef.current = Boolean(isStreaming && !hasFinalText);
       durationSecRef.current = null;
       setTimerRunId(runId);
@@ -178,6 +182,7 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
     }
 
     const timerState = timerRef.current;
+    const tracker = elapsedTrackerRef.current;
 
     let stepChanged = false;
     const nextLatencies = new Map<string, number>();
@@ -204,16 +209,22 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
 
     if (isStreaming && !hasFinalText) {
       sawStreamingRef.current = true;
-      if (maxStepLatencyMs > 0) {
+      if (durationMetrics.requestElapsedMs > 0) {
         const nextSec = advanceRunElapsedSeconds(timerState, reportedDurationSec);
         setElapsedSeconds((prev) => (nextSec > prev ? nextSec : prev));
       }
       return undefined;
     }
 
-    const anchorMs = timerState.runStartMs ?? now;
+    const liveOrReportedMs = tracker
+      ? lockMonotonicElapsedMs(
+          tracker,
+          latencyMs ?? durationMetrics.sequentialStepTotalMs,
+          now
+        )
+      : Math.max(latencyMs ?? 0, durationMetrics.sequentialStepTotalMs);
     const candidateSec = sawStreamingRef.current
-      ? Math.max(reportedDurationSec, Math.round((now - anchorMs) / 1000))
+      ? Math.max(reportedDurationSec, Math.round(liveOrReportedMs / 1000))
       : reportedDurationSec;
     const nextDuration = advanceRunElapsedSeconds(timerState, candidateSec);
 
@@ -223,38 +234,69 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
     }
     setElapsedSeconds((prev) => (nextDuration > prev ? nextDuration : prev));
     return undefined;
-  }, [runId, isStreaming, hasFinalText, maxStepLatencyMs, reportedDurationSec, safeSteps]);
+  }, [
+    runId,
+    isStreaming,
+    hasFinalText,
+    latencyMs,
+    durationMetrics.requestElapsedMs,
+    durationMetrics.sequentialStepTotalMs,
+    reportedDurationSec,
+    safeSteps,
+  ]);
 
-  // Dedicated ticking interval so intermediate step updates never reset or drop the timer.
+  // Dedicated ticking interval backed by monotonic clock so step updates never reset or regress the timer.
   useEffect(() => {
     if (!isStreaming || hasFinalText) {
       return undefined;
     }
-    const now = Date.now();
+    const now = getMonotonicNowMs();
     if (!timerRef.current || timerRef.current.runId !== runId) {
       timerRef.current = createMonotonicTimerState(runId, now);
     }
+    if (!elapsedTrackerRef.current || elapsedTrackerRef.current.runId !== runId) {
+      elapsedTrackerRef.current = createMonotonicElapsedTracker(runId, now);
+    }
     const timerState = timerRef.current;
-    const anchorMs = timerState.runStartMs ?? now;
+    const tracker = elapsedTrackerRef.current;
 
     const timer = setInterval(() => {
-      const liveSec = Math.max(1, Math.round((Date.now() - anchorMs) / 1000));
-      const nextSec = advanceRunElapsedSeconds(timerState, liveSec);
+      const liveMetrics = resolveRequestDurationMetrics({
+        steps: safeSteps,
+        tracker,
+        isStreaming: true,
+        hasFinalText: false,
+        reportedRequestLatencyMs: latencyMs,
+        nowMs: getMonotonicNowMs(),
+      });
+      const nextSec = advanceRunElapsedSeconds(timerState, liveMetrics.durationSeconds);
       setElapsedSeconds((prev) => (nextSec > prev ? nextSec : prev));
     }, 500);
 
     return () => clearInterval(timer);
-  }, [runId, isStreaming, hasFinalText]);
+  }, [runId, isStreaming, hasFinalText, safeSteps, latencyMs]);
 
   if (!shouldRender) return null;
 
-  const isExpanded = userExpanded !== null ? userExpanded : Boolean(isStreaming && !hasFinalText);
+  // Always collapsed by default to eliminate vertical chat clutter; opens cleanly on explicit user toggle.
+  const isExpanded = userExpanded ?? false;
   const runningStep = [...safeSteps].reverse().find((s) => s.status === 'running');
   const isNewRun = timerRunId !== runId;
   const displayElapsedSec = isNewRun ? reportedDurationSec : elapsedSeconds;
   const durationSec = isNewRun
     ? reportedDurationSec
     : Math.max(lockedDurationSec ?? 0, displayElapsedSec, reportedDurationSec);
+
+  const criticalStep = safeSteps.find((s) => {
+    const badge = normalizeErrorSourceBadge(s.errorSource, uiLanguage);
+    if (badge?.code === 'safety') return true;
+    const isGovernor = s.errorSource === 'UPSTREAM_GOVERNOR' || s.id.startsWith('governor-block-');
+    return !isGovernor && Boolean(s.status === 'fallback' || badge);
+  });
+  const criticalErrorBadge = criticalStep
+    ? normalizeErrorSourceBadge(criticalStep.errorSource, uiLanguage)
+    : null;
+  const isSafetyAlert = criticalErrorBadge?.code === 'safety';
 
   return (
     <div className="w-full min-w-0 mb-3 select-none" data-testid="thinking-summary-container">
@@ -263,59 +305,83 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
         open={isExpanded}
         onOpenChange={(nextOpen) => setUserExpanded(nextOpen)}
         trigger={
-          <button
-            type="button"
-            data-testid="thinking-summary-trigger"
-            aria-label={
-              isExpanded ? t('processSteps.collapseSummary') : t('processSteps.expandSummary')
-            }
-            className={`w-full sm:w-auto inline-flex items-center justify-between gap-2 min-h-[38px] py-1.5 px-3 rounded-[12px] text-xs font-medium transition-colors cursor-pointer group max-w-full ${
-              isExpanded
-                ? 'bg-slate-100 dark:bg-[#161a24] text-slate-900 dark:text-slate-100 border border-indigo-300 dark:border-indigo-500/40'
-                : 'bg-white dark:bg-[#111318] hover:bg-slate-50 dark:hover:bg-[#161a24] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#262935]'
-            }`}
-          >
-            <span className="inline-flex items-center gap-2 min-w-0 truncate">
-              {isStreaming && !hasFinalText ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 animate-spin shrink-0" aria-hidden="true" />
-                  <span className="truncate font-medium">
-                    {runningStep?.label || t('processSteps.thinking')}
-                  </span>
-                  <span className="font-mono text-xs text-teal-700 dark:text-teal-300 tabular-nums shrink-0">
-                    {displayElapsedSec}s
-                  </span>
-                </>
-              ) : (
-                <>
-                  {hasThought ? (
-                    <Brain className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="truncate font-medium">
-                    {hasThought && safeSteps.length === 0
-                      ? t('processSteps.thoughtDuration', { seconds: durationSec })
-                      : safeSteps.length === 1
-                      ? hasThought
-                        ? t('processSteps.summarySingleStepWithThoughts', { count: safeSteps.length, seconds: durationSec })
-                        : t('processSteps.summarySingleStep', { count: safeSteps.length, seconds: durationSec })
-                      : hasThought
-                      ? t('processSteps.summaryMultiStepsWithThoughts', { count: safeSteps.length, seconds: durationSec })
-                      : t('processSteps.summaryMultiSteps', { count: safeSteps.length, seconds: durationSec })}
-                  </span>
-                </>
-              )}
-            </span>
+          <div className="w-full min-w-0 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              role="status"
+              aria-live="polite"
+              data-testid="thinking-summary-trigger"
+              aria-label={
+                isExpanded ? t('processSteps.collapseSummary') : t('processSteps.expandSummary')
+              }
+              className={`w-full sm:w-auto inline-flex items-center justify-between gap-2 min-h-[38px] py-1.5 px-3 rounded-[12px] text-xs font-medium transition-colors cursor-pointer group max-w-full ${
+                isExpanded
+                  ? 'bg-slate-100 dark:bg-[#161a24] text-slate-900 dark:text-slate-100 border border-indigo-300 dark:border-indigo-500/40'
+                  : 'bg-white dark:bg-[#111318] hover:bg-slate-50 dark:hover:bg-[#161a24] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#262935]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                {isStreaming && !hasFinalText ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 animate-spin shrink-0" aria-hidden="true" />
+                    <span className="truncate font-medium">
+                      {runningStep?.label || t('processSteps.thinking')}
+                    </span>
+                    <span className="font-mono text-xs text-teal-700 dark:text-teal-300 tabular-nums shrink-0">
+                      {displayElapsedSec}s
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {hasThought ? (
+                      <Brain className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="truncate font-medium">
+                      {hasThought && safeSteps.length === 0
+                        ? t('processSteps.thoughtDuration', { seconds: durationSec })
+                        : safeSteps.length === 1
+                        ? hasThought
+                          ? t('processSteps.summarySingleStepWithThoughts', { count: safeSteps.length, seconds: durationSec })
+                          : t('processSteps.summarySingleStep', { count: safeSteps.length, seconds: durationSec })
+                        : hasThought
+                        ? t('processSteps.summaryMultiStepsWithThoughts', { count: safeSteps.length, seconds: durationSec })
+                        : t('processSteps.summaryMultiSteps', { count: safeSteps.length, seconds: durationSec })}
+                    </span>
+                  </>
+                )}
+              </span>
 
-            <span className="text-slate-500 dark:text-slate-400 shrink-0">
-              {isExpanded ? (
-                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-            </span>
-          </button>
+              <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                {isExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+
+            {criticalStep && (
+              <span
+                data-testid="process-critical-badge"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-mono font-medium shrink-0 max-w-full break-words [overflow-wrap:anywhere] ${
+                  isSafetyAlert
+                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/50'
+                    : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50'
+                }`}
+              >
+                {isSafetyAlert ? (
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {criticalErrorBadge ? criticalErrorBadge.label : t('processSteps.badgeFallback')}
+                </span>
+              </span>
+            )}
+          </div>
         }
       >
         <div className="w-full min-w-0 overflow-hidden mt-2 rounded-[14px] border border-slate-200 dark:border-[#262935] bg-white dark:bg-[#111318] p-3 shadow-sm">
@@ -427,7 +493,13 @@ export const ProcessStepsIndicator: React.FC<ProcessStepsIndicatorProps> = ({
                         </span>
                       </div>
                       {step.detail && (
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 pl-5 min-w-0 break-words [overflow-wrap:anywhere] leading-relaxed">
+                        <p
+                          className={
+                            step.detail.includes('→')
+                              ? 'text-xs font-medium text-amber-700 dark:text-amber-300 mt-0.5 pl-5 min-w-0 break-words [overflow-wrap:anywhere] leading-relaxed'
+                              : 'text-xs text-slate-600 dark:text-slate-400 mt-0.5 pl-5 min-w-0 break-words [overflow-wrap:anywhere] leading-relaxed'
+                          }
+                        >
                           {step.detail}
                         </p>
                       )}

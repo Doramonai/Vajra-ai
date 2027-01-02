@@ -21,9 +21,13 @@ import {
   isOpenRouterNonRecoverableError,
   stripLeadingContinuationOverlap,
   mergeCodeContinuationText,
+  formatAutoFallbackTransitionDetail,
+  shouldAttemptMidStreamRecovery,
 } from './src/server/chat/chatContinuationHelpers.ts';
 import {
   STUDIO_GRADE_APP_GAME_DIRECTIVE,
+  buildGameGenerationPlan,
+  formatGameGenerationPlanDirective,
   isLikelyReasoningModelId,
   resolveHighOutputCodingBudget,
   resolveLeanCasualMaxTokens,
@@ -95,6 +99,7 @@ import {
   safeFetchPublicUrl,
   assertSafePublicUrl,
 } from './src/lib/securityShield.ts';
+import { UNTRUSTED_DATA_SYSTEM_RULE } from './src/server/security/untrustedFence.ts';
 import {
   resolveGoogleCloudSttConfig,
   transcribeWithGoogleCloudSttV2,
@@ -392,6 +397,13 @@ import {
   isProviderCongestedInContext,
   recordProviderAttemptOutcome,
   isDistinctModelsCapReached,
+  createCodeRequestBudget,
+  canContinueCode,
+  canRepairCode,
+  recordCodeStageUsage,
+  classifyCodeStageStopReason,
+  type CodeRequestBudget,
+  type CodeStageStopReason,
   GOVERNOR_MAX_CONSECUTIVE_PROVIDER_FAILURES_PER_TURN,
 } from './src/lib/upstreamGovernor.ts';
 import {
@@ -975,9 +987,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-// Slowloris & connection-exhaustion protection (keep requestTimeout above 1080s DEFAULT_CHAT_REQUEST_DEADLINE_MS)
+// Slowloris & connection-exhaustion protection (keep requestTimeout above 1800s DEFAULT_CHAT_REQUEST_DEADLINE_MS)
 server.headersTimeout = 15000;
-server.requestTimeout = 1_140_000;
+server.requestTimeout = 1_890_000;
 server.keepAliveTimeout = 65000;
 
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -6919,10 +6931,10 @@ export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 180_000;
 export const STREAM_CHUNK_IDLE_REASONING_TIMEOUT_MS = 180_000;
 export const PER_MODEL_HARD_CAP_MS = 360_000;
 export const PER_TIER_BUDGET_MS = 480_000;
-export const DEFAULT_CHAT_REQUEST_DEADLINE_MS = 1_080_000;
-export const PROVIDER_CONNECT_TIMEOUT_MS = 200_000;
-export const PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 240_000;
-export const PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 360_000;
+export const DEFAULT_CHAT_REQUEST_DEADLINE_MS = 1_800_000;
+export const PROVIDER_CONNECT_TIMEOUT_MS = 690_000;
+export const PROVIDER_FIRST_CHUNK_TIMEOUT_MS = 720_000;
+export const PROVIDER_FIRST_CHUNK_REASONING_TIMEOUT_MS = 810_000;
 export const MAX_AUTO_CODE_CONTINUATION_LOOPS = 4;
 
 export interface ProviderCodingTuning {
@@ -6992,12 +7004,12 @@ export function resolveProviderCodingTuning(options: {
       const leanBudget = resolveLeanCasualMaxTokens('gemini', hasImage);
       const maxTokens = isLeanCasual
         ? leanBudget.maxTokens
-        : isLargeCodeTask || isDeepThinkingMode
+        : isCoding || isDeepThinkingMode
           ? highBudget.maxTokens
           : 32768;
       const retryMaxTokens = isLeanCasual
         ? leanBudget.retryMaxTokens
-        : isLargeCodeTask || isDeepThinkingMode
+        : isCoding || isDeepThinkingMode
           ? highBudget.retryMaxTokens
           : 32768;
       return {
@@ -7015,8 +7027,14 @@ export function resolveProviderCodingTuning(options: {
       const highBudget = resolveHighOutputCodingBudget('nvidia', modelId);
       const leanBudget = resolveLeanCasualMaxTokens('nvidia', hasImage);
       return {
-        maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 12288,
-        retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 8192,
+        maxTokens: isLeanCasual ? leanBudget.maxTokens : Math.max(16384, highBudget.maxTokens),
+        retryMaxTokens: isLeanCasual
+          ? leanBudget.retryMaxTokens
+          : isCoding || isDeepThinkingMode
+            ? Math.max(12288, highBudget.retryMaxTokens)
+            : hasImage
+              ? 8192
+              : Math.max(12288, highBudget.retryMaxTokens),
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
         timeoutMs: timeouts.timeoutMs,
         connectTimeoutMs: timeouts.connectTimeoutMs,
@@ -7029,8 +7047,14 @@ export function resolveProviderCodingTuning(options: {
       const highBudget = resolveHighOutputCodingBudget(provider, modelId);
       const leanBudget = resolveLeanCasualMaxTokens(provider, hasImage);
       return {
-        maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 8192,
-        retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 6144,
+        maxTokens: isLeanCasual ? leanBudget.maxTokens : Math.max(16384, highBudget.maxTokens),
+        retryMaxTokens: isLeanCasual
+          ? leanBudget.retryMaxTokens
+          : isCoding || isDeepThinkingMode
+            ? Math.max(12288, highBudget.retryMaxTokens)
+            : hasImage
+              ? 8192
+              : Math.max(12288, highBudget.retryMaxTokens),
         temperature: isCoding ? 0.25 : (hasImage ? 0.4 : 0.65),
         timeoutMs: timeouts.timeoutMs,
         connectTimeoutMs: timeouts.connectTimeoutMs,
@@ -7042,8 +7066,12 @@ export function resolveProviderCodingTuning(options: {
       const highBudget = resolveHighOutputCodingBudget('sarvam', modelId);
       const leanBudget = resolveLeanCasualMaxTokens('sarvam', hasImage);
       return {
-        maxTokens: isLeanCasual ? leanBudget.maxTokens : isLargeCodeTask ? highBudget.maxTokens : 8192,
-        retryMaxTokens: isLeanCasual ? leanBudget.retryMaxTokens : isLargeCodeTask ? highBudget.retryMaxTokens : 6144,
+        maxTokens: isLeanCasual ? leanBudget.maxTokens : Math.max(16384, highBudget.maxTokens),
+        retryMaxTokens: isLeanCasual
+          ? leanBudget.retryMaxTokens
+          : isCoding || isDeepThinkingMode
+            ? Math.max(12288, highBudget.retryMaxTokens)
+            : 12288,
         temperature: isCoding ? 0.25 : 0.65,
         timeoutMs: timeouts.timeoutMs,
         connectTimeoutMs: timeouts.connectTimeoutMs,
@@ -7064,10 +7092,10 @@ export function resolveProviderCodingTuning(options: {
           idleChunkTimeoutMs: STREAM_CHUNK_IDLE_TIMEOUT_MS,
         };
       }
-      const cap = Math.max(getGroqCodingMaxTokensCap(modelId, isLargeCodeTask, hasImage), hasImage ? 1536 : 6144);
+      const cap = Math.max(getGroqCodingMaxTokensCap(modelId, isCoding, hasImage), hasImage ? 1536 : 8192);
       return {
         maxTokens: cap,
-        retryMaxTokens: isLargeCodeTask ? Math.min(cap, 16384) : Math.max(4096, Math.min(cap, 6144)),
+        retryMaxTokens: isCoding ? Math.min(cap, 16384) : Math.max(4096, Math.min(cap, 8192)),
         temperature: isCoding ? 0.25 : 0.7,
         timeoutMs: timeouts.timeoutMs,
         connectTimeoutMs: timeouts.connectTimeoutMs,
@@ -7156,6 +7184,7 @@ function buildCompactPlaygroundSystemInstruction(input: CompactPlaygroundSystemI
     String(input.identityHeader || '').trim(),
     String(input.runtimeDateAnchor || '').trim(),
     String(input.dateTimeContext || '').trim(),
+    UNTRUSTED_DATA_SYSTEM_RULE,
   ].filter(Boolean);
 
   const rawLiveBlocks = [
@@ -7824,6 +7853,7 @@ app.get(['/health', '/api/health'], async (_req, res) => {
     res.status(isDbHealthy ? 200 : 503).json({
       ok: isDbHealthy,
       status: statusLabel,
+      uptimeSec: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
       version: APP_HEALTH_VERSION,
     });
@@ -7831,8 +7861,51 @@ app.get(['/health', '/api/health'], async (_req, res) => {
     res.status(503).json({
       ok: false,
       status: 'unavailable',
+      uptimeSec: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
       version: APP_HEALTH_VERSION,
+    });
+  }
+});
+
+// Public boolean-only readiness endpoint for zero-cost monitoring (Uptime Kuma / Sentry)
+// Never exposes API key values, prefixes, env names, paths, or raw error strings.
+app.get('/api/health/readiness', async (_req, res) => {
+  try {
+    const dbHealth = await checkDatabaseHealth();
+    const isDbHealthy = Boolean(dbHealth?.available) && dbHealth?.state !== 'UNAVAILABLE';
+    const { providerAvailability } = getSafeProviderAvailabilityMap();
+    const providers = {
+      gemini: { configured: Boolean(providerAvailability.gemini) },
+      groq: { configured: Boolean(providerAvailability.groq) },
+      nvidia: { configured: Boolean(providerAvailability.nvidia) },
+      openrouter: { configured: Boolean(providerAvailability.openrouter) },
+      cloudflare: { configured: Boolean(providerAvailability.cloudflare) },
+      sarvam: { configured: Boolean(providerAvailability.sarvam) },
+    };
+    const anyProviderConfigured = Object.values(providers).some((p) => p.configured);
+    const ready = isDbHealthy && anyProviderConfigured;
+    res.status(isDbHealthy ? 200 : 503).json({
+      ok: ready,
+      status: !isDbHealthy ? 'unavailable' : ready ? 'ready' : 'degraded',
+      uptimeSec: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+      providers,
+    });
+  } catch {
+    res.status(503).json({
+      ok: false,
+      status: 'unavailable',
+      uptimeSec: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+      providers: {
+        gemini: { configured: false },
+        groq: { configured: false },
+        nvidia: { configured: false },
+        openrouter: { configured: false },
+        cloudflare: { configured: false },
+        sarvam: { configured: false },
+      },
     });
   }
 });
@@ -10460,6 +10533,7 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
       requestedModelId: '',
       thinkingLevel: upperThinkingLevel,
       didFallback: false,
+      lastFallbackFrom: '',
       lastFallbackReason: '',
     };
 
@@ -10520,6 +10594,57 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
         processSteps.push(emittedStep);
       }
       step = emittedStep;
+      if (
+        modelHandoffState.active &&
+        !modelHandoffState.resolved &&
+        step.id !== 'model-handoff' &&
+        step.id.startsWith('model-') &&
+        step.status === 'done'
+      ) {
+        const stepModelId = step.id.slice('model-'.length);
+        const rawFromId =
+          modelHandoffState.lastFallbackFrom ||
+          (modelHandoffState.requestedModelId !== 'auto' ? modelHandoffState.requestedModelId : '');
+        const isFallback =
+          (modelHandoffState.didFallback ||
+            (modelHandoffState.requestedModelId !== 'auto' &&
+              Boolean(modelHandoffState.requestedModelId) &&
+              stepModelId !== modelHandoffState.requestedModelId)) &&
+          Boolean(rawFromId) &&
+          rawFromId !== stepModelId;
+        if (isFallback && (!step.detail || !step.detail.includes('→'))) {
+          const fromFriendly = MODEL_DIRECTORY.find((m) => m.id === rawFromId)?.name || rawFromId;
+          const toFriendly = MODEL_DIRECTORY.find((m) => m.id === stepModelId)?.name || stepModelId;
+          const transitionDetail = formatAutoFallbackTransitionDetail(
+            fromFriendly,
+            toFriendly,
+            modelHandoffState.lastFallbackReason || step.detail,
+            typeof preferredLanguage === 'string' ? preferredLanguage : undefined
+          );
+          step = { ...step, detail: transitionDetail };
+          if (idx >= 0) {
+            const targetIdx =
+              processSteps.at(idx)?.status === 'fallback' ? processSteps.length - 1 : idx;
+            if (targetIdx >= 0 && processSteps.at(targetIdx)?.id.startsWith(step.id)) {
+              processSteps.splice(targetIdx, 1, step);
+            }
+          } else if (processSteps.length > 0 && processSteps.at(processSteps.length - 1)?.id === step.id) {
+            processSteps.splice(processSteps.length - 1, 1, step);
+          }
+        }
+      } else if (
+        modelHandoffState.active &&
+        !modelHandoffState.resolved &&
+        step.id.startsWith('model-') &&
+        step.status === 'fallback'
+      ) {
+        const failedModelId = step.id.slice('model-'.length);
+        modelHandoffState.didFallback = true;
+        if (failedModelId && failedModelId !== 'handoff') {
+          modelHandoffState.lastFallbackFrom = failedModelId;
+        }
+        modelHandoffState.lastFallbackReason = step.detail || step.label;
+      }
       if (isStreamingRequested && !isClientDisconnected) {
         try {
           res.write(`data: ${JSON.stringify({ type: 'process_step', step })}\n\n`);
@@ -10548,14 +10673,6 @@ app.post(['/chat', '/api/chat'], burstRateLimitMiddleware, expensiveAiRateLimitM
           respondingModel: stepModelId,
           didFallback: isFallback,
         });
-      } else if (
-        modelHandoffState.active &&
-        !modelHandoffState.resolved &&
-        step.id.startsWith('model-') &&
-        step.status === 'fallback'
-      ) {
-        modelHandoffState.didFallback = true;
-        modelHandoffState.lastFallbackReason = step.detail || step.label;
       }
     };
     const emitModelFailureStepWithProvenance = (opts: {
@@ -12805,16 +12922,26 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
 
     const asksInteractiveArtifactOrCode = Boolean(
       isCodeOrWidgetPrompt ||
+      asksGameIntent ||
       asksSimulationIntent ||
       asksExplicitAppProject ||
       asksExplicit3DIntent ||
+      asks3DGraphSurfaceIntent ||
       asksPortfolioIntent ||
       asksGraphOrChartIntent ||
+      asksComparisonIntent ||
       asksInteractiveCalculatorToolIntent
     );
     const needsLargeOutputBudget = asksYouTubeIntent
       ? false
-      : Boolean(asksSimulationIntent || asksExplicitAppProject || asksExplicit3DIntent || asksPortfolioIntent);
+      : Boolean(
+          asksGameIntent ||
+          asksSimulationIntent ||
+          asksExplicitAppProject ||
+          asksExplicit3DIntent ||
+          asks3DGraphSurfaceIntent ||
+          asksPortfolioIntent
+        );
     const earlyDetectedTask = liteLLMRouter.detectTask(
       textPrompt,
       attachmentImageList.length > 0,
@@ -12835,6 +12962,22 @@ Analyze the user's decision thoroughly from 4 distinct expert angles in structur
       cascadeIntent === 'APP_BUILD' ||
       cascadeIntent === 'CODING'
     ) ? 'HIGH' : 'MEDIUM';
+
+    const codeGenerationPlanDirective = isLargeCodeTask
+      ? formatGameGenerationPlanDirective(
+          buildGameGenerationPlan({
+            mode: asksExplicit3DIntent || asks3DGraphSurfaceIntent
+              ? '3d_webgl'
+              : asksGraphOrChartIntent || asksComparisonIntent
+              ? 'chart_viz'
+              : asksGameIntent || asksSimulationIntent
+              ? '2d_canvas'
+              : 'interactive_app',
+            includeAudio: asksGameIntent || asksExplicit3DIntent,
+            includeCollision: asksGameIntent,
+          })
+        )
+      : '';
 
     const runtimeDateAnchor = `📅 RUNTIME CURRENT DATE: ${runtimeCurrentDate} (Verify any time-sensitive statements against today's date).`;
 
@@ -13014,7 +13157,7 @@ row1_val1,row1_val2,row1_val3
             : asksYouTubeIntent
             ? youtubeModeDirective
             : isLargeCodeTask
-            ? `${inChatArtifactsInstruction}\n\n${STUDIO_GRADE_APP_GAME_DIRECTIVE}`
+            ? `${inChatArtifactsInstruction}\n\n${STUDIO_GRADE_APP_GAME_DIRECTIVE}${codeGenerationPlanDirective ? `\n\n${codeGenerationPlanDirective}` : ''}`
             : inChatArtifactsInstruction,
           safeNewsVerificationContext || asksYouTubeIntent || asksPhotoToCsvIntent ? '' : dynamicIntentDirective,
           baseInstruction,
@@ -13083,7 +13226,7 @@ row1_val1,row1_val2,row1_val3
       safeNewsVerificationContext || isShortCasualChat || asksYouTubeIntent || asksPhotoToCsvIntent
         ? ''
         : isLargeCodeTask
-          ? `${dynamicIntentDirective ? `${dynamicIntentDirective}\n\n` : ''}${STUDIO_GRADE_APP_GAME_DIRECTIVE}`
+          ? `${dynamicIntentDirective ? `${dynamicIntentDirective}\n\n` : ''}${STUDIO_GRADE_APP_GAME_DIRECTIVE}${codeGenerationPlanDirective ? `\n\n${codeGenerationPlanDirective}` : ''}`
           : dynamicIntentDirective;
     const compactPlaygroundSystemInstruction = isShortCasualChat
       ? casualSystemInstruction
@@ -13898,8 +14041,8 @@ row1_val1,row1_val2,row1_val3
         );
       }
       const retryCap = isLargeCodeTask
-        ? Math.min(8192, getGroqCodingMaxTokensCap(groqModel || '', true, hasImage))
-        : 1024;
+        ? getGroqCodingMaxTokensCap(groqModel || '', true, hasImage)
+        : 2048;
       return {
         messages: [
           { role: 'system', content: compactSystem },
@@ -14225,6 +14368,15 @@ row1_val1,row1_val2,row1_val3
       }
     }
 
+    // Request-scoped CodeRequestBudget separates initial/continuation/repair stages and reserves a repair slot.
+    const codeRequestBudget: CodeRequestBudget = createCodeRequestBudget({
+      requestId,
+      maxInitialAttempts: 8,
+      maxContinuationPasses: Math.min(MAX_AUTO_CODE_CONTINUATION_LOOPS, 3),
+      maxRepairPasses: 1,
+      reserveRepairSlot: isLargeCodeTask,
+    });
+
     // Lightweight 1-shot structural quality gate repair shared identically across all 6 providers.
     const maybeRepairWidgetOutput = async (
       providerTier: CodingProviderTier,
@@ -14235,7 +14387,19 @@ row1_val1,row1_val2,row1_val3
       const qc = evaluateWidgetQuality(candidateText);
       if (!qc.applicable || qc.ok) return candidateText;
 
-      const repairPrompt = buildWidgetRepairPrompt(candidateText, qc.defects);
+      const repairGate = canRepairCode(codeRequestBudget, { provider: providerTier, model: modelId });
+      if (!repairGate.allowed) {
+        codeRequestBudget.stopReason = repairGate.reason;
+        return candidateText;
+      }
+
+      const maxContextChars =
+        providerTier === 'gemini'
+          ? 80_000
+          : providerTier === 'groq' || providerTier === 'sarvam'
+          ? 28_000
+          : 48_000;
+      const repairPrompt = buildWidgetRepairPrompt(candidateText, qc.defects, { maxContextChars });
       const repairTuning = resolveProviderCodingTuning({
         provider: providerTier,
         modelId,
@@ -14251,6 +14415,7 @@ row1_val1,row1_val2,row1_val3
         { role: 'system', content: compactPlaygroundSystemInstruction },
         { role: 'user', content: repairPrompt },
       ];
+      let repairStopReason: CodeStageStopReason = 'completed';
       try {
         let repairedRaw = '';
         if (providerTier === 'gemini' && resolvedGeminiKey) {
@@ -14292,6 +14457,8 @@ row1_val1,row1_val2,row1_val3
             if (jsonRep) {
               repairedRaw = stripThinkTags(extractCloudflareTextFromJson(jsonRep) || '');
             }
+          } else {
+            repairStopReason = classifyCodeStageStopReason(new Error(`HTTP ${cfRepairRes.status}`), cfRepairRes.status);
           }
         } else if (providerTier === 'sarvam' && clientSarvamKey) {
           const sarvamRepairRes = await callSarvamChatCompletion({
@@ -14310,6 +14477,8 @@ row1_val1,row1_val2,row1_val3
             if (jsonRep) {
               repairedRaw = stripThinkTags(extractOpenAiChoiceContent(jsonRep, false).text || '');
             }
+          } else {
+            repairStopReason = classifyCodeStageStopReason(new Error(`HTTP ${sarvamRepairRes.status}`), sarvamRepairRes.status);
           }
         } else if (
           (providerTier === 'openrouter' && clientOpenRouterKey) ||
@@ -14392,11 +14561,15 @@ row1_val1,row1_val2,row1_val3
               const ext = extractOpenAiChoiceContent(jsonRep, false);
               repairedRaw = extractInlineThoughtAndCleanText(ext.text || '', ext.reasoning || '').text;
             }
+          } else {
+            repairStopReason = classifyCodeStageStopReason(new Error(`HTTP ${repRes.status}`), repRes.status);
           }
         }
         const selection = pickBestWidgetOutput(candidateText, repairedRaw);
+        recordCodeStageUsage(codeRequestBudget, 'repair', repairStopReason);
         return selection.output;
-      } catch {
+      } catch (repairErr: unknown) {
+        recordCodeStageUsage(codeRequestBudget, 'repair', classifyCodeStageStopReason(repairErr));
         return candidateText;
       }
     };
@@ -14433,14 +14606,17 @@ row1_val1,row1_val2,row1_val3
         res.on('close', stopSseKeepAlive);
       }
 
+      let lastKeepaliveWriteMs = Date.now();
       sseKeepAliveTimer = setInterval(() => {
         if (isClientDisconnected || res.writableEnded) {
           stopSseKeepAlive();
           return;
         }
-        if (!streamedAnyChunk) {
+        const now = Date.now();
+        if (!streamedAnyChunk || now - lastKeepaliveWriteMs >= 8000) {
           try {
             res.write(': keepalive\n\n');
+            lastKeepaliveWriteMs = now;
           } catch {
             stopSseKeepAlive();
           }
@@ -14510,6 +14686,7 @@ row1_val1,row1_val2,row1_val3
         userPromptLength?: number;
         reasoningChars?: number;
         secretRedactor?: ReturnType<typeof createStreamingSecretRedactor>;
+        maxPassesOverride?: number;
         openFetch: (contMessages: ChatCompatMessage[]) => Promise<Response>;
       }): Promise<{ text: string; thought: string }> => {
         let currentText = opts.initialText;
@@ -14526,15 +14703,37 @@ row1_val1,row1_val2,row1_val3
         });
         const isCodeOrMarkupArtifact = /<!doctype\s+html|<html[\s>]|<script[\s>]|<style[\s>]|<body[\s>]|<svg[\s>]|```/i.test(currentText);
         // Cap continuation passes to respect UPSTREAM_GOVERNOR per-model attempt budget (max 3)
-        const maxContPasses = initialCheck.isSingleShotProse
-          ? 1
-          : Math.min(MAX_AUTO_CODE_CONTINUATION_LOOPS, 3);
+        const maxContPasses =
+          typeof opts.maxPassesOverride === 'number'
+            ? Math.max(1, Math.min(opts.maxPassesOverride, 3))
+            : initialCheck.isSingleShotProse
+              ? 1
+              : Math.min(MAX_AUTO_CODE_CONTINUATION_LOOPS, 3);
+        const contProviderSlug =
+          opts.providerLabel === 'NVIDIA NIM'
+            ? 'nvidia'
+            : opts.providerLabel === 'Cloudflare Workers AI'
+            ? 'cloudflare'
+            : opts.providerLabel === 'OpenRouter'
+            ? 'openrouter'
+            : opts.providerLabel === 'Sarvam'
+            ? 'sarvam'
+            : 'groq';
         for (let contPass = 0; contPass < maxContPasses; contPass++) {
           const check = detectPrematureTruncation(currentText, currentFinishReason, {
             userPromptLength: promptLenForCheck,
             reasoningChars: (opts.reasoningChars ?? 0) + extraThought.length,
           });
           if (isClientDisconnected || !check.truncated) {
+            break;
+          }
+          const contGate = canContinueCode(codeRequestBudget, {
+            provider: contProviderSlug,
+            model: opts.modelId,
+            currentHtmlLength: currentText.length,
+          });
+          if (!contGate.allowed) {
+            codeRequestBudget.stopReason = contGate.reason;
             break;
           }
           const assistantAnchor =
@@ -14551,13 +14750,20 @@ row1_val1,row1_val2,row1_val3
           let contRes: Response;
           try {
             contRes = await opts.openFetch(contMessages);
-          } catch {
+          } catch (contErr: unknown) {
+            recordCodeStageUsage(codeRequestBudget, 'continuation', classifyCodeStageStopReason(contErr));
             break;
           }
           if (!contRes.ok) {
             await contRes.text().catch(() => '');
+            recordCodeStageUsage(
+              codeRequestBudget,
+              'continuation',
+              classifyCodeStageStopReason(new Error(`HTTP ${contRes.status}`), contRes.status)
+            );
             break;
           }
+          recordCodeStageUsage(codeRequestBudget, 'continuation', 'completed');
 
           const ctype = (contRes.headers.get('content-type') || '').toLowerCase();
           if (ctype.includes('application/json') || !contRes.body) {
@@ -15203,18 +15409,49 @@ row1_val1,row1_val2,row1_val3
                     lastFallbackReason = groqStreamError;
                     break;
                   }
+                  let groqRecoveredComplete = false;
+                  if (!isClientDisconnected && shouldAttemptMidStreamRecovery(accumulatedText, groqStreamError)) {
+                    const recoveryOut = await runOpenAiCompatStreamingContinuation({
+                      providerLabel: 'Groq',
+                      modelId: groqModel,
+                      friendlyName: successfulFriendlyName,
+                      tuning: groqTuning,
+                      initialText: accumulatedText,
+                      userPromptLength: textPrompt.length,
+                      reasoningChars: Math.max(lastGroqReasoningChars, accumulatedThought.length),
+                      secretRedactor: createStreamingSecretRedactor(),
+                      maxPassesOverride: 2,
+                      openFetch: async (contMsgs) => {
+                        const rCtrl = new AbortController();
+                        const onRAbort = () => rCtrl.abort(new Error('Client disconnected'));
+                        if (clientAbortController.signal.aborted) rCtrl.abort(new Error('Client disconnected'));
+                        else clientAbortController.signal.addEventListener('abort', onRAbort, { once: true });
+                        const rTimer = setTimeout(() => rCtrl.abort(new Error(`Groq recovery timeout (${groqTuning.firstChunkTimeoutMs}ms)`)), groqTuning.firstChunkTimeoutMs);
+                        return fetch('https://api.groq.com/openai/v1/chat/completions', {
+                          method: 'POST',
+                          headers: { Authorization: `Bearer ${clientGroqKey}`, 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+                          body: JSON.stringify({ model: groqModel, messages: contMsgs, temperature: groqTuning.temperature ?? 0.25, max_tokens: activeGroqMaxTokens, stream: true }),
+                          signal: rCtrl.signal,
+                        }).finally(() => {
+                          clearTimeout(rTimer);
+                          clientAbortController.signal.removeEventListener('abort', onRAbort);
+                        });
+                      },
+                    }).catch(() => ({ text: accumulatedText, thought: '' }));
+                    accumulatedText = recoveryOut.text;
+                    if (recoveryOut.thought) accumulatedThought += recoveryOut.thought;
+                    groqRecoveredComplete = !detectPrematureTruncation(accumulatedText, null, { userPromptLength: textPrompt.length }).truncated;
+                  }
                   const safePartialGroq = finalizeChatOutput({
                     provider: 'Groq',
                     model: groqModel,
                     rawText: accumulatedText,
                     thoughtSummary: accumulatedThought,
-                    errorCategory: 'STREAM_INTERRUPTED',
+                    errorCategory: groqRecoveredComplete ? undefined : 'STREAM_INTERRUPTED',
                   });
                   res.write(`data: ${JSON.stringify({
                     done: true,
-                    partial: true,
-                    streamInterrupted: true,
-                    streamError: redactSecretPatterns(groqStreamError),
+                    ...(groqRecoveredComplete ? {} : { partial: true, streamInterrupted: true, streamError: redactSecretPatterns(groqStreamError) }),
                     model: groqModel,
                     provider: 'Groq',
                     modelId: groqModel,
@@ -16069,18 +16306,53 @@ row1_val1,row1_val2,row1_val3
                     lastFallbackReason = nvStreamError;
                     break;
                   }
+                  let nvRecoveredComplete = false;
+                  if (!isClientDisconnected && shouldAttemptMidStreamRecovery(accumulatedText, nvStreamError)) {
+                    const recoveryOut = await runOpenAiCompatStreamingContinuation({
+                      providerLabel: 'NVIDIA NIM',
+                      modelId: nvModel,
+                      friendlyName: successfulFriendlyName,
+                      tuning: nvTuning,
+                      initialText: accumulatedText,
+                      userPromptLength: textPrompt.length,
+                      reasoningChars: Math.max(lastNvReasoningChars, accumulatedThought.length),
+                      secretRedactor: createStreamingSecretRedactor(),
+                      maxPassesOverride: 2,
+                      openFetch: async (contMsgs) => {
+                        const rCtrl = new AbortController();
+                        const onRAbort = () => rCtrl.abort(new Error('Client disconnected'));
+                        if (clientAbortController.signal.aborted) rCtrl.abort(new Error('Client disconnected'));
+                        else clientAbortController.signal.addEventListener('abort', onRAbort, { once: true });
+                        const rTimer = setTimeout(() => rCtrl.abort(new Error(`NVIDIA recovery timeout (${nvTuning.firstChunkTimeoutMs}ms)`)), nvTuning.firstChunkTimeoutMs);
+                        return governedFetch(
+                          'https://integrate.api.nvidia.com/v1/chat/completions',
+                          {
+                            method: 'POST',
+                            headers: { Authorization: `Bearer ${resolvedNvidiaKey}`, 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+                            body: JSON.stringify({ model: nvModel, messages: contMsgs, temperature: nvTuning.temperature ?? 0.25, max_tokens: nvTuning.maxTokens, stream: true }),
+                            signal: rCtrl.signal,
+                          },
+                          { provider: 'nvidia', model: nvModel, callerSignal: clientAbortController.signal }
+                        ).finally(() => {
+                          clearTimeout(rTimer);
+                          clientAbortController.signal.removeEventListener('abort', onRAbort);
+                        });
+                      },
+                    }).catch(() => ({ text: accumulatedText, thought: '' }));
+                    accumulatedText = recoveryOut.text;
+                    if (recoveryOut.thought) accumulatedThought += recoveryOut.thought;
+                    nvRecoveredComplete = !detectPrematureTruncation(accumulatedText, null, { userPromptLength: textPrompt.length }).truncated;
+                  }
                   const safePartialNv = finalizeChatOutput({
                     provider: 'NVIDIA NIM',
                     model: nvModel,
                     rawText: accumulatedText,
                     thoughtSummary: accumulatedThought,
-                    errorCategory: 'STREAM_INTERRUPTED',
+                    errorCategory: nvRecoveredComplete ? undefined : 'STREAM_INTERRUPTED',
                   });
                   res.write(`data: ${JSON.stringify({
                     done: true,
-                    partial: true,
-                    streamInterrupted: true,
-                    streamError: redactSecretPatterns(nvStreamError),
+                    ...(nvRecoveredComplete ? {} : { partial: true, streamInterrupted: true, streamError: redactSecretPatterns(nvStreamError) }),
                     model: nvModel,
                     provider: 'NVIDIA NIM',
                     modelId: nvModel,
@@ -17083,6 +17355,15 @@ row1_val1,row1_val2,row1_val3
                       reasoningChars: accumulatedThought.length,
                     })
                   ) break;
+                  const gemContGate = canContinueCode(codeRequestBudget, {
+                    provider: 'gemini',
+                    model: modelName,
+                    currentHtmlLength: accumulatedText.length,
+                  });
+                  if (!gemContGate.allowed) {
+                    codeRequestBudget.stopReason = gemContGate.reason;
+                    break;
+                  }
                   try {
                     const assistantAnchor = accumulatedText.length > 32000 ? accumulatedText.slice(-32000) : accumulatedText;
                     const contContents = [
@@ -17206,9 +17487,11 @@ row1_val1,row1_val2,row1_val3
                         res.write(`data: ${JSON.stringify({ text: deltaOut, model: modelName, provider: 'Google Gemini', modelId: modelName, friendlyName: successfulFriendlyName })}\n\n`);
                       }
                     }
+                    recordCodeStageUsage(codeRequestBudget, 'continuation', 'completed');
                     if (passAddedChars === 0) break;
                     lastGemFinishReason = nextGemFinishReason;
-                  } catch {
+                  } catch (gemContErr: unknown) {
+                    recordCodeStageUsage(codeRequestBudget, 'continuation', classifyCodeStageStopReason(gemContErr));
                     break;
                   }
                 }
@@ -17359,12 +17642,131 @@ row1_val1,row1_val2,row1_val3
               markModelExhausted(modelName, cooldown, geminiScopeKey, geminiFailReason);
             }
             if (streamedAnyChunk && accumulatedText.trim()) {
+              let gemRecoveredComplete = false;
+              if (!isClientDisconnected && shouldAttemptMidStreamRecovery(accumulatedText, cascadeErr, numericCode)) {
+                const gemRecoveryCandidates = [
+                  modelName,
+                  ...Array.from(
+                    new Set(orderCandidatesByHealth('gemini', effectiveGeminiModels, 'default', requestedModel))
+                  ).filter((m) => m !== modelName),
+                ];
+                let activeRecCandidateIdx = 0;
+                let lastRecFr: string | undefined;
+                for (let recHop = 0; recHop < 2 && !isClientDisconnected; recHop++) {
+                  let hopProgressed = false;
+                  for (let cIdx = activeRecCandidateIdx; cIdx < gemRecoveryCandidates.length && !isClientDisconnected; cIdx++) {
+                    const recModel = gemRecoveryCandidates.at(cIdx);
+                    if (!recModel) continue;
+                    try {
+                      if (recModel !== modelName) {
+                        const switchReason = numericCode ? `HTTP ${numericCode}` : 'stream interrupted';
+                        emitProcessStep({
+                          id: `gemini-recovery-${recModel}-${recHop}`,
+                          phase: 'coding',
+                          label: `Continuing interrupted code via ${recModel}`,
+                          detail: `${modelName} → ${recModel} (${switchReason})`,
+                          status: 'fallback',
+                          provider: 'gemini',
+                          model: recModel,
+                          httpStatus: numericCode,
+                        });
+                      }
+                      const gemRecoveryTuning = resolveProviderCodingTuning({
+                        provider: 'gemini',
+                        modelId: recModel,
+                        isLargeCodeTask: detectedTask === 'coding',
+                        isCodingTask: detectedTask === 'coding',
+                        isDeepThinkingMode,
+                        isStream: true,
+                      });
+                      const gemContRedactor = createStreamingSecretRedactor();
+                      const assistantAnchor = accumulatedText.length > 32000 ? accumulatedText.slice(-32000) : accumulatedText;
+                      const recoveryInstruction = needsAutoCodeContinuation(accumulatedText, lastRecFr)
+                        ? buildCodeContinuationPrompt(accumulatedText)
+                        : buildContinuationPrompt(accumulatedText);
+                      const contContents = [
+                        { role: 'user', parts: [{ text: textPrompt }] },
+                        { role: 'model', parts: [{ text: assistantAnchor }] },
+                        { role: 'user', parts: [{ text: recoveryInstruction }] },
+                      ];
+                      const contThinkingConfig = getGeminiMinimalThinkingConfig(recModel);
+                      const contCfg: Record<string, unknown> = {
+                        systemInstruction: compactPlaygroundSystemInstruction,
+                        safetySettings: RELAXED_SAFETY_SETTINGS,
+                        maxOutputTokens: gemRecoveryTuning.maxTokens,
+                        ...(contThinkingConfig ? { thinkingConfig: contThinkingConfig } : {}),
+                        abortSignal: clientAbortController.signal,
+                        ...(typeof gemRecoveryTuning.temperature === 'number' ? { temperature: gemRecoveryTuning.temperature } : {}),
+                      };
+                      const contStream = await raceWithTimeout(
+                        governedCall(
+                          'gemini',
+                          recModel,
+                          () => ai.models.generateContentStream({ model: recModel, contents: contContents, config: contCfg }),
+                          { callerSignal: clientAbortController.signal }
+                        ),
+                        gemRecoveryTuning.firstChunkTimeoutMs,
+                        `Timeout waiting for ${recModel} mid-stream recovery`
+                      );
+                      const contIter = contStream[Symbol.asyncIterator]();
+                      const gemRecThinkFilter = createThinkTagFilter();
+                      let nextRecFr: string | undefined;
+                      let recSeam = '';
+                      let recFirst = true;
+                      while (!isClientDisconnected) {
+                        const recStep = await raceWithTimeout(
+                          contIter.next(),
+                          recFirst ? gemRecoveryTuning.firstChunkTimeoutMs : gemRecoveryTuning.idleChunkTimeoutMs,
+                          `Timeout reading ${recModel} mid-stream recovery chunk`
+                        );
+                        recFirst = false;
+                        if (recStep.done) break;
+                        const cVal = recStep.value;
+                        const cFr = cVal?.candidates?.[0]?.finishReason;
+                        if (typeof cFr === 'string' && cFr) nextRecFr = cFr;
+                        const cParts = cVal?.candidates?.[0]?.content?.parts || [];
+                        let rawChunkText = '';
+                        if (cParts.length > 0) {
+                          for (const p of cParts) {
+                            if (p?.thought === true && typeof p?.text === 'string') accumulatedThought += p.text;
+                            else if (!p?.thought && typeof p?.text === 'string') rawChunkText += p.text;
+                          }
+                        } else if (typeof cVal?.text === 'string') {
+                          rawChunkText = cVal.text;
+                        }
+                        const filtered = gemRecThinkFilter.push(rawChunkText);
+                        if (filtered.thoughts) accumulatedThought += filtered.thoughts;
+                        const cleanChunk = gemContRedactor.push(filtered.texts || '');
+                        if (cleanChunk) recSeam += cleanChunk;
+                      }
+                      const tailClean = gemContRedactor.flush();
+                      if (tailClean) recSeam += tailClean;
+                      if (recSeam) {
+                        const mergedRec = mergeCodeContinuationText(accumulatedText, recSeam);
+                        const deltaRec = mergedRec.slice(accumulatedText.length);
+                        if (deltaRec) {
+                          accumulatedText = mergedRec;
+                          hopProgressed = true;
+                          res.write(`data: ${JSON.stringify({ text: deltaRec, model: recModel, provider: 'Google Gemini', modelId: recModel, friendlyName: recModel === modelName ? (successfulFriendlyName || geminiFriendly) : recModel })}\n\n`);
+                        }
+                      }
+                      lastRecFr = nextRecFr;
+                      activeRecCandidateIdx = cIdx;
+                      gemRecoveredComplete = !detectPrematureTruncation(accumulatedText, nextRecFr, { userPromptLength: textPrompt.length }).truncated;
+                      break;
+                    } catch {
+                      // Try next healthy Gemini candidate while preserving accumulatedText.
+                    }
+                  }
+                  if (gemRecoveredComplete || !hopProgressed) break;
+                }
+              }
               const safePartialGeminiText = finalizeChatOutput({
                 provider: successfulProvider || 'Google Gemini',
                 model: successfulModel || modelName,
                 rawText: accumulatedText,
                 thoughtSummary: accumulatedThought,
-                errorCategory: 'STREAM_INTERRUPTED',
+                errorCategory: gemRecoveredComplete ? undefined : 'STREAM_INTERRUPTED',
               });
               archiveTurnToChroma(
                 effectiveUserId,
@@ -17389,9 +17791,7 @@ row1_val1,row1_val2,row1_val3
               ).catch(() => {});
               res.write(`data: ${JSON.stringify({
                 done: true,
-                partial: true,
-                streamInterrupted: true,
-                streamError: errMsg.slice(0, 160) || 'Gemini stream interrupted',
+                ...(gemRecoveredComplete ? {} : { partial: true, streamInterrupted: true, streamError: errMsg.slice(0, 160) || 'Gemini stream interrupted' }),
                 model: successfulModel,
                 provider: successfulProvider,
                 modelId: successfulModel,
@@ -17842,19 +18242,42 @@ row1_val1,row1_val2,row1_val3
                     lastFallbackReason = cfStreamError;
                     continue;
                   }
+                  let cfRecoveredComplete = false;
+                  if (!isClientDisconnected && shouldAttemptMidStreamRecovery(accumulatedText, cfStreamError)) {
+                    const recoveryOut = await runOpenAiCompatStreamingContinuation({
+                      providerLabel: 'Cloudflare Workers AI',
+                      modelId: cfModel,
+                      friendlyName: successfulFriendlyName || `Cloudflare (${cfModel.split('/').pop()})`,
+                      tuning: cfTuning,
+                      initialText: accumulatedText,
+                      userPromptLength: textPrompt.length,
+                      reasoningChars: Math.max(lastCfReasoningChars, accumulatedThought.length),
+                      secretRedactor: createStreamingSecretRedactor(),
+                      maxPassesOverride: 2,
+                      openFetch: (contMsgs) =>
+                        callCloudflareChatModel(cfModel, contMsgs, clientCfCreds, {
+                          maxTokens: activeCfMaxTokens,
+                          temperature: cfTuning.temperature ?? 0.65,
+                          stream: true,
+                          timeoutMs: cfTuning.timeoutMs,
+                          signal: clientAbortController.signal,
+                        }),
+                    }).catch(() => ({ text: accumulatedText, thought: '' }));
+                    accumulatedText = recoveryOut.text;
+                    if (recoveryOut.thought) accumulatedThought += recoveryOut.thought;
+                    cfRecoveredComplete = !detectPrematureTruncation(accumulatedText, null, { userPromptLength: textPrompt.length }).truncated;
+                  }
                   const safePartialCf = finalizeChatOutput({
                     provider: 'Cloudflare Workers AI',
                     model: cfModel,
                     rawText: accumulatedText,
                     thoughtSummary: accumulatedThought,
                     finishReason: lastCfFinishReason,
-                    errorCategory: 'STREAM_INTERRUPTED',
+                    errorCategory: cfRecoveredComplete ? undefined : 'STREAM_INTERRUPTED',
                   });
                   res.write(`data: ${JSON.stringify({
                     done: true,
-                    partial: true,
-                    streamInterrupted: true,
-                    streamError: redactSecretPatterns(cfStreamError),
+                    ...(cfRecoveredComplete ? {} : { partial: true, streamInterrupted: true, streamError: redactSecretPatterns(cfStreamError) }),
                     model: cfModel,
                     provider: 'Cloudflare Workers AI',
                     modelId: cfModel,
@@ -18614,19 +19037,60 @@ row1_val1,row1_val2,row1_val3
                   }
                   roundEmptyReason = midErrMsg;
                   if (streamedAnyChunk && accumulatedText.trim()) {
+                    let orRecoveredComplete = false;
+                    if (!isClientDisconnected && shouldAttemptMidStreamRecovery(accumulatedText, midErrMsg)) {
+                      const recoveryOut = await runOpenAiCompatStreamingContinuation({
+                        providerLabel: 'OpenRouter',
+                        modelId: orModel,
+                        friendlyName: successfulFriendlyName,
+                        tuning: orTuning,
+                        initialText: accumulatedText,
+                        userPromptLength: textPrompt.length,
+                        reasoningChars: Math.max(lastOrReasoningChars, roundThought.length, accumulatedThought.length),
+                        secretRedactor: createStreamingSecretRedactor(),
+                        maxPassesOverride: 2,
+                        openFetch: (contMsgs) => {
+                          const rCtrl = new AbortController();
+                          const onRAbort = () => rCtrl.abort(new Error('Client disconnected'));
+                          if (clientAbortController.signal.aborted) rCtrl.abort(new Error('Client disconnected'));
+                          else clientAbortController.signal.addEventListener('abort', onRAbort, { once: true });
+                          const rTimer = setTimeout(() => rCtrl.abort(new Error(`OpenRouter recovery timeout (${orTuning.firstChunkTimeoutMs}ms)`)), orTuning.firstChunkTimeoutMs);
+                          return governedFetch(
+                            'https://openrouter.ai/api/v1/chat/completions',
+                            {
+                              method: 'POST',
+                              headers: {
+                                Authorization: `Bearer ${clientOpenRouterKey}`,
+                                'Content-Type': 'application/json',
+                                Accept: 'text/event-stream, application/json',
+                                'HTTP-Referer': 'https://tattva-ai.local',
+                                'X-Title': 'Tattva AI',
+                              },
+                              body: JSON.stringify({ model: actualOrModel, messages: contMsgs, temperature: orTuning.temperature ?? (hasImage ? 0.4 : 0.65), max_tokens: orTuning.maxTokens, stream: true }),
+                              signal: rCtrl.signal,
+                            },
+                            { provider: 'openrouter', model: actualOrModel, callerSignal: clientAbortController.signal }
+                          ).finally(() => {
+                            clearTimeout(rTimer);
+                            clientAbortController.signal.removeEventListener('abort', onRAbort);
+                          });
+                        },
+                      }).catch(() => ({ text: accumulatedText, thought: '' }));
+                      accumulatedText = recoveryOut.text;
+                      if (recoveryOut.thought) accumulatedThought += recoveryOut.thought;
+                      orRecoveredComplete = !detectPrematureTruncation(accumulatedText, null, { userPromptLength: textPrompt.length }).truncated;
+                    }
                     const safePartialOr = finalizeChatOutput({
                       provider: 'OpenRouter',
                       model: orModel,
                       rawText: accumulatedText,
                       thoughtSummary: accumulatedThought,
                       finishReason: lastOrFinishReason,
-                      errorCategory: 'STREAM_INTERRUPTED',
+                      errorCategory: orRecoveredComplete ? undefined : 'STREAM_INTERRUPTED',
                     });
                     res.write(`data: ${JSON.stringify({
                       done: true,
-                      partial: true,
-                      streamInterrupted: true,
-                      streamError: redactSecretPatterns(midErrMsg),
+                      ...(orRecoveredComplete ? {} : { partial: true, streamInterrupted: true, streamError: redactSecretPatterns(midErrMsg) }),
                       model: orModel,
                       provider: 'OpenRouter',
                       modelId: orModel,
@@ -19370,19 +19834,46 @@ row1_val1,row1_val2,row1_val3
                   lastFallbackReason = sarvamStreamError;
                   continue;
                 }
+                let sarvamRecoveredComplete = false;
+                if (!isClientDisconnected && shouldAttemptMidStreamRecovery(accumulatedSarvamText, sarvamStreamError)) {
+                  const recoveryOut = await runOpenAiCompatStreamingContinuation({
+                    providerLabel: 'Sarvam',
+                    modelId: sarvamModel,
+                    friendlyName: sarvamFriendly,
+                    tuning: sarvamTuning,
+                    initialText: accumulatedSarvamText,
+                    userPromptLength: textPrompt.length,
+                    reasoningChars: accumulatedThought.length,
+                    secretRedactor: createStreamingSecretRedactor(),
+                    maxPassesOverride: 2,
+                    openFetch: (contMsgs) =>
+                      callSarvamChatCompletion({
+                        sarvamKey: clientSarvamKey,
+                        model: sarvamModel,
+                        messages: contMsgs,
+                        stream: true,
+                        temperature: sarvamTuning.temperature ?? 0.65,
+                        maxTokens: activeSarvamMaxTokens,
+                        timeoutMs: sarvamTuning.timeoutMs,
+                        ...(dropReasoningEffort ? {} : { reasoningEffort: 'low' }),
+                        signal: clientAbortController.signal,
+                      }),
+                  }).catch(() => ({ text: accumulatedSarvamText, thought: '' }));
+                  accumulatedSarvamText = recoveryOut.text;
+                  if (recoveryOut.thought) accumulatedThought += recoveryOut.thought;
+                  sarvamRecoveredComplete = !detectPrematureTruncation(accumulatedSarvamText, null, { userPromptLength: textPrompt.length }).truncated;
+                }
                 const safePartialSarvam = finalizeChatOutput({
                   provider: 'Sarvam',
                   model: sarvamModel,
                   rawText: accumulatedSarvamText,
                   thoughtSummary: accumulatedThought,
                   finishReason: lastSarvamFinishReason,
-                  errorCategory: 'STREAM_INTERRUPTED',
+                  errorCategory: sarvamRecoveredComplete ? undefined : 'STREAM_INTERRUPTED',
                 });
                 res.write(`data: ${JSON.stringify({
                   done: true,
-                  partial: true,
-                  streamInterrupted: true,
-                  streamError: redactSecretPatterns(sarvamStreamError),
+                  ...(sarvamRecoveredComplete ? {} : { partial: true, streamInterrupted: true, streamError: redactSecretPatterns(sarvamStreamError) }),
                   model: sarvamModel,
                   provider: 'Sarvam',
                   modelId: sarvamModel,
@@ -22116,7 +22607,7 @@ row1_val1,row1_val2,row1_val3
           isStream: false,
         });
         const contMaxTok =
-          !initialNonStreamCheck.isSingleShotProse && (nonStreamMaxTokensUsed || 0) < 8192
+          !initialNonStreamCheck.isSingleShotProse && (nonStreamMaxTokensUsed || 0) < 12288
             ? contTuning.maxTokens
             : (nonStreamMaxTokensUsed || contTuning.maxTokens);
         const assistantTailCap = contTier === 'groq' ? 20000 : 28000;
@@ -22126,6 +22617,15 @@ row1_val1,row1_val2,row1_val3
           : Math.min(MAX_AUTO_CODE_CONTINUATION_LOOPS, 3);
         for (let contPass = 0; contPass < maxNonStreamContPasses; contPass++) {
           if (!needsAutoCodeContinuation(nonStreamResponseText, nonStreamFinishReason, { userPromptLength: textPrompt.length })) break;
+          const nsContGate = canContinueCode(codeRequestBudget, {
+            provider: contTier,
+            model: nonStreamModel,
+            currentHtmlLength: nonStreamResponseText.length,
+          });
+          if (!nsContGate.allowed) {
+            codeRequestBudget.stopReason = nsContGate.reason;
+            break;
+          }
           try {
             const assistantAnchor =
               nonStreamResponseText.length > assistantTailCap
@@ -22325,12 +22825,14 @@ row1_val1,row1_val2,row1_val3
               }
             }
 
+            recordCodeStageUsage(codeRequestBudget, 'continuation', 'completed');
             if (!nextChunk.trim()) break;
             const merged = mergeCodeContinuationText(nonStreamResponseText, nextChunk);
             if (merged.length <= nonStreamResponseText.length) break;
             nonStreamResponseText = merged;
             nonStreamFinishReason = nextFinishReason;
-          } catch {
+          } catch (nsContErr: unknown) {
+            recordCodeStageUsage(codeRequestBudget, 'continuation', classifyCodeStageStopReason(nsContErr));
             break;
           }
         }

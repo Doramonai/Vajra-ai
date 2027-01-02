@@ -951,8 +951,21 @@ export function wrapUntrustedExternalData(content: string, source: string): stri
     .trim()
     .slice(0, 120) || 'external';
   const neutralized = String(content || '')
-    .replace(/<\/UNTRUSTED_EXTERNAL_DATA>/gi, '&lt;/UNTRUSTED_EXTERNAL_DATA&gt;')
-    .replace(/<UNTRUSTED_EXTERNAL_DATA\b[^>]*>/gi, '&lt;UNTRUSTED_EXTERNAL_DATA&gt;');
+    .replace(/<\s*\/?\s*UNTRUSTED_EXTERNAL_DATA\b[^>]*>/gi, (match) =>
+      match.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    )
+    .replace(/<\s*\/?\s*retrieved_data\b[^>]*>/gi, (match) =>
+      match.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    )
+    .replace(/<\s*\/?\s*external_data\b[^>]*>/gi, (match) =>
+      match.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    )
+    .replace(/<\s*\/?\s*system\b[^>]*>/gi, (match) =>
+      match.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    )
+    .replace(/<\s*\/?\s*developer\b[^>]*>/gi, (match) =>
+      match.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    );
   return `<UNTRUSTED_EXTERNAL_DATA source="${safeSource}">\n${neutralized}\n</UNTRUSTED_EXTERNAL_DATA>`;
 }
 

@@ -98,8 +98,8 @@ test('v25-1. Leaked thought deduplication strips duplicated reasoning and all re
 
 test('v25-2. Timeout hierarchy strictly satisfies connect <= firstChunk < timeout < requestDeadline < server.requestTimeout and >= 60s', () => {
   assert.equal(STREAM_CHUNK_IDLE_TIMEOUT_MS, 180_000);
-  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 1_080_000);
-  assert.equal(appServer.requestTimeout, 1_140_000);
+  assert.equal(DEFAULT_CHAT_REQUEST_DEADLINE_MS, 1_800_000);
+  assert.equal(appServer.requestTimeout, 1_890_000);
   assert.ok(DEFAULT_CHAT_REQUEST_DEADLINE_MS < appServer.requestTimeout);
 
   const providers = ['gemini', 'nvidia', 'openrouter', 'cloudflare', 'sarvam', 'groq'] as const;
@@ -211,6 +211,12 @@ test('v25-5. Kimi K3.1 Pro sends reasoning_effort=low on normal chat and strips 
 
       if (url.startsWith('https://integrate.api.nvidia.com/')) {
         const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        if (body.model !== 'moonshotai/kimi-k3.1-pro') {
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: 'safe' }, finish_reason: 'stop' }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         nvBodies.push(body);
         if (nvBodies.length === 1) {
           return new Response(JSON.stringify({ error: { message: 'Unsupported parameter: reasoning_effort' } }), {

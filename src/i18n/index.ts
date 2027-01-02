@@ -366,6 +366,7 @@ const REGIONAL_FONT_URLS = new Map<string, string>([
 ]);
 
 const loadedFontLangs = new Set<string>();
+const loadedFontUrls = new Set<string>();
 
 export function loadRegionalFontForLanguage(code: string): void {
   if (typeof document === 'undefined') return;
@@ -373,12 +374,18 @@ export function loadRegionalFontForLanguage(code: string): void {
   if (!fontUrl || loadedFontLangs.has(code)) return;
   loadedFontLangs.add(code);
 
-  const existingLink = document.querySelector(`link[data-font-pack="${code}"]`);
+  if (loadedFontUrls.has(fontUrl)) return;
+  loadedFontUrls.add(fontUrl);
+
+  const existingLink = document.querySelector(
+    `link[data-font-lang="${code}"], link[data-font-pack="${code}"], link[href="${fontUrl}"]`
+  );
   if (existingLink) return;
 
   const link = document.createElement('link');
   link.rel = 'stylesheet';
   link.href = fontUrl;
+  link.setAttribute('data-font-lang', code);
   link.setAttribute('data-font-pack', code);
   document.head.appendChild(link);
 }

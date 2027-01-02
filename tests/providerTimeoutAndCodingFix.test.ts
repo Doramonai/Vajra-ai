@@ -65,10 +65,10 @@ test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window
     isLargeCodeTask: true,
     isStream: true,
   });
-  assert.equal(nvTuning.timeoutMs, 980_000);
+  assert.equal(nvTuning.timeoutMs, 1_530_000);
   assert.equal(nvTuning.idleChunkTimeoutMs, 180_000);
-  assert.equal(nvTuning.connectTimeoutMs, 240_000);
-  assert.equal(nvTuning.firstChunkTimeoutMs, 240_000);
+  assert.equal(nvTuning.connectTimeoutMs, 720_000);
+  assert.equal(nvTuning.firstChunkTimeoutMs, 720_000);
 
   const gemTuning = resolveProviderCodingTuning({
     provider: 'gemini',
@@ -76,10 +76,10 @@ test('2. Fast connect & TTFT timeouts coexist with 180s idle chunk stream window
     isLargeCodeTask: false,
     isStream: true,
   });
-  assert.equal(gemTuning.timeoutMs, 420_000);
+  assert.equal(gemTuning.timeoutMs, 990_000);
   assert.equal(gemTuning.idleChunkTimeoutMs, 180_000);
-  assert.equal(gemTuning.connectTimeoutMs, 200_000);
-  assert.equal(gemTuning.firstChunkTimeoutMs, 360_000);
+  assert.equal(gemTuning.connectTimeoutMs, 690_000);
+  assert.equal(gemTuning.firstChunkTimeoutMs, 810_000);
 
   // LiteLLM coding task detection captures Hindi & app/website requests
   assert.equal(liteLLMRouter.detectTask('Ek modern portfolio website banao'), 'coding');
@@ -483,8 +483,8 @@ test('7. Root-cause fix verification: Safe 4096 normal caps on NVIDIA/OpenRouter
       isLargeCodeTask: false,
       isStream: true,
     });
-    const expectedNormalMax = prov === 'nvidia' ? 12288 : 8192;
-    const expectedNormalRetry = prov === 'nvidia' ? 8192 : 6144;
+    const expectedNormalMax = 16384;
+    const expectedNormalRetry = 8192;
     assert.equal(normal.maxTokens, expectedNormalMax, `${prov} normal chat maxTokens must be ${expectedNormalMax}`);
     assert.equal(normal.retryMaxTokens, expectedNormalRetry, `${prov} normal chat retryMaxTokens must be ${expectedNormalRetry}`);
 

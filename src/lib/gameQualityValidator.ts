@@ -18,6 +18,8 @@ export const MAX_AUTO_REPAIR_PASSES = 2;
 
 export type QualityIssueSeverity = 'error' | 'warning';
 
+export type ValidationLayer = 'static' | 'runtime';
+
 export interface GameQualityIssue {
   code:
     | 'EMPTY_PROJECT'
@@ -31,21 +33,45 @@ export interface GameQualityIssue {
     | 'MISSING_IMPORT'
     | 'TRUNCATED_STUB'
     | 'MISSING_GAME_LOOP'
+    | 'MISSING_CONTROLS'
+    | 'MISSING_RESIZE_HANDLER'
+    | 'MISSING_DELTA_TIME'
+    | 'MISSING_HUD_OR_SCORE'
     | 'MISSING_RESTART_HANDLER'
     | 'MISSING_CLEANUP';
   severity: QualityIssueSeverity;
+  layer?: ValidationLayer;
   file: string;
   line?: number;
   message: string;
 }
 
+export interface RuntimeVerificationStatus {
+  executed: boolean;
+  layer: 'runtime';
+  checks: Array<{ name: string; status: 'passed' | 'failed' | 'not_run'; detail?: string }>;
+}
+
 export interface GameQualityValidationResult {
   valid: boolean;
   isGame: boolean;
+  validationLayer: 'static';
+  runtimeVerification: RuntimeVerificationStatus;
   errors: GameQualityIssue[];
   warnings: GameQualityIssue[];
   entryPoint: string | null;
   summary: string;
+}
+
+export function createStaticOnlyRuntimeStatus(): RuntimeVerificationStatus {
+  return {
+    executed: false,
+    layer: 'runtime',
+    checks: [
+      { name: 'browser_canvas_boot', status: 'not_run', detail: 'Requires live browser/DOM runtime' },
+      { name: 'input_dispatch_and_hud_update', status: 'not_run', detail: 'Requires live browser/DOM runtime' },
+    ],
+  };
 }
 
 export interface ValidatableFile {
@@ -233,7 +259,16 @@ export function validateGameOrAppProject(
       file: 'project',
       message: 'No project files were provided.',
     });
-    return { valid: false, isGame, errors, warnings, entryPoint: null, summary: '1 error: empty project' };
+    return {
+      valid: false,
+      isGame,
+      validationLayer: 'static',
+      runtimeVerification: createStaticOnlyRuntimeStatus(),
+      errors,
+      warnings,
+      entryPoint: null,
+      summary: '1 error: empty project',
+    };
   }
 
   const normalizedMap = new Set(list.map((f) => f.path.replace(/^\.?\//, '').toLowerCase()));
@@ -391,14 +426,51 @@ export function validateGameOrAppProject(
       warnings.push({
         code: 'MISSING_GAME_LOOP',
         severity: 'warning',
+        layer: 'static',
         file: entryPoint || 'project',
         message: 'Game project does not call requestAnimationFrame for its main loop.',
       });
+    } else if (!/\b(?:dt|deltaTime|clock\.getDelta|lastTime)\b/i.test(combinedCode)) {
+      warnings.push({
+        code: 'MISSING_DELTA_TIME',
+        severity: 'warning',
+        layer: 'static',
+        file: entryPoint || 'project',
+        message: 'Animation loop does not reference delta-time simulation timing.',
+      });
     }
-    if (!/\b(?:restart|resetGame|handleRestart|startGame|playAgain)\b/i.test(combinedCode)) {
+    if (!/(?:keydown|keyup|pointerdown|touchstart|mousedown|onkeydown|onpointerdown|OrbitControls)/i.test(combinedCode)) {
+      warnings.push({
+        code: 'MISSING_CONTROLS',
+        severity: 'warning',
+        layer: 'static',
+        file: entryPoint || 'project',
+        message: 'Game/interactive canvas is missing keyboard or pointer/touch input wiring.',
+      });
+    }
+    if (!/(?:resize|ResizeObserver)/i.test(combinedCode)) {
+      warnings.push({
+        code: 'MISSING_RESIZE_HANDLER',
+        severity: 'warning',
+        layer: 'static',
+        file: entryPoint || 'project',
+        message: 'Canvas/WebGL project is missing a responsive resize handler.',
+      });
+    }
+    if (!/\b(?:score|Score|hud|HUD|lives|health)\b/.test(combinedCode)) {
+      warnings.push({
+        code: 'MISSING_HUD_OR_SCORE',
+        severity: 'warning',
+        layer: 'static',
+        file: entryPoint || 'project',
+        message: 'Game project is missing an explicit HUD/score display element or variable.',
+      });
+    }
+    if (!/\b(?:restart|resetGame|handleRestart|startGame|playAgain|reset)\b/i.test(combinedCode)) {
       warnings.push({
         code: 'MISSING_RESTART_HANDLER',
         severity: 'warning',
+        layer: 'static',
         file: entryPoint || 'project',
         message: 'Game project is missing an explicit restart/reset handler.',
       });
@@ -407,6 +479,7 @@ export function validateGameOrAppProject(
       warnings.push({
         code: 'MISSING_CLEANUP',
         severity: 'warning',
+        layer: 'static',
         file: entryPoint || 'project',
         message: 'Game project is missing explicit cleanup (cancelAnimationFrame/removeEventListener/dispose).',
       });
@@ -417,13 +490,15 @@ export function validateGameOrAppProject(
   return {
     valid,
     isGame,
+    validationLayer: 'static',
+    runtimeVerification: createStaticOnlyRuntimeStatus(),
     errors,
     warnings,
     entryPoint,
     summary: valid
       ? warnings.length > 0
-        ? `Valid with ${warnings.length} warning(s)`
-        : 'All quality checks passed'
+        ? `Static checks valid with ${warnings.length} warning(s) (runtime checks not run)`
+        : 'All static quality checks passed'
       : `${errors.length} error(s), ${warnings.length} warning(s)`,
   };
 }

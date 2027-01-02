@@ -238,11 +238,11 @@ describe('Provider Reliability, Sarvam Ping, Scoped Directory, & UI Guardrails',
       isLargeCodeTask: false,
     });
     assert.equal(gemLargeCodingTuning.maxTokens, 65536);
-    assert.equal(gemFlashLiteCodingTuning.retryMaxTokens, 32768);
+    assert.equal(gemFlashLiteCodingTuning.retryMaxTokens, 65536);
     assert.equal(gemStandardTuning.maxTokens, 32768);
-    assert.equal(gemLargeCodingTuning.connectTimeoutMs, 240_000);
-    assert.equal(gemLargeCodingTuning.firstChunkTimeoutMs, 360_000);
-    assert.equal(gemFlashLiteCodingTuning.firstChunkTimeoutMs, 240_000);
+    assert.equal(gemLargeCodingTuning.connectTimeoutMs, 720_000);
+    assert.equal(gemLargeCodingTuning.firstChunkTimeoutMs, 810_000);
+    assert.equal(gemFlashLiteCodingTuning.firstChunkTimeoutMs, 720_000);
     assert.match(serverSrc, /idleChunkTimeoutMs:\s*STREAM_CHUNK_IDLE_TIMEOUT_MS/);
     assert.match(serverSrc, /Timeout reading stream chunk from \$\{modelName\} after \$\{gemTuning\.idleChunkTimeoutMs\}ms/);
     assert.match(serverSrc, /DOMContentLoaded/);

@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { safeStorageSet } from './lib/safeStorage.ts';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import { LandingView } from './components/LandingView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProactiveNotificationBanner } from './components/ProactiveNotificationBanner';
@@ -14,13 +15,13 @@ import { resolveSearchEngineBillingMeta } from './utils/diagnosticsMeta';
 import { AuthProvider, useAppAuth } from './context/AuthContext';
 import { getFirebaseAuthHeaders, toSafeIsoHeader, toSafeCredentialHeader } from './lib/firebase';
 import { routeAutoHybridCascade, routeAutoHybridCascadeAsync } from './lib/cascadeManager';
-const ChatView = lazy(() => import('./components/ChatView').then((m) => ({ default: m.ChatView })));
-const SidebarDrawer = lazy(() => import('./components/SidebarDrawer').then((m) => ({ default: m.SidebarDrawer })));
-const FeedbackModal = lazy(() => import('./components/FeedbackCard').then((m) => ({ default: m.FeedbackModal })));
-const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
-const LoginView = lazy(() => import('./components/LoginView').then((m) => ({ default: m.LoginView })));
-const ModelArenaModal = lazy(() => import('./components/ModelArenaModal').then((m) => ({ default: m.ModelArenaModal })));
-const QuickSwitcherModal = lazy(() => import('./components/QuickSwitcherModal').then((m) => ({ default: m.QuickSwitcherModal })));
+const ChatView = lazyWithRetry(() => import('./components/ChatView').then((m) => ({ default: m.ChatView })), 'ChatView');
+const SidebarDrawer = lazyWithRetry(() => import('./components/SidebarDrawer').then((m) => ({ default: m.SidebarDrawer })), 'SidebarDrawer');
+const FeedbackModal = lazyWithRetry(() => import('./components/FeedbackCard').then((m) => ({ default: m.FeedbackModal })), 'FeedbackModal');
+const AuthModal = lazyWithRetry(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })), 'AuthModal');
+const LoginView = lazyWithRetry(() => import('./components/LoginView').then((m) => ({ default: m.LoginView })), 'LoginView');
+const ModelArenaModal = lazyWithRetry(() => import('./components/ModelArenaModal').then((m) => ({ default: m.ModelArenaModal })), 'ModelArenaModal');
+const QuickSwitcherModal = lazyWithRetry(() => import('./components/QuickSwitcherModal').then((m) => ({ default: m.QuickSwitcherModal })), 'QuickSwitcherModal');
 import {
   cacheRecentConversations,
   loadCachedConversations,
@@ -54,26 +55,38 @@ import {
   isRetryAllowedForMessageIndex,
 } from './lib/retryHelpers';
 import { persistArtifactFixToSessionList } from './lib/artifactPersistence';
+import {
+  hasUnclosedHtmlStructure,
+  sanitizeContinuationMarkerText,
+  stitchArtifactContinuationHtml,
+  type ArtifactContinuationContext,
+} from './lib/continuationDisplay';
+import {
+  createOrderedStreamAccumulator,
+  applyStreamUpdate,
+} from './lib/streamingReveal';
 
-const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
-const PrivacyPolicyView = lazy(() => import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView })));
-const FoundationalModelStudio = lazy(() => import('./components/FoundationalModelStudio').then((m) => ({ default: m.FoundationalModelStudio })));
-const GoogleDocsManager = lazy(() => import('./components/GoogleDocsManager').then((m) => ({ default: m.GoogleDocsManager })));
-const GoogleTasksManager = lazy(() => import('./components/GoogleTasksManager').then((m) => ({ default: m.GoogleTasksManager })));
-const GoogleFormsManager = lazy(() => import('./components/GoogleFormsManager').then((m) => ({ default: m.GoogleFormsManager })));
-const GoogleSlidesManager = lazy(() => import('./components/GoogleSlidesManager').then((m) => ({ default: m.GoogleSlidesManager })));
-const GoogleGmailManager = lazy(() => import('./components/GoogleGmailManager').then((m) => ({ default: m.GoogleGmailManager })));
-const GoogleCalendarManager = lazy(() => import('./components/GoogleCalendarManager').then((m) => ({ default: m.GoogleCalendarManager })));
-const GoogleContactsManager = lazy(() => import('./components/GoogleContactsManager').then((m) => ({ default: m.GoogleContactsManager })));
-const GoogleClassroomManager = lazy(() => import('./components/GoogleClassroomManager').then((m) => ({ default: m.GoogleClassroomManager })));
-const SelfHealingConsole = lazy(() => import('./components/SelfHealingConsole').then((m) => ({ default: m.SelfHealingConsole })));
-const HardwareGestureDiagnostic = lazy(() => import('./components/HardwareGestureDiagnostic').then((m) => ({ default: m.HardwareGestureDiagnostic })));
-const GeoWeatherMapModal = lazy(() => import('./components/GeoWeatherMapModal').then((m) => ({ default: m.GeoWeatherMapModal })));
-const YouTubeLabModal = lazy(() => import('./components/YouTubeLabModal').then((m) => ({ default: m.YouTubeLabModal })));
-const MorningBriefingModal = lazy(() => import('./components/MorningBriefingModal').then((m) => ({ default: m.MorningBriefingModal })));
-const DevelopmentLab = lazy(() => import('./components/DevelopmentLab').then((m) => ({ default: m.DevelopmentLab })));
-const LibraryView = lazy(() => import('./components/LibraryView').then((m) => ({ default: m.LibraryView })));
-const ModelBenchmarkDashboard = lazy(() => import('./components/ModelBenchmarkDashboard').then((m) => ({ default: m.ModelBenchmarkDashboard })));
+const SettingsView = lazyWithRetry(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })), 'SettingsView');
+const PrivacyPolicyView = lazyWithRetry(() => import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView })), 'PrivacyPolicyView');
+const FoundationalModelStudio = lazyWithRetry(() => import('./components/FoundationalModelStudio').then((m) => ({ default: m.FoundationalModelStudio })), 'FoundationalModelStudio');
+const GoogleDocsManager = lazyWithRetry(() => import('./components/GoogleDocsManager').then((m) => ({ default: m.GoogleDocsManager })), 'GoogleDocsManager');
+const GoogleTasksManager = lazyWithRetry(() => import('./components/GoogleTasksManager').then((m) => ({ default: m.GoogleTasksManager })), 'GoogleTasksManager');
+const GoogleFormsManager = lazyWithRetry(() => import('./components/GoogleFormsManager').then((m) => ({ default: m.GoogleFormsManager })), 'GoogleFormsManager');
+const GoogleSlidesManager = lazyWithRetry(() => import('./components/GoogleSlidesManager').then((m) => ({ default: m.GoogleSlidesManager })), 'GoogleSlidesManager');
+const GoogleGmailManager = lazyWithRetry(() => import('./components/GoogleGmailManager').then((m) => ({ default: m.GoogleGmailManager })), 'GoogleGmailManager');
+const GoogleCalendarManager = lazyWithRetry(() => import('./components/GoogleCalendarManager').then((m) => ({ default: m.GoogleCalendarManager })), 'GoogleCalendarManager');
+const GoogleContactsManager = lazyWithRetry(() => import('./components/GoogleContactsManager').then((m) => ({ default: m.GoogleContactsManager })), 'GoogleContactsManager');
+const GoogleClassroomManager = lazyWithRetry(() => import('./components/GoogleClassroomManager').then((m) => ({ default: m.GoogleClassroomManager })), 'GoogleClassroomManager');
+const SelfHealingConsole = lazyWithRetry(() => import('./components/SelfHealingConsole').then((m) => ({ default: m.SelfHealingConsole })), 'SelfHealingConsole');
+const HardwareGestureDiagnostic = lazyWithRetry(() => import('./components/HardwareGestureDiagnostic').then((m) => ({ default: m.HardwareGestureDiagnostic })), 'HardwareGestureDiagnostic');
+const GeoWeatherMapModal = lazyWithRetry(() => import('./components/GeoWeatherMapModal').then((m) => ({ default: m.GeoWeatherMapModal })), 'GeoWeatherMapModal');
+const YouTubeLabModal = lazyWithRetry(() => import('./components/YouTubeLabModal').then((m) => ({ default: m.YouTubeLabModal })), 'YouTubeLabModal');
+const MediaStudioModal = lazyWithRetry(() => import('./components/MediaStudioModal').then((m) => ({ default: m.MediaStudioModal })), 'MediaStudioModal');
+const SmartToolsHubModal = lazyWithRetry(() => import('./components/SmartToolsHubModal').then((m) => ({ default: m.SmartToolsHubModal })), 'SmartToolsHubModal');
+const MorningBriefingModal = lazyWithRetry(() => import('./components/MorningBriefingModal').then((m) => ({ default: m.MorningBriefingModal })), 'MorningBriefingModal');
+const DevelopmentLab = lazyWithRetry(() => import('./components/DevelopmentLab').then((m) => ({ default: m.DevelopmentLab })), 'DevelopmentLab');
+const LibraryView = lazyWithRetry(() => import('./components/LibraryView').then((m) => ({ default: m.LibraryView })), 'LibraryView');
+const ModelBenchmarkDashboard = lazyWithRetry(() => import('./components/ModelBenchmarkDashboard').then((m) => ({ default: m.ModelBenchmarkDashboard })), 'ModelBenchmarkDashboard');
 
 const LazyScreenFallback: React.FC = () => (
   <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col p-4 sm:p-6 gap-4 animate-fadeIn">
@@ -166,6 +179,8 @@ function AppContent() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showGeoWeather, setShowGeoWeather] = useState(false);
   const [showYouTubeLab, setShowYouTubeLab] = useState(false);
+  const [showMediaStudio, setShowMediaStudio] = useState(false);
+  const [showSmartToolsHub, setShowSmartToolsHub] = useState(false);
   const [showMorningBriefing, setShowMorningBriefing] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [devLabDraft, setDevLabDraft] = useState<DevLabDraftPayload | null>(null);
@@ -225,6 +240,14 @@ function AppContent() {
     window.addEventListener(TATTVA_LIBRARY_UPDATED_EVENT, onLibUpdated);
 
     return () => {
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       ragWorkerRef.current?.terminate();
       unsubscribe();
       window.removeEventListener(TATTVA_LIBRARY_UPDATED_EVENT, onLibUpdated);
@@ -675,7 +698,26 @@ function AppContent() {
   };
 
   const handleClearHistory = () => {
-    setMessages([buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)]);
+    const freshId = `session-${Date.now()}`;
+    const freshSession: ChatSession = {
+      id: freshId,
+      title: t('chat.newConversation'),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [buildWelcomeGreeting(settings.appName, `welcome-${Date.now()}`)],
+    };
+    setSessions([freshSession]);
+    setCurrentSessionId(freshId);
+    void storage.removeItem(scopedSessionsKey).catch(() => {});
+    void storage.removeItem(scopedCurrentSessionKey).catch(() => {});
+    try {
+      localStorage.removeItem('tatva_ai_sessions');
+      localStorage.removeItem('tatva_ai_current_session_id');
+      localStorage.removeItem(scopedSessionsKey);
+      localStorage.removeItem(scopedCurrentSessionKey);
+    } catch {
+      // ignore restricted localStorage
+    }
   };
 
   const handleImportVaultSessions = (restoredSessions: ChatSession[], writingStyleCard?: string) => {
@@ -724,8 +766,19 @@ function AppContent() {
     attachmentInput?:
       | { data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }
       | Array<{ data?: string; fileUri?: string; mimeType: string; name: string; size?: number; previewUrl?: string; status?: 'uploading' | 'ready' | 'error' }>,
-    options?: { councilMode?: boolean; crossVerify?: boolean; turnstileToken?: string; idempotencyKey?: string; sessionIdOverride?: string }
+    options?: {
+      councilMode?: boolean;
+      crossVerify?: boolean;
+      turnstileToken?: string;
+      idempotencyKey?: string;
+      sessionIdOverride?: string;
+      internalPrompt?: string;
+      artifactContinuation?: ArtifactContinuationContext;
+    }
   ): Promise<{ ok: boolean; error?: string; retryable?: boolean; aborted?: boolean; queued?: boolean }> => {
+    const artifactContinuation = options?.artifactContinuation;
+    const effectiveApiPrompt = options?.internalPrompt || text;
+    const safeDisplayText = sanitizeContinuationMarkerText(text, settings.uiLanguage) || text;
     const rawAttachments = (Array.isArray(attachmentInput) ? attachmentInput : attachmentInput ? [attachmentInput] : []).filter(
       (a): a is NonNullable<typeof a> =>
         Boolean(a && a.status !== 'uploading' && a.status !== 'error' && (a.fileUri || a.data))
@@ -738,7 +791,7 @@ function AppContent() {
       const queued = await enqueueOfflineMessage(sessionStorageScope, {
         idempotencyKey: options?.idempotencyKey,
         sessionId: effectiveSessionId,
-        prompt: text,
+        prompt: safeDisplayText,
         attachments:
           rawAttachments.length > 0
             ? rawAttachments.map((a) => ({
@@ -757,13 +810,13 @@ function AppContent() {
       const pendingNoticeMsg: MobileChatMessage = {
         id: `offline-pending-${queued.id}`,
         role: 'user',
-        content: text,
+        content: safeDisplayText,
         timestamp: offlineTime,
         error: t('app.offlineQueuedNotice'),
       };
       setMessages(
         (prev) => (prev.some((m) => m.id === pendingNoticeMsg.id) ? prev : [...prev, pendingNoticeMsg]),
-        text || undefined,
+        safeDisplayText || undefined,
         true,
         effectiveSessionId
       );
@@ -818,7 +871,7 @@ function AppContent() {
     const userMessage: MobileChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
-      content: text,
+      content: safeDisplayText,
       timestamp: nowTime,
       imageUri: rawAttachmentImageUrl,
       documentName:
@@ -869,7 +922,7 @@ function AppContent() {
 
     setMessages(
       (prev) => [...prev, userMessage],
-      text || rawAttachments.map((a) => a.name).join(', '),
+      safeDisplayText || rawAttachments.map((a) => a.name).join(', '),
       true,
       targetSessionId
     );
@@ -926,15 +979,17 @@ function AppContent() {
       classifyHeaders['Authorization'] = fbClassifyHeaders['Authorization'];
     }
 
-    const decision = text.trim().length > 0
-      ? await routeAutoHybridCascadeAsync(text, hasImage, hasDoc, settings.primaryModel, classifyHeaders, Boolean(recentChatImageUrl))
-      : routeAutoHybridCascade(text, hasImage, hasDoc, settings.primaryModel);
+    const decision =
+      artifactContinuation || text.trim().length === 0
+        ? routeAutoHybridCascade(text, artifactContinuation ? false : hasImage, artifactContinuation ? false : hasDoc, settings.primaryModel)
+        : await routeAutoHybridCascadeAsync(text, hasImage, hasDoc, settings.primaryModel, classifyHeaders, Boolean(recentChatImageUrl));
 
     console.info('[Cascade Routing Decision]:', decision);
 
     const activeEditSourceUrl = rawAttachmentImageUrl || recentChatImageUrl;
 
     if (
+      !artifactContinuation &&
       decision.intent === 'IMAGE_GENERATION' &&
       decision.requestedOutput === 'image' &&
       decision.confidence >= 0.85 &&
@@ -952,6 +1007,7 @@ function AppContent() {
     }
 
     if (
+      !artifactContinuation &&
       decision.intent === 'IMAGE_EDITING' &&
       decision.requestedOutput === 'image' &&
       decision.confidence >= 0.85 &&
@@ -1127,7 +1183,8 @@ function AppContent() {
     try {
       // Lean Payload Trimming: strip base64 blobs & truncate oversized prior turns (ChromaDB holds full docs)
       const historyPayload = priorMessagesSnapshot.map((m) => {
-        const cleaned = String(m.content || '')
+        const baseText = m.role === 'user' ? sanitizeContinuationMarkerText(m.content || '') : String(m.content || '');
+        const cleaned = baseText
           .replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/g, '[Generated Image]')
           .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\r\n]+/g, '[Image Data]');
         return {
@@ -1156,6 +1213,7 @@ function AppContent() {
       ]);
 
       const canQueryRagWorker =
+        !artifactContinuation &&
         text.trim().length >= 15 &&
         Boolean(ragWorkerRef.current) &&
         Boolean(fbHeaders['Authorization']) &&
@@ -1220,7 +1278,7 @@ function AppContent() {
         (a) => !a.mimeType.startsWith('image/') && !a.fileUri && Boolean(a.data)
       );
       const bodyObj: Record<string, any> = {
-        prompt: text,
+        prompt: effectiveApiPrompt,
         clientMemoryContext: memoryContext || undefined,
         history: historyPayload,
         conversationId: targetSessionId,
@@ -1416,6 +1474,8 @@ function AppContent() {
       }
 
       const contentType = res.headers.get('content-type') || '';
+      let streamAccumulator = createOrderedStreamAccumulator();
+      let autoStreamSequence = 0;
       let fullAccumulated = '';
       let fullThought = '';
       let reasoningChars = 0;
@@ -1531,6 +1591,7 @@ function AppContent() {
         reply?: string;
         partial?: boolean;
         reset?: boolean;
+        sequence?: number;
         done?: boolean;
         sources?: Array<{ title: string; url: string }>;
         urlPreviews?: NonNullable<MobileChatMessage['urlPreviews']>;
@@ -1598,7 +1659,13 @@ function AppContent() {
         if (parsed.latencyMs) detectedLatencyMs = parsed.latencyMs;
 
         if (parsed.type === 'stream_reset' || parsed.reset === true) {
-          fullAccumulated = '';
+          const resetSeq = typeof parsed.sequence === 'number' ? parsed.sequence : ++autoStreamSequence;
+          streamAccumulator = applyStreamUpdate(streamAccumulator, {
+            chunk: '',
+            sequence: resetSeq,
+            reset: true,
+          }).accumulator;
+          fullAccumulated = streamAccumulator.text;
           fullThought = '';
           scheduleStreamUiFlush(true);
           return;
@@ -1693,12 +1760,28 @@ function AppContent() {
 
         const deltaText = typeof parsed.text === 'string' ? parsed.text : '';
         if (deltaText) {
-          fullAccumulated += deltaText;
-          if (parsed.model) detectedModel = parsed.model;
-          scheduleStreamUiFlush();
+          const seq = typeof parsed.sequence === 'number' ? parsed.sequence : ++autoStreamSequence;
+          const applied = applyStreamUpdate(streamAccumulator, {
+            chunk: deltaText,
+            sequence: seq,
+            isFinal: Boolean(parsed.done),
+          });
+          streamAccumulator = applied.accumulator;
+          if (applied.accepted) {
+            fullAccumulated = streamAccumulator.text;
+            if (parsed.model) detectedModel = parsed.model;
+            scheduleStreamUiFlush();
+          }
         }
         if (parsed.done) {
           if (typeof parsed.fullText === 'string' && parsed.fullText.trim()) {
+            const finalSeq = typeof parsed.sequence === 'number' ? parsed.sequence : ++autoStreamSequence;
+            streamAccumulator = applyStreamUpdate(streamAccumulator, {
+              chunk: parsed.fullText,
+              sequence: finalSeq,
+              reset: true,
+              isFinal: true,
+            }).accumulator;
             fullAccumulated = parsed.fullText;
           }
           if (parsed.model) detectedModel = parsed.model;
@@ -1857,6 +1940,30 @@ function AppContent() {
         targetSessionId
       );
 
+      let reconciledContinuationHtml: string | null = null;
+      if (artifactContinuation) {
+        const stitched = stitchArtifactContinuationHtml(
+          artifactContinuation.previousRawContent,
+          fullAccumulated
+        );
+        const wasUnclosed = hasUnclosedHtmlStructure(artifactContinuation.previousRawContent);
+        const nowClosed = !hasUnclosedHtmlStructure(stitched);
+        if (
+          stitched.trim().length > 0 &&
+          stitched !== artifactContinuation.previousRawContent &&
+          (nowClosed || (wasUnclosed && stitched.length > artifactContinuation.previousRawContent.length))
+        ) {
+          reconciledContinuationHtml = stitched;
+          handlePersistArtifactFix(
+            artifactContinuation.sourceMessageId,
+            artifactContinuation.artifact,
+            stitched,
+            artifactContinuation.previousRawContent,
+            targetSessionId
+          );
+        }
+      }
+
       if (options?.crossVerify === true) {
         void crossVerifyPromise.then((consensusData) => {
           if (!consensusData) return;
@@ -1885,6 +1992,22 @@ function AppContent() {
           provider: detectedProvider,
           sessionId: targetSessionId,
         }).catch(() => {});
+      }
+      if (reconciledContinuationHtml) {
+        saveLibraryItem({
+          type: 'code_app',
+          title: artifactContinuation?.title || text.slice(0, 60) || 'Code & App Output',
+          prompt: text,
+          outputText: reconciledContinuationHtml.slice(0, 4000),
+          previewHtml: reconciledContinuationHtml,
+          rawCode: reconciledContinuationHtml,
+          language: artifactContinuation?.artifact.language || 'html',
+          target: 'widget',
+          modelName: detectedModel,
+          provider: detectedProvider,
+          sessionId: targetSessionId,
+        }).catch(() => {});
+        return { ok: true };
       }
       const { detectInChatArtifacts } = await import('./utils/artifactDetector');
       const { artifacts: parsedArtifacts } = detectInChatArtifacts(fullAccumulated, false);
@@ -1923,6 +2046,14 @@ function AppContent() {
       }
       return { ok: true };
     } catch (err: unknown) {
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       setStreamingReply(null);
       const errObj = (err && typeof err === 'object' ? err : {}) as {
         name?: string;
@@ -2402,9 +2533,10 @@ function AppContent() {
     messageId: string,
     artifact: InChatArtifact,
     fixedRawContent: string,
-    previousRawContent: string
+    previousRawContent: string,
+    sessionIdOverride?: string
   ) => {
-    const targetSessionId = currentSessionId;
+    const targetSessionId = sessionIdOverride || currentSessionId;
     const targetSessionsKey = scopedSessionsKey;
     setSessions((prevSessions) => {
       const result = persistArtifactFixToSessionList(prevSessions, targetSessionId, {
@@ -2820,6 +2952,8 @@ function AppContent() {
             }}
             onOpenGeoWeather={() => setShowGeoWeather(true)}
             onOpenYouTubeLab={() => setShowYouTubeLab(true)}
+            onOpenMediaStudio={() => setShowMediaStudio(true)}
+            onOpenSmartToolsHub={() => setShowSmartToolsHub(true)}
             onOpenBriefing={() => setShowMorningBriefing(true)}
             onOpenFeedback={() => setShowFeedbackModal(true)}
             onOpenMitraLive={() => {
@@ -2908,6 +3042,28 @@ function AppContent() {
               setCurrentScreen('chat');
               handleSendMessage(prompt);
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* 100% Client-Side Privacy-First Media Studio Modal (Lazy Loaded) */}
+      {showMediaStudio && (
+        <Suspense fallback={null}>
+          <MediaStudioModal
+            isOpen={showMediaStudio}
+            onClose={() => setShowMediaStudio(false)}
+            themeAccent={settings.themeAccent}
+          />
+        </Suspense>
+      )}
+
+      {/* 100% Client-Side Offline Smart Tools Hub Modal (Lazy Loaded) */}
+      {showSmartToolsHub && (
+        <Suspense fallback={null}>
+          <SmartToolsHubModal
+            isOpen={showSmartToolsHub}
+            onClose={() => setShowSmartToolsHub(false)}
+            themeAccent={settings.themeAccent}
           />
         </Suspense>
       )}

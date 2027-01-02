@@ -128,6 +128,51 @@ export interface UpstreamGovernorBlockEvent {
 
 export type UpstreamGovernorBlockListener = (event: UpstreamGovernorBlockEvent) => void;
 
+export type CodeRequestStage = 'initial' | 'continuation' | 'repair';
+
+export type CodeStageStopReason =
+  | 'completed'
+  | 'governor_limit'
+  | 'provider_failure'
+  | 'http_503'
+  | 'timeout'
+  | 'client_aborted'
+  | 'budget_exhausted';
+
+export interface CodeRequestBudget {
+  requestId: string;
+  maxInitialAttempts: number;
+  maxContinuationPasses: number;
+  maxRepairPasses: number;
+  reserveRepairSlot: boolean;
+  initialAttempts: number;
+  continuationPasses: number;
+  repairPasses: number;
+  stopReason: CodeStageStopReason;
+  lastStage: CodeRequestStage;
+}
+
+export function createCodeRequestBudget(options?: {
+  requestId?: string;
+  maxInitialAttempts?: number;
+  maxContinuationPasses?: number;
+  maxRepairPasses?: number;
+  reserveRepairSlot?: boolean;
+}): CodeRequestBudget {
+  return {
+    requestId: options?.requestId || requestStorage.getStore()?.requestId || 'unknown',
+    maxInitialAttempts: Math.max(1, options?.maxInitialAttempts ?? 6),
+    maxContinuationPasses: Math.max(0, options?.maxContinuationPasses ?? 3),
+    maxRepairPasses: Math.max(0, options?.maxRepairPasses ?? 1),
+    reserveRepairSlot: options?.reserveRepairSlot !== false,
+    initialAttempts: 0,
+    continuationPasses: 0,
+    repairPasses: 0,
+    stopReason: 'completed',
+    lastStage: 'initial',
+  };
+}
+
 interface UpstreamRequestContext {
   requestId: string;
   distinctModelsByAccount: Map<string, Set<string>>;
@@ -137,6 +182,7 @@ interface UpstreamRequestContext {
   blockedModelsByAccount: Map<string, Set<string>>;
   extraSlotUsedByAccount: Set<string>;
   consecutiveFailuresByProvider: Map<string, number>;
+  codeStageCounts: Map<CodeRequestStage, number>;
   onBlock?: UpstreamGovernorBlockListener;
 }
 
@@ -152,6 +198,7 @@ export function enterUpstreamContext<T>(requestId: string, fn: () => T): T {
     blockedModelsByAccount: new Map(),
     extraSlotUsedByAccount: new Set(),
     consecutiveFailuresByProvider: new Map(),
+    codeStageCounts: new Map(),
   };
   return requestStorage.run(ctx, fn);
 }
@@ -175,6 +222,133 @@ function notifyGovernorBlock(event: UpstreamGovernorBlockEvent): void {
 
 export function getUpstreamContext(): UpstreamRequestContext | undefined {
   return requestStorage.getStore();
+}
+
+export function recordCodeStageInContext(stage: CodeRequestStage): void {
+  const ctx = requestStorage.getStore();
+  if (!ctx) return;
+  ctx.codeStageCounts.set(stage, (ctx.codeStageCounts.get(stage) || 0) + 1);
+}
+
+export function getCodeStageCountsInContext(): Record<CodeRequestStage, number> {
+  const ctx = requestStorage.getStore();
+  return {
+    initial: ctx?.codeStageCounts.get('initial') || 0,
+    continuation: ctx?.codeStageCounts.get('continuation') || 0,
+    repair: ctx?.codeStageCounts.get('repair') || 0,
+  };
+}
+
+function getMaxTotalCallsInContext(): number {
+  const ctx = requestStorage.getStore();
+  if (!ctx) return 0;
+  let highest = 0;
+  for (const count of ctx.totalCallsByAccount.values()) {
+    if (count > highest) highest = count;
+  }
+  return highest;
+}
+
+export function canContinueCode(
+  budget: CodeRequestBudget,
+  options?: { provider?: string; model?: string; accountKey?: string; currentHtmlLength?: number }
+): { allowed: boolean; reason: CodeStageStopReason } {
+  if (budget.continuationPasses >= budget.maxContinuationPasses) {
+    return { allowed: false, reason: 'budget_exhausted' };
+  }
+  const ctx = requestStorage.getStore();
+  const provider = String(options?.provider || '').toLowerCase();
+  const model = options?.model || '';
+  const accountKey = options?.accountKey ?? 'default';
+  const reserveSlots = budget.reserveRepairSlot && budget.repairPasses < budget.maxRepairPasses ? 1 : 0;
+
+  if (ctx && isGovernedProvider(provider)) {
+    const providerAcctKey = `${provider}::${accountKey}`;
+    const totalCalls = ctx.totalCallsByAccount.get(providerAcctKey) || 0;
+    if (totalCalls + reserveSlots >= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST) {
+      return { allowed: false, reason: 'governor_limit' };
+    }
+    if (model) {
+      const modelKey = `${provider}::${accountKey}::${model}`;
+      const modelAttempts = ctx.attemptsByModelKey.get(modelKey) || 0;
+      if (modelAttempts + reserveSlots >= GOVERNOR_MAX_ATTEMPTS_PER_MODEL) {
+        return { allowed: false, reason: 'governor_limit' };
+      }
+    }
+  } else if (getMaxTotalCallsInContext() + reserveSlots >= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST) {
+    return { allowed: false, reason: 'governor_limit' };
+  }
+
+  return { allowed: true, reason: 'completed' };
+}
+
+export function canRepairCode(
+  budget: CodeRequestBudget,
+  options?: { provider?: string; model?: string; accountKey?: string }
+): { allowed: boolean; reason: CodeStageStopReason } {
+  if (budget.repairPasses >= budget.maxRepairPasses) {
+    return { allowed: false, reason: 'budget_exhausted' };
+  }
+  const ctx = requestStorage.getStore();
+  const provider = String(options?.provider || '').toLowerCase();
+  const model = options?.model || '';
+  const accountKey = options?.accountKey ?? 'default';
+
+  if (ctx && isGovernedProvider(provider)) {
+    const providerAcctKey = `${provider}::${accountKey}`;
+    const totalCalls = ctx.totalCallsByAccount.get(providerAcctKey) || 0;
+    if (totalCalls >= GOVERNOR_MAX_TOTAL_CALLS_PER_REQUEST) {
+      return { allowed: false, reason: 'governor_limit' };
+    }
+    if (model) {
+      const modelKey = `${provider}::${accountKey}::${model}`;
+      const modelAttempts = ctx.attemptsByModelKey.get(modelKey) || 0;
+      if (modelAttempts >= GOVERNOR_MAX_ATTEMPTS_PER_MODEL) {
+        return { allowed: false, reason: 'governor_limit' };
+      }
+    }
+  }
+  return { allowed: true, reason: 'completed' };
+}
+
+export function recordCodeStageUsage(
+  budget: CodeRequestBudget,
+  stage: CodeRequestStage,
+  stopReason: CodeStageStopReason = 'completed'
+): void {
+  budget.lastStage = stage;
+  budget.stopReason = stopReason;
+  if (stage === 'initial') {
+    budget.initialAttempts += 1;
+  } else if (stage === 'continuation') {
+    budget.continuationPasses += 1;
+  } else if (stage === 'repair') {
+    budget.repairPasses += 1;
+  }
+  recordCodeStageInContext(stage);
+}
+
+export function classifyCodeStageStopReason(err: unknown, httpStatus?: number): CodeStageStopReason {
+  if (err instanceof UpstreamGovernorError || httpStatus === 429) {
+    return err instanceof UpstreamGovernorError ? 'governor_limit' : 'provider_failure';
+  }
+  if (httpStatus === 503) {
+    return 'http_503';
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (/\b503\b|service unavailable|overloaded/i.test(msg)) {
+    return 'http_503';
+  }
+  if (/abort|client disconnected/i.test(msg)) {
+    return 'client_aborted';
+  }
+  if (/timeout|timed\s*out|etimedout/i.test(msg)) {
+    return 'timeout';
+  }
+  if (/governor/i.test(msg)) {
+    return 'governor_limit';
+  }
+  return 'provider_failure';
 }
 
 export function recordProviderAttemptOutcome(provider: string, success: boolean): void {

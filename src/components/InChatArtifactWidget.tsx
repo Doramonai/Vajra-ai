@@ -13,6 +13,19 @@ import {
 } from '../types';
 import { authenticatedFetch, getFirebaseAuthHeaders } from '../lib/firebase';
 import {
+  buildArtifactContinuationDisplayLabel,
+  buildArtifactContinuationInternalPrompt,
+  type ArtifactContinuationPayload,
+} from '../lib/continuationDisplay';
+import {
+  appendCapturedPreviewError,
+  formatRuntimeErrorForRepair,
+  isAllowedPreviewSource,
+  parsePreviewPostMessage,
+  pushRollbackSnapshot,
+  type CapturedPreviewError,
+} from '../lib/previewTelemetry';
+import {
   Presentation,
   FileText,
   Mail,
@@ -61,6 +74,7 @@ import {
   Radio,
   Package,
   Globe,
+  Undo2,
 } from 'lucide-react';
 import { getAccessToken } from '../lib/googleDocs';
 import { sendGmailMessage } from '../lib/googleGmail';
@@ -111,7 +125,9 @@ interface InChatArtifactWidgetProps {
   themeAccent: ThemeAccent;
   appName?: string;
   isStreaming?: boolean;
+  isLatestInHistory?: boolean;
   onRefinePrompt?: (refinePrompt: string) => void;
+  onCompleteTruncatedArtifact?: (payload: ArtifactContinuationPayload) => void;
   onOpenInDevLab?: (artifact: InChatArtifact) => void;
   onPersistArtifactFix?: (
     fixedRawContent: string,
@@ -125,7 +141,9 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   themeAccent,
   appName,
   isStreaming = false,
+  isLatestInHistory = true,
   onRefinePrompt,
+  onCompleteTruncatedArtifact,
   onOpenInDevLab,
   onPersistArtifactFix,
 }) => {
@@ -136,18 +154,43 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
   const [iframeKey, setIframeKey] = useState(0);
   const [deviceView, setDeviceView] = useState<'desktop' | 'mobile'>('desktop');
   const [widgetRuntimeError, setWidgetRuntimeError] = useState<string | null>(null);
+  const [capturedErrors, setCapturedErrors] = useState<CapturedPreviewError[]>([]);
+  const [rollbackSnapshots, setRollbackSnapshots] = useState<string[]>([]);
+  const [autoFixNotice, setAutoFixNotice] = useState(false);
   const [fixedRawContent, setFixedRawContent] = useState<string | null>(null);
   const [isAutoFixing, setIsAutoFixing] = useState(false);
+  const [userExpandedPreview, setUserExpandedPreview] = useState(false);
   const inlineIframeRef = useRef<HTMLIFrameElement>(null);
   const modalIframeRef = useRef<HTMLIFrameElement>(null);
+  const capturedErrorsRef = useRef<CapturedPreviewError[]>([]);
+  const autoFixedArtifactIdsRef = useRef<Set<string>>(new Set());
 
   const effectiveRawContent = fixedRawContent ?? artifact.rawContent ?? '';
+  const effectiveRawContentRef = useRef(effectiveRawContent);
+  effectiveRawContentRef.current = effectiveRawContent;
+  capturedErrorsRef.current = capturedErrors;
 
   // Clear runtime error & local fixes when upstream artifact raw code changes
   useEffect(() => {
     setWidgetRuntimeError(null);
+    setCapturedErrors([]);
+    setRollbackSnapshots([]);
+    setAutoFixNotice(false);
     setFixedRawContent(null);
   }, [artifact.rawContent]);
+
+  const handleRestorePreviousVersion = () => {
+    if (rollbackSnapshots.length === 0) return;
+    const prevSnapshot = rollbackSnapshots[rollbackSnapshots.length - 1];
+    const currentSnapshot = effectiveRawContent;
+    setRollbackSnapshots((prev) => prev.slice(0, -1));
+    setFixedRawContent(prevSnapshot);
+    onPersistArtifactFix?.(prevSnapshot, currentSnapshot, artifact);
+    setWidgetRuntimeError(null);
+    setCapturedErrors([]);
+    setAutoFixNotice(false);
+    setIframeKey((k) => k + 1);
+  };
 
   // Capture runtime errors strictly from this widget's own sandboxed iframes
   useEffect(() => {
@@ -155,14 +198,22 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       const allowedSources = [
         inlineIframeRef.current?.contentWindow,
         modalIframeRef.current?.contentWindow,
-      ].filter(Boolean);
-      if (allowedSources.length === 0 || !allowedSources.includes(e.source as Window)) {
+      ];
+      if (!isAllowedPreviewSource(e.source, allowedSources)) {
         return;
       }
-      if (e.data && e.data.type === 'WIDGET_RUNTIME_ERROR') {
-        const rawErr = e.data.error;
-        const msg = typeof rawErr === 'string' ? rawErr : JSON.stringify(rawErr || 'Widget runtime error');
-        setWidgetRuntimeError(msg);
+      const parsed = parsePreviewPostMessage(e.data);
+      if (!parsed) return;
+
+      if (parsed.kind === 'error') {
+        setCapturedErrors((prev) => appendCapturedPreviewError(prev, parsed.payload, 10));
+        setWidgetRuntimeError(parsed.displayText);
+        setAutoFixNotice(false);
+      } else if (parsed.kind === 'ready') {
+        if (parsed.payload.hasCanvas && parsed.payload.zeroSizeCanvases > 0 && parsed.payload.zeroSizeCanvases === parsed.payload.canvasCount) {
+          const msg = 'Canvas initialized with zero bounding dimensions (0x0).';
+          setWidgetRuntimeError((prev) => prev || msg);
+        }
       }
     };
     window.addEventListener('message', handleWidgetMessage);
@@ -217,6 +268,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     transcript: string;
     transcriptLanguage?: string;
     transcriptSegments?: Array<{ startSec: number; timestamp: string; text: string }>;
+    transcriptUnavailableReason?: 'server_fetch_blocked' | 'no_captions';
     description?: string;
     hasTranscript: boolean;
     title?: string;
@@ -593,9 +645,14 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     return code;
   }, [effectiveRawContent, artifact.type, artifact.language, artifact.title, isWaitingForStreamCompletion, isTruncatedWidgetHtml]);
 
-  const handleDirectAutoFixError = async (errText: string) => {
+  const handleDirectAutoFixError = React.useCallback(async (errText: string, options?: { isAutomatic?: boolean }) => {
     if (isAutoFixing) return;
     setIsAutoFixing(true);
+    const snapshotCode = effectiveRawContentRef.current;
+    const diagnosticPayload =
+      capturedErrorsRef.current.length > 0
+        ? formatRuntimeErrorForRepair(capturedErrorsRef.current, snapshotCode) || errText
+        : errText;
     try {
       const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
       const res = await fetch(apiUrl('/api/devlab/build'), {
@@ -606,12 +663,12 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           buildTarget: artifact.widgetCategory === 'game' ? 'game_3d' : 'widget',
           projectName: artifact.title || 'Interactive Widget',
           action: 'fix',
-          errorLogs: errText,
+          errorLogs: diagnosticPayload,
           existingFiles: [
             {
               path: runtimeMode === 'sandpack' && sandpackConfig.template === 'react-ts' ? 'src/App.tsx' : 'index.html',
               language: artifact.language || 'html',
-              content: effectiveRawContent,
+              content: snapshotCode,
             },
           ],
         }),
@@ -620,27 +677,29 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
       if (res.ok && data?.ok && data?.project) {
         const fixedCode =
           (runtimeMode === 'sandpack'
-            ? data.project.files?.find((f: any) => /\.(?:tsx|jsx|ts|js)$/i.test(f.path))?.content
+            ? data.project.files?.find((f: { path: string; content?: string }) => /\.(?:tsx|jsx|ts|js)$/i.test(f.path))?.content
             : data.project.previewHtml) ||
           data.project.previewHtml ||
           data.project.files?.[0]?.content;
         if (fixedCode && String(fixedCode).trim()) {
           const nextFixed = String(fixedCode);
-          const previousCode = effectiveRawContent;
+          setRollbackSnapshots((prev) => pushRollbackSnapshot(prev, snapshotCode, 5));
           setFixedRawContent(nextFixed);
-          onPersistArtifactFix?.(nextFixed, previousCode, artifact);
+          onPersistArtifactFix?.(nextFixed, snapshotCode, artifact);
           setWidgetRuntimeError(null);
+          setCapturedErrors([]);
+          setAutoFixNotice(true);
           setIframeKey((k) => k + 1);
           return;
         }
       }
-      if (onRefinePrompt) {
+      if (!options?.isAutomatic && onRefinePrompt) {
         onRefinePrompt(
           t('artifactWidget.runtimeFixPrompt', { title: artifact.title, error: errText })
         );
       }
     } catch {
-      if (onRefinePrompt) {
+      if (!options?.isAutomatic && onRefinePrompt) {
         onRefinePrompt(
           t('artifactWidget.runtimeFixPrompt', { title: artifact.title, error: errText })
         );
@@ -648,7 +707,27 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
     } finally {
       setIsAutoFixing(false);
     }
-  };
+  }, [isAutoFixing, artifact, runtimeMode, sandpackConfig.template, onPersistArtifactFix, onRefinePrompt, t]);
+
+  // Bounded 1-pass auto-repair when a newly generated widget hits an immediate render crash
+  useEffect(() => {
+    if (
+      isStreaming ||
+      !isLatestInHistory ||
+      isAutoFixing ||
+      !widgetRuntimeError ||
+      fixedRawContent !== null ||
+      autoFixedArtifactIdsRef.current.has(artifact.id)
+    ) {
+      return;
+    }
+    const crashError = capturedErrors.find(
+      (err) => err.type === 'onerror' || err.type === 'unhandledrejection' || err.type === 'zero_size_canvas'
+    );
+    if (!crashError) return;
+    autoFixedArtifactIdsRef.current.add(artifact.id);
+    void handleDirectAutoFixError(widgetRuntimeError, { isAutomatic: true });
+  }, [artifact.id, capturedErrors, fixedRawContent, handleDirectAutoFixError, isAutoFixing, isLatestInHistory, isStreaming, widgetRuntimeError]);
 
   // Download Code Script or Runnable HTML Widget
   const handleDownloadCode = () => {
@@ -1131,7 +1210,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           const res = await authenticatedFetch(apiUrl('/api/youtube/transcript'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url_or_id: watchUrl || safeVideoId }),
+            body: JSON.stringify({ url_or_id: watchUrl || safeVideoId, preferredLanguage: uiLanguage }),
           });
           const data = await res.json();
           if (!res.ok || data.status !== 'success') {
@@ -1141,6 +1220,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             transcript: String(data.transcript || '').trim(),
             transcriptLanguage: data.transcriptLanguage,
             transcriptSegments: Array.isArray(data.transcriptSegments) ? data.transcriptSegments : [],
+            transcriptUnavailableReason:
+              data.transcriptUnavailableReason === 'server_fetch_blocked' || data.transcriptUnavailableReason === 'no_captions'
+                ? data.transcriptUnavailableReason
+                : undefined,
             description: String(data.description || '').trim(),
             hasTranscript: Boolean(data.hasTranscript && data.transcript),
             title: data.title,
@@ -1162,6 +1245,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
               transcript: String(data.transcript || '').trim(),
               transcriptLanguage: data.transcriptLanguage,
               transcriptSegments: Array.isArray(data.transcriptSegments) ? data.transcriptSegments : [],
+              transcriptUnavailableReason:
+                data.transcriptUnavailableReason === 'server_fetch_blocked' || data.transcriptUnavailableReason === 'no_captions'
+                  ? data.transcriptUnavailableReason
+                  : undefined,
               description: String(data.description || '').trim(),
               hasTranscript: Boolean(data.hasTranscript && data.transcript),
               title: data.title,
@@ -1352,16 +1439,18 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           {/* Inline Real Transcript Drawer */}
           {ytActivePanel === 'transcript' && ytTranscript && (
             <div className="mt-3 rounded-xl bg-[#090b10] border border-[#222736] p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#1d2230]">
-                <span className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pb-2 border-b border-[#1d2230]">
+                <span className="text-xs font-bold text-cyan-300 flex items-start sm:items-center gap-1.5 min-w-0">
+                  <FileText className="w-3.5 h-3.5 shrink-0 mt-0.5 sm:mt-0" />
+                  <span className="leading-snug">
                     {ytTranscript.hasTranscript
                       ? t('artifactWidget.ytRealTranscript', { lang: ytTranscript.transcriptLanguage || 'Captions' })
-                      : t('artifactWidget.ytNoCaptionsDesc')}
+                      : ytTranscript.transcriptUnavailableReason === 'server_fetch_blocked'
+                        ? t('artifactWidget.ytServerBlockedDesc')
+                        : t('artifactWidget.ytNoCaptionsDesc')}
                   </span>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
                     onClick={() => {
@@ -1375,16 +1464,16 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                         })
                       );
                     }}
-                    className="px-2 py-0.5 rounded-md bg-cyan-950/60 hover:bg-cyan-900/80 border border-cyan-500/40 text-[10px] text-cyan-200 flex items-center gap-1 cursor-pointer"
+                    className="px-3.5 py-1.5 min-h-[38px] rounded-lg bg-cyan-950/60 hover:bg-cyan-900/80 border border-cyan-500/40 text-xs font-medium text-cyan-200 flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
                   >
-                    <Radio className="w-3 h-3" />
-                    <span>🎙️ Audio Notes</span>
+                    <Radio className="w-3.5 h-3.5 shrink-0" />
+                    <span>Audio Notes</span>
                   </button>
                   {(ytTranscript.transcript || ytTranscript.description) && (
                     <button
                       type="button"
                       onClick={() => handleCopyText(ytTranscript.transcript || ytTranscript.description || '')}
-                      className="px-2 py-0.5 rounded-md bg-[#151822] hover:bg-[#1e2331] border border-[#282e3f] text-[10px] text-slate-300 cursor-pointer"
+                      className="px-3 py-1.5 min-h-[38px] rounded-lg bg-[#151822] hover:bg-[#1e2331] border border-[#282e3f] text-xs text-slate-300 shrink-0 whitespace-nowrap cursor-pointer"
                     >
                       {t('artifactWidget.copyBtn')}
                     </button>
@@ -1392,8 +1481,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                 </div>
               </div>
               {!ytTranscript.hasTranscript && (
-                <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
-                  {t('artifactWidget.ytNoCaptionsNotice')}
+                <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/20 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                  {ytTranscript.transcriptUnavailableReason === 'server_fetch_blocked'
+                    ? t('artifactWidget.ytServerBlockedNotice')
+                    : t('artifactWidget.ytNoCaptionsNotice')}
                 </p>
               )}
               <div className="max-h-56 overflow-y-auto pr-1 space-y-1 text-xs text-slate-200 leading-relaxed">
@@ -1418,12 +1509,12 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
           {/* Inline AI Summary Drawer */}
           {ytActivePanel === 'summary' && ytSummary && (
             <div className="mt-3 rounded-xl bg-[#090b10] border border-[#222736] p-3 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between pb-1.5 border-b border-[#1d2230]">
-                <span className="font-bold text-emerald-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" />
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pb-2 border-b border-[#1d2230]">
+                <span className="font-bold text-emerald-300 flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('artifactWidget.ytSummaryHeader')}</span>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
                     onClick={() => {
@@ -1437,10 +1528,10 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                         })
                       );
                     }}
-                    className="px-2 py-0.5 rounded-md bg-cyan-950/60 hover:bg-cyan-900/80 border border-cyan-500/40 text-[10px] text-cyan-200 flex items-center gap-1 cursor-pointer"
+                    className="px-3.5 py-1.5 min-h-[38px] rounded-lg bg-cyan-950/60 hover:bg-cyan-900/80 border border-cyan-500/40 text-xs font-medium text-cyan-200 flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
                   >
-                    <Radio className="w-3 h-3" />
-                    <span>🎙️ Audio Notes</span>
+                    <Radio className="w-3.5 h-3.5 shrink-0" />
+                    <span>Audio Notes</span>
                   </button>
                   <button
                     type="button"
@@ -1449,7 +1540,7 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                         `${ytSummary.overview}\n\n${t('artifactWidget.ytKeyTakeaways')}\n${ytSummary.keyTakeaways.map((k) => `- ${k}`).join('\n')}\n\n${t('artifactWidget.ytStudyNotesLabel')}\n${ytSummary.studyNotes}`
                       )
                     }
-                    className="px-2 py-0.5 rounded-md bg-[#151822] hover:bg-[#1e2331] border border-[#282e3f] text-[10px] text-slate-300 cursor-pointer"
+                    className="px-3 py-1.5 min-h-[38px] rounded-lg bg-[#151822] hover:bg-[#1e2331] border border-[#282e3f] text-xs text-slate-300 shrink-0 whitespace-nowrap cursor-pointer"
                   >
                     {t('artifactWidget.copyBtn')}
                   </button>
@@ -2274,11 +2365,25 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             </button>
           )}
 
+          {/* 1-Click Rollback Previous Version Button */}
+          {rollbackSnapshots.length > 0 && (
+            <button
+              type="button"
+              onClick={handleRestorePreviousVersion}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              title={t('artifactWidget.restorePrevious')}
+            >
+              <Undo2 className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{t('artifactWidget.restorePrevious')}</span>
+            </button>
+          )}
+
           {/* Quick Refresh Iframe Button */}
           <button
             type="button"
             onClick={() => {
               setWidgetRuntimeError(null);
+              setCapturedErrors([]);
               setIframeKey((k) => k + 1);
             }}
             className="p-1.5 rounded-xl bg-[#131722] hover:bg-[#1c2234] border border-[#262935] text-slate-300 hover:text-white transition-colors cursor-pointer"
@@ -2299,6 +2404,24 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
         </div>
       </div>
 
+      {/* Auto-Fixed Rollback Notice Banner */}
+      {autoFixNotice && !widgetRuntimeError && rollbackSnapshots.length > 0 && (
+        <div className="p-2.5 rounded-xl bg-emerald-950/75 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-200 animate-fadeIn">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="truncate">{t('artifactWidget.autoFixedBanner')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRestorePreviousVersion}
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Undo2 className="w-3 h-3 text-emerald-400" />
+            <span>{t('artifactWidget.restorePrevious')}</span>
+          </button>
+        </div>
+      )}
+
       {/* Prominent Runtime Error Auto-Fix Banner */}
       {widgetRuntimeError && (
         <div className="p-3 rounded-xl bg-gradient-to-r from-rose-950/90 via-red-950/80 to-slate-900 border border-rose-500/50 flex flex-wrap items-center justify-between gap-2.5 text-xs text-rose-200 shadow-lg shadow-rose-950/40 animate-fadeIn">
@@ -2307,13 +2430,29 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
             <div className="min-w-0">
               <span className="font-bold text-rose-300">{t('artifactWidget.runtimeErrorLabel')}</span>{' '}
               <span className="font-mono text-[11px] text-rose-200/90 break-all">{widgetRuntimeError}</span>
+              {capturedErrors.length > 1 && (
+                <span className="ml-2 text-[10px] font-mono text-rose-300/80">
+                  ({capturedErrors.length} captured)
+                </span>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {rollbackSnapshots.length > 0 && (
+              <button
+                type="button"
+                onClick={handleRestorePreviousVersion}
+                className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Undo2 className="w-3 h-3 text-emerald-400" />
+                <span>{t('artifactWidget.restorePrevious')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 setWidgetRuntimeError(null);
+                setCapturedErrors([]);
                 setIframeKey((k) => k + 1);
               }}
               className="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
@@ -2384,14 +2523,28 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2">
-                    {onRefinePrompt && (
+                    {(onCompleteTruncatedArtifact || onRefinePrompt) && (
                       <button
                         type="button"
                         onClick={() => {
-                          const tailAnchor = (effectiveRawContent || '').trimEnd().slice(-800);
-                          onRefinePrompt(
-                            `The previous HTML artifact for "${artifact.title || 'this app'}" was truncated before closing tags. Continue STRICTLY from this exact tail anchor — do NOT restart from line 1 or repeat already-written lines. Output ONLY the remaining code ending with all required closing tags (</script>, </body>, </html>).\n---END_ANCHOR---\n${tailAnchor}\n---CONTINUE_HERE---`
-                          );
+                          const title = (artifact.title || 'this app').trim() || 'this app';
+                          const previousRawContent = effectiveRawContent || '';
+                          const displayLabel = buildArtifactContinuationDisplayLabel(title, uiLanguage);
+                          if (onCompleteTruncatedArtifact) {
+                            const internalPrompt = buildArtifactContinuationInternalPrompt(
+                              title,
+                              previousRawContent
+                            );
+                            onCompleteTruncatedArtifact({
+                              artifact,
+                              title,
+                              previousRawContent,
+                              displayLabel,
+                              internalPrompt,
+                            });
+                          } else if (onRefinePrompt) {
+                            onRefinePrompt(displayLabel);
+                          }
                         }}
                         className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
@@ -2407,7 +2560,37 @@ export const InChatArtifactWidget: React.FC<InChatArtifactWidgetProps> = ({
                       <Code className="w-3.5 h-3.5" />
                       <span>{t('artifactWidget.viewIncompleteCode')}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCode}
+                      className="px-3.5 py-2 rounded-xl bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-200 border border-cyan-500/40 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{t('artifactWidget.downloadPartialHtml')}</span>
+                    </button>
                   </div>
+                </div>
+              ) : !isModal && !isLatestInHistory && !userExpandedPreview ? (
+                <div className="w-full h-full min-h-[168px] flex flex-col items-center justify-center gap-3 p-5 bg-[#0c0e14] text-slate-200 text-center">
+                  <div className="w-11 h-11 rounded-2xl bg-slate-800/80 border border-slate-700/80 flex items-center justify-center">
+                    <Play className="w-5 h-5 text-cyan-400" />
+                  </div>
+                  <div className="space-y-1 max-w-sm">
+                    <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                      {artifact.title}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Preview paused to keep scrolling smooth on mobile.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUserExpandedPreview(true)}
+                    className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Open Live Preview</span>
+                  </button>
                 </div>
               ) : runtimeMode === 'sandpack' && sandpackConfig.canRunInSandpack ? (
                 <SandpackRunner

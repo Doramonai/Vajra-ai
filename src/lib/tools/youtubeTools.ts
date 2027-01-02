@@ -99,6 +99,8 @@ export interface SummarizeYoutubeResult {
   transcript?: string;
   transcriptLanguage?: string;
   transcriptSegments?: YouTubeTranscriptSegment[];
+  transcriptUnavailableReason?: 'server_fetch_blocked' | 'no_captions';
+  availableCaptionLanguages?: string[];
   description?: string;
   note?: string;
   error?: string;
@@ -244,6 +246,7 @@ function parseYouTubeCaptionPayload(rawBody: string): {
 }
 
 interface YtPlayerResponseJson {
+  playabilityStatus?: { status?: string; reason?: string };
   captions?: { playerCaptionsTracklistRenderer?: { captionTracks?: CaptionTrackCandidate[] } };
   videoDetails?: { title?: string; author?: string; shortDescription?: string };
 }
@@ -296,24 +299,38 @@ type CaptionTrackCandidate = {
   name?: { simpleText?: string; runs?: Array<{ text?: string }> };
 };
 
-function selectPreferredCaptionTracks(tracks: CaptionTrackCandidate[]): CaptionTrackCandidate[] {
+function selectPreferredCaptionTracks(
+  tracks: CaptionTrackCandidate[],
+  preferredLanguage?: string
+): CaptionTrackCandidate[] {
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
+  const rawPref = String(preferredLanguage || '').trim().toLowerCase();
+  const prefBase = rawPref.split(/[-_]/)[0] || '';
   const scoreTrack = (t: CaptionTrackCandidate): number => {
     const code = (t.languageCode || '').toLowerCase();
     const isManual = t.kind !== 'asr';
     let score = isManual ? 50 : 10;
-    if (code === 'en' || code === 'en-in' || code === 'en-us' || code === 'en-gb') score += 30;
-    else if (code.startsWith('en')) score += 25;
-    else if (code === 'hi' || code.startsWith('hi')) score += 24;
+    if (prefBase && (code === rawPref || code === prefBase || code.startsWith(`${prefBase}-`))) {
+      score += 100;
+    } else if (code === 'en' || code === 'en-in' || code === 'en-us' || code === 'en-gb') {
+      score += 30;
+    } else if (code.startsWith('en')) {
+      score += 25;
+    } else if (code === 'hi' || code.startsWith('hi')) {
+      score += 20;
+    }
     return score;
   };
-  return [...tracks].filter((t) => typeof t?.baseUrl === 'string' && t.baseUrl.length > 10).sort((a, b) => scoreTrack(b) - scoreTrack(a));
+  return [...tracks]
+    .filter((t) => typeof t?.baseUrl === 'string' && t.baseUrl.length > 10)
+    .sort((a, b) => scoreTrack(b) - scoreTrack(a));
 }
 
 async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promise<{
   transcript: string;
   segments: YouTubeTranscriptSegment[];
   languageLabel: string;
+  blocked?: boolean;
 } | null> {
   const rawBaseUrl = String(track.baseUrl || '').replace(/\\u0026/g, '&').trim();
   const baseCheck = await assertSafePublicUrl(rawBaseUrl);
@@ -345,6 +362,7 @@ async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promis
     // ignore
   }
 
+  let sawBlock = false;
   for (const targetUrl of candidateUrls) {
     try {
       const capRes = await safeFetchPublicUrl(
@@ -352,14 +370,28 @@ async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promis
         {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8,*;q=0.5',
+            Accept: 'application/json,text/vtt,text/xml,*/*;q=0.8',
+            Referer: 'https://www.youtube.com/',
+            Origin: 'https://www.youtube.com',
           },
         },
         { timeoutMs: 5500 }
       );
+      if (capRes.status === 403 || capRes.status === 429) {
+        sawBlock = true;
+        continue;
+      }
       if (!capRes.ok) continue;
       const capRaw = await capRes.text();
-      if (!capRaw || capRaw.trim().length < 5) continue;
+      if (!capRaw || capRaw.trim().length < 5) {
+        sawBlock = true;
+        continue;
+      }
+      if (/sorry\/index|recaptcha|consent\.youtube\.com|sign in to confirm/i.test(capRaw)) {
+        sawBlock = true;
+        continue;
+      }
       const parsed = parseYouTubeCaptionPayload(capRaw);
       if (parsed.transcript.length > 15) {
         return {
@@ -369,10 +401,25 @@ async function fetchCaptionTrackTranscript(track: CaptionTrackCandidate): Promis
         };
       }
     } catch {
-      // try next format
+      sawBlock = true;
     }
   }
+  if (sawBlock) {
+    return { transcript: '', segments: [], languageLabel, blocked: true };
+  }
   return null;
+}
+
+function isPlayerResponseBlocked(json: YtPlayerResponseJson | null | undefined): boolean {
+  if (!json) return false;
+  const status = String(json.playabilityStatus?.status || '').toUpperCase();
+  const reason = String(json.playabilityStatus?.reason || '').toLowerCase();
+  if (status === 'LOGIN_REQUIRED' || status === 'ERROR' || status === 'UNPLAYABLE') {
+    if (/bot|sign in|confirm|captcha|automated|rate/i.test(reason) || status === 'LOGIN_REQUIRED') {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function fetchInnertubePlayerDetails(videoId: string): Promise<{
@@ -380,8 +427,17 @@ async function fetchInnertubePlayerDetails(videoId: string): Promise<{
   author?: string;
   description?: string;
   captionTracks: CaptionTrackCandidate[];
+  hadValidPlayerResponse: boolean;
+  wasBlocked: boolean;
 }> {
   const clientContexts = [
+    {
+      clientName: 'WEB',
+      clientVersion: '2.20250101.00.00',
+      hl: 'en',
+      gl: 'IN',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    },
     {
       clientName: 'ANDROID',
       clientVersion: '20.10.38',
@@ -404,8 +460,14 @@ async function fetchInnertubePlayerDetails(videoId: string): Promise<{
   const playerEndpoint = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
   const endpointCheck = await assertSafePublicUrl(playerEndpoint);
   if (!endpointCheck.safe || !endpointCheck.url) {
-    return { captionTracks: [] };
+    return { captionTracks: [], hadValidPlayerResponse: false, wasBlocked: false };
   }
+
+  let bestTitle: string | undefined;
+  let bestAuthor: string | undefined;
+  let bestDescription: string | undefined;
+  let hadValidPlayerResponse = false;
+  let wasBlocked = false;
 
   for (const ctx of clientContexts) {
     try {
@@ -417,7 +479,9 @@ async function fetchInnertubePlayerDetails(videoId: string): Promise<{
           headers: {
             'Content-Type': 'application/json',
             'User-Agent': userAgent,
-            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8,*;q=0.5',
+            Origin: 'https://www.youtube.com',
+            Referer: `https://www.youtube.com/watch?v=${videoId}`,
           },
           body: JSON.stringify({
             context: { client: clientPayload },
@@ -426,28 +490,56 @@ async function fetchInnertubePlayerDetails(videoId: string): Promise<{
         },
         { timeoutMs: 5500 }
       );
+      if (res.status === 403 || res.status === 429) {
+        wasBlocked = true;
+        continue;
+      }
       if (!res.ok) continue;
       const json = (await res.json()) as YtPlayerResponseJson;
+      if (isPlayerResponseBlocked(json)) {
+        wasBlocked = true;
+      }
       const tracks = json?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
       const details = json?.videoDetails || {};
       const outTracks: CaptionTrackCandidate[] = Array.isArray(tracks) ? tracks : [];
-      if (outTracks.length > 0 || details?.title) {
+      if (typeof details.title === 'string' && !bestTitle) bestTitle = details.title.trim();
+      if (typeof details.author === 'string' && !bestAuthor) bestAuthor = details.author.trim();
+      if (typeof details.shortDescription === 'string' && !bestDescription) {
+        bestDescription = details.shortDescription.slice(0, 1800);
+      }
+      if (json?.playabilityStatus?.status === 'OK' || details?.title) {
+        hadValidPlayerResponse = true;
+      }
+      if (outTracks.length > 0) {
         return {
-          title: typeof details.title === 'string' ? details.title.trim() : undefined,
-          author: typeof details.author === 'string' ? details.author.trim() : undefined,
-          description: typeof details.shortDescription === 'string' ? details.shortDescription.slice(0, 1800) : undefined,
+          title: bestTitle,
+          author: bestAuthor,
+          description: bestDescription,
           captionTracks: outTracks,
+          hadValidPlayerResponse: true,
+          wasBlocked,
         };
       }
     } catch {
-      // try next client
+      wasBlocked = true;
     }
   }
-  return { captionTracks: [] };
+  return {
+    title: bestTitle,
+    author: bestAuthor,
+    description: bestDescription,
+    captionTracks: [],
+    hadValidPlayerResponse,
+    wasBlocked,
+  };
 }
 
-export async function executeSummarizeYoutubeTool(params: { url_or_id: string }): Promise<SummarizeYoutubeResult> {
+export async function executeSummarizeYoutubeTool(params: {
+  url_or_id: string;
+  preferredLanguage?: string;
+}): Promise<SummarizeYoutubeResult> {
   const input = typeof params?.url_or_id === 'string' ? params.url_or_id.trim() : '';
+  const preferredLanguage = typeof params?.preferredLanguage === 'string' ? params.preferredLanguage.trim() : undefined;
   const videoId = extractYouTubeVideoId(input);
   if (!videoId) {
     return { status: 'error', error: 'Invalid YouTube URL or 11-character video ID.' };
@@ -464,6 +556,8 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
   let transcript = '';
   let transcriptLanguage = '';
   let transcriptSegments: YouTubeTranscriptSegment[] = [];
+  let hadValidPlayerResponse = false;
+  let sawServerBlock = false;
   const captionTracks: CaptionTrackCandidate[] = [];
 
   const [oembedOutcome, innertubeOutcome, watchOutcome] = await Promise.allSettled([
@@ -483,12 +577,17 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
         {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8,*;q=0.5',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            Referer: 'https://www.youtube.com/',
           },
         },
         { timeoutMs: 5500 }
       ).catch(() => null);
-      return r && r.ok ? r.text() : '';
+      if (!r) return { html: '', blocked: true };
+      if (r.status === 403 || r.status === 429) return { html: '', blocked: true };
+      if (!r.ok) return { html: '', blocked: false };
+      return { html: await r.text(), blocked: false };
     })(),
   ]);
 
@@ -506,52 +605,64 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
     if (!title && inner.title) title = inner.title;
     if (!author && inner.author) author = inner.author;
     if (!description && inner.description) description = inner.description;
+    if (inner.hadValidPlayerResponse) hadValidPlayerResponse = true;
+    if (inner.wasBlocked) sawServerBlock = true;
     if (inner.captionTracks.length > 0) {
       captionTracks.push(...inner.captionTracks);
     }
   }
 
   if (watchOutcome.status === 'fulfilled' && watchOutcome.value) {
-    const html = watchOutcome.value;
-    if (!title) {
-      const titleTag = html.match(/<title>([^<]+)<\/title>/i);
-      if (titleTag?.[1]) {
-        title = decodeBasicHtmlEntities(titleTag[1].replace(/\s*-\s*YouTube\s*$/i, '').trim());
+    if (watchOutcome.value.blocked) sawServerBlock = true;
+    const html = watchOutcome.value.html;
+    if (html) {
+      if (/sorry\/index|recaptcha|consent\.youtube\.com|sign in to confirm you.?re not a bot/i.test(html)) {
+        sawServerBlock = true;
       }
-    }
-    const playerJson = extractBalancedJsonFromMarker(html, 'ytInitialPlayerResponse =');
-    if (playerJson) {
-      if (!title && typeof playerJson?.videoDetails?.title === 'string') {
-        title = playerJson.videoDetails.title.trim();
-      }
-      if (!author && typeof playerJson?.videoDetails?.author === 'string') {
-        author = playerJson.videoDetails.author.trim();
-      }
-      if (!description && typeof playerJson?.videoDetails?.shortDescription === 'string') {
-        description = playerJson.videoDetails.shortDescription.slice(0, 1800);
-      }
-      const htmlTracks = playerJson?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-      if (Array.isArray(htmlTracks) && htmlTracks.length > 0) {
-        captionTracks.push(...htmlTracks);
-      }
-    } else {
-      if (!description) {
-        const descMatch = html.match(/"shortDescription":"((?:\\.|[^"\\])*)"/);
-        if (descMatch?.[1]) {
-          try {
-            description = String(JSON.parse(`"${descMatch[1]}"`)).slice(0, 1800);
-          } catch {
-            description = descMatch[1].slice(0, 1800);
-          }
+      if (!title) {
+        const titleTag = html.match(/<title>([^<]+)<\/title>/i);
+        if (titleTag?.[1]) {
+          title = decodeBasicHtmlEntities(titleTag[1].replace(/\s*-\s*YouTube\s*$/i, '').trim());
         }
       }
-      const tracksMatch = html.match(/"captionTracks"\s*:\s*(\[[\s\S]*?\])\s*,\s*"/);
-      if (tracksMatch?.[1]) {
-        try {
-          const parsedTracks = JSON.parse(tracksMatch[1]) as CaptionTrackCandidate[];
-          if (Array.isArray(parsedTracks)) captionTracks.push(...parsedTracks);
-        } catch {
-          // ignore
+      const playerJson = extractBalancedJsonFromMarker(html, 'ytInitialPlayerResponse =');
+      if (playerJson) {
+        if (isPlayerResponseBlocked(playerJson)) sawServerBlock = true;
+        if (playerJson?.playabilityStatus?.status === 'OK' || playerJson?.videoDetails?.title) {
+          hadValidPlayerResponse = true;
+        }
+        if (!title && typeof playerJson?.videoDetails?.title === 'string') {
+          title = playerJson.videoDetails.title.trim();
+        }
+        if (!author && typeof playerJson?.videoDetails?.author === 'string') {
+          author = playerJson.videoDetails.author.trim();
+        }
+        if (!description && typeof playerJson?.videoDetails?.shortDescription === 'string') {
+          description = playerJson.videoDetails.shortDescription.slice(0, 1800);
+        }
+        const htmlTracks = playerJson?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        if (Array.isArray(htmlTracks) && htmlTracks.length > 0) {
+          captionTracks.push(...htmlTracks);
+        }
+      } else {
+        if (!description) {
+          const descMatch = html.match(/"shortDescription":"((?:\\.|[^"\\])*)"/);
+          if (descMatch?.[1]) {
+            try {
+              description = String(JSON.parse(`"${descMatch[1]}"`)).slice(0, 1800);
+            } catch {
+              description = descMatch[1].slice(0, 1800);
+            }
+          }
+        }
+        const tracksMatch = html.match(/"captionTracks"\s*:\s*(\[[\s\S]*?\])\s*,\s*"/);
+        if (tracksMatch?.[1]) {
+          try {
+            const parsedTracks = JSON.parse(tracksMatch[1]) as CaptionTrackCandidate[];
+            if (Array.isArray(parsedTracks)) captionTracks.push(...parsedTracks);
+          } catch {
+            // ignore
+          }
         }
       }
     }
@@ -565,8 +676,20 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
     return true;
   });
 
-  for (const candidate of selectPreferredCaptionTracks(uniqueTracks).slice(0, 3)) {
+  const availableCaptionLanguages = Array.from(
+    new Set(
+      uniqueTracks
+        .map((t) => String(t?.languageCode || '').trim())
+        .filter(Boolean)
+    )
+  );
+
+  for (const candidate of selectPreferredCaptionTracks(uniqueTracks, preferredLanguage).slice(0, 6)) {
     const extracted = await fetchCaptionTrackTranscript(candidate);
+    if (extracted?.blocked) {
+      sawServerBlock = true;
+      continue;
+    }
     if (extracted && extracted.transcript) {
       transcript = extracted.transcript;
       transcriptSegments = extracted.segments;
@@ -578,17 +701,43 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
   if (!transcript) {
     try {
       const listUrl = `https://www.youtube.com/api/timedtext?type=list&v=${videoId}`;
-      const listRes = await safeFetchPublicUrl(listUrl, {}, { timeoutMs: 4000 }).catch(() => null);
-      if (listRes && listRes.ok) {
+      const listRes = await safeFetchPublicUrl(
+        listUrl,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8,*;q=0.5',
+            Referer: `https://www.youtube.com/watch?v=${videoId}`,
+          },
+        },
+        { timeoutMs: 4500 }
+      ).catch(() => null);
+      if (listRes && (listRes.status === 403 || listRes.status === 429)) {
+        sawServerBlock = true;
+      } else if (listRes && listRes.ok) {
         const xml = await listRes.text();
         const trackAttrs = Array.from(xml.matchAll(/<track\b([^>]+)\/>/gi));
-        for (const tm of trackAttrs.slice(0, 2)) {
+        for (const tm of trackAttrs.slice(0, 3)) {
           const langMatch = tm[1].match(/\blang_code="([^"]+)"/i);
           const nameMatch = tm[1].match(/\bname="([^"]*)"/i);
           const langCode = langMatch?.[1];
           if (!langCode) continue;
           const capUrl = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${encodeURIComponent(langCode)}${nameMatch?.[1] ? `&name=${encodeURIComponent(nameMatch[1])}` : ''}&fmt=json3`;
-          const capRes = await safeFetchPublicUrl(capUrl, {}, { timeoutMs: 4000 }).catch(() => null);
+          const capRes = await safeFetchPublicUrl(
+            capUrl,
+            {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8,*;q=0.5',
+                Referer: `https://www.youtube.com/watch?v=${videoId}`,
+              },
+            },
+            { timeoutMs: 4500 }
+          ).catch(() => null);
+          if (capRes && (capRes.status === 403 || capRes.status === 429)) {
+            sawServerBlock = true;
+            continue;
+          }
           if (capRes && capRes.ok) {
             const parsed = parseYouTubeCaptionPayload(await capRes.text());
             if (parsed.transcript.length > 15) {
@@ -601,7 +750,7 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
         }
       }
     } catch {
-      // ignore fallback errors
+      sawServerBlock = true;
     }
   }
 
@@ -611,9 +760,18 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
       videoId,
       watchUrl,
       embedUrl,
-      error: 'Could not retrieve YouTube video metadata or captions.',
+      transcriptUnavailableReason: sawServerBlock ? 'server_fetch_blocked' : 'no_captions',
+      error: sawServerBlock
+        ? "Server couldn't fetch the full text transcript — turn on CC inside the video player above, or tap AI Summary."
+        : 'Could not retrieve YouTube video metadata or captions.',
     };
   }
+
+  const transcriptUnavailableReason: 'server_fetch_blocked' | 'no_captions' | undefined = transcript
+    ? undefined
+    : sawServerBlock || uniqueTracks.length > 0 || !hadValidPlayerResponse
+      ? 'server_fetch_blocked'
+      : 'no_captions';
 
   return {
     status: 'success',
@@ -627,10 +785,14 @@ export async function executeSummarizeYoutubeTool(params: { url_or_id: string })
     transcript,
     transcriptLanguage: transcriptLanguage || undefined,
     transcriptSegments,
+    transcriptUnavailableReason,
+    availableCaptionLanguages: availableCaptionLanguages.length > 0 ? availableCaptionLanguages : undefined,
     description,
     note: transcript
       ? 'Real captions transcript and metadata extracted. When appropriate, embed the video in chat using ```youtube\n' + watchUrl + '\n```.'
-      : 'This video does not have creator captions/subtitles available; summarize only from the verified title and description above without inventing transcript lines.',
+      : transcriptUnavailableReason === 'server_fetch_blocked'
+        ? "Server couldn't fetch the full text transcript — turn on CC inside the video player above, or tap AI Summary."
+        : 'This video does not have creator captions/subtitles available; summarize only from the verified title and description above without inventing transcript lines.',
   };
 }
 

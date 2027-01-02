@@ -60,10 +60,10 @@ export function isLikelyReasoningModelId(
 }
 
 /**
- * Centralized upstream timeout ceilings shared identically across all 6 providers.
- * - connectTimeoutMs: 200s standard / 240s large code or deep-thinking
- * - firstChunkTimeoutMs: 240s non-reasoning / 360s reasoning or thinking models
- * - timeoutMs: 300s standard (420s if reasoning model needs >300s first chunk) / 980s large code or deep-thinking
+ * Centralized upstream timeout ceilings shared identically across all 6 providers (1.5x scale).
+ * - connectTimeoutMs: 690s standard / 720s large code or deep-thinking
+ * - firstChunkTimeoutMs: 720s non-reasoning / 810s reasoning or thinking models
+ * - timeoutMs: 900s standard (990s if reasoning model needs >810s first chunk) / 1530s (25.5m) large code or deep-thinking
  */
 export function resolveUpstreamTimeouts(params: {
   isLargeCodeTask: boolean;
@@ -76,13 +76,13 @@ export function resolveUpstreamTimeouts(params: {
     isReasoningModel = false,
   } = params;
   const isHeavyTask = Boolean(isLargeCodeTask || isDeepThinkingMode);
-  const connectTimeoutMs = isHeavyTask ? 240_000 : 200_000;
-  const firstChunkTimeoutMs = isReasoningModel ? 360_000 : 240_000;
+  const connectTimeoutMs = isHeavyTask ? 720_000 : 690_000;
+  const firstChunkTimeoutMs = isReasoningModel ? 810_000 : 720_000;
   const timeoutMs = isHeavyTask
-    ? 980_000
+    ? 1_530_000
     : isReasoningModel
-      ? 420_000
-      : 300_000;
+      ? 990_000
+      : 900_000;
   return {
     connectTimeoutMs,
     firstChunkTimeoutMs,
@@ -102,10 +102,9 @@ export function resolveHighOutputCodingBudget(
 
   switch (provider) {
     case 'gemini': {
-      const isFlashLite = m.includes('flash-lite');
       return {
         maxTokens: 65536,
-        retryMaxTokens: isFlashLite ? 32768 : 65536,
+        retryMaxTokens: 65536,
       };
     }
     case 'nvidia': {
@@ -207,4 +206,114 @@ export const STUDIO_GRADE_APP_GAME_DIRECTIVE = `🏗️ [STUDIO-GRADE COMPLETE A
 - MULTI-INPUT CONTROLLER & FAIR PROGRESSION: On \`reset()\` and \`start()\`, spawn the player centered in the active stage/lane immediately (never at \`x: 0, y: 0\`). Wire responsive keyboard, tap, pointer, continuous touch-hold, and swipe controls with zero dead handlers, forgiving fair collision hitboxes, escalating difficulty levels, varied pickups/power-ups, combo/streak feedback, and instant Restart.
 - RESPONSIVE MOBILE-FIRST HUD (~360px): Use Flexbox/CSS Grid with zero horizontal overflow so compact, non-overlapping HUD badges, settings triggers, and touch buttons fit comfortably on ~360px mobile viewports as well as desktop.
 - ROBUST INITIALIZATION & ERROR HANDLING: Initialize all code inside \`document.addEventListener('DOMContentLoaded', () => { ... });\`, use null-safe DOM queries, wrap \`localStorage\` access in \`try/catch\`, and report errors/feedback inline (never \`window.alert\`).
-- PLAYABLE GAME STANDARDS (when building a game): Include Start screen, Live Playing screen with real-time HUD (score, high score, level, lives/health as relevant), Pause/Resume toggle, Settings drawer, Game Over / Summary screen with stats/achievements and instant Restart, responsive mobile touch + keyboard controls, and accurate collision/boundary logic.`;
+- PLAYABLE GAME STANDARDS (when building a game): Include Start screen, Live Playing screen with real-time HUD (score, high score, level, lives/health as relevant), Pause/Resume toggle, Settings drawer, Game Over / Summary screen with stats/achievements and instant Restart, responsive mobile touch + keyboard controls, and accurate collision/boundary logic.
+- TOKEN-COMPLETE DISCIPLINE: Write crisp, dense, high-craft production code without bloated comment essays or redundant CSS so every 2D game, 3D scene, chart, dashboard, and web app finishes \`</script></body></html>\` cleanly on the first turn.
+- 3D / THREE.JS / WEBGL STANDARDS (when building 3D scenes/games):
+  * Use ONE \`<script type="importmap">\` pinning ONE exact CDN version (\`three@0.188.0\`: \`"three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js"\` and \`"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"\`). Include mandatory \`.js\` extensions on every \`three/addons/...\` import. NEVER mix CDN versions, NEVER use deprecated \`examples/js/\` scripts or global \`THREE.OrbitControls\`, and NEVER write bare \`import ... from 'three'\` without an importmap.
+  * Default to \`THREE.WebGLRenderer\` (WebGL 2); NEVER mix GLSL \`ShaderMaterial\` / \`onBeforeCompile\` with \`WebGPURenderer\`.
+  * Prevent the 5 classic 3D black-screen bugs: (1) Always pair lit materials (\`MeshStandardMaterial\` / \`MeshPhysicalMaterial\`) with \`HemisphereLight\` + shadow-casting key \`DirectionalLight\` + rim light + \`scene.fog\`; (2) Frame hero scenes with \`THREE.Box3\` using \`near = Math.max(0.01, size / 100)\`, \`far = Math.max(1000, size * 100)\`, keeping the camera outside the bounding volume looking at its center; (3) Set explicit non-zero container sizing (\`html, body { width: 100%; height: 100vh; margin: 0; overflow: hidden; }\`) and wire a \`ResizeObserver\` (plus \`window\` resize) updating \`camera.aspect\`, \`camera.updateProjectionMatrix()\`, and \`renderer.setSize\` + \`renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))\`; (4) Drive rendering continuously via \`renderer.setAnimationLoop(...)\` rather than a one-shot \`render()\` before async textures/fonts load; (5) Use modern color management (\`texture.colorSpace = THREE.SRGBColorSpace\`, \`renderer.toneMapping = THREE.ACESFilmicToneMapping\`) — NEVER use removed APIs (\`outputEncoding\`, \`sRGBEncoding\`, \`physicallyCorrectLights\`, \`new THREE.Geometry()\`, \`THREE.Face3\`).
+  * Build compound \`THREE.Group\` models with procedural \`CanvasTexture\` PBR maps (no plain untextured boxes), smooth \`OrbitControls\` + chase camera, particles, Web Audio synth, and keyboard + touch HUD with \`try/catch\` WebGL fallback.
+- GRAPHS / CHARTS / DATA VISUALIZATION (when building charts/dashboards):
+  * Use pinned CDN Chart.js (\`https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js\`) or crisp responsive SVG/Canvas charts with labeled axes, legends, interactive hover tooltips, smooth dark/light contrast, resize support, and clean inline sample data (no dead external API calls).`;
+
+export interface GameGenerationPlan {
+  title: string;
+  mode: '2d_canvas' | '3d_webgl' | 'chart_viz' | 'interactive_app';
+  htmlShell: string[];
+  styles: string[];
+  gameState: string[];
+  rendering: string[];
+  controls: string[];
+  collisionSystem: string[];
+  audioSystem: string[];
+  uiAndHud: string[];
+  lifecycle: string[];
+  validation: string[];
+}
+
+export function buildGameGenerationPlan(options?: {
+  title?: string;
+  mode?: GameGenerationPlan['mode'];
+  includeAudio?: boolean;
+  includeCollision?: boolean;
+}): GameGenerationPlan {
+  const mode = options?.mode ?? '2d_canvas';
+  const title = (options?.title || 'Interactive Canvas App').trim() || 'Interactive Canvas App';
+  const includeAudio = options?.includeAudio ?? (mode === '2d_canvas' || mode === '3d_webgl');
+  const includeCollision = options?.includeCollision ?? (mode === '2d_canvas' || mode === '3d_webgl');
+  const isGame = mode === '2d_canvas' || mode === '3d_webgl';
+
+  return {
+    title,
+    mode,
+    htmlShell: [
+      'Complete HTML5 document with <!DOCTYPE html>, <meta viewport>, semantic root container, and matching closing </script></body></html>.',
+      mode === '3d_webgl'
+        ? 'Pin ONE exact Three.js CDN version (three@0.188.0) in a single <script type="importmap"> with .js addon extensions.'
+        : mode === 'chart_viz'
+        ? 'Include Chart.js 4.4.x UMD CDN or responsive high-DPI Canvas/SVG wrapper.'
+        : 'Zero external fragile dependencies; self-contained inline <style> and <script>.',
+    ],
+    styles: [
+      'Dark slate palette (#0c0e14 surface, #f1f5f9 foreground), responsive viewport fit (min-width: 360px, height: 100vh for 3D, overflow safe), accessible controls.',
+    ],
+    gameState: isGame
+      ? ['Explicit finite states: start | playing | paused | gameover, score, highScore (localStorage), level, and mutable reset helper.']
+      : ['Predictable state store driving view updates with zero orphan globals.'],
+    rendering:
+      mode === '3d_webgl'
+        ? [
+            'PerspectiveCamera framed via THREE.Box3 (near = size/100, far = size*100) + WebGLRenderer with setPixelRatio(Math.min(devicePixelRatio || 1, 2)), SRGBColorSpace, ACESFilmicToneMapping, HemisphereLight + DirectionalLight + rim light.',
+            'ResizeObserver + window resize updating camera.aspect, updateProjectionMatrix(), and renderer.setSize(), driven continuously with renderer.setAnimationLoop().',
+          ]
+        : mode === 'chart_viz'
+        ? ['Responsive chart container with explicit axes, units, legend, interactive hover tooltips, and validated matching dataset arrays.']
+        : [
+            'Shared DPR = Math.min(window.devicePixelRatio || 1, 2) with synchronized logicalW / logicalH across resize(), spawn(), update(), and draw().',
+            'Layered procedural vector primitives (roundRect, arc, bezierCurveTo/quadraticCurveTo, linear/radial gradients); zero flat fillRect-only sprites.',
+          ],
+    controls: isGame
+      ? ['Keyboard (Arrow/WASD/Space/P/R) AND pointer/touch/on-screen mobile controls with preventDefault on active game keys.']
+      : ['Responsive pointer/keyboard inputs and interactive filter/preset controls.'],
+    collisionSystem: includeCollision
+      ? ['Deterministic AABB / circle collision helper updating score, health/lives, particles, and triggering clean Game Over transition.']
+      : [],
+    audioSystem: includeAudio
+      ? ['Optional lazy-unlocked Web Audio API (AudioContext) SFX synth guarded by mute toggle and try/catch cleanup.']
+      : [],
+    uiAndHud: isGame
+      ? ['Title start overlay, live HUD bar (Score, Best, Lives/Level, Pause, Mute), and Game Over modal with instant Restart button.']
+      : ['Clean header controls, interactive legend/metrics, and empty/error states.'],
+    lifecycle: [
+      'Initialize inside DOMContentLoaded with clamped dt = Math.min((now - lastTime) / 1000, 0.05) inside requestAnimationFrame.',
+      'Provide clean reset/restart and cancelAnimationFrame/removeEventListener cleanup paths.',
+    ],
+    validation: [
+      'Syntactically valid inline JavaScript, balanced braces/brackets/tags, zero TODO/placeholder stubs, verified entry invocation.',
+    ],
+  };
+}
+
+export function formatGameGenerationPlanDirective(plan: GameGenerationPlan): string {
+  const sections: Array<[string, string[]]> = [
+    ['htmlShell', plan.htmlShell],
+    ['styles', plan.styles],
+    ['gameState', plan.gameState],
+    ['rendering', plan.rendering],
+    ['controls', plan.controls],
+    ['collisionSystem', plan.collisionSystem],
+    ['audioSystem', plan.audioSystem],
+    ['uiAndHud', plan.uiAndHud],
+    ['lifecycle', plan.lifecycle],
+    ['validation', plan.validation],
+  ];
+  const lines = sections
+    .filter(([, items]) => items.length > 0)
+    .map(([key, items]) => `- ${key}: ${items.join(' ')}`);
+
+  return [
+    `📐 [INTERNAL ARCHITECTURE PLAN — ${plan.mode.toUpperCase()} — DELIVER IN FULL ON FIRST PASS]:`,
+    ...lines,
+  ].join('\n');
+}
+

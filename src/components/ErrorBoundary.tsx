@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, ShieldAlert } from 'lucide-react';
 import { getSavedUiLanguage, translate } from '../i18n';
+import { isDynamicImportError } from '../lib/lazyWithRetry';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -10,6 +11,7 @@ interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
   isFirestorePermissionError: boolean;
+  isModuleLoadError: boolean;
   firestorePath?: string | null;
 }
 
@@ -20,12 +22,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       hasError: false,
       errorMessage: '',
       isFirestorePermissionError: false,
+      isModuleLoadError: false,
       firestorePath: null,
     };
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     const raw = error instanceof Error ? error.message : String(error || 'Unknown application error');
+    const isModuleErr = isDynamicImportError(error);
     try {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && 'operationType' in parsed && 'error' in parsed) {
@@ -33,6 +37,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           hasError: true,
           errorMessage: String(parsed.error),
           isFirestorePermissionError: true,
+          isModuleLoadError: isModuleErr,
           firestorePath: parsed.path ? String(parsed.path) : null,
         };
       }
@@ -44,6 +49,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       hasError: true,
       errorMessage: raw,
       isFirestorePermissionError: false,
+      isModuleLoadError: isModuleErr,
       firestorePath: null,
     };
   }
@@ -53,10 +59,15 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   handleReset = () => {
+    if (this.state.isModuleLoadError && typeof window !== 'undefined') {
+      window.location.reload();
+      return;
+    }
     this.setState({
       hasError: false,
       errorMessage: '',
       isFirestorePermissionError: false,
+      isModuleLoadError: false,
       firestorePath: null,
     });
   };

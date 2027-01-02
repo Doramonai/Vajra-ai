@@ -44,6 +44,8 @@ import {
   Palette,
   FolderOpen,
   Youtube,
+  Film,
+  Wrench,
   Sun,
   Eye,
   Sparkles,
@@ -93,6 +95,8 @@ interface SidebarDrawerProps {
   onOpenBridgePanel?: () => void;
   onOpenGeoWeather?: () => void;
   onOpenYouTubeLab?: () => void;
+  onOpenMediaStudio?: () => void;
+  onOpenSmartToolsHub?: () => void;
   onOpenBriefing?: () => void;
   onOpenMitraLive?: () => void;
   providerStatusContext?: ModelSelectorStatusContext;
@@ -144,6 +148,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenBridgePanel,
   onOpenGeoWeather,
   onOpenYouTubeLab,
+  onOpenMediaStudio,
+  onOpenSmartToolsHub,
   onOpenBriefing,
   onOpenMitraLive,
   providerStatusContext,
@@ -1499,6 +1505,38 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     <div className="flex items-center gap-3">
                       <Youtube className="w-4 h-4 text-rose-400 flex-shrink-0" />
                       <span>YouTube Lab</span>
+                    </div>
+                  </button>
+                )}
+
+                {onOpenMediaStudio && (
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenMediaStudio();
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-cyan-950/30 hover:text-cyan-200 cursor-pointer"
+                    title={t('sidebar.mediaStudioTitle')}
+                  >
+                    <div className="flex items-center gap-3">
+                      <Film className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                      <span>{t('sidebar.mediaStudio')}</span>
+                    </div>
+                  </button>
+                )}
+
+                {onOpenSmartToolsHub && (
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenSmartToolsHub();
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl transition-colors font-medium text-left text-slate-300 hover:bg-emerald-950/30 hover:text-emerald-200 cursor-pointer"
+                    title={t('sidebar.toolsHubTitle')}
+                  >
+                    <div className="flex items-center gap-3">
+                      <Wrench className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                      <span>{t('sidebar.toolsHub')}</span>
                     </div>
                   </button>
                 )}

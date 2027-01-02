@@ -110,7 +110,7 @@ export default defineConfig(async () => {
       ...analyzePlugins,
     ],
     optimizeDeps: {
-      exclude: ['ioredis', 'redis-errors', '@arcjet/node', 'sharp'],
+      exclude: ['ioredis', 'redis-errors', '@arcjet/node', 'sharp', '@ffmpeg/ffmpeg', '@ffmpeg/core'],
     },
     build: {
       rollupOptions: {
@@ -136,21 +136,6 @@ export default defineConfig(async () => {
             ) {
               return 'prism-vendor';
             }
-            if (/[\\/]src[\\/]components[\\/]ModelArenaModal/.test(id)) {
-              return 'ModelArenaModal';
-            }
-            if (/[\\/]src[\\/]components[\\/]ModelBenchmarkDashboard/.test(id)) {
-              return 'ModelBenchmarkDashboard';
-            }
-            if (/[\\/]src[\\/]components[\\/]DevelopmentLab/.test(id)) {
-              return 'DevelopmentLab';
-            }
-            if (
-              /[\\/]src[\\/]components[\\/]IdeMonacoEditor/.test(id) ||
-              /[\\/]node_modules[\\/]@monaco-editor/.test(id)
-            ) {
-              return 'monaco-vendor';
-            }
             if (!id.includes('node_modules')) return undefined;
             if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react-vendor';
             if (/[\\/]node_modules[\\/]re2js[\\/]/.test(id)) return 're2js-vendor';
@@ -158,10 +143,6 @@ export default defineConfig(async () => {
               return 'firebase-firestore-vendor';
             }
             if (/[\\/]node_modules[\\/](firebase|@firebase)[\\/]/.test(id)) return 'firebase-auth-vendor';
-            if (/[\\/]node_modules[\\/](@codemirror|@lezer)[\\/]/.test(id)) return 'codemirror-vendor';
-            if (/[\\/]node_modules[\\/](@codesandbox|sandpack|static-browser-server|mime-db)[\\/]/.test(id)) {
-              return 'sandpack-vendor';
-            }
             if (/[\\/]node_modules[\\/]@google[\\/]genai[\\/]/.test(id)) return 'genai-vendor';
             if (/[\\/]node_modules[\\/]@radix-ui[\\/]/.test(id)) return 'radix-vendor';
             if (/[\\/]node_modules[\\/](dompurify|marked|zod)[\\/]/.test(id)) {

@@ -36,9 +36,9 @@ test('resolveUpstreamTimeouts returns doubled centralized ceilings and maintains
     isReasoningModel: false,
   });
   assert.deepEqual(stdNonReason, {
-    connectTimeoutMs: 200_000,
-    firstChunkTimeoutMs: 240_000,
-    timeoutMs: 300_000,
+    connectTimeoutMs: 690_000,
+    firstChunkTimeoutMs: 720_000,
+    timeoutMs: 900_000,
   });
 
   const heavyNonReason = resolveUpstreamTimeouts({
@@ -47,9 +47,9 @@ test('resolveUpstreamTimeouts returns doubled centralized ceilings and maintains
     isReasoningModel: false,
   });
   assert.deepEqual(heavyNonReason, {
-    connectTimeoutMs: 240_000,
-    firstChunkTimeoutMs: 240_000,
-    timeoutMs: 980_000,
+    connectTimeoutMs: 720_000,
+    firstChunkTimeoutMs: 720_000,
+    timeoutMs: 1_530_000,
   });
 
   const heavyReason = resolveUpstreamTimeouts({
@@ -58,9 +58,9 @@ test('resolveUpstreamTimeouts returns doubled centralized ceilings and maintains
     isReasoningModel: true,
   });
   assert.deepEqual(heavyReason, {
-    connectTimeoutMs: 240_000,
-    firstChunkTimeoutMs: 360_000,
-    timeoutMs: 980_000,
+    connectTimeoutMs: 720_000,
+    firstChunkTimeoutMs: 810_000,
+    timeoutMs: 1_530_000,
   });
 
   const stdReason = resolveUpstreamTimeouts({
@@ -68,8 +68,8 @@ test('resolveUpstreamTimeouts returns doubled centralized ceilings and maintains
     isDeepThinkingMode: false,
     isReasoningModel: true,
   });
-  assert.equal(stdReason.connectTimeoutMs, 200_000);
-  assert.equal(stdReason.firstChunkTimeoutMs, 360_000);
+  assert.equal(stdReason.connectTimeoutMs, 690_000);
+  assert.equal(stdReason.firstChunkTimeoutMs, 810_000);
   assert.ok(stdReason.firstChunkTimeoutMs < stdReason.timeoutMs);
 
   assert.ok(heavyReason.timeoutMs < DEFAULT_CHAT_REQUEST_DEADLINE_MS);
@@ -85,9 +85,9 @@ test('all 6 providers use centralized resolveUpstreamTimeouts identically in res
       isDeepThinkingMode: false,
       isReasoningModel: false,
     });
-    assert.equal(std.connectTimeoutMs, 200_000, `${provider} standard connect`);
-    assert.equal(std.firstChunkTimeoutMs, 240_000, `${provider} standard firstChunk`);
-    assert.equal(std.timeoutMs, 300_000, `${provider} standard timeout`);
+    assert.equal(std.connectTimeoutMs, 690_000, `${provider} standard connect`);
+    assert.equal(std.firstChunkTimeoutMs, 720_000, `${provider} standard firstChunk`);
+    assert.equal(std.timeoutMs, 900_000, `${provider} standard timeout`);
 
     const heavy = resolveProviderCodingTuning({
       provider,
@@ -96,9 +96,9 @@ test('all 6 providers use centralized resolveUpstreamTimeouts identically in res
       isDeepThinkingMode: true,
       isReasoningModel: true,
     });
-    assert.equal(heavy.connectTimeoutMs, 240_000, `${provider} heavy connect`);
-    assert.equal(heavy.firstChunkTimeoutMs, 360_000, `${provider} heavy firstChunk`);
-    assert.equal(heavy.timeoutMs, 980_000, `${provider} heavy timeout`);
+    assert.equal(heavy.connectTimeoutMs, 720_000, `${provider} heavy connect`);
+    assert.equal(heavy.firstChunkTimeoutMs, 810_000, `${provider} heavy firstChunk`);
+    assert.equal(heavy.timeoutMs, 1_530_000, `${provider} heavy timeout`);
   }
 
   assert.equal(isLikelyReasoningModelId('gemini', 'gemini-helium'), true);

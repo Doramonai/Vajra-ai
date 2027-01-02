@@ -4,7 +4,8 @@
  * OmniAgent Development Lab — AI Studio / Replit-style IDE Workspace
  */
 
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import {
   ArrowLeft,
@@ -60,15 +61,27 @@ import {
   LibraryItem,
   ThemeAccent,
 } from '../types';
-import { buildAndroidApkBundleEntries, buildProjectZipWithJsZip } from '../utils/projectPackager';
 import { triggerBlobDownload } from '../utils/fileDownload';
 import { buildReactStandaloneHtml, prepareRunnableHtmlDocument } from '../utils/widgetRuntime';
 import { buildSandpackConfigFromFiles, ExecutionRuntimeMode } from '../utils/sandpackAdapter';
-import { SandpackRunner, SandpackConsoleEntry } from './SandpackRunner';
+import type { SandpackConsoleEntry } from './SandpackRunner';
 import { IdeCodeEditor, IdeDiffEditor } from './IdeMonacoEditor';
+
+const SandpackRunner = lazyWithRetry(
+  () => import('./SandpackRunner').then((m) => ({ default: m.SandpackRunner })),
+  'SandpackRunner'
+);
 import { validateDevLabProject } from '../utils/projectValidator';
 import { loadLibraryItems, saveLibraryItem, TATTVA_LIBRARY_UPDATED_EVENT } from '../lib/libraryStore';
 import { getFirebaseAuthHeaders } from '../lib/firebase';
+import {
+  appendCapturedPreviewError,
+  formatRuntimeErrorForRepair,
+  isAllowedPreviewSource,
+  parsePreviewPostMessage,
+  pushRollbackSnapshot,
+  type CapturedPreviewError,
+} from '../lib/previewTelemetry';
 import { apiUrl } from '../lib/apiBase';
 import { useI18n } from '../i18n';
 
@@ -221,7 +234,7 @@ const QUICK_STARTERS: Array<{ label: string; target: DevLabBuildTarget; prompt: 
   {
     label: '4K 3D Mech / Orbital Stage',
     target: 'game_3d',
-    prompt: 'Build a 4K Three.js r170 ES Module PBR 3D Sci-Fi Orbital Mech & Reactor Hangar with RoomEnvironment IBL, ACESFilmicToneMapping, PCFSoftShadowMap, UnrealBloomPass, composite 10-part articulated 3D model, OrbitControls + camera preset buttons in a collapsible bottom dock.',
+    prompt: 'Build a 4K Three.js (three@0.188.0) ES Module PBR 3D Sci-Fi Orbital Mech & Reactor Hangar using one importmap, .js addon extensions, WebGLRenderer with ACESFilmicToneMapping and PCFSoftShadowMap, HemisphereLight + key DirectionalLight, Box3 camera framing, ResizeObserver + setAnimationLoop, UnrealBloomPass, composite 10-part articulated 3D model, and OrbitControls.',
   },
   {
     label: 'Full-Stack Notes Workspace',
@@ -365,6 +378,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const [isRefining, setIsRefining] = useState(false);
   const [refinePromptInput, setRefinePromptInput] = useState('');
   const [pendingAutoFix, setPendingAutoFix] = useState<PendingAutoFix | null>(null);
+  const [projectRollbackHistory, setProjectRollbackHistory] = useState<DevLabProject[]>([]);
   const [showDiffSideBySide, setShowDiffSideBySide] = useState(true);
 
   const initialProject: DevLabProject | null = useMemo(() => {
@@ -418,6 +432,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const [project, setProject] = useState<DevLabProject | null>(initialProject);
   const [activeFilePath, setActiveFilePath] = useState<string>(initialProject?.files[0]?.path || '');
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [capturedErrors, setCapturedErrors] = useState<CapturedPreviewError[]>([]);
   const [showSandpackConsole, setShowSandpackConsole] = useState(false);
 
   const sandpackConfig = useMemo(() => {
@@ -432,6 +447,8 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const buildAbortRef = useRef<AbortController | null>(null);
   const buildCanceledRef = useRef<boolean>(false);
+  const capturedErrorsRef = useRef<CapturedPreviewError[]>([]);
+  capturedErrorsRef.current = capturedErrors;
 
   useEffect(() => {
     if (!isBuilding) {
@@ -461,36 +478,62 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
 
   useEffect(() => {
     const handleMessage = (e: MessageEvent) => {
-      const targetWin = previewIframeRef.current?.contentWindow;
-      if (!targetWin || e.source !== targetWin) return;
-      if (e.data && e.data.type === 'DEVLAB_CONSOLE') {
-        const lvl = (e.data.level || 'log') as DevLabConsoleLog['level'];
-        const txt = String(e.data.text || '');
+      if (!isAllowedPreviewSource(e.source, [previewIframeRef.current?.contentWindow])) {
+        return;
+      }
+      const parsed = parsePreviewPostMessage(e.data);
+      if (!parsed) return;
+
+      if (parsed.kind === 'console') {
         const newLog: DevLabConsoleLog = {
           id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-          level: lvl,
-          text: txt,
-          time: e.data.time || new Date().toLocaleTimeString(),
+          level: parsed.level,
+          text: parsed.text,
+          time: parsed.time,
         };
         setConsoleLogs((prev) => [...prev.slice(-120), newLog]);
-        if (lvl === 'error' && txt.trim()) {
-          setRuntimeError(txt);
+        if (parsed.level === 'error' && parsed.text.trim()) {
+          setCapturedErrors((prev) =>
+            appendCapturedPreviewError(
+              prev,
+              { type: 'console.error', message: parsed.text, timestamp: Date.now() },
+              10
+            )
+          );
+          setRuntimeError(parsed.text);
         }
-      } else if (e.data && e.data.type === 'WIDGET_RUNTIME_ERROR') {
-        const msg =
-          typeof e.data.error === 'string'
-            ? e.data.error
-            : JSON.stringify(e.data.error || 'Runtime error');
-        setRuntimeError(msg);
+      } else if (parsed.kind === 'error') {
+        setCapturedErrors((prev) => appendCapturedPreviewError(prev, parsed.payload, 10));
+        setRuntimeError(parsed.displayText);
         setConsoleLogs((prev) => [
           ...prev.slice(-120),
           {
             id: `err-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
             level: 'error',
-            text: msg,
+            text: parsed.displayText,
             time: new Date().toLocaleTimeString(),
           },
         ]);
+      } else if (parsed.kind === 'ready') {
+        if (
+          parsed.payload.hasCanvas &&
+          parsed.payload.zeroSizeCanvases > 0 &&
+          parsed.payload.zeroSizeCanvases === parsed.payload.canvasCount
+        ) {
+          const msg = 'Canvas initialized with zero bounding dimensions (0x0).';
+          setCapturedErrors((prev) =>
+            appendCapturedPreviewError(
+              prev,
+              {
+                type: 'zero_size_canvas',
+                message: msg,
+                timestamp: parsed.payload.timestamp,
+              },
+              10
+            )
+          );
+          setRuntimeError((prev) => prev || msg);
+        }
       }
     };
     window.addEventListener('message', handleMessage);
@@ -503,7 +546,9 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       setActiveFilePath(initialProject.files[0]?.path || '');
       setBuildTarget(initialProject.target);
       setRuntimeError(null);
+      setCapturedErrors([]);
       setPendingAutoFix(null);
+      setProjectRollbackHistory([]);
       const nextCfg = buildSandpackConfigFromFiles(initialProject.files || [], {
         target: initialProject.target,
       });
@@ -670,14 +715,26 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
   const applyBuiltProject = (
     built: DevLabProject,
     finalPrompt: string,
-    targetToUse: DevLabBuildTarget
+    targetToUse: DevLabBuildTarget,
+    options?: { skipRollbackPush?: boolean }
   ) => {
+    if (!options?.skipRollbackPush && project) {
+      setProjectRollbackHistory((prev) =>
+        pushRollbackSnapshot(
+          prev,
+          project,
+          5,
+          (a, b) => a === b || (a.previewHtml === b.previewHtml && a.files.length === b.files.length)
+        )
+      );
+    }
     setProject(built);
     setPendingAutoFix(null);
     setActiveFilePath(built.files?.[0]?.path || 'index.html');
     setActiveSlideIdx(0);
     setConsoleLogs([]);
     setRuntimeError(null);
+    setCapturedErrors([]);
     const nextCfg = buildSandpackConfigFromFiles(built.files || [], { target: built.target || targetToUse });
     setExecutionMode(nextCfg.recommendedMode);
     setPreviewKey((k) => k + 1);
@@ -709,6 +766,16 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
       modelName: built.modelUsed,
       provider: built.providerUsed,
     }).catch(() => {});
+  };
+
+  const handleRestorePreviousProject = () => {
+    if (projectRollbackHistory.length === 0) return;
+    const prevSnapshot = projectRollbackHistory[projectRollbackHistory.length - 1];
+    setProjectRollbackHistory((prev) => prev.slice(0, -1));
+    applyBuiltProject(prevSnapshot, promptInput || prevSnapshot.summary || '', prevSnapshot.target, {
+      skipRollbackPush: true,
+    });
+    appendConsoleLog('info', 'Restored previous working project snapshot.');
   };
 
   const handleAcceptAutoFix = () => {
@@ -768,7 +835,17 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
         .map((l) => `[${l.time}] (${l.level}) ${l.text}`)
         .join('\n');
 
-      const combinedErrs = [explicitErrorLogs || runtimeError, diagLogs].filter(Boolean).join('\n');
+      const structuredCaptured =
+        capturedErrorsRef.current.length > 0
+          ? formatRuntimeErrorForRepair(
+              capturedErrorsRef.current,
+              activeFile?.content || project?.previewHtml
+            )
+          : '';
+
+      const combinedErrs = [structuredCaptured || explicitErrorLogs || runtimeError, diagLogs]
+        .filter(Boolean)
+        .join('\n');
       const fixLogsPayload =
         action === 'fix'
           ? combinedErrs ||
@@ -926,6 +1003,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
     try {
       const slug =
         project.projectTitle.toLowerCase().replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'tattva_project';
+      const { buildAndroidApkBundleEntries, buildProjectZipWithJsZip } = await import('../utils/projectPackager');
       if (project.target === 'mobile_apk' || buildTarget === 'mobile_apk') {
         const entries = buildAndroidApkBundleEntries({
           appTitle: project.projectTitle,
@@ -938,6 +1016,17 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
         const entries = project.files.map((f) => ({ path: f.path, name: f.path, content: f.content }));
         if (!entries.some((e) => e.path.endsWith('index.html'))) {
           entries.unshift({ path: 'index.html', name: 'index.html', content: livePreviewHtml });
+        }
+        if (!entries.some((e) => e.path.toLowerCase() === 'readme.md')) {
+          const hasPkgJson = entries.some((e) => e.path.endsWith('package.json'));
+          const runSteps = hasPkgJson
+            ? '1. Extract this archive.\n2. Run `npm install`\n3. Start locally with `npm run dev` (or open `index.html` for standalone preview).'
+            : '1. Extract this archive.\n2. Serve locally with `npx serve .` or open `index.html` in a modern browser.';
+          entries.push({
+            path: 'README.md',
+            name: 'README.md',
+            content: `# ${project.projectTitle || 'OmniAgent Project'}\n\n${project.summary || ''}\n\n## Run Locally\n\n${runSteps}\n`,
+          });
         }
         const zipBlob = await buildProjectZipWithJsZip(entries);
         triggerBlobDownload(zipBlob, `${slug}_source.zip`);
@@ -1532,6 +1621,7 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
             type="button"
             onClick={() => {
               setRuntimeError(null);
+              setCapturedErrors([]);
               setPreviewKey((k) => k + 1);
             }}
             className="h-7 w-7 rounded-md bg-[#090B10] border border-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
@@ -1687,23 +1777,25 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
                 : 'w-full h-full'
             }
           >
-            <SandpackRunner
-              config={sandpackConfig}
-              height={isFullscreen ? 'calc(100vh - 120px)' : previewMode === 'mobile' ? 560 : 500}
-              showConsole={showSandpackConsole}
-              onToggleConsole={() => setShowSandpackConsole((s) => !s)}
-              onRuntimeError={setRuntimeError}
-              onConsoleLogs={(spLogs: SandpackConsoleEntry[]) => setConsoleLogs(spLogs)}
-              onAutoFixError={(errTxt) =>
-                handleBuildProject(
-                  'Inspect runtime error stack and repair the project so it runs with zero console/runtime errors.',
-                  buildTarget,
-                  'fix',
-                  errTxt
-                )
-              }
-              isFixing={isBuilding}
-            />
+            <Suspense fallback={<div className="w-full h-full min-h-[320px] flex items-center justify-center bg-[#0D1017] text-xs text-slate-400">Loading interactive preview runtime...</div>}>
+              <SandpackRunner
+                config={sandpackConfig}
+                height={isFullscreen ? 'calc(100vh - 120px)' : previewMode === 'mobile' ? 560 : 500}
+                showConsole={showSandpackConsole}
+                onToggleConsole={() => setShowSandpackConsole((s) => !s)}
+                onRuntimeError={setRuntimeError}
+                onConsoleLogs={(spLogs: SandpackConsoleEntry[]) => setConsoleLogs(spLogs)}
+                onAutoFixError={(errTxt) =>
+                  handleBuildProject(
+                    'Inspect runtime error stack and repair the project so it runs with zero console/runtime errors.',
+                    buildTarget,
+                    'fix',
+                    errTxt
+                  )
+                }
+                isFixing={isBuilding}
+              />
+            </Suspense>
           </div>
         ) : previewMode === 'mobile' ? (
           <div className="w-[360px] max-w-full h-[640px] max-h-full rounded-[30px] border-[6px] border-slate-800 bg-black shadow-2xl overflow-hidden flex flex-col">
@@ -1991,6 +2083,18 @@ export const DevelopmentLab: React.FC<DevelopmentLabProps> = ({
 
           {project && (
             <>
+              {projectRollbackHistory.length > 0 && !pendingAutoFix && (
+                <button
+                  type="button"
+                  onClick={handleRestorePreviousProject}
+                  className="h-8 px-2.5 rounded-lg bg-[#131722] border border-amber-500/40 hover:border-amber-400 text-amber-200 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  title={t('artifactWidget.restorePrevious')}
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">{t('artifactWidget.restorePrevious')}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleDownloadHtml}

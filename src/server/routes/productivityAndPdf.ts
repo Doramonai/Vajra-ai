@@ -28,6 +28,7 @@ import {
   stripThinkTags,
 } from '../../lib/cloudflareGateway.ts';
 import { getWeakTopicsForUser } from '../../db/store.ts';
+import { fenceUntrustedData, UNTRUSTED_DATA_SYSTEM_RULE } from '../security/untrustedFence.ts';
 import type { AssistantIdentityInfo } from './voiceAndVision.ts';
 
 export interface ProductivityAndPdfRouterDeps {
@@ -52,6 +53,7 @@ const youtubeTranscriptSchema = z
     url_or_id: z.string().max(2000).optional(),
     videoId: z.string().max(200).optional(),
     url: z.string().max(2000).optional(),
+    preferredLanguage: z.string().max(32).optional(),
   })
   .passthrough()
   .refine(
@@ -401,12 +403,12 @@ export function createProductivityAndPdfRouter(deps: ProductivityAndPdfRouterDep
       const sourceTranscript = ytData?.transcript || '';
       const sourceDescription = ytData?.description || '';
       const contentSource = sourceTranscript
-        ? `Real Video Captions Transcript:\n${sourceTranscript.slice(0, 12000)}`
+        ? `Real Video Captions Transcript:\n${fenceUntrustedData('youtube-transcript', sourceTranscript, 12000)}`
         : sourceDescription
-        ? `Video Description (Captions unavailable on this video):\n${sourceDescription.slice(0, 2000)}`
+        ? `Video Description (Captions unavailable on this video):\n${fenceUntrustedData('youtube-description', sourceDescription, 2000)}`
         : topic
-        ? `Study Topic: ${topic}`
-        : `Video Title: ${ytData?.title || 'YouTube Video'}`;
+        ? `Study Topic: ${fenceUntrustedData('study-topic', topic, 500)}`
+        : `Video Title: ${fenceUntrustedData('youtube-title', ytData?.title || 'YouTube Video', 300)}`;
 
       if (mode === 'summary') {
         const sysPrompt = `You generate concise, accurate, high-value video summaries inside an app.
@@ -417,7 +419,8 @@ Return STRICT valid JSON only (no markdown):
   "topicsCovered": ["topic 1", "topic 2", "topic 3"],
   "studyNotes": "Short actionable study/revision notes paragraph"
 }
-Strictly ground every claim in the provided video transcript/metadata. Never invent fake timestamps or quotes.`;
+Strictly ground every claim in the provided video transcript/metadata. Never invent fake timestamps or quotes.
+${UNTRUSTED_DATA_SYSTEM_RULE}`;
 
         const userPrompt = `Title: ${ytData?.title || topic}\nChannel: ${ytData?.author || 'YouTube'}\nURL: ${ytData?.watchUrl || ''}\n\n${contentSource}`;
         const summaryJson = await runStructuredCascadeJson(sysPrompt, userPrompt, {
@@ -493,7 +496,8 @@ Return STRICT valid JSON only (no markdown):
 Requirements:
 - Generate exactly ${questionCount} distinct multiple-choice questions at "${difficulty}" difficulty and 4-6 crisp flashcards.
 - Every question MUST have 4 plausible options and a valid 0-based integer correctIndex (0..3).
-- Base questions directly on the provided transcript/content or study topic.${weakTopicNote}`;
+- Base questions directly on the provided transcript/content or study topic.${weakTopicNote}
+${UNTRUSTED_DATA_SYSTEM_RULE}`;
 
       const userPrompt = ytData
         ? `Generate a ${questionCount}-question (${difficulty}) study quiz for this YouTube video:\nTitle: ${ytData.title}\nChannel: ${ytData.author}\n\n${contentSource}`
@@ -604,7 +608,12 @@ Requirements:
       if (!rawTarget) {
         return res.status(400).json({ status: 'error', error: 'YouTube videoId or URL is required.' });
       }
-      const result = await executeSummarizeYoutubeTool({ url_or_id: rawTarget });
+      const preferredLanguage =
+        typeof parsed.data?.preferredLanguage === 'string' ? parsed.data.preferredLanguage.trim() : undefined;
+      const result = await executeSummarizeYoutubeTool({
+        url_or_id: rawTarget,
+        preferredLanguage,
+      });
       return res.json({
         ...result,
         channel: result.author || 'YouTube Creator',
@@ -668,9 +677,10 @@ Return STRICT valid JSON only (no markdown):
 Rules:
 - Produce 6 to 10 alternating turns between "Host" (voice "Puck") and "Mitra" (voice "Kore").
 - Keep each turn concise (under 320 characters) so speech synthesis sounds natural and lively.
-- Ground all facts strictly in the provided source text.`;
+- Ground all facts strictly in the provided source text.
+${UNTRUSTED_DATA_SYSTEM_RULE}`;
 
-        const userPrompt = `Title: ${title}\n\nSource Material:\n${rawContent.slice(0, 12000)}`;
+        const userPrompt = `Title: ${title}\n\nSource Material:\n${fenceUntrustedData('audio-notes-source', rawContent, 12000)}`;
         const scriptJson = await runStructuredCascadeJson(sysPrompt, userPrompt, {
           geminiKey: gemKey,
           groqKey,
@@ -829,9 +839,10 @@ Return STRICT valid JSON only (no markdown):
       "context": "Why this promise was made"
     }
   ]
-}`;
+}
+${UNTRUSTED_DATA_SYSTEM_RULE}`;
 
-        const radarJson = await runStructuredCascadeJson(sysPrompt, text, {
+        const radarJson = await runStructuredCascadeJson(sysPrompt, fenceUntrustedData('promise-radar-input', text, 12000), {
           geminiKey: gemKey,
           groqKey,
           openrouterKey: orKey,
@@ -919,9 +930,10 @@ Return STRICT valid JSON only (no markdown):
   "missingProtections": ["Missing safeguard 1", "Missing safeguard 2"],
   "negotiationPoints": ["Point 1 to negotiate", "Point 2 to negotiate"],
   "disclaimer": "Note: This is informational AI analysis, not formal legal counsel."
-}`;
+}
+${UNTRUSTED_DATA_SYSTEM_RULE}`;
 
-        const reportJson = await runStructuredCascadeJson(sysPrompt, content.slice(0, 12000), {
+        const reportJson = await runStructuredCascadeJson(sysPrompt, fenceUntrustedData('contract-document', content, 12000), {
           geminiKey: gemKey,
           groqKey,
           openrouterKey: orKey,

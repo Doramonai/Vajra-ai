@@ -1369,23 +1369,65 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
   }
 
   var forwardConsole = ${forwardConsole ? 'true' : 'false'};
+  var emittedErrCount = 0;
+  var emittedErrKeys = Object.create(null);
+  function postPreviewError(errType, message, line, col, stack) {
+    try {
+      var cleanMsg = String(message || 'Execution error').slice(0, 1000);
+      var key = String(errType || 'runtime') + '|' + cleanMsg.slice(0, 180) + '|' + (line || 0) + ':' + (col || 0);
+      if (Object.prototype.hasOwnProperty.call(emittedErrKeys, key)) return;
+      if (emittedErrCount >= 10) return;
+      emittedErrKeys[key] = true;
+      emittedErrCount++;
+      var payload = {
+        type: errType || 'runtime',
+        message: cleanMsg,
+        line: (typeof line === 'number' && line > 0) ? line : undefined,
+        col: (typeof col === 'number' && col > 0) ? col : undefined,
+        stack: stack ? String(stack).slice(0, 2000) : undefined,
+        timestamp: Date.now()
+      };
+      window.parent.postMessage({ source: 'omniagent-preview-error', payload: payload }, '*');
+      window.parent.postMessage({ type: 'WIDGET_RUNTIME_ERROR', error: cleanMsg }, '*');
+    } catch(postErr) {}
+  }
+
+  function formatConsoleArgs(args) {
+    return Array.prototype.slice.call(args).map(function(item) {
+      if (item instanceof Error) return item.stack || item.message || String(item);
+      if (typeof item === 'object' && item !== null) { try { return JSON.stringify(item); } catch(e) { return String(item); } }
+      return String(item);
+    }).join(' ');
+  }
+
   function forward(lvl, args) {
     if (!forwardConsole) return;
     try {
-      var txt = Array.prototype.slice.call(args).map(function(item) {
-        if (typeof item === 'object') { try { return JSON.stringify(item); } catch(e) { return String(item); } }
-        return String(item);
-      }).join(' ');
+      var txt = formatConsoleArgs(args);
       window.parent.postMessage({ type: 'DEVLAB_CONSOLE', level: lvl, text: txt, time: new Date().toLocaleTimeString() }, '*');
     } catch(e) {}
   }
+
+  var _origConsoleLog = console.log;
+  var _origConsoleWarn = console.warn;
+  var _origConsoleErr = console.error;
+  var _origConsoleInfo = console.info;
+  console.error = function() {
+    _origConsoleErr.apply(console, arguments);
+    if (forwardConsole) forward('error', arguments);
+    var errTxt = formatConsoleArgs(arguments);
+    var firstErr = null;
+    for (var idx = 0; idx < arguments.length; idx++) {
+      if (arguments[idx] instanceof Error) { firstErr = arguments[idx]; break; }
+    }
+    postPreviewError('console.error', errTxt, undefined, undefined, firstErr && firstErr.stack ? firstErr.stack : undefined);
+  };
   if (forwardConsole) {
-    var _l = console.log, _w = console.warn, _e = console.error, _i = console.info;
-    console.log = function(){ _l.apply(console, arguments); forward('log', arguments); };
-    console.warn = function(){ _w.apply(console, arguments); forward('warn', arguments); };
-    console.error = function(){ _e.apply(console, arguments); forward('error', arguments); };
-    console.info = function(){ _i.apply(console, arguments); forward('info', arguments); };
+    console.log = function(){ _origConsoleLog.apply(console, arguments); forward('log', arguments); };
+    console.warn = function(){ _origConsoleWarn.apply(console, arguments); forward('warn', arguments); };
+    console.info = function(){ _origConsoleInfo.apply(console, arguments); forward('info', arguments); };
   }
+
   var showBanner = function(prefix, msg, bg, border, color, autoHide) {
     var host = document.body || document.documentElement;
     if (!host) return;
@@ -1401,22 +1443,82 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
   window.alert = function(msg){ showBanner('Notice: ', msg, '#0f172a', '#06b6d4', '#cffafe', true); };
   window.confirm = function(msg){ showBanner('Confirm (auto-OK in preview): ', msg, '#0f172a', '#38bdf8', '#e0f2fe', true); return true; };
   window.prompt = function(msg, def){ showBanner('Prompt (preview fallback): ', msg, '#0f172a', '#a855f7', '#f3e8ff', true); return typeof def === 'string' ? def : ''; };
+
   window.addEventListener('error', function(e) {
     if (e && e.target && (e.target.tagName === 'IMG' || e.target.tagName === 'LINK' || e.target.tagName === 'AUDIO' || e.target.tagName === 'VIDEO')) {
       // Harmless asset missing (optional texture/audio/icon) - ignore so UI doesn't spoil
       return;
     }
     var txt = (e && e.message) ? e.message : 'Execution error';
+    var errStack = (e && e.error && e.error.stack) ? e.error.stack : undefined;
+    var errLine = (e && typeof e.lineno === 'number') ? e.lineno : undefined;
+    var errCol = (e && typeof e.colno === 'number') ? e.colno : undefined;
     forward('error', [txt]);
-    try { window.parent.postMessage({ type: 'WIDGET_RUNTIME_ERROR', error: txt }, '*'); } catch(err) {}
+    postPreviewError('onerror', txt, errLine, errCol, errStack);
     showBanner('Runtime Error: ', txt, '#450a0a', '#ef4444', '#fecaca', false);
   }, true);
+
   window.addEventListener('unhandledrejection', function(e) {
-    var reason = e && e.reason ? (e.reason.message || String(e.reason)) : 'Unhandled module promise error';
+    var reasonObj = e && e.reason ? e.reason : null;
+    var reason = reasonObj ? (reasonObj.message || String(reasonObj)) : 'Unhandled module promise error';
+    var stack = reasonObj && reasonObj.stack ? reasonObj.stack : undefined;
     forward('error', [reason]);
-    try { window.parent.postMessage({ type: 'WIDGET_RUNTIME_ERROR', error: reason }, '*'); } catch(err) {}
+    postPreviewError('unhandledrejection', reason, undefined, undefined, stack);
     showBanner('Module Error: ', reason, '#450a0a', '#ef4444', '#fecaca', false);
   });
+
+  function reportPreviewHeartbeat() {
+    try {
+      var canvases = document.querySelectorAll ? Array.prototype.slice.call(document.querySelectorAll('canvas')) : [];
+      var zeroSizeCanvases = 0;
+      var maxW = 0;
+      var maxH = 0;
+      for (var i = 0; i < canvases.length; i++) {
+        var c = canvases[i];
+        var rect = c.getBoundingClientRect ? c.getBoundingClientRect() : { width: c.width || 0, height: c.height || 0 };
+        var effectiveW = Math.max(rect.width || 0, c.width || 0);
+        var effectiveH = Math.max(rect.height || 0, c.height || 0);
+        if (rect.width <= 0 || rect.height <= 0 || c.width <= 0 || c.height <= 0) {
+          zeroSizeCanvases++;
+        }
+        if (effectiveW > maxW) maxW = Math.round(effectiveW);
+        if (effectiveH > maxH) maxH = Math.round(effectiveH);
+      }
+      var vpW = Math.max(window.innerWidth || 0, maxW);
+      var vpH = Math.max(window.innerHeight || 0, maxH);
+      window.parent.postMessage({
+        source: 'omniagent-preview-ready',
+        payload: {
+          hasCanvas: canvases.length > 0,
+          canvasCount: canvases.length,
+          zeroSizeCanvases: zeroSizeCanvases,
+          width: vpW,
+          height: vpH,
+          timestamp: Date.now()
+        }
+      }, '*');
+      if (canvases.length > 0 && zeroSizeCanvases === canvases.length) {
+        postPreviewError('zero_size_canvas', 'Canvas rendered with zero width or height (0x0 container). Ensure html, body, and container use explicit height (e.g. 100vh) and ResizeObserver.');
+      }
+    } catch(hbErr) {}
+  }
+
+  function scheduleHeartbeat() {
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(function() {
+        window.requestAnimationFrame(function() {
+          setTimeout(reportPreviewHeartbeat, 180);
+        });
+      });
+    } else {
+      setTimeout(reportPreviewHeartbeat, 250);
+    }
+  }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    scheduleHeartbeat();
+  } else {
+    document.addEventListener('DOMContentLoaded', scheduleHeartbeat, { once: true });
+  }
 
   // Track requestAnimationFrame loops so iframe unload cancels active animations cleanly
   if (typeof window.requestAnimationFrame === 'function' && typeof window.cancelAnimationFrame === 'function') {
@@ -1467,6 +1569,7 @@ ${hasThree ? `canvas { display: block; cursor: grab; }\ncanvas:active { cursor: 
       });
       var visibleText = (body.innerText || '').replace(/\\s+/g, '').trim();
       if (!hasSizedCanvas && !hasSizedSvg && visibleText.length === 0) {
+        postPreviewError('blank_preview', 'Blank preview detected after render: no visible text, SVG, or sized canvas.');
         showBanner('Preview Diagnostic: ', 'कोई दृश्य रेंडर नहीं हुआ — ऊपर Reload (↻) या "AI ठीक करें" बटन दबाएं।', '#172554', '#38bdf8', '#e0f2fe', false);
       }
     } catch(e) {}

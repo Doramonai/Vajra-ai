@@ -478,3 +478,116 @@ export function shouldFlushRevealImmediately(params: {
       params.isErrorReplacement
   );
 }
+
+export interface StreamUpdate {
+  chunk: string;
+  sequence: number;
+  isFinal?: boolean;
+  reset?: boolean;
+}
+
+export interface OrderedStreamAccumulator {
+  text: string;
+  lastSequence: number;
+  isFinalized: boolean;
+  droppedOutOfOrderCount: number;
+  droppedDuplicateCount: number;
+}
+
+export function createOrderedStreamAccumulator(): OrderedStreamAccumulator {
+  return {
+    text: '',
+    lastSequence: -1,
+    isFinalized: false,
+    droppedOutOfOrderCount: 0,
+    droppedDuplicateCount: 0,
+  };
+}
+
+/**
+ * Sequence-aware stream accumulator that cleanly rejects duplicate or stale out-of-order
+ * stream frames, handles explicit stream resets, and preserves grapheme/surrogate sequences.
+ */
+export function applyStreamUpdate(
+  acc: OrderedStreamAccumulator,
+  update: StreamUpdate
+): {
+  accumulator: OrderedStreamAccumulator;
+  accepted: boolean;
+  reason: 'applied' | 'reset' | 'duplicate_sequence' | 'stale_sequence' | 'empty';
+} {
+  const seq = Number.isFinite(update.sequence) ? update.sequence : acc.lastSequence + 1;
+
+  if (update.reset) {
+    return {
+      accumulator: {
+        text: update.chunk || '',
+        lastSequence: seq,
+        isFinalized: Boolean(update.isFinal),
+        droppedOutOfOrderCount: acc.droppedOutOfOrderCount,
+        droppedDuplicateCount: acc.droppedDuplicateCount,
+      },
+      accepted: true,
+      reason: 'reset',
+    };
+  }
+
+  if (seq === acc.lastSequence) {
+    return {
+      accumulator: {
+        ...acc,
+        droppedDuplicateCount: acc.droppedDuplicateCount + 1,
+      },
+      accepted: false,
+      reason: 'duplicate_sequence',
+    };
+  }
+
+  if (seq < acc.lastSequence) {
+    return {
+      accumulator: {
+        ...acc,
+        droppedOutOfOrderCount: acc.droppedOutOfOrderCount + 1,
+      },
+      accepted: false,
+      reason: 'stale_sequence',
+    };
+  }
+
+  if (!update.chunk && !update.isFinal) {
+    return {
+      accumulator: acc,
+      accepted: false,
+      reason: 'empty',
+    };
+  }
+
+  return {
+    accumulator: {
+      text: update.chunk ? acc.text + update.chunk : acc.text,
+      lastSequence: seq,
+      isFinalized: acc.isFinalized || Boolean(update.isFinal),
+      droppedOutOfOrderCount: acc.droppedOutOfOrderCount,
+      droppedDuplicateCount: acc.droppedDuplicateCount,
+    },
+    accepted: true,
+    reason: 'applied',
+  };
+}
+
+/**
+ * Defers expensive Prism tokenization while a code block is actively streaming and unclosed
+ * or exceeds the live-highlighting threshold, eliminating mid-stream parser jank.
+ */
+export function shouldDeferCodeHighlight(params: {
+  isStreaming?: boolean;
+  isClosed: boolean;
+  codeLength: number;
+  largeBlockThreshold?: number;
+}): boolean {
+  if (!params.isStreaming) return false;
+  if (!params.isClosed) return true;
+  const threshold = params.largeBlockThreshold ?? 12_000;
+  return params.codeLength > threshold;
+}
+

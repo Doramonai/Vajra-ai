@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, Suspense } from 'react';
 import { safeStorageSet } from '../lib/safeStorage.ts';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { RobotAvatar } from './RobotAvatar';
 import { FormattedMessage } from './FormattedMessage';
 import { TATTVA_QUIZ_FEEDBACK_EVENT, type QuizFeedbackEventDetail } from '../lib/quizEvents';
@@ -16,10 +17,14 @@ import { MobileChatMessage, ThemeAccent, ImageDebugInfo, PersonaMode, ALL_TTS_VO
 import { resolveActiveBrandIdentity, getLocalizedBrandNames } from '../lib/brandIdentity';
 import { isRetryAllowedForMessageIndex } from '../lib/retryHelpers';
 import {
-  computeNextRevealIndex,
   resolveMonotonicEffectiveContent,
-  shouldFlushRevealImmediately,
 } from '../lib/streamingReveal';
+import { StreamingBubbleContent } from './StreamingBubbleContent';
+import {
+  sanitizeContinuationMarkerText,
+  type ArtifactContinuationContext,
+  type ArtifactContinuationPayload,
+} from '../lib/continuationDisplay';
 import { useI18n } from '../i18n';
 import { authenticatedFetch, getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
@@ -99,14 +104,14 @@ import { apiUrl } from '../lib/apiBase';
 import { loadComposerDraft, saveComposerDraft, clearComposerDraft } from '../lib/offlineCache';
 import { loadPromptTemplates, type PromptTemplate } from '../lib/promptTemplates';
 
-const InChatArtifactWidget = lazy(() => import('./InChatArtifactWidget').then((m) => ({ default: m.InChatArtifactWidget })));
-const AudioNotesModal = lazy(() => import('./AudioNotesModal').then((m) => ({ default: m.AudioNotesModal })));
-const EmojiPickerPopover = lazy(() => import('./EmojiPickerPopover').then((m) => ({ default: m.EmojiPickerPopover })));
-const ChatModelPickerSheet = lazy(() => import('./ChatModelPickerSheet').then((m) => ({ default: m.ChatModelPickerSheet })));
-const MemoryInsightsPanel = lazy(() => import('./MemoryInsightsPanel').then((m) => ({ default: m.MemoryInsightsPanel })));
-const MitraLiveModal = lazy(() => import('./MitraLiveModal').then((m) => ({ default: m.MitraLiveModal })));
-const AndroidAutomationBridge = lazy(() => import('./AndroidAutomationBridge').then((m) => ({ default: m.AndroidAutomationBridge })));
-const PhoneNotificationDeviceControl = lazy(() => import('./PhoneNotificationDeviceControl').then((m) => ({ default: m.PhoneNotificationDeviceControl })));
+const InChatArtifactWidget = lazyWithRetry(() => import('./InChatArtifactWidget').then((m) => ({ default: m.InChatArtifactWidget })), 'InChatArtifactWidget');
+const AudioNotesModal = lazyWithRetry(() => import('./AudioNotesModal').then((m) => ({ default: m.AudioNotesModal })), 'AudioNotesModal');
+const EmojiPickerPopover = lazyWithRetry(() => import('./EmojiPickerPopover').then((m) => ({ default: m.EmojiPickerPopover })), 'EmojiPickerPopover');
+const ChatModelPickerSheet = lazyWithRetry(() => import('./ChatModelPickerSheet').then((m) => ({ default: m.ChatModelPickerSheet })), 'ChatModelPickerSheet');
+const MemoryInsightsPanel = lazyWithRetry(() => import('./MemoryInsightsPanel').then((m) => ({ default: m.MemoryInsightsPanel })), 'MemoryInsightsPanel');
+const MitraLiveModal = lazyWithRetry(() => import('./MitraLiveModal').then((m) => ({ default: m.MitraLiveModal })), 'MitraLiveModal');
+const AndroidAutomationBridge = lazyWithRetry(() => import('./AndroidAutomationBridge').then((m) => ({ default: m.AndroidAutomationBridge })), 'AndroidAutomationBridge');
+const PhoneNotificationDeviceControl = lazyWithRetry(() => import('./PhoneNotificationDeviceControl').then((m) => ({ default: m.PhoneNotificationDeviceControl })), 'PhoneNotificationDeviceControl');
 
 
 interface AccentStyleTokens {
@@ -156,6 +161,12 @@ interface ChatMessageBubbleItemProps {
     previousRawContent: string
   ) => void;
   onSendQuickPrompt?: (prompt: string) => void;
+  onCompleteArtifact?: (sourceMessageId: string, payload: ArtifactContinuationPayload) => void;
+  isLatestModel?: boolean;
+  isLatestArtifactMessage?: boolean;
+  easeInOnMount?: boolean;
+  revealAbortNonce?: number;
+  onStreamAutoScroll?: () => void;
 }
 
 function areBubblePropsEqual(prev: ChatMessageBubbleItemProps, next: ChatMessageBubbleItemProps): boolean {
@@ -197,7 +208,12 @@ function areBubblePropsEqual(prev: ChatMessageBubbleItemProps, next: ChatMessage
     prev.retryDisabled === next.retryDisabled &&
     prev.themeAccent === next.themeAccent &&
     prev.appName === next.appName &&
-    prev.accentStyles === next.accentStyles
+    prev.accentStyles === next.accentStyles &&
+    prev.isLatestModel === next.isLatestModel &&
+    prev.isLatestArtifactMessage === next.isLatestArtifactMessage &&
+    prev.easeInOnMount === next.easeInOnMount &&
+    prev.revealAbortNonce === next.revealAbortNonce &&
+    prev.onStreamAutoScroll === next.onStreamAutoScroll
   );
 }
 
@@ -226,8 +242,14 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
   onOpenInDevLab,
   onPersistArtifactFix,
   onSendQuickPrompt,
+  onCompleteArtifact,
+  isLatestModel = false,
+  isLatestArtifactMessage = true,
+  easeInOnMount = false,
+  revealAbortNonce = 0,
+  onStreamAutoScroll,
 }) => {
-  const { t } = useI18n();
+  const { t, uiLanguage } = useI18n();
   const isUser = msg.role === 'user';
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showReactionPicker, setShowReactionPicker] = useState(false);
@@ -285,9 +307,15 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
           themeAccent={themeAccent}
           appName={appName}
           isStreaming={Boolean(msg.isStreaming)}
+          isLatestInHistory={isLatestArtifactMessage}
           onRefinePrompt={(prompt) => {
-            onSetInputText(prompt);
+            onSetInputText(sanitizeContinuationMarkerText(prompt, uiLanguage));
           }}
+          onCompleteTruncatedArtifact={
+            onCompleteArtifact
+              ? (payload) => onCompleteArtifact(msg.id, payload)
+              : undefined
+          }
           onOpenInDevLab={onOpenInDevLab}
           onPersistArtifactFix={
             onPersistArtifactFix
@@ -298,22 +326,27 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
         />
       </Suspense>
     ),
-    [themeAccent, appName, msg.id, msg.isStreaming, onSetInputText, onOpenInDevLab, onPersistArtifactFix]
+    [themeAccent, appName, uiLanguage, msg.id, msg.isStreaming, isLatestArtifactMessage, onSetInputText, onCompleteArtifact, onOpenInDevLab, onPersistArtifactFix]
   );
 
 
+
+  const canSkipOffscreenPaint =
+    !msg.isStreaming && !isLatestModel && !showUserMenu && !showReactionPicker;
 
   return (
     <div
       className={`flex flex-col ${
         isUser ? 'items-end' : 'items-start'
-      } space-y-1 relative z-10 min-w-0 w-full animate-msgEnter`}
+      } space-y-1 relative z-10 min-w-0 w-full animate-msgEnter${
+        canSkipOffscreenPaint ? ' chat-message-history-item' : ''
+      }`}
     >
       {/* User Bubble with 3-Dots Menu & Actions */}
       {isUser ? (
         <div className="flex flex-col items-end gap-1 max-w-[88%] sm:max-w-[78%] min-w-0">
           <div className={`px-3.5 py-2.5 rounded-2xl rounded-tr-sm shadow-md text-[13.5px] sm:text-[15px] leading-relaxed font-medium break-words prose-wrap max-w-full ${accentStyles.userBubble}`}>
-            {msg.content}
+            {sanitizeContinuationMarkerText(msg.content, uiLanguage)}
             {Array.isArray(msg.attachments) && msg.attachments.length > 0 ? (
               <div className="mt-2 space-y-2 pt-1.5 border-t border-white/20">
                 {msg.attachments.some((att) => att.previewUrl) && (
@@ -547,27 +580,76 @@ const ChatMessageBubbleItem: React.FC<ChatMessageBubbleItemProps> = React.memo((
             </div>
           )}
 
-          {/* Real-time Backend Execution & Deep Search / Thinking Steps */}
-          <ProcessStepsIndicator
-            steps={msg.processSteps}
-            isStreaming={msg.isStreaming}
-            hasFinalText={Boolean(cleanedText || renderedImg || artifacts.length > 0)}
-            thinkingLevel={msg.thinkingLevel}
-            thought={msg.thought}
-            runId={msg.id}
-          />
-
-          {/* Message Content with PrismJS Syntax Highlighting & Position-Preserved Inline Widgets/YouTube/Artifacts */}
-          {(cleanedText || renderedImg || artifacts.length > 0 || !msg.isStreaming) && (
-            <FormattedMessage
-              content={cleanedText || (renderedImg ? t('chat.imageReadyShort') : artifacts.length > 0 ? '' : msg.content)}
-              isStreaming={msg.isStreaming}
-              artifacts={artifacts}
-              renderArtifact={renderArtifactCallback}
-            />
+          {/* Real-time Backend Execution & Deep Search / Thinking Steps + Markdown (isolated reveal loop for active/latest reply) */}
+          {isLatestModel && !msg.id.startsWith('welcome-') ? (
+            <StreamingBubbleContent
+              messageId={msg.id}
+              targetContent={msg.content}
+              isStreaming={Boolean(msg.isStreaming)}
+              isLatestAssistantMessage={isLatestModel}
+              easeInOnMount={easeInOnMount}
+              abortNonce={revealAbortNonce}
+              onAutoScroll={onStreamAutoScroll}
+            >
+              {(revealedText, revealedStreaming) => {
+                const liveRawText = (revealedText || '')
+                  .replace(/!\[.*?\]\((data:image\/[^)]+|https?:\/\/[^)]+)\)/g, '')
+                  .trim();
+                const liveDetected = detectInChatArtifacts(liveRawText, revealedStreaming);
+                const hasLiveRenderable = Boolean(
+                  liveDetected.cleanedText || renderedImg || liveDetected.artifacts.length > 0
+                );
+                return (
+                  <>
+                    <ProcessStepsIndicator
+                      steps={msg.processSteps}
+                      isStreaming={revealedStreaming}
+                      hasFinalText={hasLiveRenderable}
+                      thinkingLevel={msg.thinkingLevel}
+                      thought={msg.thought}
+                      runId={msg.id}
+                      latencyMs={msg.latencyMs}
+                    />
+                    {(hasLiveRenderable || !revealedStreaming) && (
+                      <FormattedMessage
+                        content={
+                          liveDetected.cleanedText ||
+                          (renderedImg
+                            ? t('chat.imageReadyShort')
+                            : liveDetected.artifacts.length > 0
+                            ? ''
+                            : revealedText)
+                        }
+                        isStreaming={revealedStreaming}
+                        artifacts={liveDetected.artifacts}
+                        renderArtifact={renderArtifactCallback}
+                      />
+                    )}
+                  </>
+                );
+              }}
+            </StreamingBubbleContent>
+          ) : (
+            <>
+              <ProcessStepsIndicator
+                steps={msg.processSteps}
+                isStreaming={msg.isStreaming}
+                hasFinalText={Boolean(cleanedText || renderedImg || artifacts.length > 0)}
+                thinkingLevel={msg.thinkingLevel}
+                thought={msg.thought}
+                runId={msg.id}
+                latencyMs={msg.latencyMs}
+              />
+              {(cleanedText || renderedImg || artifacts.length > 0 || !msg.isStreaming) && (
+                <FormattedMessage
+                  content={cleanedText || (renderedImg ? t('chat.imageReadyShort') : artifacts.length > 0 ? '' : msg.content)}
+                  isStreaming={msg.isStreaming}
+                  artifacts={artifacts}
+                  renderArtifact={renderArtifactCallback}
+                />
+              )}
+            </>
           )}
-
-
 
           {/* Search Grounding Sources / Citations */}
           <SearchSources sources={msg.sources || []} urlPreviews={msg.urlPreviews} />
@@ -875,7 +957,13 @@ interface ChatViewProps {
   onSendMessage: (
     text: string,
     attachment?: ChatAttachmentItem | ChatAttachmentItem[],
-    options?: { councilMode?: boolean; crossVerify?: boolean; turnstileToken?: string }
+    options?: {
+      councilMode?: boolean;
+      crossVerify?: boolean;
+      turnstileToken?: string;
+      internalPrompt?: string;
+      artifactContinuation?: ArtifactContinuationContext;
+    }
   ) => void;
   onGenerateImage: (prompt: string, sourceImageDataUrl?: string, aspectRatio?: string) => void;
   isLoading: boolean;
@@ -1027,10 +1115,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       // when interactive-widget=resizes-content already shrinks the layout viewport.
       const nextOffset = rawOffset > 110 ? Math.round(rawOffset) : 0;
       setKeyboardOffset((prev) => (prev === nextOffset ? prev : nextOffset));
-      if (nextOffset > 0 && isUserNearBottomRef.current) {
+      if (nextOffset > 0 && isUserNearBottomRef.current && !userScrolledUpRef.current) {
         requestAnimationFrame(() => {
           const el = scrollContainerRef.current;
-          if (el) el.scrollTop = el.scrollHeight;
+          if (!el || userScrolledUpRef.current) return;
+          el.scrollTop = el.scrollHeight;
+          lastScrollTopRef.current = el.scrollTop;
         });
       }
     };
@@ -1317,6 +1407,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const scrollContainerRef = useRef<HTMLElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isUserNearBottomRef = useRef(true);
+  const userScrolledUpRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -1457,31 +1549,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     },
   }[themeAccent]), [themeAccent]);
 
-  // Smooth 60fps grapheme-safe streaming reveal buffer refs
-  const targetTextRef = useRef<string>('');
-  const displayedTextRef = useRef<string>('');
-  const pendingStreamBufferRef = useRef<string>('');
-  const streamRafIdRef = useRef<number | null>(null);
+  // Scroll & isolated reveal-abort coordination (token reveal loop lives inside StreamingBubbleContent)
   const scrollRafIdRef = useRef<number | null>(null);
-  const activeStreamIdRef = useRef<string | null>(null);
-  const revealLastFrameAtRef = useRef<number>(0);
-  const catchupDeadlineRef = useRef<number>(0);
-  const userAbortedRevealRef = useRef<boolean>(false);
   const wasLoadingRef = useRef<boolean>(false);
   const prevLastMsgIdRef = useRef<string | null>(null);
   const prevMessagesLengthRef = useRef<number>(messages.length);
-  const lastRevealCommitAtRef = useRef<number>(0);
-  const [revealState, setRevealState] = useState<{ id: string | null; content: string; isDraining: boolean }>({
-    id: null,
-    content: '',
-    isDraining: false,
-  });
+  const freshReplyIdRef = useRef<string | null>(null);
+  const [revealAbortNonce, setRevealAbortNonce] = useState(0);
 
   const cancelStreamAnimations = useCallback(() => {
-    if (streamRafIdRef.current !== null) {
-      cancelAnimationFrame(streamRafIdRef.current);
-      streamRafIdRef.current = null;
-    }
     if (scrollRafIdRef.current !== null) {
       cancelAnimationFrame(scrollRafIdRef.current);
       scrollRafIdRef.current = null;
@@ -1493,10 +1569,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     scrollRafIdRef.current = requestAnimationFrame(() => {
       scrollRafIdRef.current = null;
       const el = scrollContainerRef.current;
-      if (!el || !isUserNearBottomRef.current) return;
+      if (!el || !isUserNearBottomRef.current || userScrolledUpRef.current) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom < 140) {
         el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
       }
     });
   }, []);
@@ -1505,328 +1582,118 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom < 120;
-    isUserNearBottomRef.current = nearBottom;
-    setShowScrollBottomBtn((prev) => (prev === !nearBottom ? prev : !nearBottom));
+    const delta = el.scrollTop - lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+
+    if (delta < -6 && distanceFromBottom > 40) {
+      userScrolledUpRef.current = true;
+      isUserNearBottomRef.current = false;
+    } else if (distanceFromBottom < 48) {
+      userScrolledUpRef.current = false;
+      isUserNearBottomRef.current = true;
+    } else {
+      isUserNearBottomRef.current = distanceFromBottom < 120 && !userScrolledUpRef.current;
+    }
+
+    const showBtn = distanceFromBottom >= 120;
+    setShowScrollBottomBtn((prev) => (prev === showBtn ? prev : showBtn));
   }, []);
 
   const scrollToBottom = useCallback((smooth: boolean = true) => {
     const el = scrollContainerRef.current;
+    userScrolledUpRef.current = false;
     isUserNearBottomRef.current = true;
     setShowScrollBottomBtn(false);
-    if (smooth) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    } else if (el) {
+    cancelStreamAnimations();
+    if (!el) return;
+    if (smooth && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
       el.scrollTop = el.scrollHeight;
     }
-  }, []);
+    lastScrollTopRef.current = el.scrollTop;
+  }, [cancelStreamAnimations]);
 
-  // Flush reveal immediately if user switches away / hides the tab
+  // Track freshly arrived non-streaming assistant replies so only new replies ease in smoothly
+  const lastCommittedMsg = messages.length > 0 ? messages.at(messages.length - 1) : undefined;
+  if (
+    !streamingMessage &&
+    lastCommittedMsg &&
+    lastCommittedMsg.role === 'model' &&
+    !lastCommittedMsg.id.startsWith('welcome-') &&
+    !lastCommittedMsg.isStreaming &&
+    wasLoadingRef.current &&
+    prevLastMsgIdRef.current !== lastCommittedMsg.id
+  ) {
+    freshReplyIdRef.current = lastCommittedMsg.id;
+  } else if (lastCommittedMsg?.id !== freshReplyIdRef.current && !isLoading) {
+    freshReplyIdRef.current = null;
+  }
+
   useEffect(() => {
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && activeStreamIdRef.current) {
-        if (streamRafIdRef.current !== null) {
-          cancelAnimationFrame(streamRafIdRef.current);
-          streamRafIdRef.current = null;
-        }
-        const target = targetTextRef.current;
-        displayedTextRef.current = target;
-        pendingStreamBufferRef.current = '';
-        catchupDeadlineRef.current = 0;
-        setRevealState({ id: activeStreamIdRef.current, content: target, isDraining: false });
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-      return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-    }
-    return undefined;
-  }, []);
-
-  // Adaptive 60fps grapheme-safe requestAnimationFrame token reveal loop
-  // Covers active streaming, burst/single-chunk non-streaming responses, and smooth end-of-stream drain.
-  // Flushes immediately ONLY on user Abort/Stop, error/divergence replacement, or hidden tab.
-  useEffect(() => {
-    const lastCommitted = messages.length > 0 ? messages.at(messages.length - 1) : undefined;
-    const isHiddenTab = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-
-    // Pick the active message driving reveal:
-    // 1. Live streamingMessage while active.
-    // 2. Finalized matching message draining its final tail smoothly over ~160ms.
-    // 3. Brand-new single-chunk non-streaming assistant message arriving when a turn completes.
-    let activeId: string | null = null;
-    let incomingText = '';
-    let isLiveStream = false;
-    let isFinalDrain = false;
-    let isErrorMsg = false;
-
-    if (streamingMessage) {
-      activeId = streamingMessage.id;
-      incomingText = streamingMessage.content || '';
-      isLiveStream = Boolean(streamingMessage.isStreaming);
-      isFinalDrain = !isLiveStream;
-      userAbortedRevealRef.current = false;
-    } else if (
-      lastCommitted &&
-      lastCommitted.role === 'model' &&
-      !lastCommitted.id.startsWith('welcome-') &&
-      lastCommitted.content
-    ) {
-      const matchesActiveStream =
-        activeStreamIdRef.current === lastCommitted.id &&
-        (wasLoadingRef.current || catchupDeadlineRef.current > 0 || streamRafIdRef.current !== null);
-      const justArrivedNonStreaming =
-        wasLoadingRef.current &&
-        prevLastMsgIdRef.current !== lastCommitted.id &&
-        !lastCommitted.isStreaming;
-
-      if (matchesActiveStream && displayedTextRef.current.length < lastCommitted.content.length) {
-        activeId = lastCommitted.id;
-        incomingText = lastCommitted.content;
-        isFinalDrain = true;
-      } else if (justArrivedNonStreaming) {
-        activeId = lastCommitted.id;
-        incomingText = lastCommitted.content;
-        isFinalDrain = true;
-        activeStreamIdRef.current = lastCommitted.id;
-        displayedTextRef.current = '';
-        userAbortedRevealRef.current = false;
-      }
-      isErrorMsg = Boolean(lastCommitted.content.startsWith('⚠️') && incomingText.length < 280);
-    }
-
     wasLoadingRef.current = isLoading;
-    prevLastMsgIdRef.current = lastCommitted?.id ?? null;
-
-    if (!activeId) {
-      // Only reset refs once nothing is streaming or draining
-      if (streamRafIdRef.current !== null) {
-        cancelAnimationFrame(streamRafIdRef.current);
-        streamRafIdRef.current = null;
-      }
-      if (!lastCommitted || activeStreamIdRef.current !== lastCommitted.id) {
-        activeStreamIdRef.current = null;
-        targetTextRef.current = '';
-        displayedTextRef.current = '';
-        pendingStreamBufferRef.current = '';
-        catchupDeadlineRef.current = 0;
-        lastRevealCommitAtRef.current = 0;
-        setRevealState((prev) =>
-          prev.id === null && prev.content === '' && !prev.isDraining
-            ? prev
-            : { id: null, content: '', isDraining: false }
-        );
-      }
-      return;
-    }
-
-    const isNewStream = activeStreamIdRef.current !== activeId;
-    if (isNewStream) {
-      if (streamRafIdRef.current !== null) {
-        cancelAnimationFrame(streamRafIdRef.current);
-        streamRafIdRef.current = null;
-      }
-      activeStreamIdRef.current = activeId;
-      displayedTextRef.current = '';
-      targetTextRef.current = incomingText;
-      pendingStreamBufferRef.current = incomingText;
-      catchupDeadlineRef.current = 0;
-      revealLastFrameAtRef.current = 0;
-      lastRevealCommitAtRef.current = 0;
-
-      if (incomingText.length === 0) {
-        setRevealState({ id: activeId, content: '', isDraining: false });
-        return;
-      }
-    } else {
-      targetTextRef.current = incomingText;
-    }
-
-    const contentShrunkOrDiverged =
-      incomingText.length < displayedTextRef.current.length ||
-      !incomingText.startsWith(displayedTextRef.current);
-
-    if (
-      shouldFlushRevealImmediately({
-        aborted: userAbortedRevealRef.current,
-        isHiddenTab,
-        contentShrunkOrDiverged,
-        isErrorReplacement: isErrorMsg && !isLiveStream,
-      })
-    ) {
-      if (streamRafIdRef.current !== null) {
-        cancelAnimationFrame(streamRafIdRef.current);
-        streamRafIdRef.current = null;
-      }
-      displayedTextRef.current = incomingText;
-      pendingStreamBufferRef.current = '';
-      catchupDeadlineRef.current = 0;
-      lastRevealCommitAtRef.current = performance.now();
-      setRevealState({ id: activeId, content: incomingText, isDraining: false });
-      scheduleStreamAutoScroll();
-      return;
-    }
-
-    pendingStreamBufferRef.current = incomingText.slice(displayedTextRef.current.length);
-    if (pendingStreamBufferRef.current.length === 0) {
-      setRevealState((prev) =>
-        prev.id === activeId && prev.content === incomingText && !prev.isDraining
-          ? prev
-          : { id: activeId, content: incomingText, isDraining: false }
-      );
-      return;
-    }
-
-    // Set a crisp 160–200ms drain deadline when finishing or handling a single-chunk burst
-    if (isFinalDrain && catchupDeadlineRef.current === 0) {
-      const now = performance.now();
-      const windowMs = incomingText.length - displayedTextRef.current.length > 600 ? 220 : 165;
-      catchupDeadlineRef.current = now + windowMs;
-    }
-
-    if (streamRafIdRef.current !== null) {
-      return;
-    }
-
-    revealLastFrameAtRef.current = performance.now();
-
-    const tick = (frameNow: number) => {
-      const target = targetTextRef.current;
-      const currentId = activeStreamIdRef.current;
-      const currentLen = displayedTextRef.current.length;
-      const backlog = target.length - currentLen;
-
-      if (!currentId || backlog <= 0) {
-        pendingStreamBufferRef.current = '';
-        catchupDeadlineRef.current = 0;
-        streamRafIdRef.current = null;
-        if (currentId) {
-          lastRevealCommitAtRef.current = frameNow;
-          setRevealState({ id: currentId, content: target, isDraining: false });
-        }
-        return;
-      }
-
-      const elapsedFrameMs = Math.max(
-        8,
-        Math.min(50, frameNow - (revealLastFrameAtRef.current || frameNow))
-      );
-      revealLastFrameAtRef.current = frameNow;
-
-      const deadline = catchupDeadlineRef.current;
-      const draining = deadline > 0;
-      const catchupRemainingMs = draining ? Math.max(elapsedFrameMs, deadline - frameNow) : undefined;
-
-      const nextLen =
-        draining && deadline <= frameNow
-          ? target.length
-          : computeNextRevealIndex(target, currentLen, {
-              elapsedFrameMs,
-              catchupRemainingMs,
-              isFinalDrain: draining,
-            });
-
-      const nextDisplayed = target.slice(0, nextLen);
-      displayedTextRef.current = nextDisplayed;
-      pendingStreamBufferRef.current = target.slice(nextLen);
-      const stillPending = nextLen < target.length;
-
-      // Throttle React state commits to at most once every 40ms during active streaming/drain,
-      // but commit immediately on final frame when !stillPending (or on abort / hidden tab).
-      const shouldCommit = !stillPending || (frameNow - lastRevealCommitAtRef.current >= 40);
-      if (shouldCommit) {
-        lastRevealCommitAtRef.current = frameNow;
-        setRevealState({
-          id: currentId,
-          content: nextDisplayed,
-          isDraining: stillPending,
-        });
-        scheduleStreamAutoScroll();
-      }
-
-      if (stillPending) {
-        streamRafIdRef.current = requestAnimationFrame(tick);
-      } else {
-        catchupDeadlineRef.current = 0;
-        streamRafIdRef.current = null;
-      }
-    };
-
-    streamRafIdRef.current = requestAnimationFrame(tick);
-  }, [streamingMessage, messages, isLoading, scheduleStreamAutoScroll]);
-
-  const smoothedStreamingMessage = useMemo<MobileChatMessage | null>(() => {
-    if (!streamingMessage) return null;
-    if (revealState.id !== streamingMessage.id) {
-      return streamingMessage.isStreaming
-        ? { ...streamingMessage, content: '' }
-        : streamingMessage;
-    }
-    return {
-      ...streamingMessage,
-      content: revealState.content,
-      isStreaming: Boolean(streamingMessage.isStreaming || revealState.isDraining),
-    };
-  }, [streamingMessage, revealState]);
+    prevLastMsgIdRef.current = lastCommittedMsg?.id ?? null;
+  }, [isLoading, lastCommittedMsg?.id]);
 
   // Unified ordered message list so streaming -> committed transitions reconcile
   // the exact same ChatMessageBubbleItem instance (zero unmount/remount blink).
   const displayMessages = useMemo<MobileChatMessage[]>(() => {
-    const out: MobileChatMessage[] = messages.map((msg) => {
-      if (
-        !streamingMessage &&
-        revealState.id === msg.id &&
-        revealState.isDraining &&
-        revealState.content.length <= msg.content.length
-      ) {
-        return {
-          ...msg,
-          content: revealState.content,
-          isStreaming: true,
-        };
-      }
-      return msg;
-    });
+    if (!streamingMessage) return messages;
+    const existingIdx = messages.findIndex((m) => m.id === streamingMessage.id);
+    if (existingIdx >= 0) {
+      const out = messages.slice();
+      out.splice(existingIdx, 1, streamingMessage);
+      return out;
+    }
+    return [...messages, streamingMessage];
+  }, [messages, streamingMessage]);
 
-    if (smoothedStreamingMessage) {
-      const existingIdx = out.findIndex((m) => m.id === smoothedStreamingMessage.id);
-      if (existingIdx >= 0) {
-        out.splice(existingIdx, 1, smoothedStreamingMessage);
-      } else {
-        out.push(smoothedStreamingMessage);
+  const latestArtifactMsgId = useMemo<string | null>(() => {
+    for (let i = displayMessages.length - 1; i >= 0; i--) {
+      const m = displayMessages.at(i);
+      if (!m || m.role !== 'model') continue;
+      if (Array.isArray(m.artifacts) && m.artifacts.length > 0) return m.id;
+      const c = m.content || '';
+      if (c.includes('```') || /<!doctype|<html\b/i.test(c)) {
+        if (detectInChatArtifacts(c, Boolean(m.isStreaming)).artifacts.length > 0) {
+          return m.id;
+        }
       }
     }
-
-    return out;
-  }, [messages, streamingMessage, smoothedStreamingMessage, revealState]);
+    return null;
+  }, [displayMessages]);
 
   const handleStopStreamingWithFlush = useCallback(() => {
-    userAbortedRevealRef.current = true;
     cancelStreamAnimations();
-    const target = targetTextRef.current;
-    displayedTextRef.current = target;
-    pendingStreamBufferRef.current = '';
-    catchupDeadlineRef.current = 0;
-    setRevealState((prev) => ({ id: activeStreamIdRef.current ?? prev.id, content: target, isDraining: false }));
+    setRevealAbortNonce((n) => n + 1);
     onStopStreaming?.();
   }, [cancelStreamAnimations, onStopStreaming]);
 
-  // Smart auto-scroll: smooth ONLY for discrete new user prompt sends;
-  // direct RAF-coalesced scroll during/after streaming so there is zero bounce/jitter.
+  // Smart auto-scroll: RAF-coalesced direct scrollTop only; never trigger smooth
+  // scrollIntoView inside rapid updates and strictly respect userScrolledUpRef.
   useEffect(() => {
     const prevLen = prevMessagesLengthRef.current;
     prevMessagesLengthRef.current = messages.length;
-    if (!isUserNearBottomRef.current) return;
 
     const lastMsg = messages.length > 0 ? messages.at(messages.length - 1) : undefined;
     const isDiscreteUserSend = messages.length > prevLen && lastMsg?.role === 'user';
 
     if (isDiscreteUserSend) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    } else if (messages.length > prevLen || isLoading) {
+      userScrolledUpRef.current = false;
+      isUserNearBottomRef.current = true;
+      setShowScrollBottomBtn(false);
+      cancelStreamAnimations();
+      scrollRafIdRef.current = requestAnimationFrame(() => {
+        scrollRafIdRef.current = null;
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
+      });
+    } else if ((messages.length > prevLen || isLoading) && isUserNearBottomRef.current && !userScrolledUpRef.current) {
       scheduleStreamAutoScroll();
     }
-  }, [messages, isLoading, scheduleStreamAutoScroll]);
+  }, [messages, isLoading, cancelStreamAnimations, scheduleStreamAutoScroll]);
 
   // Clean up voice synthesis, recognition, rAF loops, and timers on unmount
   useEffect(() => {
@@ -1986,9 +1853,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleSendQuickPrompt = useCallback(
     (qPrompt: string) => {
+      userScrolledUpRef.current = false;
+      isUserNearBottomRef.current = true;
       onSendMessageRef.current(qPrompt, undefined, { crossVerify: isCrossVerifyEnabled });
     },
     [isCrossVerifyEnabled]
+  );
+
+  const handleCompleteTruncatedArtifact = useCallback(
+    (sourceMessageId: string, payload: ArtifactContinuationPayload) => {
+      userScrolledUpRef.current = false;
+      isUserNearBottomRef.current = true;
+      onSendMessageRef.current(payload.displayLabel, undefined, {
+        internalPrompt: payload.internalPrompt,
+        artifactContinuation: {
+          sourceMessageId,
+          artifact: payload.artifact,
+          previousRawContent: payload.previousRawContent,
+          title: payload.title,
+        },
+      });
+    },
+    []
   );
 
   const showVoiceSuccessBadge = (info: {
@@ -3011,7 +2897,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onScroll={handleViewportScroll}
           aria-live="polite"
           aria-atomic="false"
-          className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 py-3 sm:py-5 space-y-4 max-w-3xl lg:max-w-4xl w-full mx-auto safe-left safe-right relative z-10 custom-scrollbar min-h-0"
+          className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 py-3 sm:py-5 space-y-4 max-w-3xl lg:max-w-4xl w-full mx-auto safe-left safe-right relative z-10 custom-scrollbar min-h-0 [overflow-anchor:none]"
         >
         {/* Android Automation Bridge Status Overlay */}
         {showBridgePanel && (
@@ -3138,10 +3024,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {/* Unified Message List (stable keys across streaming -> finalized handoff, zero remount blink) */}
         {displayMessages.map((msg, msgIndex) => {
-          const isTurnStreaming = isLoading || Boolean(smoothedStreamingMessage);
+          const isTurnStreaming = isLoading || Boolean(streamingMessage);
           const isActiveBubble = Boolean(
-            (smoothedStreamingMessage && msg.id === smoothedStreamingMessage.id) || msg.isStreaming
+            (streamingMessage && msg.id === streamingMessage.id) || msg.isStreaming
           );
+          const isLatestModel =
+            msg.role === 'model' &&
+            !msg.id.startsWith('welcome-') &&
+            (isActiveBubble || msgIndex === displayMessages.length - 1);
           const isInLatestTurn = isActiveBubble
             ? msgIndex === displayMessages.length - 1 && msg.role === 'user'
             : isRetryAllowedForMessageIndex(displayMessages, msgIndex);
@@ -3174,6 +3064,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onOpenInDevLab={onOpenInDevLab}
               onPersistArtifactFix={isActiveBubble ? undefined : onPersistArtifactFix}
               onSendQuickPrompt={handleSendQuickPrompt}
+              onCompleteArtifact={handleCompleteTruncatedArtifact}
+              isLatestModel={isLatestModel}
+              isLatestArtifactMessage={!latestArtifactMsgId || msg.id === latestArtifactMsgId}
+              easeInOnMount={isLatestModel && freshReplyIdRef.current === msg.id}
+              revealAbortNonce={isLatestModel ? revealAbortNonce : 0}
+              onStreamAutoScroll={isLatestModel ? scheduleStreamAutoScroll : undefined}
             />
           );
         })}

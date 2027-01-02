@@ -5,8 +5,14 @@ import path from 'node:path';
 import {
   advanceRunElapsedSeconds,
   anchorStepStartMs,
+  computeSequentialStepTotalMs,
+  createMonotonicElapsedTracker,
   createMonotonicTimerState,
+  getMonotonicNowMs,
+  lockMonotonicElapsedMs,
   resolveMonotonicStepLatencyMs,
+  resolveRequestDurationMetrics,
+  sampleMonotonicElapsedMs,
   syncMonotonicTimerRun,
 } from '../src/utils/monotonicTimer.ts';
 
@@ -78,7 +84,45 @@ test('syncMonotonicTimerRun preserves same run and resets cleanly for a new run/
   assert.equal(advanceRunElapsedSeconds(nextRun, 2), 2);
 });
 
-test('ProcessStepsIndicator applies full-width mobile flex-col layout and monotonic timer wiring', () => {
+test('MonotonicElapsedTracker and computeSequentialStepTotalMs separate step and request totals cleanly', () => {
+  const t0 = getMonotonicNowMs();
+  const t1 = getMonotonicNowMs();
+  assert.ok(t1 >= t0);
+
+  const tracker = createMonotonicElapsedTracker('run-seq', 1000);
+  assert.equal(sampleMonotonicElapsedMs(tracker, 3500), 2500);
+  // Clock backwards jitter must never shrink elapsed duration
+  assert.equal(sampleMonotonicElapsedMs(tracker, 1200), 2500);
+  assert.equal(lockMonotonicElapsedMs(tracker, 4200, 3600), 4200);
+  // Locked tracker remains frozen on static re-renders
+  assert.equal(sampleMonotonicElapsedMs(tracker, 99999), 4200);
+
+  const totalMs = computeSequentialStepTotalMs([
+    { id: 'search-a', operation: 'search', status: 'done', latencyMs: 1200 },
+    { id: 'search-b', operation: 'search', status: 'done', latencyMs: 2100 },
+    { id: 'model-1', phase: 'coding', status: 'done', latencyMs: 4400 },
+    { id: 'model-handoff', status: 'done', latencyMs: 9000 },
+    { id: 'governor-block-1', errorSource: 'UPSTREAM_GOVERNOR', status: 'fallback', latencyMs: 5000 },
+  ]);
+  // Parallel searches collapse to max(1200, 2100)=2100ms, plus sequential model-1 4400ms = 6500ms
+  assert.equal(totalMs, 6500);
+
+  const metrics = resolveRequestDurationMetrics({
+    steps: [
+      { id: 'search-a', operation: 'search', status: 'done', latencyMs: 2100 },
+      { id: 'model-1', phase: 'coding', status: 'done', latencyMs: 4400 },
+    ],
+    isStreaming: false,
+    hasFinalText: true,
+    reportedRequestLatencyMs: 6800,
+  });
+  assert.equal(metrics.maxStepLatencyMs, 4400);
+  assert.equal(metrics.sequentialStepTotalMs, 6500);
+  assert.equal(metrics.requestElapsedMs, 6800);
+  assert.equal(metrics.durationSeconds, 7);
+});
+
+test('ProcessStepsIndicator defaults collapsed, separates latencyMs, and preserves mobile layout', () => {
   const componentPath = path.resolve(process.cwd(), 'src/components/ProcessStepsIndicator.tsx');
   const chatViewPath = path.resolve(process.cwd(), 'src/components/ChatView.tsx');
   const src = fs.readFileSync(componentPath, 'utf8');
@@ -90,10 +134,19 @@ test('ProcessStepsIndicator applies full-width mobile flex-col layout and monoto
   assert.ok(src.includes('min-w-0 flex-1 break-words'));
   assert.ok(src.includes('shrink-0'));
 
-  // Monotonic timer helpers and runId prop wired cleanly
+  // Collapsed by default + manual toggle + accessible status region + critical badge
+  assert.ok(src.includes('const isExpanded = userExpanded ?? false;'));
+  assert.ok(src.includes('role="status"'));
+  assert.ok(src.includes('aria-live="polite"'));
+  assert.ok(src.includes('data-testid="process-critical-badge"'));
+
+  // Monotonic timer helpers and latencyMs prop wired cleanly
   assert.ok(src.includes('advanceRunElapsedSeconds'));
   assert.ok(src.includes('resolveMonotonicStepLatencyMs'));
   assert.ok(src.includes('syncMonotonicTimerRun'));
+  assert.ok(src.includes('getMonotonicNowMs'));
   assert.ok(src.includes('runId?: string;'));
+  assert.ok(src.includes('latencyMs?: number;'));
   assert.ok(chatSrc.includes('runId={msg.id}'));
+  assert.ok(chatSrc.includes('latencyMs={msg.latencyMs}'));
 });

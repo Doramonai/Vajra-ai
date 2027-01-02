@@ -1,4 +1,5 @@
 import { apiUrl } from './apiBase';
+import { androidBridge } from '../bridge/AndroidBridge.ts';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -132,9 +133,8 @@ serviceRegistry.register('GoogleWorkspaceOAuth', async () => {
 
 serviceRegistry.register('AndroidDeviceBridge', async () => {
   try {
-    await import('../bridge/AndroidBridge.ts');
     // Device bridge ready (no localStorage refresh tokens)
-    return true;
+    return Boolean(androidBridge);
   } catch (err: unknown) {
     console.warn('[ServiceRegistry] AndroidDeviceBridge init notice:', err instanceof Error ? err.message : String(err));
     return true;

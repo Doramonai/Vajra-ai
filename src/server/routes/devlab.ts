@@ -21,6 +21,13 @@ import {
 import { sanitizeErrorMessage } from '../../lib/securityShield.ts';
 import { governedFetch } from '../../lib/upstreamGovernor.ts';
 import {
+  applyValidatedSearchReplaceBlocks,
+  countCodeLines,
+  selectEditingStrategy,
+  type SearchReplaceBlock,
+} from '../chat/chatContinuationHelpers.ts';
+import { buildStructuredRepairContext } from '../codegen/widgetQualityGate.ts';
+import {
   acquireIdempotencyKey,
   completeIdempotencyKey,
   extractIdempotencyKey,
@@ -318,11 +325,11 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
           target === 'mobile_apk'
             ? 'Mobile-first Android App UI ready for Capacitor/Gradle APK bundling (viewport-fit, touch controls, responsive cards, localStorage persistence, working interactive buttons/charts).'
             : target === 'game_3d'
-            ? '4K PBR Three.js r170 ES Module 3D Scene or Game Engine using <script type="importmap"> (RoomEnvironment IBL on all devices, ACESFilmicToneMapping, PCFSoftShadowMap, EffectComposer + UnrealBloomPass + OutputPass with Software-GL SwiftShader/llvmpipe afterDraw guard, webglcontextlost/webglcontextrestored recovery, composite 3-12 part THREE.Group models, OrbitControls, smooth camera presets, and ONE collapsible bottom HUD dock with zero backdrop-filter over WebGL).'
+            ? '4K PBR Three.js r188 ES Module 3D Scene or Game Engine using ONE <script type="importmap"> (pinned three@0.188.0 + mandatory .js extensions on three/addons/..., default WebGLRenderer, Box3 framing near = size/100 far = size*100, explicit height: 100vh + ResizeObserver, setAnimationLoop, SRGBColorSpace, ACESFilmicToneMapping, HemisphereLight + DirectionalLight, PCFSoftShadowMap, webglcontextlost/webglcontextrestored recovery, composite 3-12 part THREE.Group models, OrbitControls, ONE collapsible bottom HUD dock with zero backdrop-filter over WebGL).'
             : target === 'slides'
             ? 'Interactive Presentation Deck with a JSON `slides` array (`[{ "title": "...", "bullets": ["..."] }]`, 5-8 slides) AND a runnable 16:9 interactive HTML slide viewer in `previewHtml`.'
             : target === 'fullstack'
-            ? 'Replit/AI-Studio Grade Full-Stack / React Application with multiple clean project files (`src/App.tsx`, `styles.css`, `package.json`, `index.html`, `server.ts`, `README.md`) AND a complete self-contained runnable HTML preview UI in `previewHtml`.'
+            ? 'Replit/AI-Studio Grade Full-Stack / React Application with multiple clean project files (`src/App.tsx`, `styles.css`, `package.json`, `index.html`, `server.ts`, `README.md`) AND a complete self-contained runnable HTML preview UI in `previewHtml` (zero COOP/COEP headers).'
             : target === 'widget'
             ? 'Interactive Calculator / Chart.js 2D Graph or Cartesian Function Plotter / 3D Three.js or Canvas Simulation widget in a crisp runnable single-file HTML document.'
             : 'Modern responsive Interactive Web Application in dark-slate aesthetic (#08090C / #111318) with Tailwind CSS styling and complete runnable code with zero TODOs or stubs.';
@@ -331,10 +338,10 @@ export function createDevLabRouter(deps: DevLabRouterDeps): express.Router {
           ? `
 PRO GAME RUNTIME & GAME-FEEL RULES (MANDATORY FOR THIS GAME REQUEST):
 - Complete Playable Loop: Crisp Start Screen overlay (title, controls hint, glowing "Play / Start Game" button), live HUD (Score, Best Score stored safely in try/catch localStorage, Health/Lives, Level/Wave, Combo/Multiplier, Pause & Sound Mute toggles), and a polished Game Over / Victory screen with final score, stats, and 1-click "Play Again / Restart" button that cleanly resets ALL state, arrays, projectiles, and timers.
-- Responsive Canvas Scaling: Auto-size <canvas> smoothly to fill desktop & mobile viewports using ResizeObserver/window resize with clamped devicePixelRatio (Math.min(devicePixelRatio || 1, 2)) and delta-time capped animation loop (Math.min(dt, 0.05)). Never leave a 0x0 or clipped canvas.
+- Responsive Canvas Scaling: Auto-size <canvas> smoothly to fill desktop & mobile viewports using explicit 100vh container sizing + ResizeObserver/window resize with clamped devicePixelRatio (Math.min(devicePixelRatio || 1, 2)) and delta-time capped animation loop (Math.min(dt, 0.05)). Never leave a 0x0 or clipped canvas.
 - Tight Controls & Juice: Smooth acceleration/friction, accurate hitbox/circle collision detection, screen shake on hit, particle explosions/sparks, floating score popups, progressive wave difficulty, and crisp visual contrast (dark neon/atmospheric background + vibrant foreground entities).
 - Dual Controls (Keyboard + Mobile Touch): Bind BOTH keyboard controls (WASD / Arrow Keys / Space / P pause, calling e.preventDefault() on game keys) AND responsive Mobile On-Screen Touch Controls (>=44px hit targets, pointerdown/pointerup/touchstart with touch-action: none) so the game plays effortlessly on phones and desktops.
-- Zero Broken Assets: Use self-contained HTML5 <canvas> procedural graphics + synthesized Web Audio API sound effects (safe AudioContext unlocked on first user gesture inside try/catch) OR verified Three.js r170 ESM CDN / Phaser via Sandpack. NEVER reference dead local file paths like "/assets/player.png" or external .mp3 URLs.`
+- Zero Broken Assets: Use self-contained HTML5 <canvas> procedural graphics + synthesized Web Audio API sound effects (safe AudioContext unlocked on first user gesture inside try/catch) OR verified Three.js r188 ESM CDN / Phaser via Sandpack. NEVER reference dead local file paths like "/assets/player.png" or external .mp3 URLs.`
           : '';
 
         const reactSandpackBlock = isReactOrSandpackRequest
@@ -343,16 +350,25 @@ REACT / SANDPACK MULTI-FILE RULES:
 - Include runnable "src/App.tsx" (default export React component), "styles.css", and valid "package.json" (listing exact packages imported such as "lucide-react", "recharts", "framer-motion", "canvas-confetti", "three", "phaser") inside "files" so Sandpack Live Runtime bundles and hot-reloads cleanly in the browser, PLUS a valid self-contained "previewHtml".`
           : '';
 
+        const maxExistingChars = action === 'build' ? 16_000 : 80_000;
+        const primaryExistingContent = String(existingFiles?.[0]?.content || '');
+        const existingStrategy = primaryExistingContent ? selectEditingStrategy(primaryExistingContent) : 'full_rewrite';
         const existingSummary =
           Array.isArray(existingFiles) && existingFiles.length > 0
-            ? `\nExisting files to refine/upgrade:\n${existingFiles
+            ? `\nExisting files to refine/upgrade (Primary file strategy: ${existingStrategy}, ${countCodeLines(primaryExistingContent)} lines):\n${existingFiles
                 .slice(0, 8)
-                .map((f) => `--- ${f.path} ---\n${String(f.content || '').slice(0, action === 'build' ? 5000 : 12000)}`)
+                .map((f) => {
+                  const contentStr = String(f.content || '');
+                  const contextStr = contentStr.length > maxExistingChars
+                    ? buildStructuredRepairContext(contentStr, maxExistingChars)
+                    : contentStr;
+                  return `--- ${f.path} ---\n${contextStr}`;
+                })
                 .join('\n')}`
             : '';
 
         const errorSummary = errorLogs
-          ? `\nRuntime Console / Debug Diagnostics To Fix:\n${String(errorLogs).slice(0, 3500)}`
+          ? `\nRuntime Console / Debug Diagnostics To Fix:\n${String(errorLogs).slice(0, 4500)}`
           : action === 'fix'
           ? '\nDebug Mode Active: Audit all HTML tags, DOM element IDs, CSS styling, JavaScript event bindings, TypeScript imports, canvas sizing, and Three.js importmap so the preview runs cleanly with zero errors.'
           : '';
@@ -375,9 +391,9 @@ Respond with ONLY valid JSON matching this exact schema (no markdown commentary 
 }
 
 CRITICAL QUALITY RULES:
-1. "previewHtml" MUST be a complete single-file runnable HTML document with inline <style> and <script> (CDN links allowed: Tailwind https://cdn.tailwindcss.com, Chart.js https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js; for 3D use Three.js r170 ES Modules <script type="importmap"> FIRST in <head> BEFORE <script type="module"> mapping "three" -> "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" and "three/addons/" -> "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/").
+1. "previewHtml" MUST be a complete single-file runnable HTML document with inline <style> and <script> (CDN links allowed: Tailwind https://cdn.tailwindcss.com, Chart.js https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js; for 3D use ONE <script type="importmap"> FIRST in <head> BEFORE <script type="module"> pinning ONE exact Three.js version: "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js" and "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/", with mandatory .js extensions on every addon import).
 2. STRICT CSP & INTERACTIVITY SAFETY (MANDATORY): NEVER use inline HTML event attributes such as \`onclick="..."\`, \`onchange="..."\`, \`oninput="..."\`, \`onsubmit="..."\`, or \`onkeydown="..."\` — our secure preview sandbox blocks inline event attributes! ALWAYS bind every button, tab, modal, menu, toggle, slider, and form inside \`<script>\` using \`addEventListener(...)\` after checking elements exist. NEVER leave dead links (\`href="#"\`, \`href="about.html"\`, \`href="/contact"\`) — use \`href="#section-id"\` with smooth \`scrollIntoView\` or button listeners. ALWAYS call \`e.preventDefault()\` on every \`<form>\` submit and show inline success feedback.
-3. For 3D / Three.js scenes (including game_3d): build composite multi-part \`THREE.Group\` subjects (3–12 parts with varied roughness/metalness, NO bare single primitives), set \`setPixelRatio(Math.min(devicePixelRatio || 1, 2))\`, \`ACESFilmicToneMapping\`, \`PCFSoftShadowMap\`, \`RoomEnvironment\` IBL via \`PMREMGenerator\` on ALL devices, 3-point lighting + \`FogExp2\`, \`EffectComposer\` + \`UnrealBloomPass\` + \`OutputPass\` with Software-GL SwiftShader/llvmpipe guard + \`webglcontextlost\`/\`webglcontextrestored\` handlers + styled fallback if WebGL fails, \`OrbitControls\` with \`enableDamping = true\`, \`THREE.Clock().getDelta()\`, \`ResizeObserver\`, and ONE collapsible bottom Cinema HUD dock (zero \`backdrop-filter\` over WebGL, ZERO pulsing dots).
+3. For 3D / Three.js scenes (including game_3d): default to THREE.WebGLRenderer (never mix GLSL ShaderMaterial with WebGPURenderer; never use examples/js/, global THREE.OrbitControls, THREE.Geometry, outputEncoding, sRGBEncoding, or physicallyCorrectLights). Prevent all 5 black-screen bugs: (a) HemisphereLight + DirectionalLight + rim light with lit materials; (b) THREE.Box3 camera framing (near = Math.max(0.01, size/100), far = Math.max(1000, size*100)); (c) explicit non-zero viewport height (height: 100vh) + ResizeObserver updating camera.aspect, updateProjectionMatrix(), renderer.setSize, setPixelRatio; (d) continuous renderer.setAnimationLoop(...); (e) texture.colorSpace = THREE.SRGBColorSpace + ACESFilmicToneMapping + FogExp2 + composite 3-12 part THREE.Group models + OrbitControls + ONE collapsible bottom Cinema HUD dock (zero backdrop-filter over WebGL, ZERO pulsing dots).
 4. PORTFOLIO / LANDING PAGE / DASHBOARD ART DIRECTION: Use a distinctive editorial design system (CSS variables, crisp typography hierarchy, generous whitespace, high-contrast buttons & text, mobile-responsive layout). Include real interactive state — sticky navbar with working mobile menu drawer, hero with working CTA buttons, filterable project/card grid + working detail modal (closeable via button, backdrop, and Escape), skills/metrics section, working dark/light theme toggle, validated contact form with inline confirmation banner, and footer. Never output bare wireframe HTML, unstyled text, or fake buttons.
 5. Zero \`alert()\`/\`confirm()\`/\`prompt()\`, zero placeholder comments like "// TODO" or "...", zero stub functions. Wrap all fetch/network/storage/history/audio/API calls in \`try/catch\`. Double-check every DOM ID, variable name, closing brace, and closing \`</script>\` tag so JSON and HTML never truncate.
 6. For target "slides", populate "slides" with 5-8 crisp slides AND include an interactive slide viewer in "previewHtml".
@@ -388,6 +404,54 @@ CRITICAL QUALITY RULES:
         const requestedModel = typeof model === 'string' && model.trim() ? model.trim() : 'auto';
 
         const parseDevLabOutputSafely = (rawText: string) => {
+          const parsedObj = deps.extractJsonObjectSafe(rawText);
+          // Support structured Search-and-Replace `edits` when refining/fixing >= 400-line files
+          if (
+            parsedObj &&
+            Array.isArray(parsedObj.edits) &&
+            parsedObj.edits.length > 0 &&
+            Array.isArray(existingFiles) &&
+            existingFiles.length > 0 &&
+            !parsedObj.previewHtml &&
+            !Array.isArray(parsedObj.files)
+          ) {
+            const patchedFiles = existingFiles.map((f) => ({
+              path: String(f.path || f.name || 'index.html'),
+              language: String(f.language || 'html'),
+              content: String(f.content || ''),
+            }));
+            for (const editEntry of parsedObj.edits as Array<{ path?: string; blocks?: SearchReplaceBlock[]; search?: string; replace?: string }>) {
+              const targetPath = String(editEntry?.path || patchedFiles[0]?.path || '');
+              const idx = patchedFiles.findIndex((pf) => pf.path === targetPath);
+              if (idx === -1) {
+                return { isUsable: false, projectTitle: '', summary: '', files: [], previewHtml: '', slides: [] };
+              }
+              const blocks: SearchReplaceBlock[] = Array.isArray(editEntry?.blocks)
+                ? editEntry.blocks
+                : editEntry?.search !== undefined
+                ? [{ search: String(editEntry.search || ''), replace: String(editEntry.replace || '') }]
+                : [];
+              const targetFile = patchedFiles.at(idx);
+              if (!targetFile) {
+                return { isUsable: false, projectTitle: '', summary: '', files: [], previewHtml: '', slides: [] };
+              }
+              const patchRes = applyValidatedSearchReplaceBlocks(targetFile.content, blocks);
+              if (!patchRes.ok) {
+                return { isUsable: false, projectTitle: '', summary: '', files: [], previewHtml: '', slides: [] };
+              }
+              targetFile.content = patchRes.content;
+            }
+            const htmlFile = patchedFiles.find((f) => /\.html?$/i.test(f.path));
+            return {
+              isUsable: true,
+              projectTitle: String(parsedObj.projectTitle || projectName || 'Interactive Project'),
+              summary: String(parsedObj.summary || 'Applied validated Search-and-Replace fixes.'),
+              files: patchedFiles,
+              previewHtml: htmlFile?.content || '',
+              slides: [],
+            };
+          }
+
           const result = extractDevLabProjectFromOutput(
             rawText,
             target,
@@ -732,7 +796,12 @@ CRITICAL QUALITY RULES:
             .slice(0, 6)
             .map((e) => `- [${e.code}] ${e.file}${e.line ? `:${e.line}` : ''}: ${e.message}`)
             .join('\n');
-          const repairUserMessage = `Repair these static build errors in the generated ${target} project and return complete valid JSON with fixed files and previewHtml:\n${repairHints}\n\nOriginal request: ${cleanPrompt}\nCurrent previewHtml snippet:\n${String(builtProject.previewHtml || '').slice(0, 12000)}`;
+          const fullPreviewHtml = String(builtProject.previewHtml || '');
+          const repairContextHtml =
+            fullPreviewHtml.length > 48_000
+              ? buildStructuredRepairContext(fullPreviewHtml, 48_000)
+              : fullPreviewHtml;
+          const repairUserMessage = `Repair these static build errors in the generated ${target} project and return complete valid JSON with fixed files and previewHtml:\n${repairHints}\n\nOriginal request: ${cleanPrompt}\nCurrent previewHtml:\n${repairContextHtml}`;
           try {
             let repairedRaw = '';
             if (providerUsed === 'Google Gemini' && resolvedGeminiKey) {

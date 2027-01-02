@@ -19,6 +19,14 @@ import { SandpackRunner } from './SandpackRunner';
 import { IdeCodeEditor, IdeDiffEditor } from './IdeMonacoEditor';
 import { getFirebaseAuthHeaders, toSafeCredentialHeader } from '../lib/firebase';
 import {
+  appendCapturedPreviewError,
+  formatRuntimeErrorForRepair,
+  isAllowedPreviewSource,
+  parsePreviewPostMessage,
+  pushRollbackSnapshot,
+  type CapturedPreviewError,
+} from '../lib/previewTelemetry';
+import {
   Play,
   Copy,
   Check,
@@ -98,9 +106,11 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [fixBannerMsg, setFixBannerMsg] = useState<string | null>(null);
   const [pendingFix, setPendingFix] = useState<PendingSandboxFix | null>(null);
+  const [rollbackHistory, setRollbackHistory] = useState<string[]>([]);
   const [simulationResult, setSimulationResult] = useState<CodeSimulationResult | null>(null);
   const [copied, setCopied] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [capturedErrors, setCapturedErrors] = useState<CapturedPreviewError[]>([]);
   const [iframeKey, setIframeKey] = useState(1);
   const [deviceFrame, setDeviceFrame] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [splitView, setSplitView] = useState(false);
@@ -108,8 +118,10 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
   useEffect(() => {
     setEditableCode(code);
     setRuntimeError(null);
+    setCapturedErrors([]);
     setFixBannerMsg(null);
     setPendingFix(null);
+    setRollbackHistory([]);
   }, [code]);
 
   const trimmedCode = editableCode.trim();
@@ -143,6 +155,8 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
   const fixAbortRef = useRef<AbortController | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const capturedErrorsRef = useRef<CapturedPreviewError[]>([]);
+  capturedErrorsRef.current = capturedErrors;
 
   useEffect(() => {
     return () => {
@@ -154,14 +168,35 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
 
   useEffect(() => {
     const handleIframeErrorMsg = (e: MessageEvent) => {
-      const targetWin = previewIframeRef.current?.contentWindow;
-      if (!targetWin || e.source !== targetWin) return;
-      if (e.data && e.data.type === 'WIDGET_RUNTIME_ERROR') {
-        const msg =
-          typeof e.data.error === 'string'
-            ? e.data.error
-            : JSON.stringify(e.data.error || 'Runtime error');
-        setRuntimeError(msg);
+      if (!isAllowedPreviewSource(e.source, [previewIframeRef.current?.contentWindow])) {
+        return;
+      }
+      const parsed = parsePreviewPostMessage(e.data);
+      if (!parsed) return;
+
+      if (parsed.kind === 'error') {
+        setCapturedErrors((prev) => appendCapturedPreviewError(prev, parsed.payload, 10));
+        setRuntimeError(parsed.displayText);
+      } else if (parsed.kind === 'ready') {
+        if (
+          parsed.payload.hasCanvas &&
+          parsed.payload.zeroSizeCanvases > 0 &&
+          parsed.payload.zeroSizeCanvases === parsed.payload.canvasCount
+        ) {
+          const msg = 'Canvas initialized with zero bounding dimensions (0x0).';
+          setCapturedErrors((prev) =>
+            appendCapturedPreviewError(
+              prev,
+              {
+                type: 'zero_size_canvas',
+                message: msg,
+                timestamp: parsed.payload.timestamp,
+              },
+              10
+            )
+          );
+          setRuntimeError((prev) => prev || msg);
+        }
       }
     };
     window.addEventListener('message', handleIframeErrorMsg);
@@ -265,6 +300,11 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
       setIsAutoFixing(true);
       setFixBannerMsg(null);
       try {
+        const structuredErrLogs =
+          capturedErrorsRef.current.length > 0
+            ? formatRuntimeErrorForRepair(capturedErrorsRef.current, editableCode) || errText
+            : errText;
+
         const fbHeaders = await getFirebaseAuthHeaders().catch(() => ({}));
         const response = await fetch(apiUrl('/api/devlab/build'), {
           method: 'POST',
@@ -279,7 +319,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
               'Fix the runtime or syntax error in this snippet and return clean, complete, runnable code with zero errors.',
             buildTarget: isHtml ? 'web_app' : 'fullstack',
             action: 'fix',
-            errorLogs: errText,
+            errorLogs: structuredErrLogs,
             existingFiles: [
               {
                 path: virtualFilePath,
@@ -334,13 +374,30 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
   const handleAcceptFix = () => {
     if (!pendingFix) return;
     const { previousCode, proposedCode } = pendingFix;
+    setRollbackHistory((prev) => pushRollbackSnapshot(prev, previousCode, 5));
     setEditableCode(proposedCode);
     setPendingFix(null);
     setRuntimeError(null);
+    setCapturedErrors([]);
     setIframeKey((k) => k + 1);
     onCodeFixed?.(proposedCode, previousCode);
     onCodeChange?.(proposedCode, previousCode);
     setFixBannerMsg(ti('codeSandbox.autoFixed'));
+  };
+
+  const handleRestorePreviousCode = () => {
+    if (rollbackHistory.length === 0) return;
+    const prevSnapshot = rollbackHistory[rollbackHistory.length - 1];
+    const currentSnapshot = editableCode;
+    setRollbackHistory((prev) => prev.slice(0, -1));
+    setEditableCode(prevSnapshot);
+    setPendingFix(null);
+    setRuntimeError(null);
+    setCapturedErrors([]);
+    setIframeKey((k) => k + 1);
+    onCodeFixed?.(prevSnapshot, currentSnapshot);
+    onCodeChange?.(prevSnapshot, currentSnapshot);
+    setFixBannerMsg(ti('codeSandbox.revertedFix'));
   };
 
   const handleRevertFix = () => {
@@ -482,6 +539,7 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
               type="button"
               onClick={() => {
                 setRuntimeError(null);
+                setCapturedErrors([]);
                 setIframeKey((k) => k + 1);
               }}
               className="h-7 px-2 rounded-md bg-[#131722] border border-slate-700 text-slate-300 hover:text-white text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
@@ -741,9 +799,19 @@ export const CodeSandbox: React.FC<CodeSandboxProps> = ({
         </div>
       </div>
 
-      {fixBannerMsg && (
-        <div className="px-3 py-1.5 bg-emerald-950/45 border-b border-emerald-500/30 text-emerald-200 text-[11px]">
-          {fixBannerMsg}
+      {(fixBannerMsg || (rollbackHistory.length > 0 && !pendingFix)) && (
+        <div className="px-3 py-1.5 bg-emerald-950/45 border-b border-emerald-500/30 text-emerald-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+          <span>{fixBannerMsg || ti('codeSandbox.autoFixed')}</span>
+          {rollbackHistory.length > 0 && !pendingFix && (
+            <button
+              type="button"
+              onClick={handleRestorePreviousCode}
+              className="h-6 px-2 rounded border border-emerald-500/40 bg-[#11151E] hover:bg-slate-800 text-emerald-200 text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>{ti('artifactWidget.restorePrevious')}</span>
+            </button>
+          )}
         </div>
       )}
 
